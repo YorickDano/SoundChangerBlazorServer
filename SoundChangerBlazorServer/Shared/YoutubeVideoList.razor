@@ -1,14 +1,30 @@
 ﻿@using SoundChangerBlazorServer.Services.YoutubeServices
 
 @inject NavigationManager NavigationManager;
+@inject YoutubeDownloader _youtubeDownloader;
+@inject IWebHostEnvironment _hostingEnvironment;
 
 @code {
     [Parameter]
-    public IEnumerable<YoutubeTrack> Videos { get; set; }
+    public IEnumerable<YoutubeTrack>? Videos { get; set; }
+    private string DownloadFolder;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            DownloadFolder = Path.Combine(_hostingEnvironment.WebRootPath);
+        }
+    }
 
     private async Task ModifyVideo(string id, string imgUrl)
     {
         NavigationManager.NavigateTo($"/{id}/{Uri.EscapeDataString(imgUrl)}");
+    }
+
+    private async Task Download(YoutubeTrack youtubeTrack)
+    {
+       await _youtubeDownloader.Download(youtubeTrack.Id, DownloadFolder, YoutubeDLSharp.Options.AudioConversionFormat.Best);     
     }
 }
 
@@ -22,6 +38,7 @@
             <div class="track-card-text">@(video.Title + " " + video.ChannelTitle)</div>
         </a>
         <button @onclick="() => ModifyVideo(video.Id, video.ThumbnailUrl)" class="btn modifyButton">Modify</button>
+        <button @onclick="() => Download(video)" class="btn modifyButton">Download as mp3</button>
     </div>
 
 }

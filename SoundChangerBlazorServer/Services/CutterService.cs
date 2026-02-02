@@ -1,20 +1,19 @@
 ﻿using SoundChangerBlazorServer.Models;
-using SoundChangerBlazorServer.Services.Interfaces;
 
 namespace SoundChangerBlazorServer.Services
 {
     public class CutterService
     {
-        public readonly IAudioService _audioService;
+        public readonly AudioService _audioService;
 
-        public CutterService(IAudioService audioService)
+        public CutterService(AudioService audioService)
         {
             _audioService = audioService;
         }
 
         public async Task<AudioFile> GetCurrent()
         {
-            return await _audioService.GetCurrentFile();
+            return _audioService.GetCurrentFile();
         }
     }
 }

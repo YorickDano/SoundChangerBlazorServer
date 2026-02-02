@@ -43,7 +43,7 @@ namespace SoundChangerBlazorServer.Services
                 var parser = new GeniusParser();
                 return parser.Parse(htmlContent);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 return string.Empty;
             }

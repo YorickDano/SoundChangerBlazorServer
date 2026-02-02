@@ -6,18 +6,18 @@
 
 @code {
     [Parameter]
-    public PageData _pData { get; set; }
+    public required PageData _pData { get; set; }
 
     [Parameter]
-    public IAudioService AudioService { get; set; }
+    public required AudioService AudioService { get; set; }
 
     public async Task MoveToVisualisation()
     {
-        var audioFile = await AudioService.GetCurrentFile();
+        var audioFile = AudioService.GetCurrentFile();
         var hash = audioFile.GetHashCode();
         if (!StateContainer.ObjectTunnel.ContainsKey(hash))
         {
-            StateContainer.ObjectTunnel.Add(hash, audioFile);
+            StateContainer.ObjectTunnel.TryAdd(hash, audioFile);
         }
         await JSRuntime.InvokeVoidAsync("open", $"/visualizer/{hash}", "_blank");
     }
@@ -37,7 +37,7 @@
             if (string.IsNullOrEmpty(_pData._audioFile.Lyrics))
             {
                 currentLyrics = await GeniusService.SerchForLyrics($"{_pData._audioFile.Title}");
-                await AudioService.UpdateLyrics(currentLyrics);
+                AudioService.UpdateLyrics(currentLyrics);
             }
             else
             {
@@ -56,8 +56,8 @@
 
     private async Task UpdateData()
     {
-        _pData._audioFile = await AudioService.GetCurrentFile();
-        _pData._audioFiles = await AudioService.GetList();
+        _pData._audioFile = AudioService.GetCurrentFile();
+        _pData._audioFiles = AudioService.GetList();
         _pData.Loading = false;
         await InvokeAsync(StateHasChanged);
     }

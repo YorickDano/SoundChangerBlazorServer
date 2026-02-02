@@ -58,7 +58,7 @@ namespace SoundChangerBlazorServer.Services
                 var refreshToken = _protector.Unprotect(tokenData!.EncryptedRefreshToken);
                 return Task.FromResult((tokenData.AccessToken, refreshToken, DateTime.MinValue));
             }
-            catch (Exception ex) 
+            catch (Exception) 
             {
                 _cache.Remove(cacheKey);
                 return Task.FromResult<(string, string, DateTime)>((null, null, DateTime.MinValue));

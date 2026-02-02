@@ -3,44 +3,45 @@ using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SoundChangerBlazorServer.Models;
 using SoundChangerBlazorServer.Services.Enums;
-using SoundChangerBlazorServer.Services.Interfaces;
+using SoundChangerBlazorServer.Services.YoutubeServices;
+using SoundChangerBlazorServer.Utils;
 using SoundTouch.Net.NAudioSupport;
 using System.Diagnostics;
 
 namespace SoundChangerBlazorServer.Services
 {
-    public class AudioService : IAudioService
+    public class AudioService
     {
         private List<AudioFile> _audioFiles = new List<AudioFile>();
         private List<AudioFile> _testAudioFiles = new List<AudioFile>();
         private AudioFile _audioFile = new AudioFile();
         private IWebHostEnvironment _hostingEnvironment;
-        private IYoutubeDownloader YoutubeDownloader;
+        private YoutubeDownloader YoutubeDownloader;
         private static object _lock = new object();
 
-        public AudioService(IWebHostEnvironment hostingEnvironment, IYoutubeDownloader youtubeDownloader)
+        public AudioService(IWebHostEnvironment hostingEnvironment, YoutubeDownloader youtubeDownloader)
         {
             _hostingEnvironment = hostingEnvironment;
             YoutubeDownloader = youtubeDownloader;
         }
 
         public bool Any() => _audioFile != null && (_audioFiles?.Any() ?? false);
-        public async Task<AudioFile> GetCurrentFile() => _audioFile;
-        public async Task<IEnumerable<AudioFile>> GetList() => _audioFiles;
-        public async Task<IEnumerable<AudioFile>> GetTestList() => _testAudioFiles;
-        public async Task<AudioFile> FindFile(string title) => _audioFiles.First(x => x.Title == title);
-        public async Task ReturnToOrigin() => _audioFile = _audioFiles[0];
-        public async Task ReturnTo(int id) => _audioFile = _audioFiles.First(x => x.Id == id);
-        public async Task UpdateImageUrl(string imgUrl) => _audioFile.ImageUrl = imgUrl;
-        public async Task UpdateLyrics(string lyrics) => _audioFile.Lyrics = lyrics;
-        public async Task Delete(int id)
+        public AudioFile GetCurrentFile() => _audioFile;
+        public IEnumerable<AudioFile> GetList() => _audioFiles;
+        public IEnumerable<AudioFile> GetTestList() => _testAudioFiles;
+        public AudioFile FindFile(string title) => _audioFiles.First(x => x.Title == title);
+        public void ReturnToOrigin() => _audioFile = _audioFiles[0];
+        public void ReturnTo(int id) => _audioFile = _audioFiles.First(x => x.Id == id);
+        public void UpdateImageUrl(string imgUrl) => _audioFile.ImageUrl = imgUrl;
+        public void UpdateLyrics(string lyrics) => _audioFile.Lyrics = lyrics;
+        public void Delete(int id)
         {
             var audioToRemove = _audioFiles.FirstOrDefault(x => x.Id == id) ?? throw new Exception("Incorrect id!");
             _audioFiles.Remove(audioToRemove);
             File.Delete(audioToRemove.FilePath);
             _audioFile = _audioFiles.LastOrDefault(new AudioFile());
         }
-        public async Task<double> GetAllSize(SizeType type = SizeType.Megabyte) => type switch
+        public double GetAllSize(SizeType type = SizeType.Megabyte) => type switch
         {
             SizeType.Byte => _audioFiles.Sum(a => a.Size),
             SizeType.Kilobyte => _audioFiles.Sum(a => a.Size / 1024.0),
@@ -48,14 +49,14 @@ namespace SoundChangerBlazorServer.Services
             SizeType.Gigabyte => _audioFiles.Sum(a => a.Size / 1024.0 / 1024 / 1024),
             _ => throw new Exception($"Cannot hnadle this type {type}")
         };
-        public async Task UpdateCurrentToLast()
+        public void UpdateCurrentToLast()
         {
             if (Any())
             {
                 _audioFile = _audioFiles.Last();
             }
         }
-        public async Task AddAudio(AudioFile audio)
+        public void AddAudio(AudioFile audio)
         {
             audio.Id = _audioFiles.Count + 1;
             audio.WWWRootPath = _hostingEnvironment.WebRootPath;
@@ -76,7 +77,7 @@ namespace SoundChangerBlazorServer.Services
             _audioFiles.Add(_audioFile);
         }
 
-        public async Task ReturnToPrevious()
+        public void ReturnToPrevious()
         {
             var index = _audioFiles.IndexOf(_audioFile);
 
@@ -86,7 +87,7 @@ namespace SoundChangerBlazorServer.Services
             }
         }
 
-        public async Task Update()
+        public void Update()
         {
             var directoryInfo = new DirectoryInfo(_hostingEnvironment.WebRootPath);
             _audioFiles.AddRange(directoryInfo.GetFiles("*.wav")
@@ -96,38 +97,7 @@ namespace SoundChangerBlazorServer.Services
 
         public async Task<bool> FileInput(InputFileChangeEventArgs e)
         {
-            _audioFile = AudioFile.Init(e);
-            _audioFile.Id = _audioFiles.Count + 1;
-            _audioFile.WWWRootPath = _hostingEnvironment.WebRootPath;
-            _audioFile.FileName += _audioFiles.Count;
-
-            if (_audioFile.Extension == ".mp3")
-            {
-                var oldPath = _audioFile.FilePath;
-                using (var fs = File.Create(_audioFile.FilePath))
-                {
-                    await e.File.OpenReadStream(maxAllowedSize: 1024 * 1024 * 64).CopyToAsync(fs);
-                }
-
-                using (var mp3 = new Mp3FileReader(_audioFile.FilePath))
-                {
-                    _audioFile.Extension = ".wav";
-                    _audioFile.Duration = mp3.TotalTime;
-                    using (var pcm = WaveFormatConversionStream.CreatePcmStream(mp3))
-                    {
-                        WaveFileWriter.CreateWaveFile(_audioFile.FilePath, pcm);
-                    }
-                }
-                File.Delete(oldPath);
-                _audioFile.Created = true;
-                _audioFiles.Add(_audioFile);
-                return true;
-            }
-
-            using var fileStream = File.Create(_audioFile.FilePath);
-
-            await e.File.OpenReadStream(maxAllowedSize: 1024 * 1024 * 64).CopyToAsync(fileStream);
-            _audioFile.Created = true;
+            _audioFile = await Extensions.ReadAudioFileAsync(e, _audioFiles.Count, _hostingEnvironment.WebRootPath);
             _audioFiles.Add(_audioFile);
 
             return true;
@@ -165,9 +135,7 @@ namespace SoundChangerBlazorServer.Services
             _audioFile.WWWRootPath = _hostingEnvironment.WebRootPath;
             _audioFile.CopyTo(newAudioFile);
             newAudioFile.FileName += $" T-{settings.Tempo}_P-{settings.Pitch}_R-{settings.Rate}_V-{settings.Volume}_Q-{settings.Quality}";
-
-            await Change(_audioFile.FilePath, newAudioFile.FilePath, settings);
-
+            await Change(_audioFile.FilePath, newAudioFile.FilePath, settings).ConfigureAwait(false);
             newAudioFile.Created = true;
             newAudioFile.Tempo = settings.Tempo;
             newAudioFile.Pitch = settings.Pitch;
@@ -256,7 +224,7 @@ namespace SoundChangerBlazorServer.Services
                         var soundTouchProvider = new SoundTouchWaveProvider(reader)
                         {
                             Tempo = r,
-                            Pitch = r < 1 ? r - 0.05 : r + 0.05
+                            Pitch = r < 1 ? r - 0.02 : r + 0.02
                         };
 
                         WaveFileWriter.CreateWaveFile(Path.Combine(direc.FullName, i + "Changed.wav"), soundTouchProvider);
@@ -291,7 +259,14 @@ namespace SoundChangerBlazorServer.Services
             var inputWavPath = _audioFile.FilePath;
             mp3File.Extension = ".mp3";
             var outputMp3Path = mp3File.FilePath;
-            string arguments = $"-i \"{inputWavPath}\" -vn -ar 44100 -ac 2 -b:a 320k \"{outputMp3Path}\"";
+            await ConvertToMp3(inputWavPath, outputMp3Path);
+
+            return mp3File;
+        }
+
+        public async Task ConvertToMp3(string from, string to)
+        {
+            string arguments = $"-i \"{from}\" -vn -ar 44100 -ac 2 -b:a 320k \"{to}\"";
             lock (_lock)
             {
                 var startInfo = new ProcessStartInfo
@@ -308,8 +283,6 @@ namespace SoundChangerBlazorServer.Services
                     process.WaitForExit();
                 }
             }
-
-            return mp3File;
         }
 
         private async Task Change(string fromPath, string toPath, SoundTouchSettings settings)
@@ -360,5 +333,5 @@ namespace SoundChangerBlazorServer.Services
                 file.IsChanged = true;
             }
         }
-    }
+    }   
 }

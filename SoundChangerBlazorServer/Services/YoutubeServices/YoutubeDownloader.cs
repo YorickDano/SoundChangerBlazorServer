@@ -2,13 +2,12 @@
 using Google.Apis.YouTube.v3;
 using Microsoft.Extensions.Options;
 using SoundChangerBlazorServer.Models.YoutubeModels;
-using SoundChangerBlazorServer.Services.Interfaces;
 using YoutubeDLSharp;
 using YoutubeDLSharp.Options;
 
 namespace SoundChangerBlazorServer.Services.YoutubeServices
 {
-    public class YoutubeDownloader : IYoutubeDownloader
+    public class YoutubeDownloader
     {
         private readonly YouTubeService _youTubeService;
         private readonly YoutubeDL _youtubeDL;
@@ -23,45 +22,42 @@ namespace SoundChangerBlazorServer.Services.YoutubeServices
             _youTubeService = new YouTubeService(new BaseClientService.Initializer()
             {
                 ApiKey = configuration["YoutubeApiSettings:ApiKey"],
-                ApplicationName = "YouTubeMusicApp"
+                ApplicationName = "YouTubeMusicApp",
             });
             BaseVideoUrl = youtubeDownloadSettings.Value.BaseVideoUrl;
             BasePlaylistUrl = youtubeDownloadSettings.Value.BasePlaylistUrl;
             WebRootPath = hostEnvironment.WebRootPath;
-            _youtubeDL = new YoutubeDL();
-            _youtubeDL.YoutubeDLPath = Path.Combine(WebRootPath, "yt-dlp.exe");
-            _youtubeDL.FFmpegPath = Path.Combine(WebRootPath, "ffmpeg.exe");
-            _youtubeDL.OutputFolder = WebRootPath;
+            _youtubeDL = new YoutubeDL
+            {
+                YoutubeDLPath = Path.Combine(WebRootPath, "yt-dlp.exe"),
+                FFmpegPath = Path.Combine(WebRootPath, "ffmpeg.exe"),
+                OutputFolder = WebRootPath
+            };
         }
 
-        public async Task<(YoutubeVideo?, string)> Download(string videoId)
+        public async Task<(YoutubeVideo Video, string Path)> Download(string videoId, string outputFolder = "", AudioConversionFormat audioFormat = AudioConversionFormat.Wav)
         {
-            var video = await GetVideo(videoId);
-            var options = new OptionSet
-            {
-                Output = Path.Combine(WebRootPath, "%(id)s.%(ext)s"),
-                Format = "bestaudio/best",
-                ExtractAudio = true,
-                AudioFormat = AudioConversionFormat.Wav
-            };
-            var result = await _youtubeDL.RunAudioDownload(BaseVideoUrl + videoId, AudioConversionFormat.Wav, overrideOptions: options);
+            var video = await GetVideo(videoId).ConfigureAwait(false);
+            var result = await _youtubeDL.RunAudioDownload(BaseVideoUrl + videoId, audioFormat)
+                                         .ConfigureAwait(false);
             var directoryInfo = new DirectoryInfo(WebRootPath);
             var file = directoryInfo.GetFiles()
                                     .FirstOrDefault(f => f.Name.Contains(videoId));
 
             if (file == null)
             {
-                return (null, string.Empty);
+                return (new YoutubeVideo(), string.Empty);
             }
 
             return (video, file!.FullName);
         }
 
-        public async Task<YoutubeVideo> GetVideo(string id)
+        public async Task<YoutubeVideo> GetVideo(string id, CancellationToken ct = default)
         {
             var search = _youTubeService.Videos.List("snippet");
             search.Id = id;
-           var res = await search.ExecuteAsync();
+            var res = await search.ExecuteAsync(ct)
+                                  .ConfigureAwait(false);
 
             return new YoutubeVideo()
             {

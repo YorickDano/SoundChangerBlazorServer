@@ -1,11 +1,11 @@
 ﻿@page "/test";
 
 @using SoundChangerBlazorServer.Models.YoutubeModels
-@using SoundChangerBlazorServer.Services.Interfaces
+@using SoundChangerBlazorServer.Services.YoutubeServices
 
 
-@inject IAudioService _audioService;
-@inject IYoutubeDownloader _youtubeDownloader;
+@inject AudioService _audioService;
+@inject YoutubeDownloader _youtubeDownloader;
 @inject UserService _userService;
 @inject StateContainer _stateContainer;
 
@@ -21,7 +21,7 @@
     {
         if (firstRender)
         {
-            var testFiles = await _audioService.GetTestList();
+            var testFiles = _audioService.GetTestList();
             if (testFiles.Count() == 0)
             {
                 await LoadData();
@@ -39,11 +39,11 @@
         var userId = _userService.GetCurrentUserId();
         var playlist = await _youtubeDownloader.GetPlaylistAsync(playListToPlay);
         playlist.Videos = playlist.Videos.Shuffle();
-        _stateContainer.ObjectContainer.Add($"{userId}{playListPostfix}", (playlist, videosTaken: 5));   
+        _stateContainer.ObjectContainer.TryAdd($"{userId}{playListPostfix}", (playlist, videosTaken: 5));   
         var downloads = await Download(playlist.Videos.Take(5).Select(x => x.Id));
         await AddToAudioService(downloads.Select(x => x.Path));
         await _audioService.TestChange();
-        files.AddRange(await _audioService.GetTestList());
+        files.AddRange(_audioService.GetTestList());
     }
 
     private async Task LoadMore()
@@ -59,7 +59,7 @@
             await AddToAudioService(downloads.Select(x => x.Path));
             await _audioService.TestChange();
             files.Clear();
-            files.AddRange(await _audioService.GetTestList());
+            files.AddRange(_audioService.GetTestList());
         }
 
     }
@@ -68,7 +68,7 @@
     {
         foreach (var path in pathes)
         {
-            await _audioService.AddAudio(AudioFile.Init(path));
+            _audioService.AddAudio(AudioFile.Init(path));
         }
     }
 

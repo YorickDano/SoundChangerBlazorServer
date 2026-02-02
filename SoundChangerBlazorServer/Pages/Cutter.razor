@@ -7,7 +7,7 @@
 @inject IWebHostEnvironment Environment;
 @inject IJSRuntime JSRuntime;
 @inject NavigationManager NavigationManager
-@inject IAudioService AudioService;
+@inject AudioService AudioService;
 
 @code {
 
@@ -23,7 +23,6 @@
             _currentFile.Duration = waveReader.TotalTime;
         }
 
-        End = _currentFile.Duration.TotalSeconds;
         Cutters = (await FileUtils.GetAllFilesContains(Environment.WebRootPath, $"{nameof(Cutter)}"))
                     .Select(x => AudioFile.Init(x))
                     .ToList();
@@ -46,8 +45,6 @@
             AudioValue = e.Detail;
         }
     }
-    private double Start = 0;
-    private double End;
 
     [JSInvokable]
     public async Task Cut(int startSec, int endSec)
@@ -88,8 +85,8 @@
     private async Task Edit(string fileName)
     {
         var file = Cutters.First(c => c.FileName == fileName);
-        await AudioService.AddAudio(file);
-        await AudioService.UpdateCurrentToLast();
+        AudioService.AddAudio(file);
+        AudioService.UpdateCurrentToLast();
         NavigationManager.NavigateTo("", true);
     }
 }

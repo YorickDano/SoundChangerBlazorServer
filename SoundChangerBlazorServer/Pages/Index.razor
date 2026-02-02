@@ -4,11 +4,11 @@
 @using Microsoft.AspNetCore.Identity
 @using SoundChangerBlazorServer.Models.YoutubeModels;
 @using SoundChangerBlazorServer.Services;
-@using SoundChangerBlazorServer.Services.Interfaces;
+@using SoundChangerBlazorServer.Services.YoutubeServices
 
-@inject IAudioService AudioService;
+@inject AudioService AudioService;
 @inject NavigationManager NavigationManager
-@inject IYoutubeDownloader YoutubeDownloader;
+@inject YoutubeDownloader YoutubeDownloader;
  
 <PageTitle>Index</PageTitle>
 
@@ -243,11 +243,11 @@
         }
         if (_pData.Videos != null && _pData.Videos.Any())
         {
-            await AudioService.UpdateImageUrl(_pData.Videos.FirstOrDefault(x => x.Id == id)!.ImgUrl);
+            AudioService.UpdateImageUrl(_pData.Videos.FirstOrDefault(x => x.Id == id)!.ImgUrl);
         }
         else if (imageUrl != null)
         {
-            await AudioService.UpdateImageUrl(imageUrl);
+            AudioService.UpdateImageUrl(imageUrl);
         }
 
         await UpdateData();
@@ -272,19 +272,19 @@
 
     private async Task ReturnToOrigin()
     {
-        await AudioService.ReturnToOrigin();
+        AudioService.ReturnToOrigin();
         await UpdateData();
     }
 
     private async Task ReturnTo(int id)
     {
-        await AudioService.ReturnTo(id);
+        AudioService.ReturnTo(id);
         await UpdateData();
     }
 
     private async Task ReturnToPrevious()
     {
-        await AudioService.ReturnToPrevious();
+        AudioService.ReturnToPrevious();
         await UpdateData();
     }
 
@@ -384,14 +384,14 @@
 
     private async Task Delete(int id)
     {
-        await AudioService.Delete(id);
+        AudioService.Delete(id);
         await UpdateData();
     }
 
     private async Task UpdateData()
     {
-        _pData._audioFile = await AudioService.GetCurrentFile();
-        _pData._audioFiles = await AudioService.GetList();
+        _pData._audioFile = AudioService.GetCurrentFile();
+        _pData._audioFiles = AudioService.GetList();
         _pData.Loading = false;
         await InvokeAsync(StateHasChanged);
     }

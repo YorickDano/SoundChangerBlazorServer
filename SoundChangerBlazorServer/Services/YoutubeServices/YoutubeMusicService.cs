@@ -90,8 +90,8 @@ namespace SoundChangerBlazorServer.Services.YoutubeServices
                     Id = searchResult.Snippet.Thumbnails.Default__.Url.Split('/')[^2],
                     Title = searchResult.Snippet.Title,
                     ChannelTitle = searchResult.Snippet.ChannelTitle,
-                    ThumbnailUrl = searchResult.Snippet.Thumbnails.Medium?.Url,
-                    PublishedAt = searchResult.Snippet.PublishedAt
+                    ThumbnailUrl = searchResult.Snippet.Thumbnails.Medium.Url,
+                    PublishedAt = searchResult.Snippet.PublishedAtDateTimeOffset?.DateTime
                 };
 
                 tracks.Add(track);
