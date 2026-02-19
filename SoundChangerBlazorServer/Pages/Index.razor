@@ -9,7 +9,7 @@
 @inject AudioService AudioService;
 @inject NavigationManager NavigationManager
 @inject YoutubeDownloader YoutubeDownloader;
- 
+
 <PageTitle>Index</PageTitle>
 
 <script src="js/scripts.js"></script>
@@ -32,9 +32,7 @@
                     <InputFile class="file-input" OnChange="@FileInput" />
                 </label>
             </div>
-
             <div class="or-separator">OR</div>
-
             <div id="youtubePartial">
                 <div>Search in youtube</div>
                 <input placeholder="Enter url or title"
@@ -205,8 +203,8 @@
 
 @if (_pData._audioFile.Created)
 {
-    <AudioPlayer _pData="_pData" 
-                 AudioService="AudioService" ></AudioPlayer>
+    <AudioPlayer _pData="_pData"
+                 AudioService="AudioService"></AudioPlayer>
 }
 
 <script>

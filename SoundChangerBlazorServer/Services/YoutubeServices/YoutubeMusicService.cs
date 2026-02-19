@@ -37,8 +37,6 @@ namespace SoundChangerBlazorServer.Services.YoutubeServices
 
         public async Task<List<YoutubeTrack>> GetMostPolularTracksAsync()
         {
-            var tracks = new List<YoutubeTrack>();
-
             try
             {
                 var searchRequest = _youtubeService.Videos.List("snippet");

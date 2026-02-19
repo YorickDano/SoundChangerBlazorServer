@@ -1,0 +1,135 @@
+﻿@page "/AudioExtractor"
+<h3>AudioExtractor</h3>
+
+@inject AudioExtractorService _audioExtractor;
+@inject AudioService _audioService;
+<svg width="@GetSvgWidth()" height="220" style="border: 1px solid #ddd; background: #fafafa;">
+    @* Центральная ось (проходит через середины всех баров) *@
+    <line x1="0" y1="110" x2="@GetSvgWidth()" y2="110" stroke="#666" stroke-width="1" />
+    @* Рендер баров *@
+    @for (int i = 0; i < NormalizedFloats.Length; i++)
+    {
+        if (!float.IsNaN(NormalizedFloats[i]) && !float.IsInfinity(NormalizedFloats[i]))
+        {
+            var value = NormalizedFloats[i]; 
+
+            var barHeight = Math.Abs(value) * 120.0; // Максимум 100px
+            barHeight = Math.Max(barHeight, 1.0); // Минимум 1px
+            barHeight = Math.Min(barHeight, 120.0); // ВАЖНО: ограничиваем максимум
+            var x = i * totalBarWidth;
+            var y = 110.0 - barHeight / 2.0; // Бар центрируется относительно линии y=110
+            var color = "#4CAF50";
+            @* Используем ToString() для корректного форматирования *@
+            <rect x="@x"
+                  y="@y.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)"
+                  width="@barWidth"
+                  height="@barHeight.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)"
+                  fill="@color"
+                  rx="1" />
+        }
+        else
+        {
+            @* NaN значения *@
+            var x = i * totalBarWidth;
+            <rect x="@x" y="105" width="@barWidth" height="10" fill="#999" opacity="0.3" rx="1" />
+        }
+    }
+</svg>
+
+@code {
+    private int barWidth = 4;
+    private int barGap = 2;
+    private int totalBarWidth => barWidth + barGap;
+
+    private float[] NormalizedFloats { get; set; } = Array.Empty<float>();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var af = _audioService.GetCurrentFile();
+        var floats = await _audioExtractor.Extract(af);
+        // Нормализуем данные
+        NormalizedFloats = NormalizeLog(floats);
+
+        // ДОПОЛНИТЕЛЬНАЯ ПРОВЕРКА: убедимся что все значения в [-1, 1]
+        for (int i = 0; i < NormalizedFloats.Length; i++)
+        {
+            if (!float.IsNaN(NormalizedFloats[i]) && !float.IsInfinity(NormalizedFloats[i]))
+            {
+                NormalizedFloats[i] = Math.Max(-1f, Math.Min(1f, NormalizedFloats[i]));
+            }
+        }
+    }
+
+    private int GetSvgWidth()
+    {
+        return Math.Max(NormalizedFloats.Length * totalBarWidth + 20, 800);
+    }
+
+    public float[] NormalizeLog(float[] array)
+    {
+        float[] result = new float[array.Length];
+        float[] logValues = new float[array.Length];
+
+        // Вычисляем логарифмы с сохранением знака
+        for (int i = 0; i < array.Length; i++)
+        {
+            if (float.IsNaN(array[i]) || float.IsInfinity(array[i]))
+            {
+                logValues[i] = float.NaN;
+            }
+            else
+            {
+                float absValue = Math.Abs(array[i]);
+                logValues[i] = (float)Math.Log10(absValue + 1e-45); // Защита от log(0)
+            }
+        }
+
+        // Находим min/max логарифмов
+        var validLogValues = logValues.Where(x => !float.IsNaN(x) && !float.IsInfinity(x)).ToArray();
+
+        if (validLogValues.Length == 0)
+            return array;
+
+        float logMin = validLogValues.Min();
+        float logMax = validLogValues.Max();
+
+        if (Math.Abs(logMax - logMin) < 1e-10f)
+        {
+            for (int i = 0; i < array.Length; i++)
+                result[i] = float.IsNaN(array[i]) ? float.NaN : 0f;
+            return result;
+        }
+
+        for (int i = 0; i < array.Length; i++)
+        {
+            if (float.IsNaN(logValues[i]))
+            {
+                result[i] = float.NaN;
+            }
+            else
+            {
+                float normalized = (logValues[i] - logMin) / (logMax - logMin);
+                result[i] = 2f * normalized - 1f;
+            }
+        }
+
+        return result;
+    }
+}
+
+<style>
+    .waveform-container {
+        width: 100%;
+        height: 240px;
+        border-radius: 8px;
+        overflow: hidden;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 20px;
+    }
+
+        .waveform-container svg {
+            display: block;
+            width: 100%;
+            height: 200px;
+        }
+</style>

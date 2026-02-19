@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using SoundChangerBlazorServer.Models.YoutubeModels;
 using YoutubeDLSharp;
 using YoutubeDLSharp.Options;
+using YoutubeExplode.Videos;
 
 namespace SoundChangerBlazorServer.Services.YoutubeServices
 {
@@ -35,11 +36,11 @@ namespace SoundChangerBlazorServer.Services.YoutubeServices
             };
         }
 
-        public async Task<(YoutubeVideo Video, string Path)> Download(string videoId, string outputFolder = "", AudioConversionFormat audioFormat = AudioConversionFormat.Wav)
+        public async Task<(YoutubeVideo Video, string Path)> Download(string videoId, AudioConversionFormat audioFormat = AudioConversionFormat.Wav)
         {
-            var video = await GetVideo(videoId).ConfigureAwait(false);
-            var result = await _youtubeDL.RunAudioDownload(BaseVideoUrl + videoId, audioFormat)
-                                         .ConfigureAwait(false);
+            var videoTask = GetVideo(videoId);
+            var resultTask = _youtubeDL.RunAudioDownload(BaseVideoUrl + videoId, audioFormat);
+            await Task.WhenAll(videoTask, resultTask);
             var directoryInfo = new DirectoryInfo(WebRootPath);
             var file = directoryInfo.GetFiles()
                                     .FirstOrDefault(f => f.Name.Contains(videoId));
@@ -49,7 +50,29 @@ namespace SoundChangerBlazorServer.Services.YoutubeServices
                 return (new YoutubeVideo(), string.Empty);
             }
 
+            return (videoTask.Result, file!.FullName);
+        }
+
+        public async Task<(YoutubeVideo Video, string Path)> Download(YoutubeVideo video, AudioConversionFormat audioFormat = AudioConversionFormat.Wav)
+        {
+            var result = await  _youtubeDL.RunAudioDownload(video.Id, audioFormat);
+            var directoryInfo = new DirectoryInfo(WebRootPath);
+            var file = directoryInfo.GetFiles()
+                                    .FirstOrDefault(f => f.Name.Contains(video.Id));
+
+            if (file == null)
+            {
+                return (new YoutubeVideo(), string.Empty);
+            }
+
             return (video, file!.FullName);
+        }
+
+        public async Task<(YoutubeVideo Video, string Path)> SearchAndDownload(string query, AudioConversionFormat audioFormat = AudioConversionFormat.Wav)
+        {
+            var video = await SearchVideoAsync(query);
+
+            return await Download(video, audioFormat);
         }
 
         public async Task<YoutubeVideo> GetVideo(string id, CancellationToken ct = default)
@@ -67,6 +90,29 @@ namespace SoundChangerBlazorServer.Services.YoutubeServices
                 Id = res.Items[0].Id,
                 ChannelTitle = res.Items[0].Snippet.ChannelTitle
             };
+        }
+
+        public async Task<YoutubeVideo> SearchVideoAsync(string query)
+        {
+            var search = _youTubeService.Search.List("snippet");
+            search.Q = query;
+
+            var response = await search.ExecuteAsync();
+
+            if (response.Items.Any())
+            {
+                var item = response.Items[0];
+                return new YoutubeVideo()
+                {
+                    Title = item.Snippet.Title,
+                    Url = BaseVideoUrl + item.Id.VideoId,
+                    ImgUrl = item.Snippet.Thumbnails.Medium.Url,
+                    Id = item.Id.VideoId,
+                    ChannelTitle = item.Snippet.ChannelTitle
+                };
+            }
+
+            return new YoutubeVideo();
         }
 
         public async Task<IEnumerable<YoutubeVideo>> GetVideosAsync(string query)

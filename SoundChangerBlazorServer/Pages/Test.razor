@@ -1,13 +1,17 @@
 ﻿@page "/test";
 
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Identity
 @using SoundChangerBlazorServer.Models.YoutubeModels
 @using SoundChangerBlazorServer.Services.YoutubeServices
+@using System.Security.Claims
 
 
 @inject AudioService _audioService;
 @inject YoutubeDownloader _youtubeDownloader;
 @inject UserService _userService;
 @inject StateContainer _stateContainer;
+@inject IHttpContextAccessor _httpContextAccessor;
 
 @code {
 
@@ -39,7 +43,7 @@
         var userId = _userService.GetCurrentUserId();
         var playlist = await _youtubeDownloader.GetPlaylistAsync(playListToPlay);
         playlist.Videos = playlist.Videos.Shuffle();
-        _stateContainer.ObjectContainer.TryAdd($"{userId}{playListPostfix}", (playlist, videosTaken: 5));   
+        _stateContainer.ObjectContainer.TryAdd($"{userId}{playListPostfix}", (playlist, videosTaken: 5));
         var downloads = await Download(playlist.Videos.Take(5).Select(x => x.Id));
         await AddToAudioService(downloads.Select(x => x.Path));
         await _audioService.TestChange();
@@ -52,7 +56,7 @@
         var objectId = $"{userId}{playListPostfix}";
         if (_stateContainer.ObjectContainer.TryGetValue(objectId, out object value))
         {
-            var plInfo = ((YoutubePlaylist playlist, int videosTaken)) value;
+            var plInfo = ((YoutubePlaylist playlist, int videosTaken))value;
             var downloads = await Download(plInfo.playlist.Videos.Skip(plInfo.videosTaken).Take(5).Select(x => x.Id));
             plInfo.videosTaken += 5;
             _stateContainer.ObjectContainer[objectId] = plInfo;
@@ -77,23 +81,32 @@
         var downloadsTasks = ids.Select(async x => await _youtubeDownloader.Download(x));
         return await Task.WhenAll(downloadsTasks);
     }
-}
 
-
-<h3>Test</h3>
-@if (files.Count > 0)
-{
-    <button class="btn-primary" id="playBtn">Play</button>
-    <button class="btn-primary" id="loadMoreBtn" @onclick="LoadMore">Load More</button>
-    <br />
-    @for (var i = 0; i < files.Count; ++i)
+    private async Task Authorize()
     {
-        var file = files[i];
-        @file.Title
-        <audio class="audio-player" controls src="@file.AudioPath"></audio>
+        
     }
 }
-
+<AuthorizeView>
+    <Authorized>
+        <h3>Test</h3>
+        @if (files.Count > 0)
+        {
+            <button class="btn-primary" id="playBtn">Play</button>
+            <button class="btn-primary" id="loadMoreBtn" @onclick="LoadMore">Load More</button>
+            <br />
+            @for (var i = 0; i < files.Count; ++i)
+            {
+                var file = files[i];
+                @file.Title
+                <audio class="audio-player" controls src="@file.AudioPath"></audio>
+            }
+        }
+    </Authorized>
+    <NotAuthorized>
+        <button class="btn-primary" @onclick="Authorize">Authorize</button>
+    </NotAuthorized>
+</AuthorizeView>
 <script>
     function waitForElements(selector, callback) {
         // Check immediately if elements exist
@@ -201,7 +214,7 @@
                     processAudioArray(audioArray);
                 });
             });
-            
+
         });
     });
 

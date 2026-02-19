@@ -18,7 +18,6 @@
     {
         try
         {
-            var userId = UserService.GetCurrentUserId();
             var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
             var query = HttpUtility.ParseQueryString(uri.Query);
             var code = query["code"];
@@ -38,6 +37,7 @@
                 return;
             }
 
+            var userId = UserService.GetCurrentUserId();
             var tokens = await ExchangeCodeForTokensAsync(code);
 
             await TokenStorage.StoreTokensAsync(
@@ -60,11 +60,12 @@
 
     private async Task<TokenResponse> ExchangeCodeForTokensAsync(string code)
     {
-        using var httpClient = new HttpClient();
         var redirectUri = Configuration["Google:RedirectUri"] ?? throw new InvalidOperationException("Google:RedirectUri is not configured.");
         var clientId = Configuration["Google:ClientId"] ?? throw new InvalidOperationException("Google:ClientId is not configured.");
         var clientSecret = Configuration["Google:ClientSecret"] ?? throw new InvalidOperationException("Google:ClientSecret is not configured.");
 
+        using var httpClient = new HttpClient();
+      
         var tokenRequest = new Dictionary<string, string>
         {
             ["code"] = code,

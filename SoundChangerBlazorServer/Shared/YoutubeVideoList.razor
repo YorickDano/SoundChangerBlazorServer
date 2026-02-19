@@ -24,7 +24,7 @@
 
     private async Task Download(YoutubeTrack youtubeTrack)
     {
-       await _youtubeDownloader.Download(youtubeTrack.Id, DownloadFolder, YoutubeDLSharp.Options.AudioConversionFormat.Best);     
+       await _youtubeDownloader.Download(youtubeTrack.Id, YoutubeDLSharp.Options.AudioConversionFormat.Best);     
     }
 }
 

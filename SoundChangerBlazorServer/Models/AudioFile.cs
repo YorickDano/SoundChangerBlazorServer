@@ -1,4 +1,6 @@
 ﻿using Microsoft.AspNetCore.Components.Forms;
+using SoundChangerBlazorServer.Models.YoutubeModels;
+using System.IO;
 
 namespace SoundChangerBlazorServer.Models
 {
@@ -57,7 +59,8 @@ namespace SoundChangerBlazorServer.Models
                 Title = Path.GetFileNameWithoutExtension(e.File.Name),
                 Extension = Path.GetExtension(e.File.Name),
                 Format = e.File.ContentType,
-                Size = e.File.Size
+                Size = e.File.Size,
+                Created = true
             };
         
         public static AudioFile Init(string fullPath) =>
@@ -68,5 +71,16 @@ namespace SoundChangerBlazorServer.Models
                 Extension = Path.GetExtension(fullPath),
                 Created = true
             };
+
+        public static AudioFile Init(YoutubeVideo youtubeVideo, string path) =>
+           new AudioFile()
+           {
+               FileName = Path.GetFileNameWithoutExtension(path),
+               Title = Path.GetFileNameWithoutExtension(youtubeVideo.Title),
+               Extension = Path.GetExtension(path),
+               ImageUrl = youtubeVideo.ImgUrl,
+               Author = youtubeVideo.ChannelTitle,
+               Created = true
+           };
     }
 }

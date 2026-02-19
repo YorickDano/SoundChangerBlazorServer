@@ -62,6 +62,7 @@ namespace SoundChangerBlazorServer.Services
             audio.WWWRootPath = _hostingEnvironment.WebRootPath;
             _audioFiles.Add(audio);
             _testAudioFiles.Add(audio);
+            _audioFile = _audioFiles[^1];
         }
 
         public async Task DeleteAllAsync()

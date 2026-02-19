@@ -11,7 +11,8 @@
 
 @code {
     private const string SavedTracksPath = "Tracks.json";
-    public IEnumerable<YoutubeTrack> Tracks = new List<YoutubeTrack>();
+    public List<YoutubeTrack> AllTracks = new List<YoutubeTrack>(100);
+    public IEnumerable<YoutubeTrack> Tracks = Enumerable.Empty<YoutubeTrack>();
     public IEnumerable<YoutubeTrack> MostPopularTracks = new List<YoutubeTrack>();
 
     private int CurrentPage = 1;
@@ -28,19 +29,20 @@
         if (token.AccessToken != null)
         {
 
-            var allTracks = await GetSavedTracksFromFile();
-            if (allTracks.Count() == 0)
+            AllTracks = await GetSavedTracksFromFile();
+            if (AllTracks.Count() == 0)
             {
-                Tracks = await GetNewTracks();
-                while (Tracks.Count() < 10)
+                AllTracks = await GetNewTracks();
+                while (AllTracks.Count() < 10)
                 {
-                    Tracks = Tracks.Concat(await GetNewTracks());
+                    AllTracks.AddRange(await GetNewTracks());
                 }
-                await SaveTracks(Tracks);
+                await SaveTracks();
+                Tracks = GetFormatedTracks();
                 return;
             }
-            Tracks = await GetFormatedTracks(allTracks);
-            MaxPages = (int)Math.Ceiling(allTracks.Count() / 10.0);
+            Tracks = GetFormatedTracks();
+            MaxPages = (int)Math.Ceiling(AllTracks.Count() / 10.0);
             MostPopularTracks = await _musicService.GetMostPolularTracksAsync();
         }
     }
@@ -51,54 +53,66 @@
         {
             ++CurrentPage;
             ++MaxPages;
-            Tracks = await GetNewTracks();
-            while (Tracks.Count() < 10)
+            var newTracks = await GetNewTracks();
+
+            while (newTracks.Count() < 10)
             {
-                Tracks = Tracks.Concat(await GetNewTracks());
+                newTracks.AddRange(await GetNewTracks());
             }
-            await SaveTracks(Tracks);
+            AllTracks.AddRange(newTracks);
+            await SaveTracks();
+            Tracks = GetFormatedTracks();
         }
         else
         {
             ++CurrentPage;
-            Tracks = await GetFormatedTracks(await GetSavedTracksFromFile());
-        }
+            if (CurrentPage == MaxPages && AllTracks.Count % 10 != 0)
+            {
+                while (AllTracks.Count < CurrentPage * ItemsPerPage)
+                {
+                    AllTracks.AddRange(await GetNewTracks());
+                }        
+                MaxPages = (int)Math.Ceiling(AllTracks.Count() / 10.0);
+            }
+
+            Tracks = GetFormatedTracks();
+        }     
     }
 
     private async Task PreviousTracks()
     {
         --CurrentPage;
-        Tracks = await GetFormatedTracks(await GetSavedTracksFromFile());
+        Tracks = GetFormatedTracks();
     }
 
-    private async Task<IEnumerable<YoutubeTrack>> GetFormatedTracks(IEnumerable<YoutubeTrack> tracks)
-        => tracks.Skip((CurrentPage - 1) * ItemsPerPage)
-                 .Take(10);
+    private IEnumerable<YoutubeTrack> GetFormatedTracks()
+        => AllTracks.Skip((CurrentPage - 1) * ItemsPerPage)
+                    .Take(10);
 
-    private async Task<IEnumerable<YoutubeTrack>> GetSavedTracksFromFile()
+    private async Task<List<YoutubeTrack>> GetSavedTracksFromFile()
     {
         try
         {
-            IEnumerable<YoutubeTrack> tracks;
+            List<YoutubeTrack> tracks = new List<YoutubeTrack>();
             using (var fs = File.OpenRead(SavedTracksPath))
             {
-                tracks = await JsonSerializer.DeserializeAsync<IEnumerable<YoutubeTrack>>(fs) ?? Enumerable.Empty<YoutubeTrack>();
+                tracks = await JsonSerializer.DeserializeAsync<List<YoutubeTrack>>(fs) ?? new List<YoutubeTrack>();
             }
 
             return tracks;
         }
         catch
         {
-            return Enumerable.Empty<YoutubeTrack>();
+            return new List<YoutubeTrack>();
         }
     }
 
-    private async Task SaveTracks(IEnumerable<YoutubeTrack> tracks)
+    private async Task SaveTracks()
     {
-        await File.WriteAllTextAsync(SavedTracksPath, JsonSerializer.Serialize((await GetSavedTracksFromFile()).Concat(tracks)));
+        await File.WriteAllTextAsync(SavedTracksPath, JsonSerializer.Serialize(AllTracks));
     }
 
-    private async Task<IEnumerable<YoutubeTrack>> GetNewTracks()
+    private async Task<List<YoutubeTrack>> GetNewTracks()
     {
         var data = await _musicService.GetLikedTracksAsync(_nextPageTokenService.NextPageToken);
         _nextPageTokenService.FirstNextPageToken ??= data.nextPageToken;
@@ -109,19 +123,17 @@
     private async Task SearchFor(ChangeEventArgs e)
     {
         var q = e.Value?.ToString();
-        var allTracks = await GetSavedTracksFromFile();
         if (string.IsNullOrEmpty(q))
         {
-            Tracks = await GetFormatedTracks(allTracks);
+            Tracks = GetFormatedTracks();
             return;
         }
-
         var lowerQ = q?.ToLowerInvariant() ?? string.Empty;
 
-        Tracks = allTracks.Where(t => (t.Title?.ToLowerInvariant().Contains(lowerQ) == true) ||
+        Tracks = AllTracks.Where(t => (t.Title?.ToLowerInvariant().Contains(lowerQ) == true) ||
                                       (t.ChannelTitle?.ToLowerInvariant().Contains(lowerQ) == true) ||
                                       (lowerQ.Contains(t.Title?.ToLowerInvariant() ?? "") == true) ||
-                                      (lowerQ.Contains(t.ChannelTitle?.ToLowerInvariant() ?? "") == true));
+                                      (lowerQ.Contains(t.ChannelTitle?.ToLowerInvariant() ?? "") == true)).ToList();
     }
 
     private bool IsMostPopular = false;
