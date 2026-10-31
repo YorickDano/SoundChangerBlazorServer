@@ -1,5 +1,4 @@
-﻿@import url('open-iconic/font/css/open-iconic-bootstrap.min.css');
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
+﻿@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
 
 body {
     background-color: #121212;
@@ -596,7 +595,7 @@ body {
         cursor: pointer;
     }
 
-#youtubePartial, #spotifyPartial, #SpotifyAut {
+#youtubePartial {
     background: var(--glass-bg);
     padding: 20px;
     border-radius: 15px;

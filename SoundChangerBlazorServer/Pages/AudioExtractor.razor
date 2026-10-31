@@ -1,8 +1,18 @@
 ﻿@page "/AudioExtractor"
+
+<PageTitle>Audio Extractor</PageTitle>
+
 <h3>AudioExtractor</h3>
 
-@inject AudioExtractorService _audioExtractor;
-@inject AudioService _audioService;
+@inject AudioExtractorService _audioExtractor
+@inject AudioService _audioService
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+else
+{
 <svg width="@GetSvgWidth()" height="220" style="border: 1px solid #ddd; background: #fafafa;">
     @* Центральная ось (проходит через середины всех баров) *@
     <line x1="0" y1="110" x2="@GetSvgWidth()" y2="110" stroke="#666" stroke-width="1" />
@@ -35,20 +45,36 @@
         }
     }
 </svg>
+}
 
 @code {
-    private int barWidth = 4;
-    private int barGap = 2;
+    private const int barWidth = 4;
+    private const int barGap = 2;
     private int totalBarWidth => barWidth + barGap;
+    private string? _error;
 
     private float[] NormalizedFloats { get; set; } = Array.Empty<float>();
 
     protected override async Task OnInitializedAsync()
     {
         var af = _audioService.GetCurrentFile();
-        var floats = await _audioExtractor.Extract(af);
-        // Нормализуем данные
-        NormalizedFloats = NormalizeLog(floats);
+
+        if (string.IsNullOrEmpty(af.FilePath) || !File.Exists(af.FilePath))
+        {
+            _error = "Open an audio file on the main page before using the extractor.";
+            return;
+        }
+
+        try
+        {
+            var floats = await _audioExtractor.Extract(af);
+            NormalizedFloats = NormalizeLog(floats);
+        }
+        catch
+        {
+            _error = "Could not analyze the current audio file.";
+            return;
+        }
 
         // ДОПОЛНИТЕЛЬНАЯ ПРОВЕРКА: убедимся что все значения в [-1, 1]
         for (int i = 0; i < NormalizedFloats.Length; i++)

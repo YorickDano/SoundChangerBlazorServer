@@ -1,31 +1,38 @@
-﻿using SoundChangerBlazorServer.Services.Interfaces;
+﻿using SoundChanger.Core.Options;
+using SoundChangerBlazorServer.Services.Interfaces;
 
-namespace SoundChangerBlazorServer.Services
+namespace SoundChangerBlazorServer.Services;
+
+public sealed class ClearService : IClearService
 {
-    public class ClearService : IClearService
+    private readonly AudioStorageOptions _storageOptions;
+
+    public ClearService(AudioStorageOptions storageOptions)
     {
-        private readonly IWebHostEnvironment _environment;
+        _storageOptions = storageOptions ?? throw new ArgumentNullException(nameof(storageOptions));
+    }
 
-        public ClearService(IWebHostEnvironment environment)
-        {
-            _environment = environment;
-        }
+    public async Task ClearFiles()
+    {
+        var directoryInfo = new DirectoryInfo(_storageOptions.RootPath);
 
-        public async Task ClearFiles()
+        await Task.Run(() =>
         {
-            var directoryInfo = new DirectoryInfo(_environment.WebRootPath);
-            await Task.Run(() =>
+            foreach (var file in new[] { "*.wav", "*.mp3" }
+                         .SelectMany(directoryInfo.EnumerateFiles))
             {
-                foreach (var file in new[] { "*.wav", "*.mp3" }.SelectMany(directoryInfo.EnumerateFiles))
+                try
                 {
-                    try
-                    {
-                        file.Delete();
-                    }
-                    finally { }
+                    file.Delete();
                 }
-                File.Delete("Tracks.json");
-            });
-        }
+                catch (IOException)
+                {
+                    // A file locked by a previous process will be cleaned up next time.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+        });
     }
 }

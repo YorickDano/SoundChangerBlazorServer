@@ -1,18 +1,13 @@
 ﻿@page "/"
-@page "/{id}/{url}"
+@page "/{id:length(11)}"
 @page "/home"
-@using Microsoft.AspNetCore.Identity
-@using SoundChangerBlazorServer.Models.YoutubeModels;
-@using SoundChangerBlazorServer.Services;
-@using SoundChangerBlazorServer.Services.YoutubeServices
 
-@inject AudioService AudioService;
+@inject AudioService AudioService
+@inject AudioUploadService AudioUploadService
 @inject NavigationManager NavigationManager
-@inject YoutubeDownloader YoutubeDownloader;
+@inject IYoutubeDownloader YoutubeDownloader
 
-<PageTitle>Index</PageTitle>
-
-<script src="js/scripts.js"></script>
+<PageTitle>Sound Changer</PageTitle>
 
 <div class="container">
     <div class="main-content">
@@ -29,13 +24,13 @@
             <div class="file-input-container">
                 <label class="file-input-label">
                     <span class="file-input-text-line">Choose file</span>
-                    <InputFile class="file-input" OnChange="@FileInput" />
+                    <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="@FileInput" />
                 </label>
             </div>
             <div class="or-separator">OR</div>
             <div id="youtubePartial">
-                <div>Search in youtube</div>
-                <input placeholder="Enter url or title"
+                <div>Search in YouTube</div>
+                <input placeholder="Enter URL or title"
                        @bind-value="@_pData.YoutubeSearch"
                        @bind-value:event="oninput" type="text" />
                 <select name="number"
@@ -48,23 +43,23 @@
             </div>
             @if (_pData.Videos != null)
             {
-                <button class="btn btn-primary" @onclick="() => _pData.VideosHide = !_pData.VideosHide">@(_pData.VideosHide ? "Show videos" : "Hide videos")</button>
+                <button class="btn btn-primary" @onclick="() => _pData.VideosHide = !_pData.VideosHide">
+                    @(_pData.VideosHide ? "Show videos" : "Hide videos")
+                </button>
             }
             @if (_pData.Videos != null && !_pData.VideosHide)
             {
                 <br />
-                for (var i = 0; i < _pData.Videos.Count(); ++i)
+                @foreach (var video in _pData.Videos)
                 {
-                    var video = _pData.Videos.ElementAt(i);
                     <div class="track-card">
                         <a href="@video.Url" class="text-decoration-none" target="_blank">
-                            <img class="imgTrackCard" src="@video.ImgUrl">
+                            <img class="imgTrackCard" src="@video.ImgUrl" alt="@video.Title" />
                             <div class="track-card-text">@video.Title</div>
                         </a>
 
                         <button @onclick="() => ModifyVideo(video.Id)" class="btn modifyButton">Modify</button>
                     </div>
-
                 }
             }
             @if (_pData._audioFile.Created)
@@ -82,8 +77,8 @@
 
                     <div class="container sample center">
                         <span>Tempo</span>
-                        <IgbSlider Change=OnChangeTempo Max="2.01"
-                                   Min="0"
+                        <IgbSlider Change=OnChangeTempo Max="2.0"
+                                   Min="0.1"
                                    Value="_pData._settings.Tempo"
                                    Step="0.01">
                         </IgbSlider>
@@ -91,25 +86,16 @@
                             <span class="slider-label">Tempo: @_pData._settings.Tempo</span>
                         </div>
                         <span>Pitch</span>
-                        <IgbSlider Change=OnChangePitch Max="2.01"
-                                   Min="0"
+                        <IgbSlider Change=OnChangePitch Max="2.0"
+                                   Min="0.1"
                                    Value="_pData._settings.Pitch"
                                    Step="0.01">
                         </IgbSlider>
                         <div class="value-container">
                             <span class="slider-label">Pitch: @_pData._settings.Pitch</span>
                         </div>
-                        <span>Rate</span>
-                        <IgbSlider Change=OnChangeRate Max="2.01"
-                                   Min="0"
-                                   Value="_pData._settings.Rate"
-                                   Step="0.01">
-                        </IgbSlider>
-                        <div class="value-container">
-                            <span class="slider-label">Rate: @_pData._settings.Rate</span>
-                        </div>
                         <span>Volume</span>
-                        <IgbSlider Change=OnChangeVolume Max="10.01"
+                        <IgbSlider Change=OnChangeVolume Max="10.0"
                                    Min="0"
                                    Value="_pData._settings.Volume"
                                    Step="0.01">
@@ -117,43 +103,33 @@
                         <div class="value-container">
                             <span class="slider-label">Volume: @_pData._settings.Volume</span>
                         </div>
-                        <span>Quality</span>
-                        <IgbSlider Change=OnChangeQuality Max="1.01"
-                                   Min="0"
+                        <span>Quality (output sample rate)</span>
+                        <IgbSlider Change=OnChangeQuality Max="1.0"
+                                   Min="0.25"
                                    Value="_pData._settings.Quality"
                                    Step="0.01">
                         </IgbSlider>
                         <div class="value-container">
                             <span class="slider-label">Quality: @_pData._settings.Quality</span>
                         </div>
+                        <span>Output format</span>
+                        <select @bind="_pData._settings.OutputFormat" class="form-select">
+                            <option value="@AudioOutputFormat.Mp3">MP3 (compact)</option>
+                            <option value="@AudioOutputFormat.Wav">WAV (lossless)</option>
+                        </select>
+                        @if (_pData._settings.OutputFormat == AudioOutputFormat.Mp3)
+                        {
+                            <span>MP3 bitrate</span>
+                            <select @bind="_pData._settings.Mp3Bitrate" class="form-select">
+                                <option value="128">128 kbps</option>
+                                <option value="192">192 kbps</option>
+                                <option value="256">256 kbps</option>
+                                <option value="320">320 kbps</option>
+                            </select>
+                        }
                     </div>
                     <button class="btn btn-primary w-100" @onclick="ChangeSound">Change</button>
                 </div>
-            }
-            @if (_pData.Tracks != null)
-            {
-                <button class="btn btn-primary" @onclick="() => _pData.TracksHide = !_pData.TracksHide">@(_pData.TracksHide ? "Show tracks" : "Hide tracks")</button>
-            }
-            @if (_pData.Tracks != null && !_pData.TracksHide)
-            {
-                <br />
-                for (var i = 0; i < _pData.Tracks.Count(); ++i)
-                {
-
-                    var title = _pData.Tracks.ElementAt(i).Title;
-                    var author = _pData.Tracks.ElementAt(i).Author;
-                    var combine = title + " " + author;
-
-                    <div class="track-card">
-                        <a class="text-decoration-none">
-                            <img class="imgTrackCard" src="@_pData.Tracks.ElementAt(i).ImgUrl">
-                            <div class="track-card-text">@(title + '\n' + author)</div>
-                        </a>
-
-                        <button @onclick="() => ModifyTrack(combine)" class="btn modifyButton">Modify</button>
-                    </div>
-
-                }
             }
 
             @if (_pData.Loading)
@@ -166,21 +142,20 @@
         @if (_pData._audioFiles != null && _pData._audioFiles.Any())
         {
             <div class="previousFiles">
-                @if (_pData._audioFiles != null && _pData._audioFiles.Any())
-                {
-                    <button class="btn btn-primary" @onclick="() => _pData.ViewPreviousFiles = !_pData.ViewPreviousFiles">Click to view/hide previous files</button>
-                }
+                <button class="btn btn-primary" @onclick="() => _pData.ViewPreviousFiles = !_pData.ViewPreviousFiles">
+                    Click to view/hide previous files
+                </button>
                 @if (_pData.ViewPreviousFiles)
                 {
                     <br />
                     <div>Previous Files:</div>
-                    @foreach (var file in _pData._audioFiles!)
+                    @foreach (var file in _pData._audioFiles)
                     {
                         var fileId = file.Id;
                         <div id="audioParent">
                             @file.Title
                             <br />
-                            <audio class="audio-player" controls src="@file.AudioPath"></audio>
+                            <audio class="audio-player" controls src="@file.AudioUrl"></audio>
                             <div>
                                 Tempo: @file.Tempo
                                 Pitch: @file.Pitch
@@ -191,10 +166,6 @@
                         <button class="btn btn-danger" @onclick="() => Delete(fileId)">Delete</button>
                         <br />
                     }
-                    @if (_pData._audioFiles != null && _pData._audioFiles.Any())
-                    {
-                        <button class="btn btn-primary" @onclick="() => _pData.ViewPreviousFiles = !_pData.ViewPreviousFiles">Click to view/hide previous files</button>
-                    }
                 }
             </div>
         }
@@ -203,80 +174,48 @@
 
 @if (_pData._audioFile.Created)
 {
-    <AudioPlayer _pData="_pData"
-                 AudioService="AudioService"></AudioPlayer>
+    <AudioPlayer _pData="_pData" AudioService="AudioService"></AudioPlayer>
 }
-
-<script>
-    window.downloadFileFromFile = async (fileName, url) => {
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', fileName || 'download');
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-    }
-</script>
 
 @code
 {
-    private PageData _pData = new PageData();
+    private PageData _pData = new();
 
-    private void CloseAlert()
-    {
-        _pData.IsAlertMessage = false;
-    }
-
-    private async Task ModifyVideo(string id, string? imageUrl = null)
+    private async Task ModifyVideo(string id)
     {
         _pData.Loading = true;
-        var res = await AudioService.LoadAudio(id);
 
-        if (!res)
+        try
         {
-            _pData.AlertMessage = "Something break or track is too long (max 10 min)";
-            _pData.IsAlertMessage = true;
-            _pData.Loading = false;
-            return;
+            var loaded = await AudioService.LoadAudio(id);
+
+            if (!loaded)
+            {
+                ShowError("Could not download this track. It may be unavailable or blocked by YouTube.");
+                return;
+            }
         }
-        if (_pData.Videos != null && _pData.Videos.Any())
+        catch (Exception)
         {
-            AudioService.UpdateImageUrl(_pData.Videos.FirstOrDefault(x => x.Id == id)!.ImgUrl);
+            ShowError("Could not load this YouTube track.");
         }
-        else if (imageUrl != null)
+        finally
         {
-            AudioService.UpdateImageUrl(imageUrl);
+            await UpdateData();
         }
-
-        await UpdateData();
-    }
-
-    private async Task ModifyTrack(string title)
-    {
-        _pData.Loading = true;
-        var videoId = _pData.Videos!.First(f => f.Title == title).Id;
-        var res = await AudioService.LoadAudio(videoId);
-
-        if (!res)
-        {
-            _pData.AlertMessage = "Something break or track is too long (max 10 min)";
-            _pData.IsAlertMessage = true;
-            _pData.Loading = false;
-            return;
-        }
-
-        await UpdateData();
-    }
-
-    private async Task ReturnToOrigin()
-    {
-        AudioService.ReturnToOrigin();
-        await UpdateData();
     }
 
     private async Task ReturnTo(int id)
     {
-        AudioService.ReturnTo(id);
+        try
+        {
+            AudioService.ReturnTo(id);
+        }
+        catch (Exception)
+        {
+            ShowError("Could not switch to the selected file.");
+        }
+
         await UpdateData();
     }
 
@@ -288,56 +227,101 @@
 
     private async Task SearchYoutube()
     {
-        _pData.Loading = true;
-
-        if (string.IsNullOrEmpty(_pData.YoutubeSearch))
+        if (string.IsNullOrWhiteSpace(_pData.YoutubeSearch))
         {
-            _pData.AlertMessage = "Enter something to search";
-            _pData.IsAlertMessage = true;
-            _pData.Loading = false;
+            ShowError("Enter something to search.");
             return;
         }
 
-        if (_pData.YoutubeSearchType == "video")
-        {
-            var videos = await YoutubeDownloader.GetVideosAsync(_pData.YoutubeSearch);
+        _pData.Loading = true;
 
-            _pData.Videos = videos;
-        }
-        else
+        try
         {
-            var playlist = await YoutubeDownloader.GetPlaylistAsync(_pData.YoutubeSearch);
+            if (_pData.YoutubeSearchType == "video")
+            {
+                _pData.Videos = await YoutubeDownloader.GetVideosAsync(_pData.YoutubeSearch);
+            }
+            else
+            {
+                var playlist = await YoutubeDownloader.GetPlaylistAsync(_pData.YoutubeSearch);
+                _pData.Videos = playlist.Videos;
+            }
 
-            _pData.Videos = playlist.Videos;
+            _pData.VideosHide = false;
         }
-        _pData.VideosHide = false;
-        _pData.Loading = false;
+        catch (Exception)
+        {
+            ShowError("YouTube search failed. Please try again.");
+        }
+        finally
+        {
+            _pData.Loading = false;
+        }
     }
 
     private async Task FileInput(InputFileChangeEventArgs e)
     {
         _pData.Loading = true;
-        await AudioService.FileInput(e);
-        await UpdateData();
+
+        try
+        {
+            var audioFile = await AudioUploadService.ReadAsync(e);
+            AudioService.AddAudio(audioFile);
+        }
+        catch (Exception)
+        {
+            ShowError("Could not open the selected file. Supported formats are MP3 and WAV.");
+        }
+        finally
+        {
+            await UpdateData();
+        }
     }
 
     private async Task ChangeSound()
     {
         _pData.Loading = true;
-        _pData._settings.Tempo = Math.Round(_pData._settings.Tempo, 2);
-        _pData._settings.Pitch = Math.Round(_pData._settings.Pitch, 2);
-        _pData._settings.Rate = Math.Round(_pData._settings.Rate, 2);
-        _pData._settings.Volume = Math.Round(_pData._settings.Volume, 2);
-        _pData._settings.Quality = Math.Round(_pData._settings.Quality, 2);
-        await AudioService.ChangeSound(_pData._settings);
-        await UpdateData();
+
+        try
+        {
+            _pData._settings.Tempo = Math.Round(
+                Math.Clamp(_pData._settings.Tempo, AudioProcessor.MinTempo, AudioProcessor.MaxTempo), 2);
+            _pData._settings.Pitch = Math.Round(
+                Math.Clamp(_pData._settings.Pitch, AudioProcessor.MinTempo, AudioProcessor.MaxTempo), 2);
+            _pData._settings.Volume = Math.Round(Math.Clamp(_pData._settings.Volume, 0, 10), 2);
+            _pData._settings.Quality = Math.Round(
+                Math.Clamp(_pData._settings.Quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality), 2);
+            _pData._settings.Mp3Bitrate = Math.Clamp(
+                _pData._settings.Mp3Bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate);
+
+            await AudioService.ChangeSound(_pData._settings);
+        }
+        catch (Exception)
+        {
+            ShowError("Could not process the audio file.");
+        }
+        finally
+        {
+            await UpdateData();
+        }
     }
 
     private async Task MixTrack()
     {
         _pData.Loading = true;
-        await AudioService.Mix(_pData.MixSeconds);
-        await UpdateData();
+
+        try
+        {
+            await AudioService.Mix(_pData.MixSeconds);
+        }
+        catch (Exception)
+        {
+            ShowError("Could not mix the audio file.");
+        }
+        finally
+        {
+            await UpdateData();
+        }
     }
 
     private void OnChangeTempo(IgbNumberEventArgs e)
@@ -356,19 +340,11 @@
         }
     }
 
-    private void OnChangeRate(IgbNumberEventArgs e)
-    {
-        if (e != null)
-        {
-            _pData._settings.Rate = e.Detail;
-        }
-    }
-
     private void OnChangeVolume(IgbNumberEventArgs e)
     {
         if (e != null)
         {
-            _pData._settings.Volume = (float)e.Detail;
+            _pData._settings.Volume = e.Detail;
         }
     }
 
@@ -376,14 +352,28 @@
     {
         if (e != null)
         {
-            _pData._settings.Quality = (float)e.Detail;
+            _pData._settings.Quality = e.Detail;
         }
     }
 
     private async Task Delete(int id)
     {
-        AudioService.Delete(id);
+        try
+        {
+            AudioService.Delete(id);
+        }
+        catch (Exception)
+        {
+            ShowError("Could not delete the selected file.");
+        }
+
         await UpdateData();
+    }
+
+    private void ShowError(string message)
+    {
+        _pData.AlertMessage = message;
+        _pData.IsAlertMessage = true;
     }
 
     private async Task UpdateData()
@@ -397,16 +387,25 @@
     [Parameter]
     public string? Id { get; set; }
 
-    [Parameter]
-    public string? Url { get; set; }
-
     protected override async Task OnInitializedAsync()
     {
         await UpdateData();
-        if (Id != null && (!_pData._audioFiles!.Any(f => f.VideoId == Id)))
+
+        if (!string.IsNullOrEmpty(Id))
         {
-            await ModifyVideo(Id, Url);
-            NavigationManager.NavigateTo("/", true);
+            var existing = _pData._audioFiles?.FirstOrDefault(f => f.VideoId == Id);
+
+            if (existing is not null)
+            {
+                AudioService.ReturnTo(existing.Id);
+                await UpdateData();
+            }
+            else
+            {
+                await ModifyVideo(Id);
+            }
+
+            NavigationManager.NavigateTo("/", forceLoad: false);
         }
     }
 }

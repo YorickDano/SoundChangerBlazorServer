@@ -1,0 +1,75 @@
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
+
+namespace SoundChanger.Tests.Core;
+
+public class AudioFileNameTests
+{
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("...")]
+    public void Sanitize_UsesFallbackForEmptyNames(string? value)
+    {
+        Assert.Equal("audio", AudioFileName.Sanitize(value));
+    }
+
+    [Fact]
+    public void Sanitize_RemovesInvalidFileNameCharacters()
+    {
+        var result = AudioFileName.Sanitize("My/Song: Part 1*?\"<>|");
+
+        Assert.DoesNotContain('/', result);
+        Assert.DoesNotContain(':', result);
+        Assert.DoesNotContain('*', result);
+        Assert.DoesNotContain('?', result);
+        Assert.DoesNotContain('"', result);
+        Assert.DoesNotContain('<', result);
+        Assert.DoesNotContain('>', result);
+        Assert.DoesNotContain('|', result);
+    }
+
+    [Fact]
+    public void Sanitize_TruncatesLongNames()
+    {
+        var result = AudioFileName.Sanitize(new string('a', 100), maxLength: 20);
+
+        Assert.Equal(20, result.Length);
+        Assert.Equal(new string('a', 20), result);
+    }
+
+    [Fact]
+    public void ForChange_IncludesSettingsSummary()
+    {
+        var settings = new AudioFileChangeSettings
+        {
+            Tempo = 1.25,
+            Pitch = 0.9,
+            Volume = 2,
+            Quality = 0.5,
+            Mp3Bitrate = 128,
+            OutputFormat = AudioOutputFormat.Mp3
+        };
+
+        var result = AudioFileName.ForChange("My/Song", settings);
+
+        Assert.StartsWith("My_Song T-1.25_P-0.9_V-2_Q-0.5_mp3-128k ", result);
+    }
+
+    [Fact]
+    public void ForMix_UsesMixSuffix()
+    {
+        var result = AudioFileName.ForMix("Song");
+
+        Assert.StartsWith("Song Mix ", result);
+    }
+
+    [Fact]
+    public void ForCut_UsesRangeSuffix()
+    {
+        var result = AudioFileName.ForCut("Song", 5, 10);
+
+        Assert.StartsWith("Song Cutter_5_10 ", result);
+    }
+}

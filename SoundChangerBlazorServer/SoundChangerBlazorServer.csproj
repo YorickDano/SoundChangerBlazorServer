@@ -3,29 +3,20 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings> 
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>a998dd1f-27dc-4aef-b4a6-eb5b25054125</UserSecretsId>
+    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+    <DockerComposeProjectPath>..\docker-compose.dcproj</DockerComposeProjectPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Confluent.Kafka" Version="2.13.0" />
-    <PackageReference Include="FFMediaToolkit" Version="4.8.1" />
-    <PackageReference Include="Google.Apis" Version="1.73.0" />
-    <PackageReference Include="Google.Apis.YouTube.v3" Version="1.73.0.4029" />
-	<PackageReference Include="Google.Apis.Auth" Version="1.73.0" />
-	<PackageReference Include="HtmlAgilityPack" Version="1.12.4" />
-    <PackageReference Include="IgniteUI.Blazor.Trial" Version="23.1.37" />
-    <PackageReference Include="NAudio" Version="1.9.0" />
-    <PackageReference Include="RestSharp" Version="112.1.0" />
-    <PackageReference Include="SoundTouch.Net" Version="2.3.2" />
-    <PackageReference Include="SoundTouch.Net.NAudioSupport" Version="2.3.2" />
-    <PackageReference Include="SpotifyAPI.Web" Version="7.2.1" />
-    <PackageReference Include="SpotifyAPI.Web.Auth" Version="7.2.1" />
-    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
-    <PackageReference Include="Syncfusion.Blazor.Spinner" Version="22.1.39" />
-    <PackageReference Include="VideoLibrary" Version="3.3.0" />
-    <PackageReference Include="YoutubeDLSharp" Version="1.2.0" />
-    <PackageReference Include="YoutubeExplode" Version="6.5.6" />
-    <PackageReference Include="YoutubeExplode.Converter" Version="6.5.6" />
+    <ProjectReference Include="..\SoundChanger.Core\SoundChanger.Core.csproj" />
+    <ProjectReference Include="..\SoundChanger.Infrastructure\SoundChanger.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="IgniteUI.Blazor.Trial" Version="26.1.98" />
+    <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.23.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,9 +24,6 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
     <Content Update="wwwroot\css\bootstrap\bootstrap.min.css">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Update="wwwroot\css\open-iconic\font\css\open-iconic-bootstrap.min.css">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Update="wwwroot\css\RangeSlider.css">
@@ -50,22 +38,21 @@
     <Content Update="wwwroot\ffmpeg.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Update="wwwroot\js\audioInterop.js">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
     <Content Update="wwwroot\js\scripts.js">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Update="wwwroot\js\soundtouch-worklet.js">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Update="wwwroot\js\soundtouch.js">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
     <Content Update="wwwroot\yt-dlp.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-	  
+  </ItemGroup>
+
+  <!-- Windows binaries are unnecessary in the Linux Docker image, where ffmpeg and yt-dlp are installed globally. -->
+  <ItemGroup Condition="!$([MSBuild]::IsOSPlatform('Windows'))">
+    <Content Remove="wwwroot\ffmpeg.exe" />
+    <Content Remove="wwwroot\yt-dlp.exe" />
   </ItemGroup>
 
 </Project>

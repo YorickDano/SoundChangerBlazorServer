@@ -1,16 +1,14 @@
-﻿@using SoundChangerBlazorServer.Services.Interfaces
-@inherits LayoutComponentBase
+﻿@inherits LayoutComponentBase
 
-@inject AudioService AudioService;
-
+@inject AudioService AudioService
 
 <PageTitle>SoundChangerBlazorServer</PageTitle>
 <div class="page">
     <main>
         <div class="top">
             <a class="link-light" href="/">Main</a>
-            <a class="link-light" href="YoutubeMusic">Youtube Music</a>
-            <div style="float: right">@AudioService.GetAllSize().ToString("F2")</div>
+            <a class="link-light" href="/youtubemusic">YouTube Music</a>
+            <div style="float: right">@AudioService.GetAllSize().ToString("F2") MB</div>
         </div>
         <div class="content" style="color: rgba(255, 255, 255, 0.9);">
             @Body

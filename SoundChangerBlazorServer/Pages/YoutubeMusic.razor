@@ -1,151 +1,234 @@
 ﻿@page "/youtubemusic"
-@using SoundChangerBlazorServer.Services.Interfaces
-@using SoundChangerBlazorServer.Services.YoutubeServices
-@using System.Text.Json;
-@using System.Text
+@using System.Text.Json
 
-@inject YoutubeMusicService _musicService;
-@inject INextPageTokenService _nextPageTokenService;
-@inject ITokenStorageService _tokenStorage;
-@inject UserService _userService;
+@inject YoutubeMusicService _musicService
+@inject INextPageTokenService _nextPageTokenService
+@inject ITokenStorageService _tokenStorage
+@inject IWebHostEnvironment _environment
+
+<PageTitle>YouTube Music</PageTitle>
+
+<h3>YouTube Music</h3>
+
+@if (_needsAuthorization)
+{
+    <p>YouTube Music needs access to your Google account.</p>
+    <button class="btn btn-primary" @onclick="Authorize">Authorize with Google</button>
+}
+else
+{
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+
+    <div>
+        <button @onclick="() => IsMostPopular = !IsMostPopular" class="btn btn-dark">
+            @(IsMostPopular ? "Liked tracks" : "Top charts")
+        </button>
+        <button @onclick="PreviousTracks" class="btn btn-dark" disabled="@(CurrentPage <= 1)">Back</button>
+        <button @onclick="NextTracks" class="btn btn-dark">Next</button>
+        <div>Search</div>
+        <input type="text" placeholder="Enter title" class="w-25" @oninput="SearchFor" />
+        <YoutubeVideoList Videos="IsMostPopular ? MostPopularTracks : Tracks" />
+    </div>
+}
 
 @code {
-    private const string SavedTracksPath = "Tracks.json";
-    public List<YoutubeTrack> AllTracks = new List<YoutubeTrack>(100);
-    public IEnumerable<YoutubeTrack> Tracks = Enumerable.Empty<YoutubeTrack>();
-    public IEnumerable<YoutubeTrack> MostPopularTracks = new List<YoutubeTrack>();
+    private const int ItemsPerPage = 10;
+
+    private readonly List<YoutubeTrack> AllTracks = new();
+    private IEnumerable<YoutubeTrack> Tracks = Enumerable.Empty<YoutubeTrack>();
+    private IEnumerable<YoutubeTrack> MostPopularTracks = Enumerable.Empty<YoutubeTrack>();
 
     private int CurrentPage = 1;
-    private int ItemsPerPage = 10;
-    private int MaxPages = 0;
+    private int MaxPages = 1;
+    private bool IsMostPopular;
+    private bool _needsAuthorization;
+    private string? _error;
+
+    private string SavedTracksPath =>
+        Path.Combine(_environment.ContentRootPath, "App_Data", "youtube-tracks.json");
 
     protected override async Task OnInitializedAsync()
     {
-        var token = await _tokenStorage.GetTokensAsync(_userService.GetCurrentUserId());
-        if (token.AccessToken == null)
+        try
         {
-            await _musicService.Authorize();
-        }
-        if (token.AccessToken != null)
-        {
+            var (accessToken, refreshToken, _) = await _tokenStorage.GetTokensAsync();
 
-            AllTracks = await GetSavedTracksFromFile();
-            if (AllTracks.Count() == 0)
+            if (string.IsNullOrEmpty(accessToken) && string.IsNullOrEmpty(refreshToken))
             {
-                AllTracks = await GetNewTracks();
-                while (AllTracks.Count() < 10)
-                {
-                    AllTracks.AddRange(await GetNewTracks());
-                }
-                await SaveTracks();
-                Tracks = GetFormatedTracks();
+                _needsAuthorization = true;
                 return;
             }
-            Tracks = GetFormatedTracks();
-            MaxPages = (int)Math.Ceiling(AllTracks.Count() / 10.0);
-            MostPopularTracks = await _musicService.GetMostPolularTracksAsync();
+
+            var saved = await GetSavedTracksFromFileAsync();
+            AllTracks.AddRange(saved.Tracks);
+            _nextPageTokenService.NextPageToken = saved.NextPageToken;
+
+            if (AllTracks.Count == 0)
+            {
+                AllTracks.AddRange(await FetchTracksAsync(ItemsPerPage));
+                await SaveTracksAsync();
+            }
+
+            MaxPages = GetPageCount();
+            Tracks = GetFormattedTracks();
+
+            try
+            {
+                MostPopularTracks = await _musicService.GetMostPopularTracksAsync();
+            }
+            catch (Exception ex)
+            {
+                _error = $"Could not load the top charts: {ex.Message}";
+            }
         }
+        catch (UnauthorizedAccessException)
+        {
+            _needsAuthorization = true;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load your YouTube Music library: {ex.Message}";
+        }
+    }
+
+    private async Task Authorize()
+    {
+        await _musicService.Authorize();
     }
 
     private async Task NextTracks()
     {
-        if (CurrentPage == MaxPages)
+        try
         {
-            ++CurrentPage;
-            ++MaxPages;
-            var newTracks = await GetNewTracks();
-
-            while (newTracks.Count() < 10)
+            if (CurrentPage >= MaxPages)
             {
-                newTracks.AddRange(await GetNewTracks());
-            }
-            AllTracks.AddRange(newTracks);
-            await SaveTracks();
-            Tracks = GetFormatedTracks();
-        }
-        else
-        {
-            ++CurrentPage;
-            if (CurrentPage == MaxPages && AllTracks.Count % 10 != 0)
-            {
-                while (AllTracks.Count < CurrentPage * ItemsPerPage)
+                var newTracks = await FetchTracksAsync(ItemsPerPage);
+                if (newTracks.Count == 0)
                 {
-                    AllTracks.AddRange(await GetNewTracks());
-                }        
-                MaxPages = (int)Math.Ceiling(AllTracks.Count() / 10.0);
+                    return;
+                }
+
+                AllTracks.AddRange(newTracks);
+                await SaveTracksAsync();
+                MaxPages = GetPageCount();
             }
 
-            Tracks = GetFormatedTracks();
-        }     
+            CurrentPage++;
+            Tracks = GetFormattedTracks();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load more tracks: {ex.Message}";
+        }
     }
 
-    private async Task PreviousTracks()
+    private void PreviousTracks()
     {
-        --CurrentPage;
-        Tracks = GetFormatedTracks();
+        if (CurrentPage <= 1)
+        {
+            return;
+        }
+
+        CurrentPage--;
+        Tracks = GetFormattedTracks();
     }
 
-    private IEnumerable<YoutubeTrack> GetFormatedTracks()
+    private IEnumerable<YoutubeTrack> GetFormattedTracks()
         => AllTracks.Skip((CurrentPage - 1) * ItemsPerPage)
-                    .Take(10);
+                    .Take(ItemsPerPage);
 
-    private async Task<List<YoutubeTrack>> GetSavedTracksFromFile()
+    private int GetPageCount()
+        => Math.Max(1, (int)Math.Ceiling(AllTracks.Count / (double)ItemsPerPage));
+
+    private async Task<List<YoutubeTrack>> FetchTracksAsync(int minimumCount)
+    {
+        var tracks = new List<YoutubeTrack>();
+        var seenTokens = new HashSet<string?>();
+
+        while (tracks.Count < minimumCount)
+        {
+            var pageToken = _nextPageTokenService.NextPageToken;
+
+            // A missing or repeating page token means there is nothing left
+            // to fetch. Without this guard a page with no items loops forever.
+            if (!seenTokens.Add(pageToken))
+            {
+                break;
+            }
+
+            var (page, nextPageToken) = await _musicService.GetLikedTracksAsync(pageToken);
+            tracks.AddRange(page);
+            _nextPageTokenService.NextPageToken = nextPageToken;
+
+            if (string.IsNullOrEmpty(nextPageToken))
+            {
+                break;
+            }
+        }
+
+        return tracks;
+    }
+
+    private async Task<SavedTracks> GetSavedTracksFromFileAsync()
     {
         try
         {
-            List<YoutubeTrack> tracks = new List<YoutubeTrack>();
-            using (var fs = File.OpenRead(SavedTracksPath))
+            if (!File.Exists(SavedTracksPath))
             {
-                tracks = await JsonSerializer.DeserializeAsync<List<YoutubeTrack>>(fs) ?? new List<YoutubeTrack>();
+                return new SavedTracks();
             }
 
-            return tracks;
+            await using var stream = File.OpenRead(SavedTracksPath);
+            return await JsonSerializer.DeserializeAsync<SavedTracks>(stream) ?? new SavedTracks();
         }
         catch
         {
-            return new List<YoutubeTrack>();
+            return new SavedTracks();
         }
     }
 
-    private async Task SaveTracks()
+    private async Task SaveTracksAsync()
     {
-        await File.WriteAllTextAsync(SavedTracksPath, JsonSerializer.Serialize(AllTracks));
-    }
-
-    private async Task<List<YoutubeTrack>> GetNewTracks()
-    {
-        var data = await _musicService.GetLikedTracksAsync(_nextPageTokenService.NextPageToken);
-        _nextPageTokenService.FirstNextPageToken ??= data.nextPageToken;
-        _nextPageTokenService.NextPageToken = data.nextPageToken;
-        return data.tracks;
-    }
-
-    private async Task SearchFor(ChangeEventArgs e)
-    {
-        var q = e.Value?.ToString();
-        if (string.IsNullOrEmpty(q))
+        var directory = Path.GetDirectoryName(SavedTracksPath);
+        if (!string.IsNullOrEmpty(directory))
         {
-            Tracks = GetFormatedTracks();
+            Directory.CreateDirectory(directory);
+        }
+
+        var saved = new SavedTracks
+        {
+            NextPageToken = _nextPageTokenService.NextPageToken,
+            Tracks = AllTracks
+        };
+
+        await File.WriteAllTextAsync(SavedTracksPath, JsonSerializer.Serialize(saved));
+    }
+
+    private void SearchFor(ChangeEventArgs e)
+    {
+        var query = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            Tracks = GetFormattedTracks();
             return;
         }
-        var lowerQ = q?.ToLowerInvariant() ?? string.Empty;
 
-        Tracks = AllTracks.Where(t => (t.Title?.ToLowerInvariant().Contains(lowerQ) == true) ||
-                                      (t.ChannelTitle?.ToLowerInvariant().Contains(lowerQ) == true) ||
-                                      (lowerQ.Contains(t.Title?.ToLowerInvariant() ?? "") == true) ||
-                                      (lowerQ.Contains(t.ChannelTitle?.ToLowerInvariant() ?? "") == true)).ToList();
+        var lowerQuery = query.ToLowerInvariant();
+
+        Tracks = AllTracks.Where(track =>
+            (track.Title?.ToLowerInvariant().Contains(lowerQuery) == true) ||
+            (track.ChannelTitle?.ToLowerInvariant().Contains(lowerQuery) == true) ||
+            lowerQuery.Contains(track.Title?.ToLowerInvariant() ?? string.Empty) ||
+            lowerQuery.Contains(track.ChannelTitle?.ToLowerInvariant() ?? string.Empty))
+            .ToList();
     }
 
-    private bool IsMostPopular = false;
+    private sealed class SavedTracks
+    {
+        public string? NextPageToken { get; set; }
+        public List<YoutubeTrack> Tracks { get; set; } = new();
+    }
 }
-
-<h3>YoutubeMusic</h3>
-
-<div>
-    <button @onclick="() => IsMostPopular = !IsMostPopular" class="btn btn-dark">@(IsMostPopular ? "Liked tracks" : "Top charts")</button>
-    <button @onclick="PreviousTracks" class="btn btn-dark" disabled="@(CurrentPage == 1)">Back</button>
-    <button @onclick="NextTracks" class="btn btn-dark">Next</button>
-    <div>Search</div>
-    <input type="text" placeholder="Enter title" class="w-25" @oninput="@SearchFor" />
-    <YoutubeVideoList Videos="IsMostPopular ? MostPopularTracks : Tracks"></YoutubeVideoList>
-</div>

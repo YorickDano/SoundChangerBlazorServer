@@ -1,45 +1,51 @@
-﻿document.addEventListener('DOMContentLoaded', function () {
-    const fileInputLabel = document.querySelector('.file-input-label');
-    const fileInput = document.querySelector('.file-input');
+﻿// Drag and drop support for the Blazor InputFile component.
+document.addEventListener('dragover', event => {
+    const label = event.target.closest?.('.file-input-label');
+    if (!label) {
+        return;
+    }
 
-    if (fileInputLabel && fileInput) {
-        // Drag and drop events
-        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-            fileInputLabel.addEventListener(eventName, preventDefaults, false);
-        });
+    event.preventDefault();
+    label.classList.add('drag-over');
+});
 
-        function preventDefaults(e) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-
-        ['dragenter', 'dragover'].forEach(eventName => {
-            fileInputLabel.addEventListener(eventName, highlight, false);
-        });
-
-        ['dragleave', 'drop'].forEach(eventName => {
-            fileInputLabel.addEventListener(eventName, unhighlight, false);
-        });
-
-        function highlight() {
-            fileInputLabel.classList.add('drag-over');
-        }
-
-        function unhighlight() {
-            fileInputLabel.classList.remove('drag-over');
-        }
-
-        fileInputLabel.addEventListener('drop', handleDrop, false);
-
-        function handleDrop(e) {
-            const dt = e.dataTransfer;
-            const files = dt.files;
-            if (files.length > 0) {
-                fileInput.files = files;
-                // Trigger change event
-                const event = new Event('change', { bubbles: true });
-                fileInput.dispatchEvent(event);
-            }
-        }
+document.addEventListener('dragleave', event => {
+    const label = event.target.closest?.('.file-input-label');
+    if (label) {
+        label.classList.remove('drag-over');
     }
 });
+
+document.addEventListener('drop', event => {
+    const label = event.target.closest?.('.file-input-label');
+    if (!label) {
+        return;
+    }
+
+    event.preventDefault();
+    label.classList.remove('drag-over');
+
+    const input = label.querySelector('.file-input');
+    if (!input || !event.dataTransfer?.files.length) {
+        return;
+    }
+
+    input.files = event.dataTransfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
+window.setAudioVolume = (elementId, volume) => {
+    const element = document.getElementById(elementId);
+    if (element) {
+        element.volume = volume;
+    }
+};
+
+window.downloadFileFromFile = (fileName, url) => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', fileName || 'download');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+};

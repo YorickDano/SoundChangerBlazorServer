@@ -1,172 +1,172 @@
 ﻿@page "/cutter"
-@using SoundChangerBlazorServer.Services.Interfaces
+@implements IAsyncDisposable
+
+<PageTitle>Cutter</PageTitle>
 
 <h3>Cutter</h3>
 
-@inject CutterService CutterService;
-@inject IWebHostEnvironment Environment;
-@inject IJSRuntime JSRuntime;
+@inject IJSRuntime JSRuntime
 @inject NavigationManager NavigationManager
-@inject AudioService AudioService;
+@inject AudioService AudioService
+@inject AudioStorageOptions StorageOptions
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+else if (_currentFile != null)
+{
+    <link href="css/RangeSlider.css" rel="stylesheet" />
+    <audio id="player" controls src="@_currentFile.AudioUrl"></audio>
+    <audio id="hPlayer" src="@_currentFile.AudioUrl"></audio>
+    <div>0 - @_currentFile.Duration</div>
+    <div class="range_container">
+        <div class="sliders_control">
+            <input id="fromSlider" type="range" value="0" min="0" max="@_currentFile.Duration.TotalSeconds" />
+            <input id="toSlider" type="range" value="@_currentFile.Duration.TotalSeconds" min="0" max="@_currentFile.Duration.TotalSeconds" />
+        </div>
+    </div>
+    <input class="btn btn-primary w-25" type="button" id="playBut" value="Play" />
+    <input class="btn btn-primary w-25" type="button" id="cutBut" value="Cut" />
+
+    @if (Cutters.Count > 0)
+    {
+        <div>
+            @foreach (var cutter in Cutters)
+            {
+                @cutter.Title
+                <br />
+                <audio controls src="@cutter.AudioUrl"></audio>
+                <br />
+                <input class="btn-primary w-25" type="button" @onclick="() => Edit(cutter.FileName)" value="Edit" />
+            }
+        </div>
+    }
+
+}
 
 @code {
-
-    private AudioFile _currentFile;
-    private double AudioValue = 0.0;
-    private IList<AudioFile> Cutters;
+    private AudioFile? _currentFile;
+    private List<AudioFile> Cutters = new();
+    private string? _error;
+    private DotNetObjectReference<Cutter>? _dotNetReference;
+    private bool _jsInitialized;
 
     protected override async Task OnInitializedAsync()
     {
-        _currentFile = await CutterService.GetCurrent();
-        using (var waveReader = new WaveFileReader(_currentFile.FilePath))
+        _currentFile = AudioService.GetCurrentFile();
+
+        if (string.IsNullOrEmpty(_currentFile.FilePath) || !File.Exists(_currentFile.FilePath))
         {
-            _currentFile.Duration = waveReader.TotalTime;
+            _error = "Open an audio file on the main page before using the cutter.";
+            return;
         }
 
-        Cutters = (await FileUtils.GetAllFilesContains(Environment.WebRootPath, $"{nameof(Cutter)}"))
-                    .Select(x => AudioFile.Init(x))
-                    .ToList();
+        try
+        {
+            _currentFile.Duration = AudioProcessor.GetDuration(_currentFile.FilePath);
+        }
+        catch
+        {
+            _error = "Could not read the current audio file.";
+            return;
+        }
 
-        await base.OnInitializedAsync();  
+        Cutters = (await FileUtils.GetAllFilesContains(
+                       StorageOptions.RootPath, nameof(Cutter)))
+                   .Select(x => AudioFile.Init(x, StorageOptions.RootPath))
+                   .ToList();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender)
+        if (!firstRender || _currentFile == null || !string.IsNullOrEmpty(_error))
         {
-            await JSRuntime.InvokeVoidAsync("GLOBAL.SetDotnetReference", DotNetObjectReference.Create(this));
+            return;
+        }
+
+        try
+        {
+            _dotNetReference ??= DotNetObjectReference.Create(this);
+            await JSRuntime.InvokeVoidAsync("cutterInterop.init", _dotNetReference);
+            _jsInitialized = true;
+        }
+        catch (Exception)
+        {
+            _error = "Could not initialize the audio cutter.";
+            StateHasChanged();
         }
     }
 
-    private void OnChangeAudioValue(IgbNumberEventArgs e)
+    public async ValueTask DisposeAsync()
     {
-        if (e != null)
+        if (_jsInitialized)
         {
-            AudioValue = e.Detail;
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("cutterInterop.dispose");
+            }
+            catch (JSDisconnectedException)
+            {
+                // The browser is already gone; nothing left to clean up.
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+                // The prerendered component is being disposed before it became interactive.
+            }
         }
+
+        _dotNetReference?.Dispose();
     }
 
     [JSInvokable]
     public async Task Cut(int startSec, int endSec)
     {
-        var cutter = new AudioFile();
-        _currentFile.CopyTo(cutter);
-        cutter.Title += $"{nameof(Cutter)}";
-        cutter.FileName += $"{nameof(Cutter)}_{startSec}_{endSec}";
-
-        using (var reader = new WaveFileReader(_currentFile.FilePath))
+        if (_currentFile == null || startSec < 0 || endSec <= startSec)
         {
-            var bytesPerSec = reader.WaveFormat.SampleRate * reader.WaveFormat.Channels * (reader.WaveFormat.BitsPerSample / 8);
-            var startPosition = startSec * bytesPerSec;
-            var endPosition = endSec * bytesPerSec;
-            var length = endPosition - startPosition;
-
-            reader.Position = startPosition;
-
-            using (var writer = new WaveFileWriter(cutter.FilePath, reader.WaveFormat))
-            {
-                var buffer = new byte[reader.WaveFormat.AverageBytesPerSecond];
-                int bytesRead;
-                long bytesToRead = Math.Min(length, reader.Length - startPosition);
-
-                while (bytesToRead > 0 &&
-                       (bytesRead = await reader.ReadAsync(buffer, 0, (int)Math.Min(buffer.Length, bytesToRead))) > 0)
-                {
-                    await writer.WriteAsync(buffer, 0, bytesRead);
-                    bytesToRead -= bytesRead;
-                }
-            }
+            _error = "Select a valid cut range.";
+            return;
         }
-        cutter.Created = true;
-        Cutters.Add(cutter);
-        NavigationManager.NavigateTo($"{nameof(Cutter)}", true);
+
+        try
+        {
+            var cutter = new AudioFile();
+            _currentFile.CopyTo(cutter);
+            cutter.Title = $"{_currentFile.Title} {nameof(Cutter)}";
+            cutter.FileName = AudioFileName.ForCut(_currentFile.Title, startSec, endSec);
+            cutter.Extension = _currentFile.IsMp3 ? ".mp3" : ".wav";
+
+            await AudioProcessor.CutAsync(
+                _currentFile.FilePath, cutter.FilePath, startSec, endSec);
+
+            cutter.Size = new FileInfo(cutter.FilePath).Length;
+            cutter.Duration = AudioProcessor.GetDuration(cutter.FilePath);
+            cutter.Created = true;
+            cutter.IsChanged = true;
+            Cutters.Add(cutter);
+            NavigationManager.NavigateTo("/cutter", forceLoad: true);
+        }
+        catch (Exception)
+        {
+            _error = "Could not cut the audio file.";
+        }
     }
 
-    private async Task Edit(string fileName)
+    private void Edit(string fileName)
     {
-        var file = Cutters.First(c => c.FileName == fileName);
+        var file = Cutters.FirstOrDefault(c => c.FileName == fileName);
+
+        if (file == null)
+        {
+            _error = "The selected cut could not be found.";
+            return;
+        }
+
         AudioService.AddAudio(file);
         AudioService.UpdateCurrentToLast();
-        NavigationManager.NavigateTo("", true);
+        NavigationManager.NavigateTo("/", forceLoad: true);
     }
 }
-<link href="css/RangeSlider.css" type="text/css" rel="stylesheet"/>
-<audio id="player" controls src="\@_currentFile.AudioPath"></audio>
-<audio id="hPlayer" src="\@_currentFile.AudioPath"></audio>
-0 - @_currentFile.Duration
-<div class="range_container">
-    <div class="sliders_control">
-        <input id="fromSlider" type="range" value="0" min="0" max="@_currentFile.Duration.TotalSeconds" />
-        <input id="toSlider" type="range" value="@_currentFile.Duration.TotalSeconds" min="0" max="@_currentFile.Duration.TotalSeconds" />
-    </div>
-</div>
-<input class="btn btn-primary w-25" type="button" id="playBut" value="Play">
-<input class="btn btn-primary w-25" type="button" id="cutBut" value="Cut">
-
-@if (Cutters.Any())
-{
-    <div>
-        @foreach(var cutter in Cutters)
-        {
-            @cutter.Title
-            <br />
-            <audio controls src="\@cutter.AudioPath"></audio>
-            <br />
-            <input class="btn-primary w-25" type="button" id="editBut" @onclick="() => Edit(cutter.FileName)" value="Edit">
-        }
-    </div>
-}
-<script>
-    var GLOBAL = {};
-    GLOBAL.DotNetReference = null;
-    GLOBAL.SetDotnetReference = function (pDotNetReference) {
-        GLOBAL.DotNetReference = pDotNetReference;
-    };
-    var hPlayer = document.getElementById('hPlayer');
-    var playBut = document.getElementById('playBut');
-    var cutBut = document.getElementById('cutBut');
-    var previous;
-    var playback = () => {
-        var startValue = document.getElementById('fromSlider').value;
-        var endValue = document.getElementById('toSlider').value;
-            if (hPlayer.currentTime >= endValue) {
-                hPlayer.pause();
-                hPlayer.currentTime = startValue;
-                playBut.value = "Play";
-                hPlayer.removeEventListener('timeupdate', this, true);
-            }
-         }
-
-        cutBut.addEventListener('click', function () {
-            var startValue = document.getElementById('fromSlider').value;
-            var endValue = document.getElementById('toSlider').value;
-            GLOBAL.DotNetReference.invokeMethodAsync('Cut', parseInt(startValue), parseInt(endValue));
-        });
-        playBut.addEventListener('click', function () {
-            var startValue = document.getElementById('fromSlider').value;
-
-            if (hPlayer.currentTime < startValue) {
-                hPlayer.currentTime = startValue;
-                hPlayer.removeEventListener('timeupdate', playback, true);
-            }
-
-            if (previous != startValue) {
-                hPlayer.currentTime = startValue;
-            }
-
-            hPlayer.addEventListener('timeupdate', playback);
-            if (hPlayer.paused) {
-                hPlayer.play();
-                playBut.value = "Pause";
-            }
-            else {
-                hPlayer.pause();
-                playBut.value = "Play";
-                hPlayer.removeEventListener('timeupdate', playback, true);
-            }
-            previous = startValue;       
-        }, false);
-
-
-
-</script>

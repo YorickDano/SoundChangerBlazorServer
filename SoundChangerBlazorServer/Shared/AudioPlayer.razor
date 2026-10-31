@@ -1,8 +1,5 @@
-﻿@using SoundChangerBlazorServer.Services.Interfaces
-
-@inject GeniusService GeniusService
-@inject StateContainer StateContainer;
-@inject IJSRuntime JSRuntime;
+﻿@inject StateContainer StateContainer
+@inject IJSRuntime JSRuntime
 
 @code {
     [Parameter]
@@ -22,48 +19,21 @@
         await JSRuntime.InvokeVoidAsync("open", $"/visualizer/{hash}", "_blank");
     }
 
-    private bool isModalVisible = false;
-    private string? currentLyrics;
-
-    public async Task GetLyrics()
-    {
-        if (string.IsNullOrEmpty(StateContainer.GeniusToken))
-        {
-            await GeniusService.Authorize();
-        }
-        else
-        {
-            await UpdateData();
-            if (string.IsNullOrEmpty(_pData._audioFile.Lyrics))
-            {
-                currentLyrics = await GeniusService.SerchForLyrics($"{_pData._audioFile.Title}");
-                AudioService.UpdateLyrics(currentLyrics);
-            }
-            else
-            {
-                currentLyrics = _pData._audioFile.Lyrics;
-            }
-
-            isModalVisible = true;
-        }
-    }
-
     private async Task Download()
     {
-        var mp3file = await AudioService.ConvertCurrentToMp3();
-        await JSRuntime.InvokeVoidAsync("downloadFileFromFile", mp3file.Title + mp3file.Extension, mp3file.AudioPath);
+        var mp3File = await AudioService.ConvertCurrentToMp3();
+        await JSRuntime.InvokeVoidAsync("downloadFileFromFile",
+            mp3File.Title + mp3File.Extension, mp3File.AudioUrl);
     }
 
-    private async Task UpdateData()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        _pData._audioFile = AudioService.GetCurrentFile();
-        _pData._audioFiles = AudioService.GetList();
-        _pData.Loading = false;
-        await InvokeAsync(StateHasChanged);
+        if (firstRender)
+        {
+            await JSRuntime.InvokeVoidAsync("setAudioVolume", "audioPlayer", 0.3);
+        }
     }
 }
-<TrackLyrics @bind-Show="isModalVisible" LyricsText="@currentLyrics" />
-
 <div id="audioParent" class="sticky-bottom">
     @if (!string.IsNullOrEmpty(_pData._audioFile.ImageUrl))
     {
@@ -71,19 +41,13 @@
     }
     @_pData._audioFile.Title
     <br />
-    <audio id="audioPlayer" class="audio-player" controls src="\@_pData._audioFile.AudioPath"></audio>
+    <audio id="audioPlayer" class="audio-player" controls src="@_pData._audioFile.AudioUrl"></audio>
     <div>
         Tempo: @_pData._audioFile.Tempo
         Pitch: @_pData._audioFile.Pitch
         Rate: @_pData._audioFile.Rate
         <input class="btn btn-primary w-10" @onclick="MoveToVisualisation" value="Visualisation" readonly />
-        <input class="btn btn-primary w-10" @onclick="GetLyrics" value="Lyrics" readonly />
         <a class="btn btn-primary w-10" href="/cutter">Cutter</a>
         <input class="btn btn-primary w-10" @onclick="Download" value="Download" readonly />
     </div>
 </div>
-
-<script>
-    var audioPlayer = document.getElementById('audioPlayer');
-    audioPlayer.volume = 0.3;
-</script>

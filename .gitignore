@@ -3,10 +3,15 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/master/VisualStudio.gitignore
 
-*.json
 *.wav
 *.mp4
 *.mp3
+
+# Runtime data
+SoundChangerBlazorServer/DataProtectionKeys/
+SoundChangerBlazorServer/App_Data/
+Tracks*.json
+youtube-tracks.json
 
 # User-specific files
 *.rsuser

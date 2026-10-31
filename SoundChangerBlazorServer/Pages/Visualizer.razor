@@ -1,23 +1,26 @@
 ﻿@page "/visualizer/{SetHashCode:int}"
 
-@inject StateContainer StateContainer;
-@inject IJSRuntime JS;
+@inject StateContainer StateContainer
+@inject IJSRuntime JS
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Audio Visualizer</title>
-    <link href="~/css/VisualizerStyles.css" type="text/css" />
-</head>
-<body>
+<PageTitle>Audio Visualizer</PageTitle>
+<link href="css/VisualizerStyles.css" rel="stylesheet" />
+
+@if (_audioFile is null)
+{
+    <div class="container">
+        <h1>Audio Visualizer</h1>
+        <p>Open an audio file from the main page and press the Visualisation button.</p>
+    </div>
+}
+else
+{
     <div class="container">
         <h1>Audio Visualizer</h1>
         <p class="subtitle">Experience your audio with a larger, more immersive visualization</p>
 
         <div class="audio-container">
-            <audio id="audioPlayer" volume="0.3" controls src="\@_audioFile!.AudioPath">
+            <audio id="audioPlayer" controls src="@_audioFile.AudioUrl">
             </audio>
         </div>
 
@@ -87,7 +90,6 @@
 
             // Get elements
             const audioElement = document.getElementById('audioPlayer');
-            audioElement.volume = 0.3;
             const visualizer = document.getElementById('visualizer');
             const visualizerBox = document.getElementById('visualizerBox');
             const canvasCtx = visualizer.getContext('2d');
@@ -117,6 +119,7 @@
             source = audioContext.createMediaElementSource(audioElement);
             // Create gain node for volume control
             gainNode = audioContext.createGain();
+            gainNode.gain.value = parseFloat(volumeControl.value);
             await audioContext.audioWorklet.addModule('./js/soundtouch-worklet.js');
             soundTouch = new AudioWorkletNode(audioContext, 'soundtouch-processor');
             // Create biquad filter for bass boost
@@ -276,9 +279,7 @@
 
             // Event listeners
             audioElement.addEventListener('play', () => {
-                if (!audioContext) {
-                    initAudio();
-                } else if (audioContext.state === 'suspended') {
+                if (audioContext.state === 'suspended') {
                     audioContext.resume();
                 }
                 isPlaying = true;
@@ -312,9 +313,9 @@
             // Bass control
             bassControl.addEventListener('input', () => {
                 if (bassBoost) {
-                    var value = parseFloat(bassControl.value);
+                    const value = parseFloat(bassControl.value);
                     bassBoost.gain.setValueAtTime(
-                         value <= 1 ? -(value) : value * 10,
+                        (value - 1) * 10,
                         audioContext.currentTime
                     );
                 }
@@ -352,21 +353,30 @@
             });
         }
     </script>
-</body>
-</html>
+}
+
 @code {
     [Parameter]
     public int SetHashCode { get; set; }
+
     private AudioFile? _audioFile;
 
     protected override Task OnInitializedAsync()
     {
-        _audioFile = (AudioFile)StateContainer.ObjectTunnel[SetHashCode];
+        if (StateContainer.ObjectTunnel.TryGetValue(SetHashCode, out var value)
+            && value is AudioFile audioFile)
+        {
+            _audioFile = audioFile;
+        }
+
         return base.OnInitializedAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        await JS.InvokeVoidAsync("initApp");
+        if (firstRender && _audioFile is not null)
+        {
+            await JS.InvokeVoidAsync("initApp");
+        }
     }
 }

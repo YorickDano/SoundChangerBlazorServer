@@ -1,0 +1,11 @@
+services:
+  soundchangerblazorserver:
+    image: ${DOCKER_REGISTRY-}soundchangerblazorserver
+    build:
+      context: .
+      dockerfile: SoundChangerBlazorServer/Dockerfile
+    volumes:
+      - dataprotection-keys:/app/DataProtectionKeys
+
+volumes:
+  dataprotection-keys:

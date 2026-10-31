@@ -1,24 +1,20 @@
-﻿using SoundChangerBlazorServer.Models.YoutubeModels;
+﻿using SoundChanger.Core.Models;
+using SoundChanger.Core.Models.YoutubeModels;
 
-namespace SoundChangerBlazorServer.Models
+namespace SoundChangerBlazorServer.Models;
+
+public class PageData
 {
-    public class PageData
-    {
-        public IEnumerable<AudioFile>? _audioFiles;
-        public AudioFile _audioFile = new AudioFile();
-        public IEnumerable<Track>? Tracks;
-        public IEnumerable<YoutubeVideo>? Videos;
-        public SoundTouchSettings _settings = new SoundTouchSettings();
-        public bool Loading = false;
-        public bool ViewPreviousFiles = false;
-        public bool IsAlertMessage = false;
-        public bool TracksHide = true;
-        public bool VideosHide = true;
-        public string? AlertMessage;
-        public string? YoutubeSearch;
-        public string YoutubeSearchType = "video";
-        public string? SpotifySearch;
-        public string SpotifySearchType = "track";
-        public int MixSeconds;
-    }
+    public IEnumerable<AudioFile>? _audioFiles;
+    public AudioFile _audioFile = new();
+    public IEnumerable<YoutubeVideo>? Videos;
+    public AudioFileChangeSettings _settings = new();
+    public bool Loading;
+    public bool ViewPreviousFiles;
+    public bool IsAlertMessage;
+    public bool VideosHide = true;
+    public string? AlertMessage;
+    public string? YoutubeSearch;
+    public string YoutubeSearchType = "video";
+    public int MixSeconds;
 }
