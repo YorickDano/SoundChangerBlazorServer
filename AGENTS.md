@@ -139,3 +139,7 @@ dotnet run --project SoundChangerBlazorServer
 # Run with Docker (HTTP: http://localhost:8080)
 docker compose up --build
 ```
+
+## 8. CI & Automation
+
+- **AI PR Code Review (`.github/workflows/ai-pr-review.yml`, `.github/scripts/ai_pr_review.py`):** Runs on pull requests (and via manual `workflow_dispatch`) using **GitHub Models** (`models: read` with built-in `GITHUB_TOKEN`, zero external secrets required). Defaults to `openai/gpt-4.1` (override via repo variable `AI_REVIEW_MODEL`, falls back to `openai/gpt-4.1-mini`), loads conventions from `AGENTS.md`, and maintains a single sticky review comment per PR in English.
