@@ -25,9 +25,9 @@ FALLBACK_MODELS = (
 )
 
 # Gemini Flash/Hydrogen models support large context windows, so most PRs fit in a single request.
-MAX_TOTAL_DIFF_CHARS = 120_000
-MAX_FILE_PATCH_CHARS = 18_000
-MAX_AGENTS_MD_CHARS = 12_000
+MAX_TOTAL_DIFF_CHARS = 80_000
+MAX_FILE_PATCH_CHARS = 15_000
+MAX_AGENTS_MD_CHARS = 10_000
 
 IGNORED_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg",
@@ -61,7 +61,7 @@ def http_json(
     method: str = "GET",
     headers: dict[str, str],
     payload: dict[str, Any] | None = None,
-    timeout: int = 120,
+    timeout: int = 180,
 ) -> tuple[int, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -89,6 +89,8 @@ def http_json(
         except json.JSONDecodeError:
             parsed = body[:600]
         return exc.code, parsed
+    except (TimeoutError, urllib.error.URLError, OSError) as exc:
+        return 0, f"Network/timeout error: {exc}"
 
 
 def github_headers(token: str) -> dict[str, str]:
@@ -237,28 +239,37 @@ def call_gemini(
     for candidate in candidates:
         safe_model = urllib.parse.quote(candidate, safe="")
         url = f"{GEMINI_API_BASE}/{safe_model}:generateContent"
-        payload = {
-            "systemInstruction": {
-                "parts": [{"text": system_prompt}],
-            },
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": user_prompt}],
-                }
-            ],
-            "generationConfig": {
+        for use_thinking_level in (True, False):
+            generation_config: dict[str, Any] = {
                 "temperature": 0.2,
-                "maxOutputTokens": 16384,
-            },
-        }
-        status, data = http_json(url, method="POST", headers=headers, payload=payload)
-        if status == 200 and isinstance(data, dict):
-            text = extract_gemini_text(data)
-            if text:
-                return text, candidate
-        last_error = f"Model {candidate} returned HTTP {status}: {data}"
-        print(f"::warning::{last_error}", file=sys.stderr)
+                "maxOutputTokens": 8192,
+            }
+            if use_thinking_level:
+                generation_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
+
+            payload = {
+                "systemInstruction": {
+                    "parts": [{"text": system_prompt}],
+                },
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{"text": user_prompt}],
+                    }
+                ],
+                "generationConfig": generation_config,
+            }
+            status, data = http_json(url, method="POST", headers=headers, payload=payload)
+            if status == 200 and isinstance(data, dict):
+                text = extract_gemini_text(data)
+                if text:
+                    return text, candidate
+            last_error = f"Model {candidate} returned HTTP {status}: {data}"
+            print(f"::warning::{last_error}", file=sys.stderr)
+            # Retry the same model without thinkingConfig only if it rejected the parameter with HTTP 400.
+            if status == 400 and use_thinking_level:
+                continue
+            break
         # Do not retry other models on invalid API key / auth failure.
         if status in (401, 403):
             break
