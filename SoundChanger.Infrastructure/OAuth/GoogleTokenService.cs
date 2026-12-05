@@ -1,18 +1,22 @@
+using System.Net;
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
-using System.Text.Json;
 
 namespace SoundChanger.Infrastructure.OAuth;
 
 public sealed class GoogleTokenService : IGoogleTokenService
 {
+    public const string HttpClientName = "GoogleOAuth";
+
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly GoogleOAuthSettings _settings;
 
-    public GoogleTokenService(IHttpClientFactory httpClientFactory,
-                              IOptions<GoogleOAuthSettings> settings)
+    public GoogleTokenService(
+        IHttpClientFactory httpClientFactory,
+        IOptions<GoogleOAuthSettings> settings)
     {
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
         _settings = settings?.Value ?? throw new ArgumentNullException(nameof(settings));
@@ -55,23 +59,33 @@ public sealed class GoogleTokenService : IGoogleTokenService
     {
         var tokenUrl = Require(_settings.TokenUrl, nameof(GoogleOAuthSettings.TokenUrl));
 
-        using var client = _httpClientFactory.CreateClient();
-        using var response = await client.PostAsync(
-            tokenUrl,
-            new FormUrlEncodedContent(form),
-            cancellationToken).ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException(
-                $"Google token request failed ({(int)response.StatusCode}).");
-        }
+        using var client = _httpClientFactory.CreateClient(HttpClientName);
+        using var content = new FormUrlEncodedContent(form);
+        using var response = await client.PostAsync(tokenUrl, content, cancellationToken)
+                                         .ConfigureAwait(false);
 
         var body = await response.Content.ReadAsStringAsync(cancellationToken)
                                      .ConfigureAwait(false);
 
-        var token = JsonSerializer.Deserialize<GoogleTokenResponse>(body)
-                    ?? throw new InvalidOperationException("Google returned an empty token response.");
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(BuildErrorMessage(response.StatusCode, body));
+        }
+
+        GoogleTokenResponse? token;
+        try
+        {
+            token = JsonSerializer.Deserialize<GoogleTokenResponse>(body);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("Google returned a malformed token response.", ex);
+        }
+
+        if (token is null)
+        {
+            throw new InvalidOperationException("Google returned an empty token response.");
+        }
 
         if (string.IsNullOrWhiteSpace(token.AccessToken))
         {
@@ -79,6 +93,52 @@ public sealed class GoogleTokenService : IGoogleTokenService
         }
 
         return token;
+    }
+
+    private static string BuildErrorMessage(HttpStatusCode statusCode, string body)
+    {
+        var (error, description) = ReadError(body);
+
+        var message = $"Google token request failed ({(int)statusCode})";
+
+        if (!string.IsNullOrWhiteSpace(error))
+        {
+            message += $": {error}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            message += $" - {description}";
+        }
+
+        if (string.Equals(error, "invalid_client", StringComparison.OrdinalIgnoreCase))
+        {
+            message += ". Check that Google:ClientId and Google:ClientSecret belong to the same OAuth 2.0 client and that the secret has not been rotated";
+        }
+
+        return message + ".";
+    }
+
+    private static (string? Error, string? Description) ReadError(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+
+            var error = root.TryGetProperty("error", out var errorElement)
+                ? errorElement.GetString()
+                : null;
+            var description = root.TryGetProperty("error_description", out var descriptionElement)
+                ? descriptionElement.GetString()
+                : null;
+
+            return (error, description);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
     }
 
     private static string Require(string value, string settingName) =>

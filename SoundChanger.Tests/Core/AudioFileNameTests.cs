@@ -58,11 +58,21 @@ public class AudioFileNameTests
     }
 
     [Fact]
-    public void ForMix_UsesMixSuffix()
+    public void ForChange_IncludesBassWhenNonDefault()
     {
-        var result = AudioFileName.ForMix("Song");
+        var settings = new AudioFileChangeSettings
+        {
+            Tempo = 1.0,
+            Pitch = 1.0,
+            Volume = 1.0,
+            Bass = 1.5,
+            Quality = 1.0,
+            OutputFormat = AudioOutputFormat.Wav
+        };
 
-        Assert.StartsWith("Song Mix ", result);
+        var result = AudioFileName.ForChange("Song", settings);
+
+        Assert.StartsWith("Song T-1_P-1_V-1_B-1.5_Q-1_wav ", result);
     }
 
     [Fact]
@@ -71,5 +81,18 @@ public class AudioFileNameTests
         var result = AudioFileName.ForCut("Song", 5, 10);
 
         Assert.StartsWith("Song Cutter_5_10 ", result);
+    }
+
+    [Theory]
+    [InlineData("CON")]
+    [InlineData("nul")]
+    [InlineData("COM1")]
+    [InlineData("LPT9")]
+    public void Sanitize_PrefixesWindowsReservedDeviceNames(string reserved)
+    {
+        var result = AudioFileName.Sanitize(reserved);
+
+        Assert.NotEqual(reserved, result, StringComparer.OrdinalIgnoreCase);
+        Assert.StartsWith("_", result);
     }
 }

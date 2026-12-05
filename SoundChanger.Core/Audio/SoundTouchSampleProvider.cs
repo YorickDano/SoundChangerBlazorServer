@@ -15,6 +15,7 @@ namespace SoundChanger.Core.Audio
         private readonly ISampleProvider _source;
         private readonly SoundTouchProcessor _processor;
         private readonly float[] _inputBuffer = new float[InputBufferSize];
+        private int _carryoverSamples;
         private bool _flushed;
 
         public SoundTouchSampleProvider(ISampleProvider source)
@@ -75,25 +76,35 @@ namespace SoundChanger.Core.Audio
             // processed frames are available or the source is exhausted.
             while (_processor.AvailableSamples < requestedFrames)
             {
-                var read = _source.Read(_inputBuffer);
+                var read = _source.Read(_inputBuffer.AsSpan(_carryoverSamples));
                 if (read == 0)
                 {
                     if (!_flushed)
                     {
                         _flushed = true;
+                        _carryoverSamples = 0;
                         _processor.Flush();
                     }
 
                     break;
                 }
 
-                var frames = read / channels;
-                if (frames == 0)
+                var totalSamples = _carryoverSamples + read;
+                var frames = totalSamples / channels;
+                var consumedSamples = frames * channels;
+                var remainder = totalSamples - consumedSamples;
+
+                if (frames > 0)
                 {
-                    break;
+                    _processor.PutSamples(_inputBuffer.AsSpan(0, consumedSamples), frames);
                 }
 
-                _processor.PutSamples(_inputBuffer.AsSpan(0, frames * channels), frames);
+                if (remainder > 0)
+                {
+                    _inputBuffer.AsSpan(consumedSamples, remainder).CopyTo(_inputBuffer);
+                }
+
+                _carryoverSamples = remainder;
             }
 
             var output = buffer[..requestedSamples];

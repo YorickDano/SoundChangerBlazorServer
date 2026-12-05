@@ -21,7 +21,11 @@ public class AudioProcessorTests
             OutputFormat = AudioOutputFormat.Wav
         };
 
-        await AudioProcessor.ProcessAsync(input, output, settings);
+        await AudioProcessor.ProcessAsync(
+            input,
+            output,
+            settings,
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(File.Exists(output));
         Assert.True(new FileInfo(output).Length > 0);
@@ -46,7 +50,11 @@ public class AudioProcessorTests
         var input = AudioTestData.CreateWave(temp.Path);
 
         await Assert.ThrowsAsync<NotSupportedException>(() =>
-            AudioProcessor.ProcessAsync(input, temp.File("output.ogg"), new AudioFileChangeSettings()));
+            AudioProcessor.ProcessAsync(
+                input,
+                temp.File("output.ogg"),
+                new AudioFileChangeSettings(),
+                cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -59,6 +67,7 @@ public class AudioProcessorTests
                 temp.File("missing.wav"),
                 temp.File("out.wav"),
                 startSeconds: 5,
-                endSeconds: 5));
+                endSeconds: 5,
+                cancellationToken: TestContext.Current.CancellationToken));
     }
 }

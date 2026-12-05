@@ -1,17 +1,83 @@
 ﻿@inherits LayoutComponentBase
+@implements IDisposable
 
-@inject AudioService AudioService
+@inject LayoutViewModel ViewModel
+@inject IAudioService AudioService
 
-<PageTitle>SoundChangerBlazorServer</PageTitle>
-<div class="page">
-    <main>
-        <div class="top">
-            <a class="link-light" href="/">Main</a>
-            <a class="link-light" href="/youtubemusic">YouTube Music</a>
-            <div style="float: right">@AudioService.GetAllSize().ToString("F2") MB</div>
+<PageTitle>SoundChanger</PageTitle>
+
+<div class="app-shell">
+    <header class="app-header">
+        <div class="app-header-inner">
+            <NavLink href="/" class="brand" Match="NavLinkMatch.All">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                </span>
+                <span class="brand-copy">
+                    <span class="brand-name">SoundChanger</span>
+                    <span class="brand-tagline">Audio workspace</span>
+                </span>
+            </NavLink>
+
+            <nav class="app-nav" aria-label="Primary navigation">
+                <NavLink href="/" class="app-nav-link" Match="NavLinkMatch.All">Studio</NavLink>
+                <NavLink href="/youtubemusic" class="app-nav-link">YouTube Music</NavLink>
+                <NavLink href="/cutter" class="app-nav-link">Cutter</NavLink>
+            </nav>
+
+            <div class="storage-chip" title="Total size of audio in the workspace">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
+                    <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
+                </svg>
+                <span>@ViewModel.TotalSizeText</span>
+            </div>
         </div>
-        <div class="content" style="color: rgba(255, 255, 255, 0.9);">
-            @Body
-        </div>
+    </header>
+
+    <main class="app-main">
+        @Body
     </main>
+
+    <footer class="app-footer">
+        <span>SoundChanger</span>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <span>Local audio workspace</span>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <span>MP3, WAV and YouTube</span>
+    </footer>
 </div>
+
+@code {
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        AudioService.LibraryChanged += HandleLibraryChanged;
+    }
+
+    private void HandleLibraryChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The circuit shut down between the event and the dispatch.
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        AudioService.LibraryChanged -= HandleLibraryChanged;
+    }
+}

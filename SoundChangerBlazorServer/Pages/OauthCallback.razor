@@ -1,86 +1,51 @@
 ﻿@page "/oauthcallback"
 
-@using System.Web
+@inject OAuthCallbackViewModel ViewModel
 
-<PageTitle>Authorization</PageTitle>
+<PageTitle>Authorization · SoundChanger</PageTitle>
 
-<div class="container">
-    <h1>Authorization</h1>
-    <p class="@(_isError ? "text-danger" : "")">@_status</p>
+<div class="page page-center">
+    <section class="panel status-card @(ViewModel.IsError ? "is-error" : string.Empty)">
+        <span class="empty-icon" aria-hidden="true">
+            @if (ViewModel.IsError)
+            {
+                <svg viewBox="0 0 24 24" fill="none">
+                    <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
+                    <path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+            }
+            else
+            {
+                <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M12 3a9 9 0 109 9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                    <path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+            }
+        </span>
+        <h1>Authorization</h1>
+        <p class="status-text" role="status" aria-live="polite">@ViewModel.Status</p>
+        @if (!ViewModel.IsError)
+        {
+            <div class="auth-progress">
+                <span class="spinner"></span>
+            </div>
+        }
+        else
+        {
+            <a class="btn btn-primary" href="/youtubemusic">Back to YouTube Music</a>
+        }
+    </section>
 </div>
 
 @code {
-    [Inject] private ITokenStorageService TokenStorage { get; set; } = default!;
-    [Inject] private IGoogleTokenService GoogleTokenService { get; set; } = default!;
-    [Inject] private NavigationManager Navigation { get; set; } = default!;
-    [Inject] private OAuthStateService OAuthState { get; set; } = default!;
-
-    private string _status = "Processing authentication...";
-    private bool _isError;
-    private bool _processed;
-
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _processed)
+        if (!firstRender)
         {
             return;
         }
 
-        _processed = true;
-
-        try
-        {
-            var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
-            var query = HttpUtility.ParseQueryString(uri.Query);
-            var code = query["code"];
-            var error = query["error"];
-            var state = query["state"];
-
-            if (!OAuthState.Validate(state))
-            {
-                _status = "Invalid or expired authorization request. Please start again.";
-                _isError = true;
-                StateHasChanged();
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(error))
-            {
-                _status = $"Authentication error: {error}";
-                _isError = true;
-                StateHasChanged();
-                return;
-            }
-
-            if (string.IsNullOrEmpty(code))
-            {
-                _status = "No authorization code received.";
-                _isError = true;
-                StateHasChanged();
-                return;
-            }
-
-            var tokens = await GoogleTokenService.ExchangeCodeAsync(code);
-
-            if (string.IsNullOrEmpty(tokens.AccessToken))
-            {
-                throw new InvalidOperationException("Google did not return an access token.");
-            }
-
-            await TokenStorage.StoreTokensAsync(
-                tokens.AccessToken,
-                tokens.RefreshToken,
-                DateTime.UtcNow.AddSeconds(tokens.ExpiresIn));
-
-            _status = "Authentication successful! Redirecting...";
-            Navigation.NavigateTo("/youtubemusic", forceLoad: true);
-        }
-        catch (Exception ex)
-        {
-            _status = $"Error: {ex.Message}";
-            _isError = true;
-            StateHasChanged();
-        }
+        await ViewModel.ProcessAsync();
+        StateHasChanged();
     }
-
 }

@@ -1,0 +1,74 @@
+@using SoundChangerBlazorServer.Utils
+
+@{
+    var duration = YoutubeFormatting.Duration(Track.Duration);
+    var views = YoutubeFormatting.Views(Track.ViewCount);
+    var published = YoutubeFormatting.Published(Track.PublishedAt);
+}
+
+<article class="yt-row">
+    <a class="yt-row-art"
+       href="@($"/{Track.Id}")"
+       aria-label="Load @Track.Title in the studio"
+       title="Load in studio">
+        @if (!string.IsNullOrWhiteSpace(Track.ThumbnailUrl))
+        {
+            <img src="@Track.ThumbnailUrl" alt="" width="96" height="54" loading="lazy" decoding="async" />
+        }
+        else
+        {
+            <span class="yt-row-art-fallback" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+                    <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                    <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                </svg>
+            </span>
+        }
+
+        <span class="yt-row-play" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+                <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
+            </svg>
+        </span>
+    </a>
+
+    <div class="yt-row-body">
+        <a class="yt-row-title"
+           href="@($"/{Track.Id}")"
+           title="@Track.Title">@Track.Title</a>
+
+        <div class="yt-row-meta">
+            @if (!string.IsNullOrWhiteSpace(Track.ChannelTitle))
+            {
+                <span>@Track.ChannelTitle</span>
+            }
+            @if (!string.IsNullOrEmpty(views))
+            {
+                <span>@views</span>
+            }
+            @if (!string.IsNullOrEmpty(published))
+            {
+                <span>@published</span>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(duration))
+    {
+        <span class="yt-row-duration">@duration</span>
+    }
+
+    <div class="yt-row-actions">
+        <a class="btn btn-secondary btn-sm" href="@($"/{Track.Id}")">Load in studio</a>
+        <a class="btn btn-ghost btn-sm"
+           href="@ExternalUrls.YouTubeVideo(Track.Id)"
+           target="_blank"
+           rel="noopener">YouTube</a>
+    </div>
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public YoutubeTrack Track { get; set; } = default!;
+}

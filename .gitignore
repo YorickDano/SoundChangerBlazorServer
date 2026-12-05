@@ -10,6 +10,9 @@
 # Runtime data
 SoundChangerBlazorServer/DataProtectionKeys/
 SoundChangerBlazorServer/App_Data/
+SoundChangerBlazorServer/App_Data/*.db
+SoundChangerBlazorServer/App_Data/*.db-shm
+SoundChangerBlazorServer/App_Data/*.db-wal
 Tracks*.json
 youtube-tracks.json
 
@@ -373,3 +376,9 @@ MigrationBackup/
 FodyWeavers.xsd
 /SoundChangerBlazorServer/wwwroot/yt-dlp.exe
 /SoundChangerBlazorServer/wwwroot/ffmpeg.exe
+/SoundChangerBlazorServer/Tools/yt-dlp.exe
+/SoundChangerBlazorServer/Tools/ffmpeg.exe
+
+# User secrets / local config - contain real credentials
+SoundChangerBlazorServer/appsettings.json
+SoundChangerBlazorServer/appsettings.Development.json

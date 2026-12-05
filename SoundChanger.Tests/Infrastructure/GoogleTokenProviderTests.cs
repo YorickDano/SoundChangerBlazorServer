@@ -18,7 +18,7 @@ public class GoogleTokenProviderTests
         var tokenService = new FakeGoogleTokenService();
         var provider = new GoogleTokenProvider(storage, tokenService, clock);
 
-        var token = await provider.GetAccessTokenAsync();
+        var token = await provider.GetAccessTokenAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal("cached-access", token);
         Assert.Equal(0, tokenService.RefreshCalls);
@@ -37,7 +37,7 @@ public class GoogleTokenProviderTests
         var tokenService = new FakeGoogleTokenService();
         var provider = new GoogleTokenProvider(storage, tokenService, clock);
 
-        var token = await provider.GetAccessTokenAsync();
+        var token = await provider.GetAccessTokenAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal("refreshed-access", token);
         Assert.Equal(1, tokenService.RefreshCalls);
@@ -56,7 +56,7 @@ public class GoogleTokenProviderTests
             new FakeTimeProvider());
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(
-            () => provider.GetAccessTokenAsync());
+            () => provider.GetAccessTokenAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -78,7 +78,7 @@ public class GoogleTokenProviderTests
         };
         var provider = new GoogleTokenProvider(storage, tokenService, clock);
 
-        await provider.GetAccessTokenAsync();
+        await provider.GetAccessTokenAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal("refresh", storage.RefreshToken);
     }

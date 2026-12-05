@@ -1,90 +1,165 @@
 ﻿@page "/cutter"
 @implements IAsyncDisposable
 
-<PageTitle>Cutter</PageTitle>
-
-<h3>Cutter</h3>
-
+@inject CutterViewModel ViewModel
 @inject IJSRuntime JSRuntime
-@inject NavigationManager NavigationManager
-@inject AudioService AudioService
-@inject AudioStorageOptions StorageOptions
 
-@if (!string.IsNullOrEmpty(_error))
-{
-    <div class="alert alert-danger">@_error</div>
-}
-else if (_currentFile != null)
-{
-    <link href="css/RangeSlider.css" rel="stylesheet" />
-    <audio id="player" controls src="@_currentFile.AudioUrl"></audio>
-    <audio id="hPlayer" src="@_currentFile.AudioUrl"></audio>
-    <div>0 - @_currentFile.Duration</div>
-    <div class="range_container">
-        <div class="sliders_control">
-            <input id="fromSlider" type="range" value="0" min="0" max="@_currentFile.Duration.TotalSeconds" />
-            <input id="toSlider" type="range" value="@_currentFile.Duration.TotalSeconds" min="0" max="@_currentFile.Duration.TotalSeconds" />
-        </div>
-    </div>
-    <input class="btn btn-primary w-25" type="button" id="playBut" value="Play" />
-    <input class="btn btn-primary w-25" type="button" id="cutBut" value="Cut" />
+<PageTitle>Cutter · SoundChanger</PageTitle>
 
-    @if (Cutters.Count > 0)
+<div class="page">
+    <header class="page-heading">
+        <span class="eyebrow">Tool</span>
+        <h1>Cutter</h1>
+        <p>Trim the current track down to the part you want, without leaving the studio.</p>
+    </header>
+
+    @if (!string.IsNullOrEmpty(ViewModel.LoadError))
     {
-        <div>
-            @foreach (var cutter in Cutters)
-            {
-                @cutter.Title
-                <br />
-                <audio controls src="@cutter.AudioUrl"></audio>
-                <br />
-                <input class="btn-primary w-25" type="button" @onclick="() => Edit(cutter.FileName)" value="Edit" />
-            }
-        </div>
+        <section class="panel empty-state">
+            <span class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                    <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                    <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                    <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+            </span>
+            <h2>Nothing to cut yet</h2>
+            <p>@ViewModel.LoadError</p>
+            <a class="btn btn-primary" href="/">Open a track in the studio</a>
+        </section>
     }
+    else if (ViewModel.CurrentFile is { } currentFile)
+    {
+        <section class="panel">
+            <div class="section-head">
+                <div>
+                    <span class="section-kicker">Step 01</span>
+                    <h2 class="section-title">@currentFile.Title</h2>
+                    <p class="section-copy">Choose a start and an end point, then cut the selection.</p>
+                </div>
+                <span class="badge">@AudioFormatting.Duration(currentFile.Duration)</span>
+            </div>
 
-}
+            <div class="cutter-source">
+                <audio id="player" class="audio-player cutter-player" controls preload="metadata" src="@currentFile.AudioUrl"></audio>
+
+                <div class="cutter-range">
+                    <div class="cut-slider">
+                        <div class="cut-slider-head">
+                            <label for="fromSlider">Start</label>
+                            <span id="fromValue">00:00</span>
+                        </div>
+                        <input id="fromSlider"
+                               class="range range-static"
+                               type="range"
+                               value="0"
+                               min="0"
+                               step="0.1"
+                               max="@AudioFormatting.Number(currentFile.Duration.TotalSeconds)" />
+                    </div>
+
+                    <div class="cut-slider">
+                        <div class="cut-slider-head">
+                            <label for="toSlider">End</label>
+                            <span id="toValue">@AudioFormatting.ShortDuration(currentFile.Duration)</span>
+                        </div>
+                        <input id="toSlider"
+                               class="range range-static"
+                               type="range"
+                               value="@AudioFormatting.Number(currentFile.Duration.TotalSeconds)"
+                               min="0"
+                               step="0.1"
+                               max="@AudioFormatting.Number(currentFile.Duration.TotalSeconds)" />
+                    </div>
+                </div>
+
+                <div class="cutter-actions">
+                    <button class="btn btn-secondary" type="button" id="playBut">Play</button>
+                    <button class="btn btn-primary" type="button" id="cutBut" disabled="@ViewModel.IsCutting">
+                        @(ViewModel.IsCutting ? "Cutting…" : "Cut selection")
+                    </button>
+                    <span class="cutter-hint">The cut is saved as a new track in the studio.</span>
+                </div>
+
+                @if (!string.IsNullOrEmpty(ViewModel.ActionError))
+                {
+                    <div class="inline-error" role="alert">
+                        <svg class="inline-error-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
+                            <path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                        <span>@ViewModel.ActionError</span>
+                        <button type="button" class="inline-error-close" @onclick="ViewModel.DismissActionError" aria-label="Dismiss cutter error">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                            </svg>
+                        </button>
+                    </div>
+                }
+            </div>
+        </section>
+
+        @if (ViewModel.Cutters.Count > 0)
+        {
+            <section class="panel">
+                <div class="section-head">
+                    <div>
+                        <span class="section-kicker">Step 02</span>
+                        <h2 class="section-title">Your cuts</h2>
+                        <p class="section-copy">Open a cut in the studio to keep working on it.</p>
+                    </div>
+                    <span class="badge">@ViewModel.Cutters.Count track@(ViewModel.Cutters.Count == 1 ? string.Empty : "s")</span>
+                </div>
+
+                <div class="cut-list">
+                    @foreach (var cutter in ViewModel.Cutters)
+                    {
+                        <article class="cut-item" @key="cutter.FileName">
+                            <span class="library-art" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none">
+                                    <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                    <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                    <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                                </svg>
+                            </span>
+                            <div class="cut-item-body">
+                                <span class="cut-item-title">@cutter.Title</span>
+                                <audio class="audio-player" controls preload="none" src="@cutter.AudioUrl"></audio>
+                            </div>
+                            <button class="btn btn-secondary btn-sm"
+                                    @onclick="() => ViewModel.Edit(cutter.FileName)">
+                                Open in studio
+                            </button>
+                        </article>
+                    }
+                </div>
+            </section>
+        }
+    }
+</div>
 
 @code {
-    private AudioFile? _currentFile;
-    private List<AudioFile> Cutters = new();
-    private string? _error;
     private DotNetObjectReference<Cutter>? _dotNetReference;
     private bool _jsInitialized;
+    private bool _jsInitializing;
+    private bool _disposed;
 
     protected override async Task OnInitializedAsync()
     {
-        _currentFile = AudioService.GetCurrentFile();
-
-        if (string.IsNullOrEmpty(_currentFile.FilePath) || !File.Exists(_currentFile.FilePath))
-        {
-            _error = "Open an audio file on the main page before using the cutter.";
-            return;
-        }
-
-        try
-        {
-            _currentFile.Duration = AudioProcessor.GetDuration(_currentFile.FilePath);
-        }
-        catch
-        {
-            _error = "Could not read the current audio file.";
-            return;
-        }
-
-        Cutters = (await FileUtils.GetAllFilesContains(
-                       StorageOptions.RootPath, nameof(Cutter)))
-                   .Select(x => AudioFile.Init(x, StorageOptions.RootPath))
-                   .ToList();
+        ViewModel.StateChanged += HandleViewModelStateChanged;
+        await ViewModel.InitializeAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _currentFile == null || !string.IsNullOrEmpty(_error))
+        // Wait until ViewModel.IsReady is true (which may happen on a later render
+        // after LoadAsync completes asynchronously) before wiring JS controls.
+        if (_jsInitialized || _jsInitializing || !ViewModel.IsReady)
         {
             return;
         }
 
+        _jsInitializing = true;
         try
         {
             _dotNetReference ??= DotNetObjectReference.Create(this);
@@ -93,13 +168,39 @@ else if (_currentFile != null)
         }
         catch (Exception)
         {
-            _error = "Could not initialize the audio cutter.";
-            StateHasChanged();
+            ViewModel.ReportInteropError();
+        }
+        finally
+        {
+            _jsInitializing = false;
+        }
+    }
+
+    [JSInvokable]
+    public Task Cut(double startSec, double endSec) =>
+        ViewModel.CutAsync(startSec, endSec);
+
+    private void HandleViewModelStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+        ViewModel.StateChanged -= HandleViewModelStateChanged;
+
         if (_jsInitialized)
         {
             try
@@ -108,65 +209,18 @@ else if (_currentFile != null)
             }
             catch (JSDisconnectedException)
             {
-                // The browser is already gone; nothing left to clean up.
+            }
+            catch (TaskCanceledException)
+            {
             }
             catch (ObjectDisposedException)
             {
             }
             catch (InvalidOperationException)
             {
-                // The prerendered component is being disposed before it became interactive.
             }
         }
 
         _dotNetReference?.Dispose();
-    }
-
-    [JSInvokable]
-    public async Task Cut(int startSec, int endSec)
-    {
-        if (_currentFile == null || startSec < 0 || endSec <= startSec)
-        {
-            _error = "Select a valid cut range.";
-            return;
-        }
-
-        try
-        {
-            var cutter = new AudioFile();
-            _currentFile.CopyTo(cutter);
-            cutter.Title = $"{_currentFile.Title} {nameof(Cutter)}";
-            cutter.FileName = AudioFileName.ForCut(_currentFile.Title, startSec, endSec);
-            cutter.Extension = _currentFile.IsMp3 ? ".mp3" : ".wav";
-
-            await AudioProcessor.CutAsync(
-                _currentFile.FilePath, cutter.FilePath, startSec, endSec);
-
-            cutter.Size = new FileInfo(cutter.FilePath).Length;
-            cutter.Duration = AudioProcessor.GetDuration(cutter.FilePath);
-            cutter.Created = true;
-            cutter.IsChanged = true;
-            Cutters.Add(cutter);
-            NavigationManager.NavigateTo("/cutter", forceLoad: true);
-        }
-        catch (Exception)
-        {
-            _error = "Could not cut the audio file.";
-        }
-    }
-
-    private void Edit(string fileName)
-    {
-        var file = Cutters.FirstOrDefault(c => c.FileName == fileName);
-
-        if (file == null)
-        {
-            _error = "The selected cut could not be found.";
-            return;
-        }
-
-        AudioService.AddAudio(file);
-        AudioService.UpdateCurrentToLast();
-        NavigationManager.NavigateTo("/", forceLoad: true);
     }
 }

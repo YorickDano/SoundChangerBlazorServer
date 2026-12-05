@@ -1,53 +1,185 @@
-﻿@inject StateContainer StateContainer
+﻿@implements IAsyncDisposable
+
+@inject AudioPlayerViewModel ViewModel
 @inject IJSRuntime JSRuntime
 
-@code {
-    [Parameter]
-    public required PageData _pData { get; set; }
-
-    [Parameter]
-    public required AudioService AudioService { get; set; }
-
-    public async Task MoveToVisualisation()
-    {
-        var audioFile = AudioService.GetCurrentFile();
-        var hash = audioFile.GetHashCode();
-        if (!StateContainer.ObjectTunnel.ContainsKey(hash))
+<aside id="audioParent" class="player-dock" aria-label="Current track player">
+    <div class="player-track">
+        @if (!string.IsNullOrEmpty(AudioFile.ImageUrl))
         {
-            StateContainer.ObjectTunnel.TryAdd(hash, audioFile);
+            <img class="player-art" src="@AudioFile.ImageUrl" alt="" />
         }
-        await JSRuntime.InvokeVoidAsync("open", $"/visualizer/{hash}", "_blank");
-    }
+        else
+        {
+            <span class="player-art player-art-empty" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                    <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                </svg>
+            </span>
+        }
+        <div class="player-copy">
+            <span class="player-label">
+                @(LiveSettings is not null && LivePreviewEnabled ? "Live preview" : "Now playing")
+            </span>
+            <strong class="player-title">@AudioFile.Title</strong>
+            <div class="player-stats">
+                <span>Tempo @AudioFormatting.Number(DisplayedTempo)x</span>
+                <span>Pitch @AudioFormatting.Number(DisplayedPitch)x</span>
+                @if (LiveSettings is not null && LivePreviewEnabled && Math.Abs(LiveSettings.Bass - 1.0) > 0.001)
+                {
+                    <span>Bass @AudioFormatting.Decibels(LiveSettings.Bass)</span>
+                }
+            </div>
+            @if (!string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+            {
+                <span class="player-error" role="alert">@ViewModel.ErrorMessage</span>
+            }
+        </div>
+    </div>
 
-    private async Task Download()
+    <div class="player-audio">
+        <audio id="audioPlayer" class="audio-player" controls preload="metadata" src="@AudioFile.AudioUrl"></audio>
+    </div>
+
+    <div class="player-actions">
+        <a class="btn btn-ghost btn-sm" href="/cutter">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+            Cut
+        </a>
+        <button class="btn btn-primary btn-sm"
+                @onclick="ViewModel.DownloadAsync"
+                disabled="@ViewModel.IsDownloading">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            @(ViewModel.IsDownloading ? "Preparing…" : "Download")
+        </button>
+    </div>
+</aside>
+
+@code {
+    private int _lastFileId;
+    private bool _audioAttached;
+    private LiveAudioState? _lastSyncedState;
+
+    [Parameter, EditorRequired]
+    public AudioFile AudioFile { get; set; } = default!;
+
+    [Parameter]
+    public AudioFileChangeSettings? LiveSettings { get; set; }
+
+    [Parameter]
+    public bool LivePreviewEnabled { get; set; } = true;
+
+    private double DisplayedTempo =>
+        LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Tempo : AudioFile.Tempo;
+
+    private double DisplayedPitch =>
+        LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Pitch : AudioFile.Pitch;
+
+    protected override void OnParametersSet()
     {
-        var mp3File = await AudioService.ConvertCurrentToMp3();
-        await JSRuntime.InvokeVoidAsync("downloadFileFromFile",
-            mp3File.Title + mp3File.Extension, mp3File.AudioUrl);
+        if (_lastFileId != AudioFile.Id)
+        {
+            _lastFileId = AudioFile.Id;
+            ViewModel.ClearError();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        var currentState = BuildLiveState();
+
         if (firstRender)
         {
-            await JSRuntime.InvokeVoidAsync("setAudioVolume", "audioPlayer", 0.3);
+            await ViewModel.SetInitialVolumeAsync(0.3);
+
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("realtimeAudio.attach", "audioPlayer", currentState);
+                _audioAttached = true;
+                _lastSyncedState = currentState;
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            return;
+        }
+
+        if (_audioAttached && currentState != _lastSyncedState)
+        {
+            _lastSyncedState = currentState;
+
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("realtimeAudio.update", currentState);
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
-}
-<div id="audioParent" class="sticky-bottom">
-    @if (!string.IsNullOrEmpty(_pData._audioFile.ImageUrl))
+
+    public async ValueTask DisposeAsync()
     {
-        <img style="height:50px; width:75px" src="@_pData._audioFile.ImageUrl" />
+        if (!_audioAttached)
+        {
+            return;
+        }
+
+        _audioAttached = false;
+
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("realtimeAudio.detach");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (TaskCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
-    @_pData._audioFile.Title
-    <br />
-    <audio id="audioPlayer" class="audio-player" controls src="@_pData._audioFile.AudioUrl"></audio>
-    <div>
-        Tempo: @_pData._audioFile.Tempo
-        Pitch: @_pData._audioFile.Pitch
-        Rate: @_pData._audioFile.Rate
-        <input class="btn btn-primary w-10" @onclick="MoveToVisualisation" value="Visualisation" readonly />
-        <a class="btn btn-primary w-10" href="/cutter">Cutter</a>
-        <input class="btn btn-primary w-10" @onclick="Download" value="Download" readonly />
-    </div>
-</div>
+
+    private LiveAudioState BuildLiveState() =>
+        LiveSettings is null
+            ? new LiveAudioState(false, 1.0, 1.0, 1.0, 1.0)
+            : new LiveAudioState(
+                LivePreviewEnabled,
+                LiveSettings.Tempo,
+                LiveSettings.Pitch,
+                LiveSettings.Volume,
+                LiveSettings.Bass);
+
+    private sealed record LiveAudioState(
+        bool Enabled,
+        double Tempo,
+        double Pitch,
+        double Volume,
+        double Bass);
+}

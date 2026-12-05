@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using NAudio.Wave;
 
 namespace SoundChanger.Tests.TestHelpers;
@@ -22,6 +23,9 @@ internal sealed class TempDirectory : IDisposable
     {
         try
         {
+            // Pooled SQLite connections keep the database file open on Windows.
+            SqliteConnection.ClearAllPools();
+
             if (Directory.Exists(Path))
             {
                 Directory.Delete(Path, recursive: true);

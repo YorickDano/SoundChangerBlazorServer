@@ -1,7 +1,6 @@
-namespace SoundChanger.Core.Services.Interfaces
+namespace SoundChanger.Core.Services.Interfaces;
+
+public interface ITokenProvider
 {
-    public interface ITokenProvider
-    {
-        Task<string> GetAccessTokenAsync();
-    }
+    Task<string> GetAccessTokenAsync(CancellationToken cancellationToken = default);
 }

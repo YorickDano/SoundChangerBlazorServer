@@ -2,410 +2,590 @@
 @page "/{id:length(11)}"
 @page "/home"
 
-@inject AudioService AudioService
-@inject AudioUploadService AudioUploadService
-@inject NavigationManager NavigationManager
-@inject IYoutubeDownloader YoutubeDownloader
+@using System.Globalization
 
-<PageTitle>Sound Changer</PageTitle>
+@inject HomeViewModel ViewModel
+@inject IJSRuntime JSRuntime
 
-<div class="container">
-    <div class="main-content">
-        <div class="top-section">
-            @if (_pData.IsAlertMessage)
-            {
-                <div class="alert alert-danger alert-dismissible fade show" role="alert" style="font-size: 20px;font-weight:600;">
-                    <strong>Fail</strong>
-                    @_pData.AlertMessage
-                    <button @onclick="() => _pData.IsAlertMessage = false" id="alert" type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                </div>
-            }
+<PageTitle>Studio · SoundChanger</PageTitle>
 
-            <div class="file-input-container">
-                <label class="file-input-label">
-                    <span class="file-input-text-line">Choose file</span>
-                    <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="@FileInput" />
-                </label>
+<div class="page">
+    <section class="hero">
+        <div class="hero-copy">
+            <span class="eyebrow"><span class="eyebrow-dot"></span> Audio workspace</span>
+            <h1>Shape your sound<span class="accent">.</span></h1>
+            <p class="hero-lede">
+                Upload a track or pull one from YouTube, preview tempo, pitch, volume and bass in real time, then export or cut it when it feels right.
+            </p>
+            <div class="hero-actions">
+                <a class="btn btn-primary" href="#add-audio">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                    Add audio
+                </a>
+                <a class="btn btn-ghost" href="/youtubemusic">Browse YouTube Music</a>
             </div>
-            <div class="or-separator">OR</div>
-            <div id="youtubePartial">
-                <div>Search in YouTube</div>
-                <input placeholder="Enter URL or title"
-                       @bind-value="@_pData.YoutubeSearch"
-                       @bind-value:event="oninput" type="text" />
-                <select name="number"
-                        @bind-value="@_pData.YoutubeSearchType"
-                        @bind-value:event="oninput">
-                    <option value="video">Video</option>
-                    <option value="playlist">Playlist</option>
-                </select>
-                <button @onclick="SearchYoutube" class="btn btn-primary">Search</button>
+            <ul class="hero-features">
+                <li>Real-time live preview</li>
+                <li>Independent tempo &amp; pitch</li>
+                <li>MP3 / WAV export</li>
+            </ul>
+        </div>
+
+        <div class="hero-visual" aria-hidden="true">
+            <div class="hero-visual-top">
+                <span>Signal preview</span>
+                <span class="status-light">Live</span>
             </div>
-            @if (_pData.Videos != null)
-            {
-                <button class="btn btn-primary" @onclick="() => _pData.VideosHide = !_pData.VideosHide">
-                    @(_pData.VideosHide ? "Show videos" : "Hide videos")
-                </button>
-            }
-            @if (_pData.Videos != null && !_pData.VideosHide)
-            {
-                <br />
-                @foreach (var video in _pData.Videos)
+            <div class="equalizer">
+                @for (var i = 0; i < EqualizerHeights.Length; i++)
                 {
-                    <div class="track-card">
-                        <a href="@video.Url" class="text-decoration-none" target="_blank">
-                            <img class="imgTrackCard" src="@video.ImgUrl" alt="@video.Title" />
-                            <div class="track-card-text">@video.Title</div>
-                        </a>
+                    <span style="--bar-index: @i; --bar-height: @EqualizerHeights[i]%;"></span>
+                }
+            </div>
+            <div class="hero-visual-footer">
+                <span>Tempo</span>
+                <span>Pitch</span>
+                <span>Volume</span>
+                <span>Bass</span>
+            </div>
+        </div>
+    </section>
 
-                        <button @onclick="() => ModifyVideo(video.Id)" class="btn modifyButton">Modify</button>
+    <section class="panel" id="add-audio">
+        <div class="section-head">
+            <div>
+                <span class="section-kicker">Step 01</span>
+                <h2 class="section-title">Add a track</h2>
+                <p class="section-copy">Start with a local file or search YouTube for something to work with.</p>
+            </div>
+            <span class="badge">MP3 · WAV · YouTube</span>
+        </div>
+
+        <div class="source-grid">
+            <div class="source-card source-upload">
+                <div class="source-head">
+                    <span class="icon-tile" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M12 16V4M7.5 8.5L12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 006.5 20h11a1.5 1.5 0 001.5-1.5V15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                    </span>
+                    <div>
+                        <h3>Upload audio</h3>
+                        <p>Bring your own MP3 or WAV file.</p>
+                    </div>
+                </div>
+
+                <label class="dropzone file-input-label">
+                    <span class="dropzone-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                            <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                            <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                        </svg>
+                    </span>
+                    <span class="dropzone-title">Drop your file here</span>
+                    <span class="dropzone-hint">or click to browse</span>
+                    <span class="dropzone-meta">MP3, WAV or other audio · up to 256 MB</span>
+                    <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="ViewModel.UploadAsync" />
+                </label>
+
+                @if (!string.IsNullOrWhiteSpace(ViewModel.UploadError))
+                {
+                    <div class="inline-error" role="alert">
+                        <svg class="inline-error-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
+                            <path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                        <span>@ViewModel.UploadError</span>
+                        <button type="button" class="inline-error-close" @onclick="ViewModel.DismissUploadError" aria-label="Dismiss upload error">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                            </svg>
+                        </button>
                     </div>
                 }
-            }
-            @if (_pData._audioFile.Created)
-            {
-                <input placeholder="Enter seconds"
-                       @bind-value="@_pData.MixSeconds"
-                       @bind-value:event="oninput" type="number" />
-                <button class="btn btn-primary" @onclick="MixTrack">Mix</button>
-                <div class="bottom-section">
-                    <div class="audio-controls">
-                        <div>
-                            <button class="btn btn-primary" @onclick="ReturnToPrevious">Return to previous file</button>
-                        </div>
-                    </div>
+            </div>
 
-                    <div class="container sample center">
-                        <span>Tempo</span>
-                        <IgbSlider Change=OnChangeTempo Max="2.0"
-                                   Min="0.1"
-                                   Value="_pData._settings.Tempo"
-                                   Step="0.01">
-                        </IgbSlider>
-                        <div class="value-container">
-                            <span class="slider-label">Tempo: @_pData._settings.Tempo</span>
+            <div class="source-card">
+                <div class="source-head">
+                    <span class="icon-tile youtube" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <rect x="3" y="6" width="18" height="12" rx="4" stroke="currentColor" stroke-width="1.7" />
+                            <path d="M10 9.5l5 2.5-5 2.5v-5z" fill="currentColor" />
+                        </svg>
+                    </span>
+                    <div>
+                        <h3>YouTube search</h3>
+                        <p>Find a video or paste a playlist link.</p>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label class="field-label" for="youtube-query">Search query</label>
+                    <div class="input-with-icon">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                            <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                        </svg>
+                        <input id="youtube-query"
+                               class="input @(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "is-invalid" : string.Empty)"
+                               placeholder="Enter a title, URL or playlist"
+                               aria-invalid="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
+                               aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "youtube-search-error" : null)"
+                               @bind-value="ViewModel.YoutubeSearch"
+                               @bind-value:event="oninput"
+                               @onkeydown="HandleSearchKeyDown"
+                               type="text" />
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))
+                    {
+                        <div id="youtube-search-error" class="inline-error" role="alert">
+                            <svg class="inline-error-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
+                                <path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                            </svg>
+                            <span>@ViewModel.YoutubeSearchError</span>
+                            <button type="button" class="inline-error-close" @onclick="ViewModel.DismissYoutubeSearchError" aria-label="Dismiss search error">
+                                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                                </svg>
+                            </button>
                         </div>
-                        <span>Pitch</span>
-                        <IgbSlider Change=OnChangePitch Max="2.0"
-                                   Min="0.1"
-                                   Value="_pData._settings.Pitch"
-                                   Step="0.01">
-                        </IgbSlider>
-                        <div class="value-container">
-                            <span class="slider-label">Pitch: @_pData._settings.Pitch</span>
-                        </div>
-                        <span>Volume</span>
-                        <IgbSlider Change=OnChangeVolume Max="10.0"
-                                   Min="0"
-                                   Value="_pData._settings.Volume"
-                                   Step="0.01">
-                        </IgbSlider>
-                        <div class="value-container">
-                            <span class="slider-label">Volume: @_pData._settings.Volume</span>
-                        </div>
-                        <span>Quality (output sample rate)</span>
-                        <IgbSlider Change=OnChangeQuality Max="1.0"
-                                   Min="0.25"
-                                   Value="_pData._settings.Quality"
-                                   Step="0.01">
-                        </IgbSlider>
-                        <div class="value-container">
-                            <span class="slider-label">Quality: @_pData._settings.Quality</span>
-                        </div>
-                        <span>Output format</span>
-                        <select @bind="_pData._settings.OutputFormat" class="form-select">
-                            <option value="@AudioOutputFormat.Mp3">MP3 (compact)</option>
-                            <option value="@AudioOutputFormat.Wav">WAV (lossless)</option>
+                    }
+                </div>
+
+                <div class="search-row">
+                    <label class="field field-inline">
+                        <span class="field-label">Type</span>
+                        <select class="select"
+                                @bind-value="ViewModel.YoutubeSearchType"
+                                @bind-value:event="oninput">
+                            <option value="video">Video</option>
+                            <option value="playlist">Playlist</option>
                         </select>
-                        @if (_pData._settings.OutputFormat == AudioOutputFormat.Mp3)
+                    </label>
+                    <button @onclick="ViewModel.SearchYoutubeAsync" class="btn btn-primary" disabled="@ViewModel.IsLoading">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                            <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                        </svg>
+                        Search YouTube
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        @if (ViewModel.HasVideos)
+        {
+            <div class="results">
+                <div class="results-head">
+                    <span class="results-count">
+                        @ViewModel.Videos!.Count result@(ViewModel.Videos!.Count == 1 ? string.Empty : "s")
+                    </span>
+                    <button class="btn btn-ghost btn-sm" @onclick="ViewModel.ToggleVideos">
+                        @ViewModel.VideosToggleText
+                    </button>
+                </div>
+
+                @if (!ViewModel.AreVideosHidden)
+                {
+                    <div class="media-list">
+                        @foreach (var video in ViewModel.Videos!)
                         {
-                            <span>MP3 bitrate</span>
-                            <select @bind="_pData._settings.Mp3Bitrate" class="form-select">
-                                <option value="128">128 kbps</option>
-                                <option value="192">192 kbps</option>
-                                <option value="256">256 kbps</option>
-                                <option value="320">320 kbps</option>
-                            </select>
+                            <article class="media-row" @key="video.Id">
+                                <a class="media-thumb" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
+                                    <img src="@video.ImgUrl" alt="" loading="lazy" />
+                                    <span class="media-play">
+                                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                            <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
+                                        </svg>
+                                    </span>
+                                </a>
+                                <div class="media-body">
+                                    <a class="media-title" href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
+                                    <span class="media-meta">@video.ChannelTitle</span>
+                                </div>
+                                <button @onclick="() => ViewModel.ModifyVideoAsync(video.Id)" class="btn btn-secondary btn-sm" disabled="@ViewModel.IsLoading">
+                                    Load track
+                                </button>
+                            </article>
                         }
                     </div>
-                    <button class="btn btn-primary w-100" @onclick="ChangeSound">Change</button>
-                </div>
-            }
-
-            @if (_pData.Loading)
-            {
-                <div class="spinnerBg">
-                    <div class="spinner"></div>
-                </div>
-            }
-        </div>
-        @if (_pData._audioFiles != null && _pData._audioFiles.Any())
-        {
-            <div class="previousFiles">
-                <button class="btn btn-primary" @onclick="() => _pData.ViewPreviousFiles = !_pData.ViewPreviousFiles">
-                    Click to view/hide previous files
-                </button>
-                @if (_pData.ViewPreviousFiles)
-                {
-                    <br />
-                    <div>Previous Files:</div>
-                    @foreach (var file in _pData._audioFiles)
-                    {
-                        var fileId = file.Id;
-                        <div id="audioParent">
-                            @file.Title
-                            <br />
-                            <audio class="audio-player" controls src="@file.AudioUrl"></audio>
-                            <div>
-                                Tempo: @file.Tempo
-                                Pitch: @file.Pitch
-                                Rate: @file.Rate
-                            </div>
-                        </div>
-                        <button class="btn btn-primary" @onclick="() => ReturnTo(fileId)">Return to this file</button>
-                        <button class="btn btn-danger" @onclick="() => Delete(fileId)">Delete</button>
-                        <br />
-                    }
                 }
             </div>
         }
-    </div>
+    </section>
+
+    @if (ViewModel.HasCurrentFile)
+    {
+        <section class="panel" id="edit-section">
+            <div class="section-head">
+                <div>
+                    <span class="section-kicker">Step 02</span>
+                    <h2 class="section-title">Dial in the sound</h2>
+                    <p class="section-copy">Adjust sliders to hear changes live in the player, then apply to render and save the track locally.</p>
+                </div>
+                <div class="section-actions">
+                    <button type="button"
+                            class="live-toggle @(ViewModel.IsLivePreviewEnabled ? "is-active" : string.Empty)"
+                            aria-pressed="@ViewModel.IsLivePreviewEnabled"
+                            @onclick="ViewModel.ToggleLivePreview">
+                        <span class="live-switch" aria-hidden="true">
+                            <span class="live-switch-thumb"></span>
+                        </span>
+                        <span class="live-toggle-copy">
+                            <span class="live-toggle-label">Live preview</span>
+                            <span class="live-toggle-state">@(ViewModel.IsLivePreviewEnabled ? "ON" : "OFF")</span>
+                        </span>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ViewModel.ResetSettings">
+                        Reset effects
+                    </button>
+                    <button type="button"
+                            class="btn btn-ghost btn-sm"
+                            @onclick="ViewModel.ReturnToPrevious"
+                            disabled="@(!ViewModel.CanReturnToPrevious)">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M9 7L4 12l5 5M4 12h10a5 5 0 010 10h-1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                        Revert to previous
+                    </button>
+                </div>
+            </div>
+
+            <div class="current-track">
+                @if (!string.IsNullOrEmpty(ViewModel.CurrentFile.ImageUrl))
+                {
+                    <img class="current-art" src="@ViewModel.CurrentFile.ImageUrl" alt="" />
+                }
+                else
+                {
+                    <span class="current-art current-art-empty" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                            <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                            <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                        </svg>
+                    </span>
+                }
+                <div class="current-info">
+                    <span class="current-label">Now editing</span>
+                    <h3 class="current-title">@ViewModel.CurrentFile.Title</h3>
+                    <div class="current-meta">
+                        @if (!string.IsNullOrWhiteSpace(ViewModel.CurrentFile.Author))
+                        {
+                            <span>@ViewModel.CurrentFile.Author</span>
+                        }
+                        <span>@AudioFormatting.Duration(ViewModel.CurrentFile.Duration)</span>
+                        @if (ViewModel.CurrentFile.Size > 0)
+                        {
+                            <span>@AudioFormatting.Size(ViewModel.CurrentFile.Size)</span>
+                        }
+                    </div>
+                </div>
+                <span class="status-badge">Ready</span>
+            </div>
+
+            <div class="settings-grid">
+                <div class="control-card">
+                    <div class="control-head">
+                        <label for="tempo">Tempo</label>
+                        <output>@AudioFormatting.Number(ViewModel.Settings.Tempo)<span>x</span></output>
+                    </div>
+                    <input id="tempo"
+                           class="range"
+                           type="range"
+                           min="0.1"
+                           max="2"
+                           step="0.01"
+                           value="@AudioFormatting.Number(ViewModel.Settings.Tempo)"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Tempo, 0.1, 2);"
+                           @oninput="e => ViewModel.SetTempo(Parse(e))" />
+                    <div class="control-scale"><span>0.1x</span><span>2x</span></div>
+                </div>
+
+                <div class="control-card">
+                    <div class="control-head">
+                        <label for="pitch">Pitch</label>
+                        <output>@AudioFormatting.Number(ViewModel.Settings.Pitch)<span>x</span></output>
+                    </div>
+                    <input id="pitch"
+                           class="range"
+                           type="range"
+                           min="0.1"
+                           max="2"
+                           step="0.01"
+                           value="@AudioFormatting.Number(ViewModel.Settings.Pitch)"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Pitch, 0.1, 2);"
+                           @oninput="e => ViewModel.SetPitch(Parse(e))" />
+                    <div class="control-scale"><span>0.1x</span><span>2x</span></div>
+                </div>
+
+                <div class="control-card">
+                    <div class="control-head">
+                        <label for="volume">Volume</label>
+                        <output>@AudioFormatting.Number(ViewModel.Settings.Volume)</output>
+                    </div>
+                    <input id="volume"
+                           class="range"
+                           type="range"
+                           min="0"
+                           max="10"
+                           step="0.01"
+                           value="@AudioFormatting.Number(ViewModel.Settings.Volume)"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Volume, 0, 10);"
+                           @oninput="e => ViewModel.SetVolume(Parse(e))" />
+                    <div class="control-scale"><span>0</span><span>10</span></div>
+                </div>
+
+                <div class="control-card">
+                    <div class="control-head">
+                        <label for="bass">Bass boost</label>
+                        <output>@AudioFormatting.Decibels(ViewModel.Settings.Bass)</output>
+                    </div>
+                    <input id="bass"
+                           class="range"
+                           type="range"
+                           min="0"
+                           max="2"
+                           step="0.01"
+                           value="@AudioFormatting.Number(ViewModel.Settings.Bass)"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Bass, 0, 2);"
+                           @oninput="e => ViewModel.SetBass(Parse(e))" />
+                    <div class="control-scale"><span>-10 dB</span><span>+10 dB</span></div>
+                </div>
+
+                <div class="control-card">
+                    <div class="control-head">
+                        <label for="quality">Quality</label>
+                        <output>@AudioFormatting.Number(ViewModel.Settings.Quality)<span>x</span></output>
+                    </div>
+                    <input id="quality"
+                           class="range"
+                           type="range"
+                           min="0.25"
+                           max="1"
+                           step="0.01"
+                           value="@AudioFormatting.Number(ViewModel.Settings.Quality)"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Quality, 0.25, 1);"
+                           @oninput="e => ViewModel.SetQuality(Parse(e))" />
+                    <div class="control-scale"><span>0.25x</span><span>Export</span></div>
+                </div>
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(ViewModel.EffectsError))
+            {
+                <div class="inline-error inline-error-panel" role="alert">
+                    <svg class="inline-error-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
+                        <path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                    <span>@ViewModel.EffectsError</span>
+                    <button type="button" class="inline-error-close" @onclick="ViewModel.DismissEffectsError" aria-label="Dismiss processing error">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                    </button>
+                </div>
+            }
+
+            <div class="settings-footer">
+                <div class="field">
+                    <label class="field-label" for="output-format">Output format</label>
+                    <select id="output-format" @bind="ViewModel.Settings.OutputFormat" class="select">
+                        <option value="@AudioOutputFormat.Mp3">MP3 · compact</option>
+                        <option value="@AudioOutputFormat.Wav">WAV · lossless</option>
+                    </select>
+                </div>
+
+                @if (ViewModel.ShowMp3Bitrate)
+                {
+                    <div class="field">
+                        <label class="field-label" for="mp3-bitrate">MP3 bitrate</label>
+                        <select id="mp3-bitrate" @bind="ViewModel.Settings.Mp3Bitrate" class="select">
+                            <option value="128">128 kbps</option>
+                            <option value="192">192 kbps</option>
+                            <option value="256">256 kbps</option>
+                            <option value="320">320 kbps</option>
+                        </select>
+                    </div>
+                }
+
+                <button class="btn btn-primary btn-lg" @onclick="ViewModel.ChangeSoundAsync" disabled="@ViewModel.IsLoading">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.6" />
+                    </svg>
+                    Apply changes
+                </button>
+            </div>
+        </section>
+    }
+
+    @if (ViewModel.HasPreviousFiles)
+    {
+        <section class="panel">
+            <div class="section-head">
+                <div>
+                    <span class="section-kicker">Session</span>
+                    <h2 class="section-title">Version history</h2>
+                    <p class="section-copy">
+                        @ViewModel.AudioFiles.Count track@(ViewModel.AudioFiles.Count == 1 ? string.Empty : "s") saved in this session. Switch between versions or remove old ones.
+                    </p>
+                </div>
+                <button type="button"
+                        class="btn btn-secondary btn-versions @(ViewModel.ArePreviousFilesVisible ? "is-open" : string.Empty)"
+                        aria-expanded="@ViewModel.ArePreviousFilesVisible"
+                        @onclick="ViewModel.TogglePreviousFiles">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                        <path d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>@(ViewModel.ArePreviousFilesVisible ? "Hide versions" : "Show versions")</span>
+                    <span class="versions-count">@ViewModel.AudioFiles.Count</span>
+                    <svg class="versions-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                </button>
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(ViewModel.LibraryError))
+            {
+                <div class="inline-error inline-error-panel" role="alert">
+                    <svg class="inline-error-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
+                        <path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                    <span>@ViewModel.LibraryError</span>
+                    <button type="button" class="inline-error-close" @onclick="ViewModel.DismissLibraryError" aria-label="Dismiss version history error">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                    </button>
+                </div>
+            }
+
+            @if (ViewModel.ArePreviousFilesVisible)
+            {
+                <div class="library-list">
+                    @foreach (var file in ViewModel.AudioFiles)
+                    {
+                        var fileId = file.Id;
+                        var isCurrent = ViewModel.IsCurrentFile(fileId);
+                        <article class="library-item @(isCurrent ? "is-current" : string.Empty)" @key="fileId">
+                            @if (!string.IsNullOrEmpty(file.ImageUrl))
+                            {
+                                <span class="library-art">
+                                    <img src="@file.ImageUrl" alt="" loading="lazy" />
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="library-art" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none">
+                                        <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                                        <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                        <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                    </svg>
+                                </span>
+                            }
+                            <div class="library-info">
+                                <span class="library-title">@file.Title</span>
+                                <div class="library-meta">
+                                    <span>Tempo @AudioFormatting.Number(file.Tempo)</span>
+                                    <span>Pitch @AudioFormatting.Number(file.Pitch)</span>
+                                    <span>Rate @AudioFormatting.Number(file.Rate)</span>
+                                    @if (file.Duration > TimeSpan.Zero)
+                                    {
+                                        <span>@AudioFormatting.Duration(file.Duration)</span>
+                                    }
+                                </div>
+                                <audio class="audio-player" controls preload="none" src="@file.AudioUrl"></audio>
+                            </div>
+                            <div class="library-actions">
+                                <button class="btn btn-secondary btn-sm" @onclick="() => ViewModel.ReturnTo(fileId)">Open</button>
+                                <button class="btn btn-danger btn-sm" @onclick="() => ViewModel.Delete(fileId)">Delete</button>
+                            </div>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+    }
+
+    @if (ViewModel.IsLoading)
+    {
+        <div class="loading-overlay" role="status" aria-live="polite">
+            <div class="loading-card">
+                <span class="spinner"></span>
+                <p>Working on your audio…</p>
+            </div>
+        </div>
+    }
 </div>
 
-@if (_pData._audioFile.Created)
+@if (ViewModel.HasCurrentFile)
 {
-    <AudioPlayer _pData="_pData" AudioService="AudioService"></AudioPlayer>
+    <AudioPlayer AudioFile="ViewModel.CurrentFile"
+                 LiveSettings="ViewModel.Settings"
+                 LivePreviewEnabled="ViewModel.IsLivePreviewEnabled"></AudioPlayer>
 }
 
-@code
-{
-    private PageData _pData = new();
-
-    private async Task ModifyVideo(string id)
+@code {
+    private static readonly int[] EqualizerHeights =
     {
-        _pData.Loading = true;
+        38, 58, 34, 72, 48, 84, 62, 44, 76, 52, 90, 66, 40,
+        74, 56, 86, 48, 68, 36, 80, 60, 46, 70, 54, 88, 42
+    };
 
-        try
-        {
-            var loaded = await AudioService.LoadAudio(id);
-
-            if (!loaded)
-            {
-                ShowError("Could not download this track. It may be unavailable or blocked by YouTube.");
-                return;
-            }
-        }
-        catch (Exception)
-        {
-            ShowError("Could not load this YouTube track.");
-        }
-        finally
-        {
-            await UpdateData();
-        }
-    }
-
-    private async Task ReturnTo(int id)
-    {
-        try
-        {
-            AudioService.ReturnTo(id);
-        }
-        catch (Exception)
-        {
-            ShowError("Could not switch to the selected file.");
-        }
-
-        await UpdateData();
-    }
-
-    private async Task ReturnToPrevious()
-    {
-        AudioService.ReturnToPrevious();
-        await UpdateData();
-    }
-
-    private async Task SearchYoutube()
-    {
-        if (string.IsNullOrWhiteSpace(_pData.YoutubeSearch))
-        {
-            ShowError("Enter something to search.");
-            return;
-        }
-
-        _pData.Loading = true;
-
-        try
-        {
-            if (_pData.YoutubeSearchType == "video")
-            {
-                _pData.Videos = await YoutubeDownloader.GetVideosAsync(_pData.YoutubeSearch);
-            }
-            else
-            {
-                var playlist = await YoutubeDownloader.GetPlaylistAsync(_pData.YoutubeSearch);
-                _pData.Videos = playlist.Videos;
-            }
-
-            _pData.VideosHide = false;
-        }
-        catch (Exception)
-        {
-            ShowError("YouTube search failed. Please try again.");
-        }
-        finally
-        {
-            _pData.Loading = false;
-        }
-    }
-
-    private async Task FileInput(InputFileChangeEventArgs e)
-    {
-        _pData.Loading = true;
-
-        try
-        {
-            var audioFile = await AudioUploadService.ReadAsync(e);
-            AudioService.AddAudio(audioFile);
-        }
-        catch (Exception)
-        {
-            ShowError("Could not open the selected file. Supported formats are MP3 and WAV.");
-        }
-        finally
-        {
-            await UpdateData();
-        }
-    }
-
-    private async Task ChangeSound()
-    {
-        _pData.Loading = true;
-
-        try
-        {
-            _pData._settings.Tempo = Math.Round(
-                Math.Clamp(_pData._settings.Tempo, AudioProcessor.MinTempo, AudioProcessor.MaxTempo), 2);
-            _pData._settings.Pitch = Math.Round(
-                Math.Clamp(_pData._settings.Pitch, AudioProcessor.MinTempo, AudioProcessor.MaxTempo), 2);
-            _pData._settings.Volume = Math.Round(Math.Clamp(_pData._settings.Volume, 0, 10), 2);
-            _pData._settings.Quality = Math.Round(
-                Math.Clamp(_pData._settings.Quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality), 2);
-            _pData._settings.Mp3Bitrate = Math.Clamp(
-                _pData._settings.Mp3Bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate);
-
-            await AudioService.ChangeSound(_pData._settings);
-        }
-        catch (Exception)
-        {
-            ShowError("Could not process the audio file.");
-        }
-        finally
-        {
-            await UpdateData();
-        }
-    }
-
-    private async Task MixTrack()
-    {
-        _pData.Loading = true;
-
-        try
-        {
-            await AudioService.Mix(_pData.MixSeconds);
-        }
-        catch (Exception)
-        {
-            ShowError("Could not mix the audio file.");
-        }
-        finally
-        {
-            await UpdateData();
-        }
-    }
-
-    private void OnChangeTempo(IgbNumberEventArgs e)
-    {
-        if (e != null)
-        {
-            _pData._settings.Tempo = e.Detail;
-        }
-    }
-
-    private void OnChangePitch(IgbNumberEventArgs e)
-    {
-        if (e != null)
-        {
-            _pData._settings.Pitch = e.Detail;
-        }
-    }
-
-    private void OnChangeVolume(IgbNumberEventArgs e)
-    {
-        if (e != null)
-        {
-            _pData._settings.Volume = e.Detail;
-        }
-    }
-
-    private void OnChangeQuality(IgbNumberEventArgs e)
-    {
-        if (e != null)
-        {
-            _pData._settings.Quality = e.Detail;
-        }
-    }
-
-    private async Task Delete(int id)
-    {
-        try
-        {
-            AudioService.Delete(id);
-        }
-        catch (Exception)
-        {
-            ShowError("Could not delete the selected file.");
-        }
-
-        await UpdateData();
-    }
-
-    private void ShowError(string message)
-    {
-        _pData.AlertMessage = message;
-        _pData.IsAlertMessage = true;
-    }
-
-    private async Task UpdateData()
-    {
-        _pData._audioFile = AudioService.GetCurrentFile();
-        _pData._audioFiles = AudioService.GetList();
-        _pData.Loading = false;
-        await InvokeAsync(StateHasChanged);
-    }
+    private bool _initialized;
+    private string? _lastProcessedId;
 
     [Parameter]
     public string? Id { get; set; }
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
-        await UpdateData();
-
-        if (!string.IsNullOrEmpty(Id))
+        if (!_initialized || (!string.IsNullOrWhiteSpace(Id) && !string.Equals(_lastProcessedId, Id, StringComparison.Ordinal)))
         {
-            var existing = _pData._audioFiles?.FirstOrDefault(f => f.VideoId == Id);
-
-            if (existing is not null)
-            {
-                AudioService.ReturnTo(existing.Id);
-                await UpdateData();
-            }
-            else
-            {
-                await ModifyVideo(Id);
-            }
-
-            NavigationManager.NavigateTo("/", forceLoad: false);
+            _initialized = true;
+            _lastProcessedId = Id;
+            await ViewModel.InitializeAsync(Id);
         }
     }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (ViewModel.ConsumePendingScrollToEditor())
+        {
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("scrollToElement", "edit-section");
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private async Task HandleSearchKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter")
+        {
+            await ViewModel.SearchYoutubeAsync();
+        }
+    }
+
+    private static double? Parse(ChangeEventArgs args) =>
+        double.TryParse(args.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : null;
 }

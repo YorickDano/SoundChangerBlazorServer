@@ -6,6 +6,8 @@ services:
       dockerfile: SoundChangerBlazorServer/Dockerfile
     volumes:
       - dataprotection-keys:/app/DataProtectionKeys
+      - app-data:/app/App_Data
 
 volumes:
   dataprotection-keys:
+  app-data:

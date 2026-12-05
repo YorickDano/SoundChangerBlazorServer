@@ -1,5 +1,5 @@
-using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -10,66 +10,198 @@ using SoundChanger.Core.Utils;
 namespace SoundChanger.Core.Services;
 
 /// <summary>
-/// In-memory audio library. The app is intentionally single-user, so one
-/// instance is shared by every circuit.
+/// Thread-safe in-memory audio library. The app is intentionally single-user,
+/// so one instance is shared by every circuit.
 /// </summary>
-public class AudioService
+public sealed class AudioService : IAudioService, IDisposable
 {
-    private readonly List<AudioFile> _audioFiles = new();
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
+        ? StringComparison.OrdinalIgnoreCase
+        : StringComparison.Ordinal;
+
+    private readonly List<AudioFile> _audioFiles = [];
+    private readonly HashSet<string> _reservedPaths = new(PathComparer);
+    private readonly Dictionary<string, AudioFile> _convertedMp3Cache = new(PathComparer);
+    private readonly ConcurrentDictionary<string, Lazy<Task<bool>>> _inFlightDownloads = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<AudioFile>>> _inFlightConversions = new(PathComparer);
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly AudioStorageOptions _storageOptions;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private AudioFile _audioFile = new();
+    private int _nextId;
 
-    public AudioService(AudioStorageOptions storageOptions, IYoutubeDownloader youtubeDownloader)
+    public AudioService(
+        AudioStorageOptions storageOptions,
+        IYoutubeDownloader youtubeDownloader)
     {
         _storageOptions = storageOptions ?? throw new ArgumentNullException(nameof(storageOptions));
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
     }
 
-    public bool Any() => _audioFiles.Count > 0;
+    /// <summary>
+    /// Raised after the in-memory library grows or shrinks so layouts can keep
+    /// derived values such as the workspace size in sync.
+    /// </summary>
+    public event Action? LibraryChanged;
 
-    public AudioFile GetCurrentFile() => _audioFile;
-
-    public IEnumerable<AudioFile> GetList() => _audioFiles;
-
-    public void ReturnTo(int id) =>
-        _audioFile = _audioFiles.FirstOrDefault(x => x.Id == id)
-                     ?? throw new KeyNotFoundException($"Audio file with id {id} was not found.");
-
-    public void Delete(int id)
+    public bool Any()
     {
-        var audioToRemove = _audioFiles.FirstOrDefault(x => x.Id == id)
-                            ?? throw new KeyNotFoundException($"Audio file with id {id} was not found.");
-
-        var wasCurrent = ReferenceEquals(_audioFile, audioToRemove);
-
-        _audioFiles.Remove(audioToRemove);
-
-        if (File.Exists(audioToRemove.FilePath))
+        _gate.Wait();
+        try
         {
-            File.Delete(audioToRemove.FilePath);
+            return _audioFiles.Count > 0;
         }
-
-        if (wasCurrent)
+        finally
         {
-            _audioFile = _audioFiles.LastOrDefault() ?? new AudioFile();
+            _gate.Release();
         }
     }
 
-    public double GetAllSize(SizeType type = SizeType.Megabyte) => type switch
+    public AudioFile GetCurrentFile()
     {
-        SizeType.Byte => _audioFiles.Sum(a => a.Size),
-        SizeType.Kilobyte => _audioFiles.Sum(a => a.Size / 1024.0),
-        SizeType.Megabyte => _audioFiles.Sum(a => a.Size / 1024.0 / 1024),
-        SizeType.Gigabyte => _audioFiles.Sum(a => a.Size / 1024.0 / 1024 / 1024),
-        _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unsupported size type.")
-    };
+        _gate.Wait();
+        try
+        {
+            return _audioFile;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public AudioFile? TryGetById(int id)
+    {
+        _gate.Wait();
+        try
+        {
+            return _audioFiles.FirstOrDefault(x => x.Id == id);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public IReadOnlyList<AudioFile> GetList()
+    {
+        _gate.Wait();
+        try
+        {
+            return _audioFiles.ToList();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool CanReturnToPrevious()
+    {
+        _gate.Wait();
+        try
+        {
+            return _audioFiles.IndexOf(_audioFile) > 0;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void ReturnTo(int id)
+    {
+        _gate.Wait();
+        try
+        {
+            _audioFile = _audioFiles.FirstOrDefault(x => x.Id == id)
+                         ?? throw new KeyNotFoundException($"Audio file with id {id} was not found.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void Delete(int id)
+    {
+        string? pathToDelete = null;
+        string? cachedMp3ToDelete = null;
+
+        _gate.Wait();
+        try
+        {
+            var audioToRemove = _audioFiles.FirstOrDefault(x => x.Id == id)
+                                ?? throw new KeyNotFoundException($"Audio file with id {id} was not found.");
+
+            var wasCurrent = ReferenceEquals(_audioFile, audioToRemove);
+
+            _audioFiles.Remove(audioToRemove);
+
+            if (!IsPathReferenced(audioToRemove.FilePath))
+            {
+                pathToDelete = audioToRemove.FilePath;
+
+                if (_convertedMp3Cache.Remove(audioToRemove.FilePath, out var cachedMp3)
+                    && !IsPathReferenced(cachedMp3.FilePath))
+                {
+                    cachedMp3ToDelete = cachedMp3.FilePath;
+                }
+            }
+
+            if (wasCurrent)
+            {
+                _audioFile = _audioFiles.LastOrDefault() ?? new AudioFile();
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        TryDeleteFile(pathToDelete);
+        TryDeleteFile(cachedMp3ToDelete);
+
+        LibraryChanged?.Invoke();
+    }
+
+    public double GetAllSize(SizeType type = SizeType.Megabyte)
+    {
+        _gate.Wait();
+        try
+        {
+            return type switch
+            {
+                SizeType.Byte => _audioFiles.Sum(a => a.Size),
+                SizeType.Kilobyte => _audioFiles.Sum(a => a.Size / 1024.0),
+                SizeType.Megabyte => _audioFiles.Sum(a => a.Size / 1024.0 / 1024),
+                SizeType.Gigabyte => _audioFiles.Sum(a => a.Size / 1024.0 / 1024 / 1024),
+                _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unsupported size type.")
+            };
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     public void UpdateCurrentToLast()
     {
-        if (Any())
+        _gate.Wait();
+        try
         {
-            _audioFile = _audioFiles[^1];
+            if (_audioFiles.Count > 0)
+            {
+                _audioFile = _audioFiles[^1];
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
@@ -77,32 +209,302 @@ public class AudioService
     {
         ArgumentNullException.ThrowIfNull(audio);
 
-        audio.Id = NextId();
+        // Compute file metadata before acquiring the lock so disk or FFmpeg probing
+        // never blocks concurrent readers or library operations.
         audio.WWWRootPath = _storageOptions.RootPath;
-        _audioFiles.Add(audio);
-        _audioFile = audio;
+        if (!string.IsNullOrEmpty(audio.FilePath) && File.Exists(audio.FilePath))
+        {
+            if (audio.Size <= 0)
+            {
+                audio.Size = new FileInfo(audio.FilePath).Length;
+            }
+
+            if (audio.Duration <= TimeSpan.Zero)
+            {
+                TrySetDuration(audio);
+            }
+        }
+
+        var added = false;
+
+        _gate.Wait();
+        try
+        {
+            var existing = _audioFiles.FirstOrDefault(file =>
+                string.Equals(file.FilePath, audio.FilePath, PathComparison));
+
+            if (existing is not null)
+            {
+                _audioFile = existing;
+                return;
+            }
+
+            audio.Id = ++_nextId;
+            _audioFiles.Add(audio);
+            _audioFile = audio;
+            added = true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        if (added)
+        {
+            LibraryChanged?.Invoke();
+        }
     }
 
     public void ReturnToPrevious()
     {
-        var index = _audioFiles.IndexOf(_audioFile);
-
-        if (index > 0)
+        _gate.Wait();
+        try
         {
-            _audioFile = _audioFiles[index - 1];
+            var index = _audioFiles.IndexOf(_audioFile);
+
+            if (index > 0)
+            {
+                _audioFile = _audioFiles[index - 1];
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
-    public async Task<bool> LoadAudio(string videoId)
+    public async Task<bool> LoadAudio(string videoId, CancellationToken cancellationToken = default)
     {
-        var existing = _audioFiles.FirstOrDefault(f => f.VideoId == videoId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(videoId);
 
-        if (existing is not null)
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            _audioFile = existing;
-            return true;
+            var existing = _audioFiles.FirstOrDefault(f => f.VideoId == videoId);
+
+            if (existing is not null)
+            {
+                if (File.Exists(existing.FilePath))
+                {
+                    _audioFile = existing;
+                    return true;
+                }
+
+                _audioFiles.Remove(existing);
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
 
+        var downloadTask = _inFlightDownloads.GetOrAdd(
+            videoId,
+            id => new Lazy<Task<bool>>(() => DownloadAndRegisterAsync(id)));
+
+        try
+        {
+            return await downloadTask.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (downloadTask.IsValueCreated && downloadTask.Value.IsCompleted)
+            {
+                _inFlightDownloads.TryRemove(KeyValuePair.Create(videoId, downloadTask));
+            }
+        }
+    }
+
+    public async Task ChangeSound(
+        AudioFileChangeSettings settings,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        settings.Normalize();
+
+        AudioFile newAudioFile;
+        string sourcePath;
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_audioFiles.Count == 0)
+            {
+                throw new InvalidOperationException("No audio file is loaded.");
+            }
+
+            sourcePath = _audioFile.FilePath;
+            newAudioFile = new AudioFile();
+            _audioFile.CopyTo(newAudioFile);
+
+            newAudioFile.Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
+            newAudioFile.FileName = AudioFileName.ForChange(_audioFile.Title, settings);
+            ReserveUniqueFileName(newAudioFile);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        try
+        {
+            await AudioProcessor.ProcessAsync(
+                sourcePath,
+                newAudioFile.FilePath,
+                settings,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            newAudioFile.Created = true;
+            newAudioFile.Tempo = settings.Tempo;
+            newAudioFile.Pitch = settings.Pitch;
+            newAudioFile.Rate = 1;
+            newAudioFile.Size = new FileInfo(newAudioFile.FilePath).Length;
+            newAudioFile.IsChanged = true;
+            TrySetDuration(newAudioFile);
+
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                newAudioFile.Id = ++_nextId;
+                _audioFiles.Add(newAudioFile);
+                _audioFile = newAudioFile;
+            }
+            finally
+            {
+                _reservedPaths.Remove(newAudioFile.FilePath);
+                _gate.Release();
+            }
+
+            LibraryChanged?.Invoke();
+        }
+        catch
+        {
+            await ReleaseReservedPathAsync(newAudioFile.FilePath).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public async Task<AudioFile> ConvertCurrentToMp3(CancellationToken cancellationToken = default)
+    {
+        AudioFile sourceSnapshot;
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_audioFiles.Count == 0)
+            {
+                throw new InvalidOperationException("No audio file is loaded.");
+            }
+
+            if (_audioFile.IsMp3)
+            {
+                return _audioFile;
+            }
+
+            if (_convertedMp3Cache.TryGetValue(_audioFile.FilePath, out var cached)
+                && File.Exists(cached.FilePath))
+            {
+                return cached;
+            }
+
+            sourceSnapshot = new AudioFile();
+            _audioFile.CopyTo(sourceSnapshot);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        var conversionTask = _inFlightConversions.GetOrAdd(
+            sourceSnapshot.FilePath,
+            _ => new Lazy<Task<AudioFile>>(() => ConvertAndCacheMp3Async(sourceSnapshot)));
+
+        try
+        {
+            return await conversionTask.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (conversionTask.IsValueCreated && conversionTask.Value.IsCompleted)
+            {
+                _inFlightConversions.TryRemove(KeyValuePair.Create(sourceSnapshot.FilePath, conversionTask));
+            }
+        }
+    }
+
+    public void Dispose() => _gate.Dispose();
+
+    private async Task<AudioFile> ConvertAndCacheMp3Async(AudioFile sourceSnapshot)
+    {
+        var mp3File = new AudioFile();
+        sourceSnapshot.CopyTo(mp3File);
+        mp3File.Extension = ".mp3";
+
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_convertedMp3Cache.TryGetValue(sourceSnapshot.FilePath, out var cached)
+                && File.Exists(cached.FilePath))
+            {
+                return cached;
+            }
+
+            ReserveUniqueFileName(mp3File);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        try
+        {
+            await AudioProcessor.ConvertToMp3Async(sourceSnapshot.FilePath, mp3File.FilePath)
+                                .ConfigureAwait(false);
+
+            mp3File.Created = true;
+            mp3File.Size = new FileInfo(mp3File.FilePath).Length;
+            TrySetDuration(mp3File);
+
+            var orphaned = false;
+
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (IsPathReferenced(sourceSnapshot.FilePath))
+                {
+                    _convertedMp3Cache[sourceSnapshot.FilePath] = mp3File;
+                }
+                else
+                {
+                    // Source track was deleted while conversion ran; avoid leaking an orphan file.
+                    orphaned = true;
+                }
+
+                _reservedPaths.Remove(mp3File.FilePath);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+
+            if (orphaned)
+            {
+                TryDeleteFile(mp3File.FilePath);
+                throw new InvalidOperationException("The source audio file was removed during conversion.");
+            }
+
+            return mp3File;
+        }
+        catch
+        {
+            await ReleaseReservedPathAsync(mp3File.FilePath).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<bool> DownloadAndRegisterAsync(string videoId)
+    {
         var fileInfo = await _youtubeDownloader.Download(videoId).ConfigureAwait(false);
 
         if (string.IsNullOrEmpty(fileInfo.Path))
@@ -111,7 +513,6 @@ public class AudioService
         }
 
         var audioFile = AudioFile.Init(fileInfo.Path, _storageOptions.RootPath);
-        audioFile.Id = NextId();
         audioFile.VideoId = videoId;
         audioFile.Author = fileInfo.Video.ChannelTitle?.Replace("- Topic", string.Empty).Trim();
         audioFile.ImageUrl = string.IsNullOrWhiteSpace(fileInfo.Video.ImgUrl)
@@ -122,232 +523,60 @@ public class AudioService
             : fileInfo.Video.Title;
         audioFile.Size = new FileInfo(audioFile.FilePath).Length;
         TrySetDuration(audioFile);
-
         audioFile.Created = true;
-        _audioFiles.Add(audioFile);
-        _audioFile = audioFile;
 
-        return true;
-    }
-
-    public async Task ChangeSound(AudioFileChangeSettings settings)
-    {
-        ArgumentNullException.ThrowIfNull(settings);
-
-        if (!Any())
-        {
-            throw new InvalidOperationException("No audio file is loaded.");
-        }
-
-        settings.Tempo = Math.Clamp(settings.Tempo, AudioProcessor.MinTempo, AudioProcessor.MaxTempo);
-        settings.Pitch = Math.Clamp(settings.Pitch, AudioProcessor.MinTempo, AudioProcessor.MaxTempo);
-        settings.Volume = Math.Clamp(settings.Volume, 0, 10);
-        settings.Quality = Math.Clamp(settings.Quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
-        settings.Mp3Bitrate = Math.Clamp(settings.Mp3Bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate);
-
-        var newAudioFile = new AudioFile();
-        _audioFile.CopyTo(newAudioFile);
-
-        newAudioFile.Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
-        newAudioFile.FileName = AudioFileName.ForChange(_audioFile.Title, settings);
-        EnsureUniqueFileName(newAudioFile);
-
-        await AudioProcessor.ProcessAsync(_audioFile.FilePath, newAudioFile.FilePath, settings)
-                            .ConfigureAwait(false);
-
-        newAudioFile.Created = true;
-        newAudioFile.Tempo = settings.Tempo;
-        newAudioFile.Pitch = settings.Pitch;
-        newAudioFile.Rate = 1;
-        newAudioFile.Size = new FileInfo(newAudioFile.FilePath).Length;
-        newAudioFile.Id = NextId();
-        newAudioFile.IsChanged = true;
-        TrySetDuration(newAudioFile);
-
-        _audioFiles.Add(newAudioFile);
-        _audioFile = newAudioFile;
-    }
-
-    public async Task Mix(int seconds = 10)
-    {
-        if (!Any())
-        {
-            throw new InvalidOperationException("No audio file is loaded.");
-        }
-
-        // Zero means the default duration. Cap the input to keep allocations sane.
-        var durationSeconds = seconds == 0 ? 10 : Math.Clamp(seconds, 1, 120);
-
-        var workingDirectory = Directory.CreateTempSubdirectory("soundchanger-mix-");
-        var newAudioFile = new AudioFile();
-        _audioFile.CopyTo(newAudioFile);
-        newAudioFile.Extension = _audioFile.IsMp3 ? ".mp3" : ".wav";
-        newAudioFile.FileName = AudioFileName.ForMix(_audioFile.Title);
-        EnsureUniqueFileName(newAudioFile);
-
+        await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            var random = new Random();
-            var changedFiles = new List<string>();
-            WaveFormat? format = null;
-
-            // Only one chunk is kept in memory at a time, so mixing a long
-            // track does not allocate memory for the whole decoded file.
-            using (var wave = AudioInput.Open(_audioFile.FilePath))
+            var existing = _audioFiles.FirstOrDefault(f => f.VideoId == videoId);
+            if (existing is not null && File.Exists(existing.FilePath))
             {
-                format = wave.WaveFormat;
-
-                // AudioFileReader exposes 32-bit float samples, hence the * 4.
-                var bytesPerSecond = format.SampleRate * format.Channels * 4;
-                var readBuffer = new byte[bytesPerSecond * durationSeconds];
-                var chunkIndex = 0;
-
-                while (true)
-                {
-                    var totalRead = 0;
-
-                    while (totalRead < readBuffer.Length)
-                    {
-                        var read = await wave.ReadAsync(readBuffer.AsMemory(totalRead, readBuffer.Length - totalRead))
-                                             .ConfigureAwait(false);
-                        if (read == 0)
-                        {
-                            break;
-                        }
-
-                        totalRead += read;
-                    }
-
-                    if (totalRead == 0)
-                    {
-                        break;
-                    }
-
-                    var chunkPath = Path.Combine(workingDirectory.FullName, $"{chunkIndex}.wav");
-                    var changedPath = Path.Combine(workingDirectory.FullName, $"{chunkIndex}.changed.wav");
-
-                    using (var writer = new WaveFileWriter(chunkPath, format))
-                    {
-                        writer.Write(readBuffer, 0, totalRead);
-                    }
-
-                    using (var stream = new FileStream(chunkPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    using (var reader = new WaveFileReader(stream))
-                    {
-                        var rate = 0.7 + random.NextDouble() * (1.3 - 0.7);
-                        var soundTouchProvider = new SoundTouchSampleProvider(reader.ToSampleProvider())
-                        {
-                            Tempo = rate,
-                            Pitch = rate < 1 ? rate - 0.02 : rate + 0.02
-                        };
-
-                        WaveFileWriter.CreateWaveFile16(
-                            changedPath,
-                            new ClampingSampleProvider(soundTouchProvider));
-                    }
-
-                    changedFiles.Add(changedPath);
-                    chunkIndex++;
-                }
+                _audioFile = existing;
+                return true;
             }
 
-            if (format == null || changedFiles.Count == 0)
-            {
-                throw new InvalidOperationException("The selected file does not contain audio data.");
-            }
-
-            var readers = changedFiles.Select(path => new AudioFileReader(path)).ToList();
-
-            try
-            {
-                var concatProvider = new ClampingSampleProvider(
-                    new ConcatenatingSampleProvider(readers));
-
-                if (newAudioFile.IsMp3)
-                {
-                    var mixedWavPath = Path.Combine(workingDirectory.FullName, "mixed.wav");
-                    WaveFileWriter.CreateWaveFile16(mixedWavPath, concatProvider);
-                    await AudioProcessor.ConvertToMp3Async(mixedWavPath, newAudioFile.FilePath)
-                                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    WaveFileWriter.CreateWaveFile16(newAudioFile.FilePath, concatProvider);
-                }
-            }
-            finally
-            {
-                foreach (var reader in readers)
-                {
-                    reader.Dispose();
-                }
-            }
-        }
-        catch
-        {
-            if (File.Exists(newAudioFile.FilePath))
-            {
-                File.Delete(newAudioFile.FilePath);
-            }
-
-            throw;
+            audioFile.Id = ++_nextId;
+            _audioFiles.Add(audioFile);
+            _audioFile = audioFile;
         }
         finally
         {
-            workingDirectory.Delete(recursive: true);
+            _gate.Release();
         }
 
-        newAudioFile.Created = true;
-        newAudioFile.Tempo = 1;
-        newAudioFile.Pitch = 1;
-        newAudioFile.Rate = 1;
-        newAudioFile.Size = new FileInfo(newAudioFile.FilePath).Length;
-        newAudioFile.Id = NextId();
-        newAudioFile.IsChanged = true;
-        TrySetDuration(newAudioFile);
-
-        _audioFiles.Add(newAudioFile);
-        _audioFile = newAudioFile;
+        LibraryChanged?.Invoke();
+        return true;
     }
 
-    public async Task<AudioFile> ConvertCurrentToMp3()
-    {
-        if (!Any())
-        {
-            throw new InvalidOperationException("No audio file is loaded.");
-        }
+    private bool IsPathReferenced(string filePath) =>
+        _audioFiles.Any(file => string.Equals(file.FilePath, filePath, PathComparison));
 
-        if (_audioFile.IsMp3)
-        {
-            return _audioFile;
-        }
-
-        var mp3File = new AudioFile();
-        _audioFile.CopyTo(mp3File);
-        mp3File.Extension = ".mp3";
-        EnsureUniqueFileName(mp3File);
-
-        await AudioProcessor.ConvertToMp3Async(_audioFile.FilePath, mp3File.FilePath)
-                            .ConfigureAwait(false);
-
-        mp3File.Created = true;
-        mp3File.Size = new FileInfo(mp3File.FilePath).Length;
-        TrySetDuration(mp3File);
-
-        return mp3File;
-    }
-
-    private int NextId() => _audioFiles.Count == 0 ? 1 : _audioFiles.Max(a => a.Id) + 1;
-
-    private static void EnsureUniqueFileName(AudioFile file)
+    private void ReserveUniqueFileName(AudioFile file)
     {
         var baseName = file.FileName;
         var suffix = 1;
 
-        while (File.Exists(file.FilePath))
+        while (File.Exists(file.FilePath)
+               || _reservedPaths.Contains(file.FilePath)
+               || IsPathReferenced(file.FilePath))
         {
             suffix++;
             file.FileName = $"{baseName}_{suffix}";
+        }
+
+        _reservedPaths.Add(file.FilePath);
+    }
+
+    private async Task ReleaseReservedPathAsync(string filePath)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _reservedPaths.Remove(filePath);
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
@@ -357,9 +586,33 @@ public class AudioService
         {
             file.Duration = AudioProcessor.GetDuration(file.FilePath);
         }
-        catch
+        catch (Exception ex)
         {
-            // Duration is optional metadata; do not fail the whole operation because of it.
+            Debug.WriteLine($"Could not read audio duration for '{file.FilePath}': {ex.Message}");
+        }
+    }
+
+    private static void TryDeleteFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException ex)
+        {
+            Debug.WriteLine($"Could not delete audio file '{path}': {ex.Message}");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Debug.WriteLine($"Permission denied deleting audio file '{path}': {ex.Message}");
         }
     }
 }

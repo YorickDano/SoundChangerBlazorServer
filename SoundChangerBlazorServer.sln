@@ -7,10 +7,10 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SoundChangerBlazorServer", 
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Screenshots", "Screenshots", "{EB3A19E7-E048-4F72-8764-305C50785AA9}"
 	ProjectSection(SolutionItems) = preProject
-		C:\Users\TheYorick\Pictures\Screenshots\Main page.png = C:\Users\TheYorick\Pictures\Screenshots\Main page.png
-		C:\Users\TheYorick\Pictures\Screenshots\Track changing.png = C:\Users\TheYorick\Pictures\Screenshots\Track changing.png
-		C:\Users\TheYorick\Pictures\Screenshots\Track visualization.png = C:\Users\TheYorick\Pictures\Screenshots\Track visualization.png
-		C:\Users\TheYorick\Pictures\Screenshots\Yotube connection.png = C:\Users\TheYorick\Pictures\Screenshots\Yotube connection.png
+		Screenshots\MainPage.png = Screenshots\MainPage.png
+		Screenshots\TrackChanging.png = Screenshots\TrackChanging.png
+		Screenshots\TrackVisualization.png = Screenshots\TrackVisualization.png
+		Screenshots\YotubeConnection.png = Screenshots\YotubeConnection.png
 	EndProjectSection
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SoundChanger.Core", "SoundChanger.Core\SoundChanger.Core.csproj", "{BC15C00F-6CF1-4F49-AF02-3EC5231B4AC4}"
