@@ -23,7 +23,7 @@ public class GoogleTokenServiceTests
             """{"access_token":"access","refresh_token":"refresh","expires_in":3600}"""));
         var service = CreateService(handler);
 
-        var token = await service.ExchangeCodeAsync("authorization-code");
+        var token = await service.ExchangeCodeAsync("authorization-code", TestContext.Current.CancellationToken);
 
         Assert.Equal("access", token.AccessToken);
         Assert.Equal("refresh", token.RefreshToken);
@@ -47,7 +47,7 @@ public class GoogleTokenServiceTests
             """{"access_token":"new-access","expires_in":1800}"""));
         var service = CreateService(handler);
 
-        var token = await service.RefreshTokenAsync("old-refresh");
+        var token = await service.RefreshTokenAsync("old-refresh", TestContext.Current.CancellationToken);
 
         Assert.Equal("new-access", token.AccessToken);
         var form = handler.LastRequestBody!;
@@ -63,9 +63,27 @@ public class GoogleTokenServiceTests
         var service = CreateService(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.ExchangeCodeAsync("bad-code"));
+            () => service.ExchangeCodeAsync("bad-code", TestContext.Current.CancellationToken));
 
         Assert.Contains("400", exception.Message);
+        Assert.Contains("invalid_grant", exception.Message);
+    }
+
+    [Fact]
+    public async Task ExchangeCodeAsync_ReportsInvalidClientErrorFromGoogle()
+    {
+        var handler = new StubHttpMessageHandler(_ => JsonResponses.Json(
+            """{"error":"invalid_client","error_description":"The provided client secret is invalid."}""",
+            HttpStatusCode.Unauthorized));
+        var service = CreateService(handler);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExchangeCodeAsync("code", TestContext.Current.CancellationToken));
+
+        Assert.Contains("401", exception.Message);
+        Assert.Contains("invalid_client", exception.Message);
+        Assert.Contains("The provided client secret is invalid.", exception.Message);
+        Assert.Contains("Google:ClientSecret", exception.Message);
     }
 
     [Fact]
@@ -75,7 +93,7 @@ public class GoogleTokenServiceTests
         var service = CreateService(handler);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.ExchangeCodeAsync("code"));
+            () => service.ExchangeCodeAsync("code", TestContext.Current.CancellationToken));
     }
 
     [Fact]

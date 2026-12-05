@@ -1,0 +1,55 @@
+@if (Shelf.Tracks.Count > 0)
+{
+    <section class="yt-section">
+        <div class="yt-section-head">
+            <div>
+                @if (!string.IsNullOrWhiteSpace(Shelf.Kicker))
+                {
+                    <span class="section-kicker">@Shelf.Kicker</span>
+                }
+                <h2 class="section-title">@Shelf.Title</h2>
+                @if (!string.IsNullOrWhiteSpace(Shelf.Subtitle))
+                {
+                    <p class="section-copy">@Shelf.Subtitle</p>
+                }
+            </div>
+
+            @if (Shelf.CanLoadMore && OnLoadMore.HasDelegate)
+            {
+                <button class="btn btn-ghost btn-sm"
+                        @onclick="OnLoadMore"
+                        disabled="@IsLoadingMore">
+                    @if (IsLoadingMore)
+                    {
+                        <span class="spinner spinner-sm" aria-hidden="true"></span>
+                        <span>Loading…</span>
+                    }
+                    else
+                    {
+                        <span>Load more</span>
+                    }
+                </button>
+            }
+        </div>
+
+        <div class="yt-shelf" role="list" aria-label="@Shelf.Title">
+            @foreach (var track in Shelf.Tracks)
+            {
+                <div class="yt-shelf-item" role="listitem" @key="track.Id">
+                    <YoutubeMusicCard Track="track" />
+                </div>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public YoutubeMusicShelf Shelf { get; set; } = default!;
+
+    [Parameter]
+    public EventCallback OnLoadMore { get; set; }
+
+    [Parameter]
+    public bool IsLoadingMore { get; set; }
+}

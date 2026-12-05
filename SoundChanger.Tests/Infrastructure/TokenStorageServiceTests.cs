@@ -48,4 +48,20 @@ public class TokenStorageServiceTests
         Assert.Null(tokens.RefreshToken);
         Assert.Equal(DateTime.MinValue, tokens.ExpiresAt);
     }
+
+    [Fact]
+    public async Task ClearTokens_RemovesStoredTokens()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new TokenStorageService(new EphemeralDataProtectionProvider(), cache);
+
+        await service.StoreTokensAsync("access", "refresh", DateTime.UtcNow.AddHours(1));
+        await service.ClearTokensAsync();
+
+        var tokens = await service.GetTokensAsync();
+
+        Assert.Null(tokens.AccessToken);
+        Assert.Null(tokens.RefreshToken);
+        Assert.Equal(DateTime.MinValue, tokens.ExpiresAt);
+    }
 }

@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Components.Forms;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -12,23 +14,42 @@ namespace SoundChangerBlazorServer.Services;
 /// </summary>
 public sealed class AudioUploadService
 {
-    private const long MaxUploadBytes = 256L * 1024 * 1024;
+    public const long MaxUploadBytes = 256L * 1024 * 1024;
 
     private static readonly HashSet<string> DirectlySupportedExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".wav", ".mp3" };
 
-    private readonly AudioStorageOptions _storageOptions;
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
 
-    public AudioUploadService(AudioStorageOptions storageOptions)
+    private readonly AudioStorageOptions _storageOptions;
+    private readonly ILogger<AudioUploadService> _logger;
+    private readonly Lock _reservationLock = new();
+    private readonly HashSet<string> _reservedPaths = new(PathComparer);
+
+    public AudioUploadService(
+        AudioStorageOptions storageOptions,
+        ILogger<AudioUploadService>? logger = null)
     {
         _storageOptions = storageOptions ?? throw new ArgumentNullException(nameof(storageOptions));
+        _logger = logger ?? NullLogger<AudioUploadService>.Instance;
     }
 
-    public async Task<AudioFile> ReadAsync(InputFileChangeEventArgs e)
+    public Task<AudioFile> ReadAsync(InputFileChangeEventArgs e, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(e);
 
-        var originalName = Path.GetFileName(e.File.Name);
+        return ReadAsync(e.File, cancellationToken);
+    }
+
+    public async Task<AudioFile> ReadAsync(IBrowserFile file, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+
+        Directory.CreateDirectory(_storageOptions.RootPath);
+
+        var originalName = Path.GetFileName(file.Name);
         var title = Path.GetFileNameWithoutExtension(originalName);
         var extension = GetSafeExtension(originalName);
 
@@ -37,51 +58,60 @@ public sealed class AudioUploadService
             Title = title,
             Extension = extension,
             WWWRootPath = _storageOptions.RootPath,
-            Size = e.File.Size,
+            Size = file.Size,
             Created = true
         };
 
         if (DirectlySupportedExtensions.Contains(extension))
         {
-            audioFile.FileName = MakeUniqueFileName(
-                _storageOptions.RootPath,
-                AudioFileName.Sanitize(title),
-                extension);
+            var uniqueName = ReserveUniqueFileName(AudioFileName.Sanitize(title), extension);
+            audioFile.FileName = uniqueName;
 
-            await SaveUploadedFileAsync(e, audioFile.FilePath).ConfigureAwait(false);
-            audioFile.Size = new FileInfo(audioFile.FilePath).Length;
-            return audioFile;
+            try
+            {
+                await SaveUploadedFileAsync(file, audioFile.FilePath, cancellationToken).ConfigureAwait(false);
+                audioFile.Size = new FileInfo(audioFile.FilePath).Length;
+                return audioFile;
+            }
+            catch
+            {
+                TryDelete(audioFile.FilePath);
+                throw;
+            }
+            finally
+            {
+                ReleaseReservedPaths(audioFile.FilePath);
+            }
         }
 
-        var sourcePath = Path.Combine(
-            _storageOptions.RootPath,
-            MakeUniqueFileName(_storageOptions.RootPath, AudioFileName.Sanitize(title), extension, ".mp3") + extension);
-        var outputName = Path.GetFileNameWithoutExtension(sourcePath);
+        var sourceExtension = string.IsNullOrEmpty(extension) ? ".upload" : extension;
+        var uniqueBaseName = ReserveUniqueFileName(
+            AudioFileName.Sanitize(title),
+            sourceExtension,
+            ".mp3");
+        var sourcePath = Path.Combine(_storageOptions.RootPath, uniqueBaseName + sourceExtension);
 
-        audioFile.FileName = outputName;
+        audioFile.FileName = uniqueBaseName;
         audioFile.Extension = ".mp3";
 
         try
         {
-            await SaveUploadedFileAsync(e, sourcePath).ConfigureAwait(false);
-            await AudioProcessor.ConvertToMp3Async(sourcePath, audioFile.FilePath)
-                                .ConfigureAwait(false);
+            await SaveUploadedFileAsync(file, sourcePath, cancellationToken).ConfigureAwait(false);
+            await AudioProcessor.ConvertToMp3Async(
+                sourcePath,
+                audioFile.FilePath,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
-            if (File.Exists(audioFile.FilePath))
-            {
-                File.Delete(audioFile.FilePath);
-            }
-
+            _logger.LogWarning(ex, "Failed to process uploaded audio file '{FileName}'.", originalName);
+            TryDelete(audioFile.FilePath);
             throw;
         }
         finally
         {
-            if (File.Exists(sourcePath))
-            {
-                File.Delete(sourcePath);
-            }
+            TryDelete(sourcePath);
+            ReleaseReservedPaths(sourcePath, audioFile.FilePath);
         }
 
         audioFile.Size = new FileInfo(audioFile.FilePath).Length;
@@ -101,21 +131,48 @@ public sealed class AudioUploadService
         return extension;
     }
 
-    private static string MakeUniqueFileName(string folder, string name, params string[] extensions)
+    private string ReserveUniqueFileName(string name, params string[] extensions)
     {
-        var candidate = name;
-        var suffix = 1;
-
-        while (extensions.Any(extension => File.Exists(Path.Combine(folder, candidate + extension))))
+        lock (_reservationLock)
         {
-            candidate = $"{name}_{++suffix}";
-        }
+            var candidate = name;
+            var suffix = 1;
 
-        return candidate;
+            while (extensions.Any(extension =>
+                   {
+                       var path = Path.Combine(_storageOptions.RootPath, candidate + extension);
+                       return File.Exists(path) || _reservedPaths.Contains(path);
+                   }))
+            {
+                candidate = $"{name}_{++suffix}";
+            }
+
+            foreach (var extension in extensions)
+            {
+                _reservedPaths.Add(Path.Combine(_storageOptions.RootPath, candidate + extension));
+            }
+
+            return candidate;
+        }
     }
 
-    private static async Task SaveUploadedFileAsync(InputFileChangeEventArgs e, string path)
+    private void ReleaseReservedPaths(params string[] paths)
     {
+        lock (_reservationLock)
+        {
+            foreach (var path in paths)
+            {
+                _reservedPaths.Remove(path);
+            }
+        }
+    }
+
+    private static async Task SaveUploadedFileAsync(
+        IBrowserFile file,
+        string path,
+        CancellationToken cancellationToken)
+    {
+        await using var uploadStream = file.OpenReadStream(maxAllowedSize: MaxUploadBytes);
         await using var fileStream = new FileStream(
             path,
             FileMode.Create,
@@ -124,8 +181,25 @@ public sealed class AudioUploadService
             bufferSize: 81920,
             useAsync: true);
 
-        await e.File.OpenReadStream(maxAllowedSize: MaxUploadBytes)
-               .CopyToAsync(fileStream)
-               .ConfigureAwait(false);
+        await uploadStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException ex)
+        {
+            _logger.LogDebug(ex, "Could not remove temporary upload file '{FilePath}'.", path);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogDebug(ex, "Permission denied while removing temporary upload file '{FilePath}'.", path);
+        }
     }
 }

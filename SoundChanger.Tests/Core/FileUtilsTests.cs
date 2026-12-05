@@ -9,9 +9,10 @@ public class FileUtilsTests
     public async Task GetAllFilesContains_ReturnsMatchingFiles()
     {
         using var temp = new TempDirectory();
-        await File.WriteAllTextAsync(temp.File("Track Cutter 1.mp3"), "");
-        await File.WriteAllTextAsync(temp.File("Track Cutter 2.wav"), "");
-        await File.WriteAllTextAsync(temp.File("unrelated.mp3"), "");
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(temp.File("Track Cutter 1.mp3"), "", ct);
+        await File.WriteAllTextAsync(temp.File("Track Cutter 2.wav"), "", ct);
+        await File.WriteAllTextAsync(temp.File("unrelated.mp3"), "", ct);
 
         var files = await FileUtils.GetAllFilesContains(temp.Path, "Cutter");
 

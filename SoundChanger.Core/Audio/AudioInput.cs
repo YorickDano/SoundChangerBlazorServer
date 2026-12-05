@@ -58,7 +58,7 @@ namespace SoundChanger.Core.Audio
                         .WithCustomArgument("-vn"))
                     .ProcessSynchronously();
 
-                if (!decoded)
+                if (!decoded.Success)
                 {
                     throw new InvalidOperationException($"FFmpeg could not decode '{path}'.");
                 }

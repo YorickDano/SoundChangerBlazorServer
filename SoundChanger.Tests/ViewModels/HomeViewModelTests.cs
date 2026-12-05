@@ -1,0 +1,191 @@
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Models.YoutubeModels;
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
+using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Tests.TestHelpers;
+using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.ViewModels;
+
+namespace SoundChanger.Tests.ViewModels;
+
+public class HomeViewModelTests
+{
+    [Fact]
+    public void ResetSettings_RestoresEffectDefaultsAndKeepsOutputFormat()
+    {
+        using var temp = new TempDirectory();
+        var vm = CreateViewModel(temp, out _);
+
+        vm.SetTempo(1.5);
+        vm.SetPitch(0.8);
+        vm.SetVolume(2.5);
+        vm.SetBass(1.6);
+        vm.SetQuality(0.5);
+        vm.Settings.OutputFormat = AudioOutputFormat.Wav;
+
+        vm.ResetSettings();
+
+        Assert.Equal(1.0, vm.Settings.Tempo);
+        Assert.Equal(1.0, vm.Settings.Pitch);
+        Assert.Equal(1.0, vm.Settings.Volume);
+        Assert.Equal(1.0, vm.Settings.Bass);
+        Assert.Equal(1.0, vm.Settings.Quality);
+        Assert.Equal(AudioOutputFormat.Wav, vm.Settings.OutputFormat);
+    }
+
+    [Fact]
+    public void ToggleLivePreview_TogglesState()
+    {
+        using var temp = new TempDirectory();
+        var vm = CreateViewModel(temp, out _);
+
+        Assert.True(vm.IsLivePreviewEnabled);
+
+        vm.ToggleLivePreview();
+        Assert.False(vm.IsLivePreviewEnabled);
+
+        vm.ToggleLivePreview();
+        Assert.True(vm.IsLivePreviewEnabled);
+    }
+
+    [Fact]
+    public async Task ChangeSoundAsync_ResetsLivePreviewEffectsAfterExport()
+    {
+        using var temp = new TempDirectory();
+        var wavePath = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 1.5);
+        var vm = CreateViewModel(temp, out var audioService);
+        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        await vm.InitializeAsync(null);
+
+        vm.SetTempo(1.2);
+        vm.SetPitch(0.9);
+        vm.SetBass(1.4);
+        vm.Settings.OutputFormat = AudioOutputFormat.Wav;
+
+        await vm.ChangeSoundAsync();
+
+        Assert.Null(vm.EffectsError);
+        Assert.Equal(1.0, vm.Settings.Tempo);
+        Assert.Equal(1.0, vm.Settings.Pitch);
+        Assert.Equal(1.0, vm.Settings.Bass);
+        Assert.Equal(1.0, vm.Settings.Volume);
+        Assert.Equal(1.0, vm.Settings.Quality);
+        Assert.Equal(2, vm.AudioFiles.Count);
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_EmptyQuery_SetsContextualSearchErrorAndClearsOnInput()
+    {
+        using var temp = new TempDirectory();
+        var vm = CreateViewModel(temp, out _);
+
+        vm.YoutubeSearch = "   ";
+        await vm.SearchYoutubeAsync();
+
+        Assert.NotNull(vm.YoutubeSearchError);
+        Assert.Null(vm.UploadError);
+        Assert.Null(vm.EffectsError);
+
+        vm.YoutubeSearch = "daft punk";
+        Assert.Null(vm.YoutubeSearchError);
+    }
+
+    [Fact]
+    public async Task ReturnTo_SetsPendingScrollToEditorOnce()
+    {
+        using var temp = new TempDirectory();
+        var vm = CreateViewModel(temp, out var audioService);
+        var file = new AudioFile { FileName = "song", Extension = ".wav", Created = true };
+        audioService.AddAudio(file);
+        await vm.InitializeAsync(null);
+
+        Assert.False(vm.ConsumePendingScrollToEditor());
+
+        vm.ReturnTo(file.Id);
+
+        Assert.True(vm.ConsumePendingScrollToEditor());
+        Assert.False(vm.ConsumePendingScrollToEditor());
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_IgnoresConcurrentInvocationsWhileLoading()
+    {
+        using var temp = new TempDirectory();
+        var gate = new TaskCompletionSource<IEnumerable<YoutubeVideo>>();
+        var downloader = new BlockingYoutubeDownloader(gate.Task);
+        var vm = CreateViewModel(temp, out _, downloader);
+
+        vm.YoutubeSearch = "synthwave";
+
+        var first = vm.SearchYoutubeAsync();
+        Assert.True(vm.IsLoading);
+
+        await vm.SearchYoutubeAsync();
+        Assert.Equal(1, downloader.SearchCalls);
+
+        gate.SetResult([new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Track" }]);
+        await first;
+
+        Assert.False(vm.IsLoading);
+        Assert.Single(vm.Videos!);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_TracksCurrentFileAndPreviousNavigationState()
+    {
+        using var temp = new TempDirectory();
+        var vm = CreateViewModel(temp, out var audioService);
+
+        var first = new AudioFile { FileName = "a", Extension = ".wav", Created = true };
+        var second = new AudioFile { FileName = "b", Extension = ".wav", Created = true };
+        audioService.AddAudio(first);
+        audioService.AddAudio(second);
+
+        await vm.InitializeAsync(null);
+
+        Assert.True(vm.IsCurrentFile(second.Id));
+        Assert.False(vm.IsCurrentFile(first.Id));
+        Assert.True(vm.CanReturnToPrevious);
+
+        vm.ReturnToPrevious();
+
+        Assert.True(vm.IsCurrentFile(first.Id));
+        Assert.False(vm.CanReturnToPrevious);
+    }
+
+    private static HomeViewModel CreateViewModel(
+        TempDirectory temp,
+        out AudioService audioService,
+        IYoutubeDownloader? downloader = null)
+    {
+        var options = new AudioStorageOptions { RootPath = temp.Path };
+        downloader ??= new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
+        audioService = new AudioService(options, downloader);
+        var uploadService = new AudioUploadService(options);
+        return new HomeViewModel(audioService, uploadService, downloader, new FakeNavigationManager());
+    }
+
+    private sealed class BlockingYoutubeDownloader(Task<IEnumerable<YoutubeVideo>> searchTask) : IYoutubeDownloader
+    {
+        public int SearchCalls { get; private set; }
+
+        public Task<(YoutubeVideo Video, string Path)> Download(
+            string videoId, CancellationToken cancellationToken = default) =>
+            Task.FromResult((new YoutubeVideo(), string.Empty));
+
+        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new YoutubeVideo { Id = id });
+
+        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
+            string query, CancellationToken cancellationToken = default)
+        {
+            SearchCalls++;
+            return searchTask;
+        }
+
+        public Task<YoutubePlaylist> GetPlaylistAsync(
+            string query, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new YoutubePlaylist());
+    }
+}

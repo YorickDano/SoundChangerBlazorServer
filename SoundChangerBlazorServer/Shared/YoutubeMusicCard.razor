@@ -1,0 +1,65 @@
+@using SoundChangerBlazorServer.Utils
+
+@{
+    var duration = YoutubeFormatting.Duration(Track.Duration);
+    var views = YoutubeFormatting.Views(Track.ViewCount);
+}
+
+<article class="yt-card @(Large ? "yt-card-large" : string.Empty)">
+    <a class="yt-card-art"
+       href="@($"/{Track.Id}")"
+       aria-label="Load @Track.Title in the studio"
+       title="Load in studio">
+        @if (!string.IsNullOrWhiteSpace(Track.ThumbnailUrl))
+        {
+            <img src="@Track.ThumbnailUrl" alt="" width="320" height="320" loading="lazy" decoding="async" />
+        }
+        else
+        {
+            <span class="yt-card-art-fallback" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="40" height="40" fill="none">
+                    <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                    <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                </svg>
+            </span>
+        }
+
+        <span class="yt-card-shade" aria-hidden="true"></span>
+
+        <span class="yt-card-play" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
+            </svg>
+        </span>
+
+        @if (!string.IsNullOrEmpty(duration))
+        {
+            <span class="yt-card-duration">@duration</span>
+        }
+    </a>
+
+    <div class="yt-card-info">
+        <a class="yt-card-title"
+           href="@($"/{Track.Id}")"
+           title="@Track.Title">@Track.Title</a>
+
+        @if (!string.IsNullOrWhiteSpace(Track.ChannelTitle))
+        {
+            <span class="yt-card-meta">@Track.ChannelTitle</span>
+        }
+
+        @if (!string.IsNullOrEmpty(views))
+        {
+            <span class="yt-card-sub">@views</span>
+        }
+    </div>
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public YoutubeTrack Track { get; set; } = default!;
+
+    [Parameter]
+    public bool Large { get; set; }
+}

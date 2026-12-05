@@ -1,24 +1,37 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Services.Interfaces;
 
-namespace SoundChanger.Infrastructure.OAuth
+namespace SoundChanger.Infrastructure.OAuth;
+
+public sealed class TokenStorageService : ITokenStorageService
 {
-    public class TokenStorageService : ITokenStorageService
+    private const string CacheKey = "YouTubeTokens";
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromDays(30);
+
+    private readonly IDataProtector _protector;
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<TokenStorageService> _logger;
+    private readonly Lock _sync = new();
+
+    public TokenStorageService(
+        IDataProtectionProvider provider,
+        IMemoryCache cache,
+        ILogger<TokenStorageService>? logger = null)
     {
-        private const string CacheKey = "YouTubeTokens";
-        private static readonly TimeSpan CacheLifetime = TimeSpan.FromDays(30);
+        ArgumentNullException.ThrowIfNull(provider);
+        _cache = cache ?? throw new ArgumentNullException(nameof(cache));
+        _protector = provider.CreateProtector("TokenStorage");
+        _logger = logger ?? NullLogger<TokenStorageService>.Instance;
+    }
 
-        private readonly IDataProtector _protector;
-        private readonly IMemoryCache _cache;
+    public Task StoreTokensAsync(string accessToken, string? refreshToken, DateTime expiresAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
 
-        public TokenStorageService(IDataProtectionProvider provider, IMemoryCache cache)
-        {
-            _protector = provider.CreateProtector("TokenStorage");
-            _cache = cache;
-        }
-
-        public Task StoreTokensAsync(string accessToken, string? refreshToken, DateTime expiresAt)
+        lock (_sync)
         {
             _cache.TryGetValue<TokenData>(CacheKey, out var existing);
 
@@ -36,18 +49,22 @@ namespace SoundChanger.Infrastructure.OAuth
                 EncryptedRefreshToken = encryptedRefreshToken,
                 ExpiresAt = expiresAt
             }, CacheLifetime);
-
-            return Task.CompletedTask;
         }
 
-        public Task<(string? AccessToken, string? RefreshToken, DateTime ExpiresAt)> GetTokensAsync()
+        return Task.CompletedTask;
+    }
+
+    public Task<(string? AccessToken, string? RefreshToken, DateTime ExpiresAt)> GetTokensAsync()
+    {
+        TokenData? tokenData;
+        string? refreshToken = null;
+
+        lock (_sync)
         {
-            if (!_cache.TryGetValue<TokenData>(CacheKey, out var tokenData) || tokenData is null)
+            if (!_cache.TryGetValue<TokenData>(CacheKey, out tokenData) || tokenData is null)
             {
                 return Task.FromResult<(string?, string?, DateTime)>((null, null, DateTime.MinValue));
             }
-
-            string? refreshToken = null;
 
             if (!string.IsNullOrWhiteSpace(tokenData.EncryptedRefreshToken))
             {
@@ -55,23 +72,34 @@ namespace SoundChanger.Infrastructure.OAuth
                 {
                     refreshToken = _protector.Unprotect(tokenData.EncryptedRefreshToken);
                 }
-                catch
+                catch (Exception ex)
                 {
                     // The data protection key was replaced. Drop the unusable
                     // refresh token but keep any still-valid access token.
+                    _logger.LogWarning(ex, "Could not unprotect stored refresh token; dropping it.");
                     tokenData.EncryptedRefreshToken = null;
                 }
             }
-
-            return Task.FromResult<(string?, string?, DateTime)>(
-                (tokenData.AccessToken, refreshToken, tokenData.ExpiresAt));
         }
 
-        private sealed class TokenData
+        return Task.FromResult<(string?, string?, DateTime)>(
+            (tokenData.AccessToken, refreshToken, tokenData.ExpiresAt));
+    }
+
+    public Task ClearTokensAsync()
+    {
+        lock (_sync)
         {
-            public string AccessToken { get; set; } = string.Empty;
-            public string? EncryptedRefreshToken { get; set; }
-            public DateTime ExpiresAt { get; set; }
+            _cache.Remove(CacheKey);
         }
+
+        return Task.CompletedTask;
+    }
+
+    private sealed class TokenData
+    {
+        public string AccessToken { get; set; } = string.Empty;
+        public string? EncryptedRefreshToken { get; set; }
+        public DateTime ExpiresAt { get; set; }
     }
 }

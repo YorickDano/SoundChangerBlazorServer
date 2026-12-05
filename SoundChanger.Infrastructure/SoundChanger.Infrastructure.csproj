@@ -12,8 +12,9 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Google.Apis" Version="1.77.0" />
-    <PackageReference Include="Google.Apis.YouTube.v3" Version="1.77.0.4309" />
+    <PackageReference Include="Google.Apis" Version="1.79.0" />
+    <PackageReference Include="Google.Apis.YouTube.v3" Version="1.78.0.4345" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageReference Include="YoutubeDLSharp" Version="1.2.0" />
   </ItemGroup>
 

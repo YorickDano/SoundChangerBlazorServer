@@ -71,7 +71,7 @@ public class AudioServiceTests
         };
         var service = CreateService(temp, downloader);
 
-        var loaded = await service.LoadAudio("video-id");
+        var loaded = await service.LoadAudio("video-id", TestContext.Current.CancellationToken);
 
         Assert.True(loaded);
         Assert.Single(service.GetList());
@@ -93,8 +93,8 @@ public class AudioServiceTests
         };
         var service = CreateService(temp, downloader);
 
-        await service.LoadAudio("video-id");
-        await service.LoadAudio("video-id");
+        await service.LoadAudio("video-id", TestContext.Current.CancellationToken);
+        await service.LoadAudio("video-id", TestContext.Current.CancellationToken);
 
         Assert.Equal(1, downloader.DownloadCalls);
         Assert.Single(service.GetList());
@@ -110,7 +110,7 @@ public class AudioServiceTests
         };
         var service = CreateService(temp, downloader);
 
-        Assert.False(await service.LoadAudio("missing"));
+        Assert.False(await service.LoadAudio("missing", TestContext.Current.CancellationToken));
         Assert.Empty(service.GetList());
     }
 
@@ -135,12 +135,50 @@ public class AudioServiceTests
             Volume = 1.0,
             Quality = 1.0,
             OutputFormat = AudioOutputFormat.Wav
-        });
+        }, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, service.GetList().Count());
         Assert.True(service.GetCurrentFile().IsChanged);
         Assert.Contains("T-1.1_P-1_V-1_Q-1_wav", service.GetCurrentFile().FileName);
         Assert.True(File.Exists(service.GetCurrentFile().FilePath));
+    }
+
+    [Fact]
+    public void Delete_DoesNotReuseIdsForSubsequentFiles()
+    {
+        using var temp = new TempDirectory();
+        var service = CreateService(temp);
+
+        var first = new AudioFile { FileName = "one", Extension = ".wav" };
+        var second = new AudioFile { FileName = "two", Extension = ".wav" };
+        var third = new AudioFile { FileName = "three", Extension = ".wav" };
+
+        service.AddAudio(first);
+        service.AddAudio(second);
+        service.Delete(second.Id);
+        service.AddAudio(third);
+
+        Assert.Equal(1, first.Id);
+        Assert.Equal(2, second.Id);
+        Assert.Equal(3, third.Id);
+    }
+
+    [Fact]
+    public void CanReturnToPrevious_TracksPositionInHistory()
+    {
+        using var temp = new TempDirectory();
+        var service = CreateService(temp);
+
+        Assert.False(service.CanReturnToPrevious());
+
+        service.AddAudio(new AudioFile { FileName = "one", Extension = ".wav" });
+        Assert.False(service.CanReturnToPrevious());
+
+        service.AddAudio(new AudioFile { FileName = "two", Extension = ".wav" });
+        Assert.True(service.CanReturnToPrevious());
+
+        service.ReturnToPrevious();
+        Assert.False(service.CanReturnToPrevious());
     }
 
     private static AudioService CreateService(TempDirectory temp, IYoutubeDownloader? downloader = null) =>
@@ -164,10 +202,14 @@ public class AudioServiceTests
         public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
             Task.FromResult(new YoutubeVideo { Id = id });
 
-        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(string query) =>
+        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
+            string query,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult<IEnumerable<YoutubeVideo>>([]);
 
-        public Task<YoutubePlaylist> GetPlaylistAsync(string query) =>
+        public Task<YoutubePlaylist> GetPlaylistAsync(
+            string query,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult(new YoutubePlaylist());
     }
 }
