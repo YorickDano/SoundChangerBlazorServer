@@ -63,8 +63,21 @@ def http_json(
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw) if raw else None
+            raw = resp.read().decode("utf-8", errors="replace")
+            if not raw.strip():
+                return resp.status, {
+                    "_empty_body": True,
+                    "_url": resp.geturl(),
+                    "_content_type": resp.headers.get("Content-Type", ""),
+                }
+            try:
+                return resp.status, json.loads(raw)
+            except json.JSONDecodeError:
+                return resp.status, {
+                    "_non_json_body": raw[:600],
+                    "_url": resp.geturl(),
+                    "_content_type": resp.headers.get("Content-Type", ""),
+                }
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         try:
@@ -206,9 +219,9 @@ def call_github_models(
 ) -> tuple[str, str]:
     headers = {
         "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
+        "Accept": "application/json",
         "Content-Type": "application/json",
+        "User-Agent": "ai-pr-review-workflow",
     }
 
     candidates = [model]
@@ -227,9 +240,10 @@ def call_github_models(
                 ],
                 "temperature": 0.2,
                 "max_tokens": 1200,
+                "stream": False,
             }
             status, data = http_json(MODELS_API, method="POST", headers=headers, payload=payload)
-            if status == 200 and isinstance(data, dict):
+            if status == 200 and isinstance(data, dict) and "choices" in data:
                 choices = data.get("choices") or []
                 if choices:
                     content = choices[0].get("message", {}).get("content", "").strip()
@@ -241,8 +255,8 @@ def call_github_models(
                 current_user_prompt = current_user_prompt[:8_000] + "\n... [truncated for token limit]"
                 continue
             break
-        # Only fall back to another model on rate limit, not found, or transient server errors.
-        if status not in (404, 413, 429, 500, 502, 503):
+        # Only fall back to another model on rate limit, not found, empty/non-JSON, or transient server errors.
+        if status not in (200, 404, 413, 429, 500, 502, 503):
             break
 
     raise RuntimeError(last_error or "GitHub Models returned an empty response")
