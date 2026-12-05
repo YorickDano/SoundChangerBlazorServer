@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated AI Pull Request Reviewer powered by GitHub Models (zero external API keys)."""
+"""Automated AI Pull Request Reviewer powered by Google AI Studio (Gemini API free tier)."""
 
 from __future__ import annotations
 
@@ -8,22 +8,26 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 GITHUB_API = "https://api.github.com"
-MODELS_API = "https://models.github.ai/inference/chat/completions"
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 COMMENT_MARKER = "<!-- ai-pr-review-bot -->"
 
-DEFAULT_MODEL = "openai/gpt-4.1"
-FALLBACK_MODEL = "openai/gpt-4.1-mini"
+DEFAULT_MODEL = "gemini-4-hydrogen"
+FALLBACK_MODELS = (
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
 
-# Keep each prompt safely below GitHub Models free-tier input token limits (~8k tokens).
-MAX_CHARS_PER_CHUNK = 12_000
-MAX_FILE_PATCH_CHARS = 5_500
-MAX_CHUNKS = 5
-MAX_AGENTS_MD_CHARS = 2_500
+# Gemini Flash/Hydrogen models support large context windows, so most PRs fit in a single request.
+MAX_TOTAL_DIFF_CHARS = 120_000
+MAX_FILE_PATCH_CHARS = 18_000
+MAX_AGENTS_MD_CHARS = 12_000
 
 IGNORED_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg",
@@ -57,7 +61,7 @@ def http_json(
     method: str = "GET",
     headers: dict[str, str],
     payload: dict[str, Any] | None = None,
-    timeout: int = 90,
+    timeout: int = 120,
 ) -> tuple[int, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -83,7 +87,7 @@ def http_json(
         try:
             parsed = json.loads(body)
         except json.JSONDecodeError:
-            parsed = body
+            parsed = body[:600]
         return exc.code, parsed
 
 
@@ -147,7 +151,7 @@ def file_priority(file_entry: dict[str, Any]) -> tuple[int, int]:
     return (rank, -changes)
 
 
-def build_chunks(files: list[dict[str, Any]]) -> tuple[list[list[str]], list[str]]:
+def build_diff_bundle(files: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     reviewable: list[dict[str, Any]] = []
     skipped: list[str] = []
 
@@ -161,9 +165,8 @@ def build_chunks(files: list[dict[str, Any]]) -> tuple[list[list[str]], list[str
 
     reviewable.sort(key=file_priority)
 
-    chunks: list[list[str]] = []
-    current_chunk: list[str] = []
-    current_len = 0
+    blocks: list[str] = []
+    total_len = 0
 
     for f in reviewable:
         filename = f["filename"]
@@ -179,26 +182,14 @@ def build_chunks(files: list[dict[str, Any]]) -> tuple[list[list[str]], list[str
             )
 
         block = f"### File: `{filename}` ({status}, +{additions}/-{deletions})\n```diff\n{patch}\n```"
-
-        if current_chunk and current_len + len(block) > MAX_CHARS_PER_CHUNK:
-            chunks.append(current_chunk)
-            if len(chunks) >= MAX_CHUNKS:
-                skipped.append(filename)
-                continue
-            current_chunk = []
-            current_len = 0
-
-        if len(chunks) >= MAX_CHUNKS:
+        if blocks and total_len + len(block) > MAX_TOTAL_DIFF_CHARS:
             skipped.append(filename)
             continue
 
-        current_chunk.append(block)
-        current_len += len(block)
+        blocks.append(block)
+        total_len += len(block)
 
-    if current_chunk and len(chunks) < MAX_CHUNKS:
-        chunks.append(current_chunk)
-
-    return chunks, skipped
+    return blocks, skipped
 
 
 def load_project_rules() -> str:
@@ -211,55 +202,68 @@ def load_project_rules() -> str:
     return text
 
 
-def call_github_models(
-    token: str,
+def extract_gemini_text(data: dict[str, Any]) -> str:
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = candidates[0].get("content", {}).get("parts") or []
+    texts = [
+        p.get("text", "")
+        for p in parts
+        if isinstance(p, dict) and p.get("text") and not p.get("thought")
+    ]
+    return "\n".join(texts).strip()
+
+
+def call_gemini(
+    api_key: str,
     model: str,
     system_prompt: str,
     user_prompt: str,
 ) -> tuple[str, str]:
     headers = {
-        "Authorization": f"Bearer {token}",
+        "x-goog-api-key": api_key,
         "Accept": "application/json",
         "Content-Type": "application/json",
         "User-Agent": "ai-pr-review-workflow",
     }
 
     candidates = [model]
-    if FALLBACK_MODEL not in candidates:
-        candidates.append(FALLBACK_MODEL)
+    for fallback in FALLBACK_MODELS:
+        if fallback not in candidates:
+            candidates.append(fallback)
 
     last_error = ""
-    current_user_prompt = user_prompt
     for candidate in candidates:
-        for attempt in range(2):
-            payload = {
-                "model": candidate,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": current_user_prompt},
-                ],
+        safe_model = urllib.parse.quote(candidate, safe="")
+        url = f"{GEMINI_API_BASE}/{safe_model}:generateContent"
+        payload = {
+            "systemInstruction": {
+                "parts": [{"text": system_prompt}],
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": user_prompt}],
+                }
+            ],
+            "generationConfig": {
                 "temperature": 0.2,
-                "max_tokens": 1200,
-                "stream": False,
-            }
-            status, data = http_json(MODELS_API, method="POST", headers=headers, payload=payload)
-            if status == 200 and isinstance(data, dict) and "choices" in data:
-                choices = data.get("choices") or []
-                if choices:
-                    content = choices[0].get("message", {}).get("content", "").strip()
-                    if content:
-                        return content, candidate
-            last_error = f"Model {candidate} returned HTTP {status}: {data}"
-            print(f"::warning::{last_error}", file=sys.stderr)
-            if status == 413 and attempt == 0 and len(current_user_prompt) > 8_000:
-                current_user_prompt = current_user_prompt[:8_000] + "\n... [truncated for token limit]"
-                continue
-            break
-        # Only fall back to another model on rate limit, not found, empty/non-JSON, or transient server errors.
-        if status not in (200, 404, 413, 429, 500, 502, 503):
+                "maxOutputTokens": 4096,
+            },
+        }
+        status, data = http_json(url, method="POST", headers=headers, payload=payload)
+        if status == 200 and isinstance(data, dict):
+            text = extract_gemini_text(data)
+            if text:
+                return text, candidate
+        last_error = f"Model {candidate} returned HTTP {status}: {data}"
+        print(f"::warning::{last_error}", file=sys.stderr)
+        # Do not retry other models on invalid API key / auth failure.
+        if status in (401, 403):
             break
 
-    raise RuntimeError(last_error or "GitHub Models returned an empty response")
+    raise RuntimeError(last_error or "Gemini API returned an empty response")
 
 
 def upsert_pr_comment(repo: str, pr_number: int, token: str, body: str) -> None:
@@ -303,21 +307,29 @@ def upsert_pr_comment(repo: str, pr_number: int, token: str, body: str) -> None:
 
 
 def main() -> int:
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
     pr_raw = os.environ.get("PR_NUMBER", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     model = os.environ.get("AI_REVIEW_MODEL", "").strip() or DEFAULT_MODEL
 
-    if not token or not repo or not pr_raw:
+    if not github_token or not repo or not pr_raw:
         print("Missing required env vars: GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER", file=sys.stderr)
         return 1
 
-    pr_number = int(pr_raw)
-    pr = fetch_pr_info(repo, pr_number, token)
-    files = fetch_pr_files(repo, pr_number, token)
+    if not gemini_key:
+        print(
+            "::warning::GEMINI_API_KEY secret is not configured. "
+            "Add it in Settings -> Secrets and variables -> Actions to enable AI PR review."
+        )
+        return 0
 
-    chunks, skipped = build_chunks(files)
-    if not chunks:
+    pr_number = int(pr_raw)
+    pr = fetch_pr_info(repo, pr_number, github_token)
+    files = fetch_pr_files(repo, pr_number, github_token)
+
+    diff_blocks, skipped = build_diff_bundle(files)
+    if not diff_blocks:
         print("No reviewable text diffs found in this PR; skipping AI review.")
         return 0
 
@@ -331,40 +343,30 @@ def main() -> int:
         "- Architecture or project-convention violations\n"
         "- Missing error handling or missing test coverage for risky changes\n\n"
         "Avoid nitpicks, formatting comments, or repeating what the diff obviously does. "
-        "Group findings by severity: **Critical**, **Major**, **Minor / Suggestions**. "
+        "Start with a 2-3 bullet Summary, then group findings by severity: "
+        "**Critical**, **Major**, **Minor / Suggestions** (omit empty sections). "
         "Cite exact file paths and symbols/lines when possible. "
-        "If a chunk looks solid with no real issues, say so briefly."
+        "If the PR looks solid with no real issues, say so briefly."
     )
     if project_rules:
         system_prompt += f"\n\nProject context & conventions (from AGENTS.md):\n{project_rules}"
 
     pr_title = pr.get("title", "")
-    pr_body = (pr.get("body") or "")[:1500]
+    pr_body = (pr.get("body") or "")[:2000]
     head_sha = pr.get("head", {}).get("sha", "")[:7]
 
-    sections: list[str] = []
-    used_model = model
+    user_prompt = f"PR #{pr_number}: {pr_title}\n"
+    if pr_body:
+        user_prompt += f"\nPR Description:\n{pr_body}\n"
+    user_prompt += "\nChanged files diff:\n\n" + "\n\n".join(diff_blocks)
 
-    for idx, chunk in enumerate(chunks, start=1):
-        chunk_header = (
-            f"PR #{pr_number}: {pr_title}\n"
-            f"Part {idx} of {len(chunks)}\n"
-        )
-        if idx == 1 and pr_body:
-            chunk_header += f"\nPR Description:\n{pr_body}\n"
-
-        user_prompt = chunk_header + "\nDiffs to review:\n\n" + "\n\n".join(chunk)
-        review_text, used_model = call_github_models(token, model, system_prompt, user_prompt)
-        if len(chunks) > 1:
-            sections.append(f"#### Review Batch {idx}/{len(chunks)}\n\n{review_text}")
-        else:
-            sections.append(review_text)
+    review_text, used_model = call_gemini(gemini_key, model, system_prompt, user_prompt)
 
     body_parts = [
         COMMENT_MARKER,
         f"## AI Code Review (`{used_model}` · commit `{head_sha}`)",
         "",
-        "\n\n---\n\n".join(sections),
+        review_text,
     ]
 
     if skipped:
@@ -372,11 +374,11 @@ def main() -> int:
         extra = f" (+{len(skipped) - 15} more)" if len(skipped) > 15 else ""
         body_parts.extend([
             "",
-            f"<details><summary>Skipped {len(skipped)} file(s) (binary, generated, empty diff, or chunk limit)</summary>\n\n{preview}{extra}\n\n</details>",
+            f"<details><summary>Skipped {len(skipped)} file(s) (binary, generated, empty diff, or size limit)</summary>\n\n{preview}{extra}\n\n</details>",
         ])
 
-    body_parts.append("\n<sub>Automated review via GitHub Models (free tier).</sub>")
-    upsert_pr_comment(repo, pr_number, token, "\n".join(body_parts))
+    body_parts.append("\n<sub>Automated review via Google AI Studio (Gemini API).</sub>")
+    upsert_pr_comment(repo, pr_number, github_token, "\n".join(body_parts))
     return 0
 
 

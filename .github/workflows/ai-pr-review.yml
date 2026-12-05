@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  models: read
   pull-requests: write
 
 concurrency:
@@ -21,9 +20,9 @@ concurrency:
 
 jobs:
   review:
-    name: Review PR with GitHub Models
+    name: Review PR with Gemini API
     runs-on: ubuntu-latest
-    # Skip drafts automatically; skip fork PRs where GITHUB_TOKEN cannot post comments or call models.
+    # Skip drafts automatically; skip fork PRs where secrets and write permissions are unavailable.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (
@@ -44,5 +43,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
-          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'openai/gpt-4.1' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'gemini-4-hydrogen' }}
         run: python3 .github/scripts/ai_pr_review.py
