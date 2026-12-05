@@ -7,14 +7,15 @@ public class AudioFileTests
     [Fact]
     public void Paths_CombineRootAndFileName()
     {
+        var root = Path.Combine(Path.GetTempPath(), "audio");
         var file = new AudioFile
         {
-            WWWRootPath = @"C:\audio",
+            WWWRootPath = root,
             FileName = "my song",
             Extension = ".mp3"
         };
 
-        Assert.Equal(@"C:\audio\my song.mp3", file.FilePath);
+        Assert.Equal(Path.Combine(root, "my song.mp3"), file.FilePath);
         Assert.Equal("my song.mp3", file.AudioPath);
         Assert.Equal("/my%20song.mp3", file.AudioUrl);
     }
@@ -70,12 +71,14 @@ public class AudioFileTests
     [Fact]
     public void Init_FromPath_PopulatesNameTitleAndExtension()
     {
-        var file = AudioFile.Init(@"C:\audio\Track Name.MP3", @"C:\audio");
+        var root = Path.Combine(Path.GetTempPath(), "audio");
+        var fullPath = Path.Combine(root, "Track Name.MP3");
+        var file = AudioFile.Init(fullPath, root);
 
         Assert.Equal("Track Name", file.FileName);
         Assert.Equal("Track Name", file.Title);
         Assert.Equal(".mp3", file.Extension);
-        Assert.Equal(@"C:\audio", file.WWWRootPath);
+        Assert.Equal(root, file.WWWRootPath);
         Assert.True(file.Created);
     }
 }
