@@ -17,11 +17,11 @@ GITHUB_API = "https://api.github.com"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 COMMENT_MARKER = "<!-- ai-pr-review-bot -->"
 
-DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_MODEL = "gemini-3.8-flash"
 FALLBACK_MODELS = (
-    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
 )
 
 # Gemini Flash/Hydrogen models support large context windows, so most PRs fit in a single request.
@@ -249,7 +249,7 @@ def call_gemini(
             ],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": 4096,
+                "maxOutputTokens": 16384,
             },
         }
         status, data = http_json(url, method="POST", headers=headers, payload=payload)
@@ -343,6 +343,9 @@ def main() -> int:
         "- Architecture or project-convention violations\n"
         "- Missing error handling or missing test coverage for risky changes\n\n"
         "Avoid nitpicks, formatting comments, or repeating what the diff obviously does. "
+        "Only report issues you are highly confident are real bugs or risks directly evidenced by the diff — "
+        "never guess or make unverified claims about language, library, or database behavior; if unsure, omit it. "
+        "Keep the review concise (at most 8 highest-impact findings). "
         "Start with a 2-3 bullet Summary, then group findings by severity: "
         "**Critical**, **Major**, **Minor / Suggestions** (omit empty sections). "
         "Cite exact file paths and symbols/lines when possible. "
