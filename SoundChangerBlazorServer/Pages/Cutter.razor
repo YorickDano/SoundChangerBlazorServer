@@ -1,5 +1,7 @@
 ﻿@page "/cutter"
 @implements IAsyncDisposable
+@using System.Globalization
+@using SoundChanger.Core.Utils
 
 @inject CutterViewModel ViewModel
 @inject IJSRuntime JSRuntime
@@ -9,8 +11,8 @@
 <div class="page">
     <header class="page-heading">
         <span class="eyebrow">Tool</span>
-        <h1>Cutter</h1>
-        <p>Trim the current track down to the part you want, without leaving the studio.</p>
+        <h1>Waveform Cutter</h1>
+        <p>Select a segment on a single interactive waveform bar — trim to keep it, or cut it out with a smooth crossfade splice.</p>
     </header>
 
     @if (!string.IsNullOrEmpty(ViewModel.LoadError))
@@ -32,54 +34,316 @@
     {
         <section class="panel">
             <div class="section-head">
-                <div>
-                    <span class="section-kicker">Step 01</span>
-                    <h2 class="section-title">@currentFile.Title</h2>
-                    <p class="section-copy">Choose a start and an end point, then cut the selection.</p>
+                <div class="cutter-track-head">
+                    @if (!string.IsNullOrEmpty(currentFile.ImageUrl))
+                    {
+                        <img class="cutter-track-art" src="@currentFile.ImageUrl" alt="@currentFile.Title" />
+                    }
+                    else
+                    {
+                        <span class="library-art" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none">
+                                <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                            </svg>
+                        </span>
+                    }
+                    <div class="cutter-track-meta">
+                        <span class="section-kicker">Step 01 · Source track</span>
+                        <h2 class="section-title">@currentFile.Title</h2>
+                        <div class="cutter-meta-pills">
+                            <span class="badge">@AudioFormatting.Duration(currentFile.Duration)</span>
+                            <span class="badge">@currentFile.Extension.TrimStart('.').ToUpperInvariant()</span>
+                            @if (currentFile.Size > 0)
+                            {
+                                <span class="badge">@AudioFormatting.Size(currentFile.Size)</span>
+                            }
+                        </div>
+                    </div>
                 </div>
-                <span class="badge">@AudioFormatting.Duration(currentFile.Duration)</span>
+
+                @if (ViewModel.LibraryTracks.Count > 1)
+                {
+                    <div class="cutter-track-switcher">
+                        <select id="cutterTrackSelect"
+                                class="select cutter-track-select"
+                                aria-label="Source track"
+                                value="@currentFile.Id"
+                                @onchange="OnTrackSelectedAsync">
+                            @foreach (var track in ViewModel.LibraryTracks)
+                            {
+                                <option value="@track.Id">@track.Title</option>
+                            }
+                        </select>
+                    </div>
+                }
             </div>
 
             <div class="cutter-source">
-                <audio id="player" class="audio-player cutter-player" controls preload="metadata" src="@currentFile.AudioUrl"></audio>
-
-                <div class="cutter-range">
-                    <div class="cut-slider">
-                        <div class="cut-slider-head">
-                            <label for="fromSlider">Start</label>
-                            <span id="fromValue">00:00</span>
-                        </div>
-                        <input id="fromSlider"
-                               class="range range-static"
-                               type="range"
-                               value="0"
-                               min="0"
-                               step="0.1"
-                               max="@AudioFormatting.Number(currentFile.Duration.TotalSeconds)" />
+                <!-- Mode switch & zoom toolbar -->
+                <div class="cutter-toolbar">
+                    <div class="cutter-segmented" role="tablist" aria-label="Cut mode">
+                        <button type="button"
+                                class="cutter-seg-btn @(ViewModel.Mode == AudioCutMode.KeepSelection ? "is-active-keep" : string.Empty)"
+                                @onclick="() => SetModeAsync(AudioCutMode.KeepSelection)">
+                            Keep segment
+                        </button>
+                        <button type="button"
+                                class="cutter-seg-btn @(ViewModel.Mode == AudioCutMode.RemoveSelection ? "is-active-remove" : string.Empty)"
+                                @onclick="() => SetModeAsync(AudioCutMode.RemoveSelection)">
+                            Remove segment
+                        </button>
                     </div>
 
-                    <div class="cut-slider">
-                        <div class="cut-slider-head">
-                            <label for="toSlider">End</label>
-                            <span id="toValue">@AudioFormatting.ShortDuration(currentFile.Duration)</span>
-                        </div>
-                        <input id="toSlider"
-                               class="range range-static"
-                               type="range"
-                               value="@AudioFormatting.Number(currentFile.Duration.TotalSeconds)"
-                               min="0"
-                               step="0.1"
-                               max="@AudioFormatting.Number(currentFile.Duration.TotalSeconds)" />
+                    <div class="cutter-zoom-group" aria-label="Timeline zoom">
+                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom out (-)" @onclick="ZoomOutAsync">−</button>
+                        <span id="cutterZoomLabel" class="cutter-zoom-value">1.0x</span>
+                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom in (+)" @onclick="ZoomInAsync">+</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" @onclick="ZoomToSelectionAsync">Fit sel</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Reset zoom (0)" @onclick="ZoomResetAsync">1:1</button>
                     </div>
                 </div>
 
+                <!-- Unified single interactive waveform bar -->
+                <div class="cutter-timeline">
+                    <audio id="cutterAudio" preload="auto"></audio>
+
+                    <div class="cutter-waveform-stage">
+                        <canvas id="cutterWaveform" class="cutter-waveform-canvas"></canvas>
+                        <div id="cutterWaveLoading" class="cutter-wave-loading">
+                            <span class="cutter-spinner" aria-hidden="true"></span>
+                            <span>Analyzing waveform…</span>
+                        </div>
+                    </div>
+
+                    <div id="cutterMinimapWrap" class="cutter-minimap-wrap">
+                        <canvas id="cutterMinimap" class="cutter-minimap-canvas"></canvas>
+                    </div>
+
+                    <div class="cutter-transport">
+                        <div class="cutter-transport-group">
+                            <button type="button"
+                                    id="cutterPlayBtn"
+                                    class="cutter-play-btn"
+                                    title="Play / Pause (Space)"
+                                    aria-label="Play"
+                                    @onclick="PlayPauseAsync">
+                                <span id="cutterPlayIcon">▶</span>
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="PreviewSelectionAsync">
+                                @(ViewModel.Mode == AudioCutMode.KeepSelection ? "Play selection" : "Preview splice")
+                            </button>
+                            <button type="button"
+                                    id="cutterLoopBtn"
+                                    class="btn btn-secondary btn-sm cutter-toggle-btn"
+                                    title="Loop selection (L)"
+                                    aria-pressed="false"
+                                    @onclick="ToggleLoopAsync">
+                                Loop
+                            </button>
+                        </div>
+
+                        <div class="cutter-transport-group">
+                            <div class="cutter-timecode" aria-live="off">
+                                <span id="cutterCurrentTime">00:00.0</span>
+                                <span class="cutter-timecode-sep">/</span>
+                                <span id="cutterTotalTime" class="cutter-timecode-total">@FormatClock(ViewModel.DurationSeconds)</span>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" title="Set start at playhead ([ or I)" @onclick="SetInAtPlayheadAsync">[ Start</button>
+                            <button type="button" class="btn btn-secondary btn-sm" title="Set end at playhead (] or O)" @onclick="SetOutAtPlayheadAsync">End ]</button>
+                        </div>
+
+                        <div class="cutter-transport-group cutter-volume-group">
+                            <button type="button"
+                                    id="cutterMuteBtn"
+                                    class="btn btn-secondary btn-sm cutter-vol-btn"
+                                    title="Mute / unmute"
+                                    @onclick="ToggleMuteAsync">
+                                65%
+                            </button>
+                            <input id="cutterVolSlider"
+                                   class="cutter-vol-slider"
+                                   type="range"
+                                   min="0"
+                                   max="1"
+                                   step="0.02"
+                                   value="0.65"
+                                   aria-label="Preview volume"
+                                   @oninput="OnVolumeInputAsync" />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Precision Range & Audio Polish Controls -->
+                <div class="cutter-controls-grid">
+                    <div class="cutter-subpanel">
+                        <div class="cutter-subpanel-head">
+                            <span class="cutter-subpanel-title">Precision range</span>
+                            <div class="cutter-meta-pills">
+                                <span class="badge @(ViewModel.Mode == AudioCutMode.KeepSelection ? "badge-accent" : "badge-danger")">
+                                    Sel <strong id="cutterSelectionDur">@FormatClock(ViewModel.SelectionDurationSeconds)</strong>
+                                </span>
+                                <span class="badge badge-success">
+                                    Out <strong id="cutterOutputDur">@FormatClock(ViewModel.EstimatedOutputSeconds)</strong>
+                                </span>
+                            </div>
+                        </div>
+
+                        <div class="cutter-time-grid">
+                            <div>
+                                <label class="cutter-field-label" for="cutterStartInput">Start (mm:ss.d)</label>
+                                <div class="cutter-stepper">
+                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" @onclick="() => NudgeHandleAsync(true, -0.1)">−</button>
+                                    <input id="cutterStartInput" type="text" class="cutter-time-input" value="@FormatClock(ViewModel.StartSeconds)" />
+                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" @onclick="() => NudgeHandleAsync(true, 0.1)">+</button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="cutter-field-label" for="cutterEndInput">End (mm:ss.d)</label>
+                                <div class="cutter-stepper">
+                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" @onclick="() => NudgeHandleAsync(false, -0.1)">−</button>
+                                    <input id="cutterEndInput" type="text" class="cutter-time-input" value="@FormatClock(ViewModel.EndSeconds)" />
+                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" @onclick="() => NudgeHandleAsync(false, 0.1)">+</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="cutter-presets">
+                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(0, Math.Min(30, ViewModel.DurationSeconds))">First 30s</button>
+                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(ViewModel.DurationSeconds * 0.25, ViewModel.DurationSeconds * 0.75)">Middle 50%</button>
+                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(Math.Max(0, ViewModel.DurationSeconds - 30), ViewModel.DurationSeconds)">Last 30s</button>
+                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(0, ViewModel.DurationSeconds)">Full track</button>
+                        </div>
+                    </div>
+
+                    <div class="cutter-subpanel">
+                        <div class="cutter-subpanel-head">
+                            <span class="cutter-subpanel-title">Edge polish</span>
+                            <span class="badge">Raised-cosine</span>
+                        </div>
+
+                        <div class="cutter-fade-list">
+                            <div class="cut-slider">
+                                <div class="cut-slider-head">
+                                    <label for="cutterFadeIn">Fade in</label>
+                                    <span>@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)s</span>
+                                </div>
+                                <input id="cutterFadeIn"
+                                       class="range range-static cutter-range-fade-in"
+                                       type="range"
+                                       min="0"
+                                       max="5"
+                                       step="0.1"
+                                       value="@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
+                                       @oninput="OnFadeInChangedAsync" />
+                            </div>
+
+                            <div class="cut-slider">
+                                <div class="cut-slider-head">
+                                    <label for="cutterFadeOut">Fade out</label>
+                                    <span>@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)s</span>
+                                </div>
+                                <input id="cutterFadeOut"
+                                       class="range range-static cutter-range-fade-out"
+                                       type="range"
+                                       min="0"
+                                       max="5"
+                                       step="0.1"
+                                       value="@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
+                                       @oninput="OnFadeOutChangedAsync" />
+                            </div>
+
+                            @if (ViewModel.Mode == AudioCutMode.RemoveSelection)
+                            {
+                                <div class="cut-slider">
+                                    <div class="cut-slider-head">
+                                        <label for="cutterCrossfade">Splice crossfade</label>
+                                        <span>@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)s</span>
+                                    </div>
+                                    <input id="cutterCrossfade"
+                                           class="range range-static"
+                                           type="range"
+                                           min="0"
+                                           max="2"
+                                           step="0.05"
+                                           value="@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)"
+                                           @oninput="OnCrossfadeChangedAsync" />
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Export Bar -->
                 <div class="cutter-actions">
-                    <button class="btn btn-secondary" type="button" id="playBut">Play</button>
-                    <button class="btn btn-primary" type="button" id="cutBut" disabled="@ViewModel.IsCutting">
-                        @(ViewModel.IsCutting ? "Cutting…" : "Cut selection")
+                    <div class="cutter-export-options">
+                        <div class="cutter-segmented" role="group" aria-label="Output format">
+                            <button type="button"
+                                    class="cutter-seg-btn @(ViewModel.OutputFormat == AudioOutputFormat.Mp3 ? "is-active-keep" : string.Empty)"
+                                    @onclick="() => ViewModel.SetOutputFormat(AudioOutputFormat.Mp3)">
+                                MP3
+                            </button>
+                            <button type="button"
+                                    class="cutter-seg-btn @(ViewModel.OutputFormat == AudioOutputFormat.Wav ? "is-active-keep" : string.Empty)"
+                                    @onclick="() => ViewModel.SetOutputFormat(AudioOutputFormat.Wav)">
+                                WAV
+                            </button>
+                        </div>
+
+                        @if (ViewModel.OutputFormat == AudioOutputFormat.Mp3)
+                        {
+                            <select class="select cutter-bitrate-select"
+                                    aria-label="MP3 bitrate"
+                                    value="@ViewModel.Mp3Bitrate"
+                                    @onchange="OnBitrateChanged">
+                                <option value="128">128 kbps</option>
+                                <option value="192">192 kbps</option>
+                                <option value="256">256 kbps</option>
+                                <option value="320">320 kbps</option>
+                            </select>
+                        }
+                    </div>
+
+                    <button class="btn btn-primary"
+                            type="button"
+                            id="cutBut"
+                            disabled="@ViewModel.IsCutting"
+                            @onclick="ExecuteCutAsync">
+                        @if (ViewModel.IsCutting)
+                        {
+                            <span class="cutter-spinner" aria-hidden="true"></span>
+                            <span>Cutting…</span>
+                        }
+                        else
+                        {
+                            <span>@(ViewModel.Mode == AudioCutMode.KeepSelection ? "Trim & save" : "Cut out & stitch")</span>
+                        }
                     </button>
-                    <span class="cutter-hint">The cut is saved as a new track in the studio.</span>
                 </div>
+
+                <div class="cutter-shortcuts" aria-label="Keyboard shortcuts">
+                    <span><kbd>Space</kbd> Play</span>
+                    <span><kbd>[</kbd> Start</span>
+                    <span><kbd>]</kbd> End</span>
+                    <span><kbd>L</kbd> Loop</span>
+                    <span><kbd>←</kbd><kbd>→</kbd> Seek</span>
+                    <span><kbd>Shift+Drag</kbd> Draw range</span>
+                    <span><kbd>Scroll</kbd> Zoom</span>
+                </div>
+
+                @if (!string.IsNullOrEmpty(ViewModel.StatusMessage))
+                {
+                    <div class="cutter-status" role="status">
+                        <span>@ViewModel.StatusMessage</span>
+                        <button type="button" class="inline-error-close" @onclick="ViewModel.DismissStatus" aria-label="Dismiss status">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                            </svg>
+                        </button>
+                    </div>
+                }
 
                 @if (!string.IsNullOrEmpty(ViewModel.ActionError))
                 {
@@ -106,7 +370,7 @@
                     <div>
                         <span class="section-kicker">Step 02</span>
                         <h2 class="section-title">Your cuts</h2>
-                        <p class="section-copy">Open a cut in the studio to keep working on it.</p>
+                        <p class="section-copy">Preview, open in the studio, chain another cut, download, or remove.</p>
                     </div>
                     <span class="badge">@ViewModel.Cutters.Count track@(ViewModel.Cutters.Count == 1 ? string.Empty : "s")</span>
                 </div>
@@ -114,7 +378,8 @@
                 <div class="cut-list">
                     @foreach (var cutter in ViewModel.Cutters)
                     {
-                        <article class="cut-item" @key="cutter.FileName">
+                        var isNewest = cutter.FileName == ViewModel.NewestCutFileName;
+                        <article class="cut-item @(isNewest ? "is-newest" : string.Empty)" @key="cutter.FileName">
                             <span class="library-art" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none">
                                     <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.6" />
@@ -123,13 +388,40 @@
                                 </svg>
                             </span>
                             <div class="cut-item-body">
-                                <span class="cut-item-title">@cutter.Title</span>
-                                <audio class="audio-player" controls preload="none" src="@cutter.AudioUrl"></audio>
+                                <div class="cut-item-head">
+                                    <span class="cut-item-title">@cutter.Title</span>
+                                    <div class="cutter-meta-pills">
+                                        @if (isNewest)
+                                        {
+                                            <span class="badge badge-success">New</span>
+                                        }
+                                        @if (cutter.Duration > TimeSpan.Zero)
+                                        {
+                                            <span class="badge">@AudioFormatting.ShortDuration(cutter.Duration)</span>
+                                        }
+                                        <span class="badge">@cutter.Extension.TrimStart('.').ToUpperInvariant()</span>
+                                        @if (cutter.Size > 0)
+                                        {
+                                            <span class="badge">@AudioFormatting.Size(cutter.Size)</span>
+                                        }
+                                    </div>
+                                </div>
+                                <audio class="audio-player" controls preload="metadata" src="@cutter.AudioUrl"></audio>
                             </div>
-                            <button class="btn btn-secondary btn-sm"
-                                    @onclick="() => ViewModel.Edit(cutter.FileName)">
-                                Open in studio
-                            </button>
+                            <div class="cut-item-actions">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ViewModel.Edit(cutter.FileName)">
+                                    Studio
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => LoadCutAsSourceAsync(cutter.FileName)">
+                                    Cut again
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => DownloadCutAsync(cutter)">
+                                    Download
+                                </button>
+                                <button type="button" class="btn btn-danger btn-sm" @onclick="() => ViewModel.DeleteCut(cutter.FileName)">
+                                    Delete
+                                </button>
+                            </div>
                         </article>
                     }
                 </div>
@@ -163,7 +455,7 @@
         try
         {
             _dotNetReference ??= DotNetObjectReference.Create(this);
-            await JSRuntime.InvokeVoidAsync("cutterInterop.init", _dotNetReference);
+            await JSRuntime.InvokeVoidAsync("cutterInterop.init", _dotNetReference, BuildJsConfig());
             _jsInitialized = true;
         }
         catch (Exception)
@@ -177,8 +469,170 @@
     }
 
     [JSInvokable]
+    public void OnRangeUpdated(double startSec, double endSec) =>
+        ViewModel.UpdateRange(startSec, endSec);
+
+    [JSInvokable]
     public Task Cut(double startSec, double endSec) =>
         ViewModel.CutAsync(startSec, endSec);
+
+    private object BuildJsConfig() => new
+    {
+        audioUrl = ViewModel.CurrentFile!.AudioUrl,
+        duration = ViewModel.DurationSeconds,
+        start = ViewModel.StartSeconds,
+        end = ViewModel.EndSeconds,
+        mode = ViewModel.Mode == AudioCutMode.RemoveSelection ? "remove" : "keep",
+        fadeIn = ViewModel.FadeInSeconds,
+        fadeOut = ViewModel.FadeOutSeconds,
+        crossfade = ViewModel.CrossfadeSeconds
+    };
+
+    private async Task OnTrackSelectedAsync(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var trackId))
+        {
+            return;
+        }
+
+        if (await ViewModel.SelectTrackAsync(trackId) && _jsInitialized)
+        {
+            await JSRuntime.InvokeVoidAsync("cutterInterop.loadTrack", BuildJsConfig());
+        }
+    }
+
+    private async Task LoadCutAsSourceAsync(string fileName)
+    {
+        if (await ViewModel.LoadCutAsSourceAsync(fileName) && _jsInitialized)
+        {
+            await JSRuntime.InvokeVoidAsync("cutterInterop.loadTrack", BuildJsConfig());
+        }
+    }
+
+    private async Task SetModeAsync(AudioCutMode mode)
+    {
+        ViewModel.SetMode(mode);
+        await SyncJsOptionsAsync();
+    }
+
+    private async Task OnFadeInChangedAsync(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+        {
+            ViewModel.SetFadeIn(val);
+            await SyncJsOptionsAsync();
+        }
+    }
+
+    private async Task OnFadeOutChangedAsync(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+        {
+            ViewModel.SetFadeOut(val);
+            await SyncJsOptionsAsync();
+        }
+    }
+
+    private async Task OnCrossfadeChangedAsync(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+        {
+            ViewModel.SetCrossfade(val);
+            await SyncJsOptionsAsync();
+        }
+    }
+
+    private void OnBitrateChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var bitrate))
+        {
+            ViewModel.SetMp3Bitrate(bitrate);
+        }
+    }
+
+    private async Task SyncJsOptionsAsync()
+    {
+        if (!_jsInitialized) return;
+        await JSRuntime.InvokeVoidAsync("cutterInterop.updateOptions", new
+        {
+            mode = ViewModel.Mode == AudioCutMode.RemoveSelection ? "remove" : "keep",
+            fadeIn = ViewModel.FadeInSeconds,
+            fadeOut = ViewModel.FadeOutSeconds,
+            crossfade = ViewModel.CrossfadeSeconds
+        });
+    }
+
+    private async Task ApplyPresetAsync(double start, double end)
+    {
+        ViewModel.ApplyPreset(start, end);
+        if (_jsInitialized)
+        {
+            await JSRuntime.InvokeVoidAsync("cutterInterop.setRange", ViewModel.StartSeconds, ViewModel.EndSeconds);
+        }
+    }
+
+    private async Task NudgeHandleAsync(bool isStart, double deltaSec)
+    {
+        if (!_jsInitialized) return;
+        await JSRuntime.InvokeVoidAsync("cutterInterop.nudgeHandle", isStart ? "start" : "end", deltaSec);
+    }
+
+    private async Task ExecuteCutAsync()
+    {
+        var start = ViewModel.StartSeconds;
+        var end = ViewModel.EndSeconds;
+
+        if (_jsInitialized)
+        {
+            var range = await JSRuntime.InvokeAsync<RangeDto>("cutterInterop.getRange");
+            start = range.Start;
+            end = range.End;
+        }
+
+        await ViewModel.CutAsync(start, end);
+    }
+
+    private async Task DownloadCutAsync(AudioFile cut)
+    {
+        var downloadName = $"{AudioFileName.Sanitize(cut.Title)}{cut.Extension}";
+        await JSRuntime.InvokeVoidAsync("downloadFileFromFile", downloadName, cut.AudioUrl);
+    }
+
+    private Task PlayPauseAsync() => InvokeCutterAsync("playPause");
+    private Task PreviewSelectionAsync() => InvokeCutterAsync("previewSelection");
+    private Task ToggleLoopAsync() => InvokeCutterAsync("toggleLoop");
+    private Task SetInAtPlayheadAsync() => InvokeCutterAsync("setInAtPlayhead");
+    private Task SetOutAtPlayheadAsync() => InvokeCutterAsync("setOutAtPlayhead");
+    private Task ZoomInAsync() => InvokeCutterAsync("zoomIn");
+    private Task ZoomOutAsync() => InvokeCutterAsync("zoomOut");
+    private Task ZoomToSelectionAsync() => InvokeCutterAsync("zoomToSelection");
+    private Task ZoomResetAsync() => InvokeCutterAsync("zoomReset");
+    private Task ToggleMuteAsync() => InvokeCutterAsync("toggleMute");
+
+    private async Task OnVolumeInputAsync(ChangeEventArgs e)
+    {
+        if (!_jsInitialized) return;
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var vol))
+        {
+            await JSRuntime.InvokeVoidAsync("cutterInterop.setVolume", vol);
+        }
+    }
+
+    private async Task InvokeCutterAsync(string method)
+    {
+        if (!_jsInitialized) return;
+        await JSRuntime.InvokeVoidAsync($"cutterInterop.{method}");
+    }
+
+    private static string FormatClock(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
+        var mins = (int)Math.Floor(seconds / 60);
+        var rem = seconds - mins * 60;
+        var whole = (int)Math.Floor(rem);
+        var tenths = (int)Math.Floor((rem - whole) * 10);
+        return $"{mins:00}:{whole:00}.{tenths}";
+    }
 
     private void HandleViewModelStateChanged()
     {
@@ -222,5 +676,11 @@
         }
 
         _dotNetReference?.Dispose();
+    }
+
+    private sealed class RangeDto
+    {
+        public double Start { get; set; }
+        public double End { get; set; }
     }
 }

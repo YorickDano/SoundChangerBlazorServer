@@ -45,6 +45,21 @@ public static class AudioFileName
     public static string ForCut(string? title, double startSeconds, double endSeconds) =>
         Build(title, FormattableString.Invariant($"Cutter_{startSeconds:0.##}_{endSeconds:0.##}"));
 
+    public static string ForCut(string? title, AudioCutSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        var modeTag = settings.Mode == AudioCutMode.RemoveSelection ? "Remove" : "Keep";
+        var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
+            ? $"mp3-{Math.Clamp(settings.Mp3Bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate)}k"
+            : "wav";
+
+        var suffix = FormattableString.Invariant(
+            $"Cutter_{modeTag}_{settings.StartSeconds:0.##}-{settings.EndSeconds:0.##}_{formatTag}");
+
+        return Build(title, suffix);
+    }
+
     public static string Sanitize(string? name, int maxLength = 80)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLength);

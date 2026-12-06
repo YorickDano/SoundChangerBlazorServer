@@ -1,4 +1,3 @@
-using System.Globalization;
 using FFMpegCore;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -128,7 +127,7 @@ public static class AudioProcessor
         }
     }
 
-    public static async Task CutAsync(
+    public static Task CutAsync(
         string inputPath,
         string outputPath,
         double startSeconds,
@@ -136,15 +135,38 @@ public static class AudioProcessor
         int mp3Bitrate = DefaultMp3Bitrate,
         CancellationToken cancellationToken = default)
     {
+        var outputExtension = string.IsNullOrWhiteSpace(outputPath)
+            ? string.Empty
+            : Path.GetExtension(outputPath).ToLowerInvariant();
+
+        var settings = new AudioCutSettings
+        {
+            StartSeconds = startSeconds,
+            EndSeconds = endSeconds,
+            Mode = AudioCutMode.KeepSelection,
+            OutputFormat = outputExtension == ".wav" ? AudioOutputFormat.Wav : AudioOutputFormat.Mp3,
+            Mp3Bitrate = mp3Bitrate
+        };
+
+        return CutAsync(inputPath, outputPath, settings, cancellationToken);
+    }
+
+    public static async Task CutAsync(
+        string inputPath,
+        string outputPath,
+        AudioCutSettings settings,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        ArgumentNullException.ThrowIfNull(settings);
 
-        if (!double.IsFinite(startSeconds)
-            || !double.IsFinite(endSeconds)
-            || startSeconds < 0
-            || endSeconds <= startSeconds)
+        if (!double.IsFinite(settings.StartSeconds)
+            || !double.IsFinite(settings.EndSeconds)
+            || settings.StartSeconds < 0
+            || settings.EndSeconds <= settings.StartSeconds)
         {
-            throw new ArgumentOutOfRangeException(nameof(startSeconds), "The cut range is invalid.");
+            throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
 
         var outputExtension = Path.GetExtension(outputPath).ToLowerInvariant();
@@ -153,44 +175,33 @@ public static class AudioProcessor
             throw new NotSupportedException($"Unsupported output format '{outputExtension}'.");
         }
 
-        var duration = endSeconds - startSeconds;
-        var length = duration.ToString("0.###", CultureInfo.InvariantCulture);
+        var writeMp3 = outputExtension == ".mp3";
+        var wavPath = writeMp3
+            ? Path.Combine(Path.GetTempPath(), $"soundchanger-cut-{Guid.NewGuid():N}.wav")
+            : outputPath;
 
         try
         {
-            var cut = await FFMpegArguments
-                .FromFileInput(
-                    inputPath,
-                    verifyExists: true,
-                    options => options.WithStartTime(TimeSpan.FromSeconds(startSeconds)))
-                .OutputToFile(outputPath, overwrite: true, options =>
-                {
-                    options.WithCustomArgument($"-t {length} -vn");
+            await Task.Run(() => WriteCutWav(inputPath, wavPath, settings, cancellationToken), cancellationToken)
+                      .ConfigureAwait(false);
 
-                    if (outputExtension == ".mp3")
-                    {
-                        var bitrate = Math.Clamp(mp3Bitrate, MinMp3Bitrate, MaxMp3Bitrate);
-                        options.WithAudioCodec("libmp3lame")
-                               .WithCustomArgument($"-ac 2 -b:a {bitrate}k");
-                    }
-                    else
-                    {
-                        options.WithAudioCodec("pcm_s16le");
-                    }
-                })
-                .CancellableThrough(cancellationToken)
-                .ProcessAsynchronously()
-                .ConfigureAwait(false);
-
-            if (!cut.Success)
+            if (writeMp3)
             {
-                throw new InvalidOperationException($"FFmpeg could not cut '{inputPath}'.");
+                await ConvertToMp3Async(wavPath, outputPath, settings.Mp3Bitrate, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
         catch
         {
             TryDelete(outputPath);
             throw;
+        }
+        finally
+        {
+            if (writeMp3)
+            {
+                TryDelete(wavPath);
+            }
         }
     }
 
@@ -273,6 +284,27 @@ public static class AudioProcessor
         }
 
         // Prevent overflow when the volume is above 1.0 or SoundTouch overshoots.
+        samples = new ClampingSampleProvider(samples);
+
+        if (cancellationToken.CanBeCanceled)
+        {
+            samples = new CancellableSampleProvider(samples, cancellationToken);
+        }
+
+        WaveFileWriter.CreateWaveFile16(outputPath, samples);
+    }
+
+    private static void WriteCutWav(
+        string inputPath,
+        string outputPath,
+        AudioCutSettings settings,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var reader = AudioInput.Open(inputPath);
+
+        ISampleProvider samples = new AudioCutSampleProvider(reader, reader.TotalTime, settings);
         samples = new ClampingSampleProvider(samples);
 
         if (cancellationToken.CanBeCanceled)

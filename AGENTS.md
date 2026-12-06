@@ -12,7 +12,7 @@
 - **Upload or fetch audio:** Upload local audio files (MP3/WAV directly, other audio formats converted via FFmpeg) or search/load tracks and playlists from YouTube (`yt-dlp` + YouTube Data API v3).
 - **Real-time live modification in Studio:** Adjust **Tempo** (`0.1x–2.0x`), **Pitch** (`0.1x–2.0x`, live worklet clamped to `0.25x–2.0x`), **Volume** (`0–10`), and **Bass boost** (`-10 dB` to `+10 dB`) and hear changes live during playback via Web Audio API + SoundTouch AudioWorklet, with a prominent **Live preview On/Off** switch for instant A/B comparison.
 - **Offline export & version history:** Apply the exact same DSP settings (plus output **Quality** sample-rate scaling, **MP3/WAV** format, and MP3 bitrate `128–320 kbps`) locally using SoundTouch.Net + NAudio + FFmpeg, keeping a session version history with one-click switching, revert, and deletion.
-- **Audio Cutter:** Trim the current track to any `[start, end]` range and open cuts back in the Studio.
+- **Audio Cutter:** Trim a segment (`KeepSelection`) or remove a middle section and stitch the edges (`RemoveSelection`) on a unified interactive HiDPI waveform timeline bar, with zoom/minimap, live fade-in/fade-out and splice-skip auditioning, raised-cosine fades, equal-power splice crossfade, MP3/WAV export, chained re-cutting, download, and delete.
 - **YouTube Music browser:** Connect a Google account (read-only OAuth 2.0) to browse liked music videos (category `"10"`), personalized artist recommendation shelves, and full YouTube Music search, backed by a local SQLite cache.
 
 ### Intentional scope boundaries
@@ -80,12 +80,13 @@ SoundChangerBlazorServer.sln
   - `AudioFileName.Sanitize` caches forbidden chars in `SearchValues<char>` and prefixes Windows reserved device names (`CON`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
 
 ### C. Cutter (`/cutter`)
-- **Files:** `Pages/Cutter.razor`, `ViewModels/CutterViewModel.cs`, `Services/CutterService.cs`, `wwwroot/js/cutter.interop.js`.
+- **Files:** `Pages/Cutter.razor`, `ViewModels/CutterViewModel.cs`, `Services/CutterService.cs`, `wwwroot/js/cutter.interop.js`, `SoundChanger.Core/Audio/AudioCutSampleProvider.cs`, `SoundChanger.Core/Models/AudioCutMode.cs`, `SoundChanger.Core/Models/AudioCutSettings.cs`.
 - **Invariants:**
-  - `CutterService.LoadAsync` copies the current `AudioFile` into a snapshot (never mutating shared `AudioService` instances) and skips re-probing duration when already known.
-  - `Cutter.razor` initializes `cutterInterop.init` in `OnAfterRenderAsync` whenever `!_jsInitialized && !_jsInitializing && ViewModel.IsReady` (handles async `OnInitializedAsync` yields).
-  - `CutterViewModel.StateChanged` pushes immediate UI updates so `IsCutting` renders `"Cutting…"` while FFmpeg runs.
-  - `LoadError` (no track loaded -> empty state) is separate from `ActionError` (inline dismissible error under the cutter buttons without unmounting JS bindings).
+  - `AudioCutSampleProvider` performs sample-accurate streaming cuts for both `KeepSelection` (trim) and `RemoveSelection` (cut-out + stitch), with raised-cosine fade-in/fade-out and equal-power splice crossfade, wrapped by `ClampingSampleProvider` and `CancellableSampleProvider` in `AudioProcessor.CutAsync`.
+  - `CutterService.LoadAsync` copies the current `AudioFile` into a snapshot (never mutating shared `AudioService` instances), skips re-probing duration when already known, and guards `DeleteCut` against paths outside `AudioStorageOptions.RootPath`.
+  - `Cutter.razor` initializes `cutterInterop.init` in `OnAfterRenderAsync` whenever `!_jsInitialized && !_jsInitializing && ViewModel.IsReady` (handles async `OnInitializedAsync` yields) and reloads tracks via `cutterInterop.loadTrack` when switching source or chaining a cut (`Cut again`).
+  - `CutterViewModel.StateChanged` pushes immediate UI updates so `IsCutting` renders `"Cutting…"` while processing runs.
+  - `LoadError` (no track loaded -> empty state) is separate from `ActionError` (inline dismissible error under the cutter controls without unmounting JS bindings).
 
 ### D. YouTube Music & Google OAuth (`/youtubemusic`, `/oauthcallback`)
 - **Files:** `Pages/YoutubeMusic.razor`, `ViewModels/YoutubeMusicViewModel.cs`, `Pages/OauthCallback.razor`, `ViewModels/OAuthCallbackViewModel.cs`, `SoundChanger.Infrastructure/YouTube/*`, `SoundChanger.Infrastructure/OAuth/*`, `SoundChanger.Core/OAuth/*`.
