@@ -359,8 +359,13 @@ public sealed class CutterViewModel
         return true;
     }
 
-    public void DeleteCut(string fileName)
+    public async Task DeleteCutAsync(string fileName, CancellationToken cancellationToken = default)
     {
+        if (IsCutting)
+        {
+            return;
+        }
+
         var file = _cutters.FirstOrDefault(cutter => cutter.FileName == fileName);
         if (file is null)
         {
@@ -376,7 +381,7 @@ public sealed class CutterViewModel
 
         try
         {
-            if (!_cutterService.DeleteCut(file))
+            if (!await _cutterService.DeleteCutAsync(file, cancellationToken))
             {
                 ActionError = "Could not delete the selected cut.";
                 StateChanged?.Invoke();
@@ -391,6 +396,10 @@ public sealed class CutterViewModel
 
             ActionError = null;
             StateChanged?.Invoke();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

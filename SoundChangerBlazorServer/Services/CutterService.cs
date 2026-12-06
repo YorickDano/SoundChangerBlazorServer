@@ -180,7 +180,7 @@ public sealed class CutterService
         }
     }
 
-    public bool DeleteCut(AudioFile cut)
+    public async Task<bool> DeleteCutAsync(AudioFile cut, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(cut);
 
@@ -203,10 +203,13 @@ public sealed class CutterService
             return false;
         }
 
-        if (File.Exists(fullTarget))
+        await Task.Run(() =>
         {
-            File.Delete(fullTarget);
-        }
+            if (File.Exists(fullTarget))
+            {
+                File.Delete(fullTarget);
+            }
+        }, cancellationToken).ConfigureAwait(false);
 
         return true;
     }

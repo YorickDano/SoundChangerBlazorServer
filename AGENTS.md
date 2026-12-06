@@ -83,7 +83,7 @@ SoundChangerBlazorServer.sln
 - **Files:** `Pages/Cutter.razor`, `ViewModels/CutterViewModel.cs`, `Services/CutterService.cs`, `wwwroot/js/cutter.interop.js`, `SoundChanger.Core/Audio/AudioCutSampleProvider.cs`, `SoundChanger.Core/Models/AudioCutMode.cs`, `SoundChanger.Core/Models/AudioCutSettings.cs`.
 - **Invariants:**
   - `AudioCutSampleProvider` performs sample-accurate streaming cuts for both `KeepSelection` (trim) and `RemoveSelection` (cut-out + stitch), with raised-cosine fade-in/fade-out and equal-power splice crossfade, wrapped by `ClampingSampleProvider` and `CancellableSampleProvider` in `AudioProcessor.CutAsync`.
-  - `CutterService.LoadAsync` copies the current `AudioFile` into a snapshot (never mutating shared `AudioService` instances), skips re-probing duration when already known, and guards `DeleteCut` against paths outside `AudioStorageOptions.RootPath`.
+  - `CutterService.LoadAsync` copies the current `AudioFile` into a snapshot (never mutating shared `AudioService` instances), skips re-probing duration when already known, and guards `DeleteCutAsync` against paths outside `AudioStorageOptions.RootPath` while offloading disk I/O via `Task.Run`.
   - `Cutter.razor` initializes `cutterInterop.init` in `OnAfterRenderAsync` whenever `!_jsInitialized && !_jsInitializing && ViewModel.IsReady` (handles async `OnInitializedAsync` yields) and reloads tracks via `cutterInterop.loadTrack` when switching source or chaining a cut (`Cut again`).
   - `CutterViewModel.StateChanged` pushes immediate UI updates so `IsCutting` renders `"Cutting…"` while processing runs.
   - `LoadError` (no track loaded -> empty state) is separate from `ActionError` (inline dismissible error under the cutter controls without unmounting JS bindings).

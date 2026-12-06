@@ -24,7 +24,7 @@ public sealed class AudioCutSampleProvider : ISampleProvider
     private readonly long _fadeOutFrames;
     private readonly int _crossfadeFrames;
 
-    private long _sourceFramesConsumed;
+    private long _sourceSamplesConsumed;
     private long _outputFramesEmitted;
     private bool _skippedPrefix;
     private bool _skippedRemovedSegment;
@@ -32,6 +32,8 @@ public sealed class AudioCutSampleProvider : ISampleProvider
     private int _crossfadeTailLengthFrames;
     private int _crossfadePositionFrames;
     private readonly float[] _scratchBuffer;
+
+    private long SourceFramesConsumed => _sourceSamplesConsumed / _channels;
 
     public AudioCutSampleProvider(
         ISampleProvider source,
@@ -167,7 +169,7 @@ public sealed class AudioCutSampleProvider : ISampleProvider
             _skippedPrefix = true;
         }
 
-        var remaining = _endFrame - _sourceFramesConsumed;
+        var remaining = _endFrame - SourceFramesConsumed;
         if (remaining <= 0)
         {
             return 0;
@@ -188,9 +190,9 @@ public sealed class AudioCutSampleProvider : ISampleProvider
 
             // Phase 1: Stream Part A up to (startFrame - crossfadeFrames).
             var partADirectEnd = _startFrame - _crossfadeFrames;
-            if (_sourceFramesConsumed < partADirectEnd)
+            if (SourceFramesConsumed < partADirectEnd)
             {
-                var toRead = (int)Math.Min(remainingRequest, partADirectEnd - _sourceFramesConsumed);
+                var toRead = (int)Math.Min(remainingRequest, partADirectEnd - SourceFramesConsumed);
                 var read = ReadSourceFramesExact(writeSlice, toRead);
                 totalFramesWritten += read;
                 if (read < toRead)
@@ -217,7 +219,7 @@ public sealed class AudioCutSampleProvider : ISampleProvider
                     _crossfadePositionFrames = 0;
                 }
 
-                var framesToSkip = _endFrame - _sourceFramesConsumed;
+                var framesToSkip = _endFrame - SourceFramesConsumed;
                 if (framesToSkip > 0)
                 {
                     SkipSourceFrames(framesToSkip);
@@ -309,19 +311,26 @@ public sealed class AudioCutSampleProvider : ISampleProvider
 
     private void SkipSourceFrames(long framesToSkip)
     {
-        var remainingSamples = framesToSkip * _channels;
+        var targetSamples = (_sourceSamplesConsumed + framesToSkip * _channels);
+        // Snap target to a frame boundary in case any prior read ended mid-frame.
+        targetSamples -= targetSamples % _channels;
 
-        while (remainingSamples > 0)
+        while (_sourceSamplesConsumed < targetSamples)
         {
-            var chunk = (int)Math.Min(remainingSamples, _scratchBuffer.Length);
+            var remaining = targetSamples - _sourceSamplesConsumed;
+            var chunk = (int)Math.Min(remaining, _scratchBuffer.Length);
+            if (chunk >= _channels)
+            {
+                chunk -= chunk % _channels;
+            }
+
             var read = _source.Read(_scratchBuffer.AsSpan(0, chunk));
             if (read <= 0)
             {
                 break;
             }
 
-            remainingSamples -= read;
-            _sourceFramesConsumed += read / _channels;
+            _sourceSamplesConsumed += read;
         }
     }
 
@@ -332,7 +341,8 @@ public sealed class AudioCutSampleProvider : ISampleProvider
 
         while (samplesRead < totalSamplesTarget)
         {
-            var read = _source.Read(destination.Slice(samplesRead, totalSamplesTarget - samplesRead));
+            var remaining = totalSamplesTarget - samplesRead;
+            var read = _source.Read(destination.Slice(samplesRead, remaining));
             if (read <= 0)
             {
                 break;
@@ -341,9 +351,8 @@ public sealed class AudioCutSampleProvider : ISampleProvider
             samplesRead += read;
         }
 
-        var framesRead = samplesRead / _channels;
-        _sourceFramesConsumed += framesRead;
-        return framesRead;
+        _sourceSamplesConsumed += samplesRead;
+        return samplesRead / _channels;
     }
 
     private static double SanitizeDuration(double value) =>

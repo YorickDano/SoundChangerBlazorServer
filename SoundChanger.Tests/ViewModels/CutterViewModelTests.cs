@@ -130,14 +130,14 @@ public class CutterViewModelTests
         Assert.Equal(cutFile.FilePath, vm.CurrentFile!.FilePath);
 
         // Deleting the active source is blocked.
-        vm.DeleteCut(cutFile.FileName);
+        await vm.DeleteCutAsync(cutFile.FileName, TestContext.Current.CancellationToken);
         Assert.NotNull(vm.ActionError);
         Assert.True(File.Exists(cutFile.FilePath));
 
         // Switching back to original allows deleting the cut.
         var switched = await vm.SelectTrackAsync(originalId, TestContext.Current.CancellationToken);
         Assert.True(switched);
-        vm.DeleteCut(cutFile.FileName);
+        await vm.DeleteCutAsync(cutFile.FileName, TestContext.Current.CancellationToken);
         Assert.Null(vm.ActionError);
         Assert.Empty(vm.Cutters);
         Assert.False(File.Exists(cutFile.FilePath));

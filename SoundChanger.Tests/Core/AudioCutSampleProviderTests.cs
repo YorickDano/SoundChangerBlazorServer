@@ -190,6 +190,66 @@ public class AudioCutSampleProviderTests
                 }));
     }
 
+    [Fact]
+    public void SkipAndRead_WithOddChunkSource_PreservesStereoChannelAlignment()
+    {
+        // Stereo 1000 Hz, 3 seconds: left = +0.4, right = -0.4.
+        var samples = new float[3000 * 2];
+        for (var f = 0; f < 3000; f++)
+        {
+            samples[f * 2] = 0.4f;
+            samples[f * 2 + 1] = -0.4f;
+        }
+
+        var oddChunkSource = new MaxChunkSampleProvider(samples, Stereo1000Hz, maxSamplesPerRead: 7);
+        var provider = new AudioCutSampleProvider(
+            oddChunkSource,
+            TimeSpan.FromSeconds(3),
+            new AudioCutSettings
+            {
+                StartSeconds = 1.0,
+                EndSeconds = 2.0,
+                Mode = AudioCutMode.KeepSelection
+            });
+
+        var output = ReadAll(provider, chunkSize: 64);
+
+        Assert.Equal(1000 * 2, output.Length);
+        for (var f = 0; f < 1000; f++)
+        {
+            Assert.Equal(0.4f, output[f * 2], precision: 5);
+            Assert.Equal(-0.4f, output[f * 2 + 1], precision: 5);
+        }
+    }
+
+    [Fact]
+    public void RemoveSelection_WithCrossfade_HandlesShortPartBGracefully()
+    {
+        // Metadata claims 3.0s, but actual stream ends after 2.05s (Part B has only 0.05s vs 0.2s crossfade).
+        var samples = new float[2050];
+        Array.Fill(samples, 1.0f, 0, 1000);
+        Array.Fill(samples, 0.0f, 1000, 1000);
+        Array.Fill(samples, 0.5f, 2000, 50);
+
+        var provider = new AudioCutSampleProvider(
+            new ArraySampleProvider(samples, Mono1000Hz),
+            TimeSpan.FromSeconds(3),
+            new AudioCutSettings
+            {
+                StartSeconds = 1.0,
+                EndSeconds = 2.0,
+                CrossfadeSeconds = 0.2,
+                Mode = AudioCutMode.RemoveSelection
+            });
+
+        var output = ReadAll(provider, chunkSize: 128);
+
+        Assert.Equal(1000, output.Length);
+        Assert.All(output, s => Assert.True(float.IsFinite(s)));
+        Assert.Equal(1.0f, output[799], precision: 5);
+        Assert.InRange(output[^1], 0.0f, 0.02f); // Decays cleanly to silence rather than abrupt pop
+    }
+
     private static float[] ReadAll(ISampleProvider provider, int chunkSize = 256)
     {
         var result = new List<float>();
@@ -210,5 +270,20 @@ public class AudioCutSampleProviderTests
         }
 
         return [.. result];
+    }
+
+    private sealed class MaxChunkSampleProvider(float[] samples, WaveFormat format, int maxSamplesPerRead) : ISampleProvider
+    {
+        private int _position;
+
+        public WaveFormat WaveFormat => format;
+
+        public int Read(Span<float> buffer)
+        {
+            var available = Math.Min(Math.Min(buffer.Length, maxSamplesPerRead), samples.Length - _position);
+            samples.AsSpan(_position, available).CopyTo(buffer);
+            _position += available;
+            return available;
+        }
     }
 }
