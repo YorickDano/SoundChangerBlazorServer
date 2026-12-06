@@ -83,6 +83,23 @@ public class AudioFileNameTests
         Assert.StartsWith("Song Cutter_5_10 ", result);
     }
 
+    [Fact]
+    public void ForCut_WithSettings_IncludesModeRangeAndFormat()
+    {
+        var settings = new AudioCutSettings
+        {
+            StartSeconds = 2.5,
+            EndSeconds = 14.75,
+            Mode = AudioCutMode.RemoveSelection,
+            OutputFormat = AudioOutputFormat.Mp3,
+            Mp3Bitrate = 256
+        };
+
+        var result = AudioFileName.ForCut("My/Song", settings);
+
+        Assert.StartsWith("My_Song Cutter_Remove_2.5-14.75_mp3-256k ", result);
+    }
+
     [Theory]
     [InlineData("CON")]
     [InlineData("nul")]

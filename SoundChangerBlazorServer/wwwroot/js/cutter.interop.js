@@ -1,199 +1,1580 @@
-// =============
-// SoundChanger Cutter Interop
-// =============
-// Bridge between the Blazor UI and the audio cutter logic.
-// Exposes init() and dispose() methods for the Blazor component to manage lifecycle.
+// ==========================================================
+// SoundChanger — Single-Bar Interactive Waveform Cutter Interop
+// ==========================================================
+// Renders a HiDPI waveform timeline with a unified selection bar,
+// draggable in/out handles, draggable region body, integrated playhead,
+// zoom/minimap, live fade preview, and splice-skip auditioning in Remove mode.
 
-const cutterState = (() => {
-  let controller;
-  let dotNetReference;
-  let player;
-  let playButton;
-  let fromSlider;
-  let toSlider;
-  let fromValue;
-  let toValue;
-  let previousStart = 0;
+window.cutterInterop = (() => {
+  const MIN_SELECTION_SEC = 0.1;
+  const RULER_HEIGHT = 26;
+  const HANDLE_HIT_PX = 14;
+  const MAX_ZOOM = 24;
+  const PEAK_BUCKETS = 3200;
 
-  const getNumber = (element) => {
-    if (!element) {
-      return 0;
+  let dotNetRef = null;
+  let abortController = null;
+  let resizeObserver = null;
+  let rafId = null;
+  let decodeToken = 0;
+
+  let audio = null;
+  let canvas = null;
+  let ctx = null;
+  let minimapCanvas = null;
+  let minimapCtx = null;
+  let minimapWrap = null;
+  let loadingOverlay = null;
+
+  let elPlayBtn = null;
+  let elPlayIcon = null;
+  let elCurrentTime = null;
+  let elTotalTime = null;
+  let elStartInput = null;
+  let elEndInput = null;
+  let elSelectionDur = null;
+  let elOutputDur = null;
+  let elZoomLabel = null;
+  let elLoopBtn = null;
+  let elMuteBtn = null;
+  let elVolSlider = null;
+
+  let state = createDefaultState();
+
+  function createDefaultState() {
+    return {
+      audioUrl: '',
+      duration: 0,
+      start: 0,
+      end: 0,
+      mode: 'keep', // 'keep' | 'remove'
+      fadeIn: 0,
+      fadeOut: 0,
+      crossfade: 0,
+      loop: false,
+      zoom: 1,
+      viewStart: 0,
+      playhead: 0,
+      isPlaying: false,
+      splicePreviewEnd: null,
+      baseVolume: 0.65,
+      muted: false,
+      peaks: null,
+      isDecoding: false,
+      hoverTime: null,
+      hoverZone: null,
+      drag: null,
+      canvasWidth: 800,
+      canvasHeight: 168,
+      minimapWidth: 800,
+      minimapHeight: 28
+    };
+  }
+
+  // ---------- Formatting & Parsing ----------
+
+  function formatTime(sec, showTenths = true) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const mins = Math.floor(sec / 60);
+    const rem = sec - mins * 60;
+    const whole = Math.floor(rem);
+    const tenths = Math.floor((rem - whole) * 10);
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(whole).padStart(2, '0');
+    return showTenths ? `${mm}:${ss}.${tenths}` : `${mm}:${ss}`;
+  }
+
+  function parseTimeInput(raw) {
+    if (typeof raw !== 'string') return NaN;
+    const trimmed = raw.trim().replace(',', '.');
+    if (!trimmed) return NaN;
+    if (trimmed.includes(':')) {
+      const parts = trimmed.split(':').map(Number);
+      if (parts.some(Number.isNaN)) return NaN;
+      if (parts.length === 2) return parts[0] * 60 + parts[1];
+      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+      return NaN;
+    }
+    return Number(trimmed);
+  }
+
+  function clamp(v, min, max) {
+    return Math.min(max, Math.max(min, v));
+  }
+
+  // ---------- Coordinate Conversions ----------
+
+  function getVisibleDuration() {
+    if (state.duration <= 0) return 1;
+    return state.duration / state.zoom;
+  }
+
+  function clampViewStart() {
+    const maxStart = Math.max(0, state.duration - getVisibleDuration());
+    state.viewStart = clamp(state.viewStart, 0, maxStart);
+  }
+
+  function timeToX(t) {
+    const vis = getVisibleDuration();
+    if (vis <= 0) return 0;
+    return ((t - state.viewStart) / vis) * state.canvasWidth;
+  }
+
+  function xToTime(x) {
+    const vis = getVisibleDuration();
+    return clamp(state.viewStart + (x / Math.max(1, state.canvasWidth)) * vis, 0, state.duration);
+  }
+
+  // ---------- Waveform Decoding ----------
+
+  async function decodeWaveform(url) {
+    const myToken = ++decodeToken;
+    state.peaks = null;
+    state.isDecoding = true;
+    setLoadingOverlay(true);
+    draw();
+
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const arrayBuffer = await response.arrayBuffer();
+      if (myToken !== decodeToken) return;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) throw new Error('Web Audio API not supported');
+
+      const audioCtx = new AudioCtx();
+      try {
+        const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+        if (myToken !== decodeToken) return;
+
+        if (audioBuffer.duration > 0 && (!state.duration || Math.abs(audioBuffer.duration - state.duration) > 0.25)) {
+          state.duration = audioBuffer.duration;
+          state.end = clamp(state.end || state.duration, MIN_SELECTION_SEC, state.duration);
+          state.start = clamp(state.start, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+          updateReadouts();
+        }
+
+        state.peaks = computePeaks(audioBuffer, PEAK_BUCKETS);
+      } finally {
+        audioCtx.close().catch(() => {});
+      }
+    } catch {
+      if (myToken !== decodeToken) return;
+      state.peaks = null;
+    } finally {
+      if (myToken === decodeToken) {
+        state.isDecoding = false;
+        setLoadingOverlay(false);
+        draw();
+      }
+    }
+  }
+
+  function computePeaks(audioBuffer, bucketCount) {
+    const channels = audioBuffer.numberOfChannels;
+    const length = audioBuffer.length;
+    const peaks = new Float32Array(bucketCount);
+    const blockSize = Math.max(1, Math.floor(length / bucketCount));
+    const stride = Math.max(1, Math.floor(blockSize / 64));
+
+    const channelData = [];
+    for (let c = 0; c < channels; c++) {
+      channelData.push(audioBuffer.getChannelData(c));
     }
 
-    const parsed = Number(element.value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  };
+    let globalMax = 0.0001;
 
-  const formatTime = (totalSeconds) => {
-    const clamped = Math.max(0, Math.floor(totalSeconds));
-    const hours = Math.floor(clamped / 3600);
-    const minutes = Math.floor((clamped % 3600) / 60);
-    const seconds = clamped % 60;
-    const pad = (n) => String(n).padStart(2, '0');
+    for (let i = 0; i < bucketCount; i++) {
+      const start = Math.floor((i / bucketCount) * length);
+      const end = Math.min(length, Math.floor(((i + 1) / bucketCount) * length));
+      let peak = 0;
 
-    return hours > 0
-      ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
-      : `${pad(minutes)}:${pad(seconds)}`;
-  };
+      for (let j = start; j < end; j += stride) {
+        let sample = 0;
+        for (let c = 0; c < channels; c++) {
+          const v = Math.abs(channelData[c][j]);
+          if (v > sample) sample = v;
+        }
+        if (sample > peak) peak = sample;
+      }
 
-  const syncLabels = () => {
-    if (fromValue && fromSlider) {
-      fromValue.textContent = formatTime(getNumber(fromSlider));
+      peaks[i] = peak;
+      if (peak > globalMax) globalMax = peak;
     }
 
-    if (toValue && toSlider) {
-      toValue.textContent = formatTime(getNumber(toSlider));
+    const invMax = 1 / globalMax;
+    for (let i = 0; i < bucketCount; i++) {
+      peaks[i] = Math.pow(peaks[i] * invMax, 0.85);
     }
-  };
 
-  const syncPlayLabel = () => {
-    if (!playButton || !player) {
+    return peaks;
+  }
+
+  function setLoadingOverlay(visible) {
+    if (loadingOverlay) {
+      loadingOverlay.classList.toggle('is-visible', visible);
+    }
+  }
+
+  // ---------- Canvas Sizing & Rendering ----------
+
+  function resizeCanvases() {
+    if (canvas && ctx) {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(100, Math.round(rect.width));
+      const h = Math.max(100, Math.round(rect.height));
+      state.canvasWidth = w;
+      state.canvasHeight = h;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    if (minimapCanvas && minimapCtx) {
+      const rect = minimapCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        state.minimapWidth = w;
+        state.minimapHeight = h;
+        minimapCanvas.width = Math.round(w * dpr);
+        minimapCanvas.height = Math.round(h * dpr);
+        minimapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+
+    draw();
+  }
+
+  function chooseTickStep(pixelsPerSec) {
+    const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+    const minPxBetweenMajor = 74;
+    for (const s of steps) {
+      if (s * pixelsPerSec >= minPxBetweenMajor) return s;
+    }
+    return 600;
+  }
+
+  function draw() {
+    if (!ctx || !canvas) return;
+    const w = state.canvasWidth;
+    const h = state.canvasHeight;
+    const waveTop = RULER_HEIGHT;
+    const waveHeight = h - RULER_HEIGHT;
+    const midY = waveTop + waveHeight / 2;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 1. Dark studio background matching main.css tokens
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0, '#0b101c');
+    bgGrad.addColorStop(1, '#070a12');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Ruler strip
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+    ctx.fillRect(0, 0, w, RULER_HEIGHT);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, RULER_HEIGHT + 0.5);
+    ctx.lineTo(w, RULER_HEIGHT + 0.5);
+    ctx.stroke();
+
+    // Subtle centerline
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(w, midY);
+    ctx.stroke();
+
+    if (state.duration <= 0) {
+      drawMinimap();
       return;
     }
 
-    const label = player.paused ? 'Play' : 'Pause';
-    if (playButton.tagName === 'INPUT') {
-      playButton.value = label;
+    const visDur = getVisibleDuration();
+    const pxPerSec = w / visDur;
+    const startX = timeToX(state.start);
+    const endX = timeToX(state.end);
+    const isKeep = state.mode === 'keep';
+
+    // 2. Adaptive time ruler
+    drawRuler(w, visDur, pxPerSec);
+
+    // 3. Selection region backdrop
+    const selLeft = clamp(startX, 0, w);
+    const selRight = clamp(endX, 0, w);
+    const selW = Math.max(0, selRight - selLeft);
+
+    if (isKeep) {
+      if (selW > 0) {
+        const selGrad = ctx.createLinearGradient(selLeft, waveTop, selRight, h);
+        selGrad.addColorStop(0, 'rgba(99, 102, 241, 0.20)');
+        selGrad.addColorStop(0.55, 'rgba(168, 85, 247, 0.16)');
+        selGrad.addColorStop(1, 'rgba(34, 211, 238, 0.16)');
+        ctx.fillStyle = selGrad;
+        ctx.fillRect(selLeft, waveTop, selW, waveHeight);
+      }
     } else {
-      playButton.textContent = label;
+      if (selLeft > 0) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.07)';
+        ctx.fillRect(0, waveTop, selLeft, waveHeight);
+      }
+      if (selRight < w) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.07)';
+        ctx.fillRect(selRight, waveTop, w - selRight, waveHeight);
+      }
+      if (selW > 0) {
+        ctx.fillStyle = 'rgba(251, 113, 133, 0.18)';
+        ctx.fillRect(selLeft, waveTop, selW, waveHeight);
+        drawDiagonalHatch(selLeft, waveTop, selW, waveHeight);
+      }
     }
-  };
 
-  const init = (reference) => {
-    dispose();
+    // 4. Waveform bars
+    drawWaveformBars(w, waveTop, waveHeight, midY, startX, endX, isKeep);
 
-    dotNetReference = reference;
+    // 5. Excluded region veil (Keep mode)
+    if (isKeep) {
+      ctx.fillStyle = 'rgba(7, 10, 18, 0.58)';
+      if (selLeft > 0) ctx.fillRect(0, waveTop, selLeft, waveHeight);
+      if (selRight < w) ctx.fillRect(selRight, waveTop, w - selRight, waveHeight);
+    }
 
-    player = document.getElementById('player');
-    playButton = document.getElementById('playBut');
-    const cutButton = document.getElementById('cutBut');
-    fromSlider = document.getElementById('fromSlider');
-    toSlider = document.getElementById('toSlider');
-    fromValue = document.getElementById('fromValue');
-    toValue = document.getElementById('toValue');
+    // 6. Fade-In / Fade-Out / Crossfade envelopes
+    drawFadeEnvelopes(waveTop, waveHeight, startX, endX, pxPerSec, isKeep);
 
-    if (!player || !playButton || !cutButton || !fromSlider || !toSlider) {
+    // 7. Selection rails & drag pill
+    if (selW > 0) {
+      const accent = isKeep ? '#818cf8' : '#fb7185';
+      ctx.fillStyle = accent;
+      ctx.fillRect(selLeft, waveTop, selW, 2.5);
+      ctx.fillRect(selLeft, h - 2.5, selW, 2.5);
+
+      if (selW > 76) {
+        const pillW = 36;
+        const pillH = 5;
+        const pillX = selLeft + (selW - pillW) / 2;
+        const pillY = waveTop + 6;
+        ctx.fillStyle = isKeep ? 'rgba(165, 180, 252, 0.5)' : 'rgba(253, 164, 175, 0.5)';
+        roundRect(ctx, pillX, pillY, pillW, pillH, 2.5);
+        ctx.fill();
+      }
+    }
+
+    // 8. Left & Right trim handles
+    drawHandle(startX, waveTop, waveHeight, 'start', isKeep);
+    drawHandle(endX, waveTop, waveHeight, 'end', isKeep);
+
+    // 9. Handle timestamp pills
+    drawHandleBadges(w, waveTop, startX, endX, isKeep);
+
+    // 10. Hover hairline + timestamp chip
+    if (state.hoverTime !== null && !state.drag) {
+      const hx = timeToX(state.hoverTime);
+      if (hx >= 0 && hx <= w) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(232, 237, 247, 0.34)';
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(hx + 0.5, RULER_HEIGHT);
+        ctx.lineTo(hx + 0.5, h);
+        ctx.stroke();
+        ctx.restore();
+
+        const label = formatTime(state.hoverTime);
+        ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
+        const tw = ctx.measureText(label).width + 10;
+        const bx = clamp(hx - tw / 2, 4, w - tw - 4);
+        ctx.fillStyle = 'rgba(17, 24, 39, 0.94)';
+        roundRect(ctx, bx, h - 22, tw, 17, 4);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#e8edf7';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + tw / 2, h - 13.5);
+      }
+    }
+
+    // 11. Playhead
+    const px = timeToX(state.playhead);
+    if (px >= -2 && px <= w + 2) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(34, 211, 238, 0.85)';
+      ctx.shadowBlur = 8;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px, 10);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+
+      ctx.fillStyle = '#22d3ee';
+      ctx.beginPath();
+      ctx.moveTo(px - 6, 4);
+      ctx.lineTo(px + 6, 4);
+      ctx.lineTo(px + 6, 11);
+      ctx.lineTo(px, 18);
+      ctx.lineTo(px - 6, 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    drawMinimap();
+  }
+
+  function drawRuler(w, visDur, pxPerSec) {
+    const majorStep = chooseTickStep(pxPerSec);
+    const minorStep = majorStep / 4;
+    const firstMinor = Math.floor(state.viewStart / minorStep) * minorStep;
+    const viewEnd = state.viewStart + visDur;
+
+    ctx.font = '500 10px "Cascadia Code", "SF Mono", Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+
+    for (let t = firstMinor; t <= viewEnd + minorStep; t += minorStep) {
+      if (t < 0 || t > state.duration + 0.001) continue;
+      const x = Math.round(timeToX(t)) + 0.5;
+      if (x < -1 || x > w + 1) continue;
+
+      const isMajor = Math.abs(t / majorStep - Math.round(t / majorStep)) < 0.01;
+      ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.42)' : 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, isMajor ? 14 : 20);
+      ctx.lineTo(x, RULER_HEIGHT);
+      ctx.stroke();
+
+      if (isMajor && x < w - 34) {
+        ctx.fillStyle = '#97a3b8';
+        ctx.fillText(formatTime(t, majorStep < 1), x + 4, 4);
+      }
+    }
+  }
+
+  function drawWaveformBars(w, waveTop, waveHeight, midY, startX, endX, isKeep) {
+    const barWidth = 2;
+    const barGap = 1;
+    const step = barWidth + barGap;
+    const maxBarHalf = (waveHeight / 2) - 10;
+    const visDur = getVisibleDuration();
+
+    const activeGrad = ctx.createLinearGradient(0, waveTop, 0, waveTop + waveHeight);
+    if (isKeep) {
+      activeGrad.addColorStop(0, '#a855f7');
+      activeGrad.addColorStop(0.5, '#6366f1');
+      activeGrad.addColorStop(1, '#22d3ee');
+    } else {
+      activeGrad.addColorStop(0, '#34d399');
+      activeGrad.addColorStop(0.5, '#6366f1');
+      activeGrad.addColorStop(1, '#34d399');
+    }
+
+    const inactiveColor = isKeep
+      ? 'rgba(148, 163, 184, 0.34)'
+      : 'rgba(251, 113, 133, 0.50)';
+
+    const peaks = state.peaks;
+    const peakLen = peaks ? peaks.length : 0;
+
+    for (let x = 0; x < w; x += step) {
+      const t0 = state.viewStart + (x / w) * visDur;
+      const t1 = state.viewStart + ((x + step) / w) * visDur;
+      let amp = 0.18;
+
+      if (peaks && state.duration > 0) {
+        const idx0 = clamp(Math.floor((t0 / state.duration) * peakLen), 0, peakLen - 1);
+        const idx1 = clamp(Math.ceil((t1 / state.duration) * peakLen), idx0 + 1, peakLen);
+        let maxP = 0;
+        for (let i = idx0; i < idx1; i++) {
+          if (peaks[i] > maxP) maxP = peaks[i];
+        }
+        amp = Math.max(0.04, maxP);
+      } else {
+        amp = 0.22 + 0.12 * Math.sin(t0 * 2.5) * Math.cos(t0 * 0.7);
+      }
+
+      const halfH = Math.max(2, amp * maxBarHalf);
+      const insideSelection = x + barWidth >= startX && x <= endX;
+      const isActiveBar = isKeep ? insideSelection : !insideSelection;
+
+      ctx.fillStyle = isActiveBar ? activeGrad : inactiveColor;
+      ctx.fillRect(x, midY - halfH, barWidth, halfH * 2);
+    }
+  }
+
+  function drawDiagonalHatch(x, y, width, height) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
+
+    ctx.strokeStyle = 'rgba(251, 113, 133, 0.22)';
+    ctx.lineWidth = 1.5;
+    const spacing = 14;
+    for (let offset = -height; offset < width + height; offset += spacing) {
+      ctx.beginPath();
+      ctx.moveTo(x + offset, y + height);
+      ctx.lineTo(x + offset + height, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawFadeEnvelopes(waveTop, waveHeight, startX, endX, pxPerSec, isKeep) {
+    if (isKeep) {
+      const selDur = Math.max(0.01, state.end - state.start);
+      let fi = Math.max(0, state.fadeIn);
+      let fo = Math.max(0, state.fadeOut);
+      if (fi + fo > selDur) {
+        const scale = selDur / (fi + fo);
+        fi *= scale;
+        fo *= scale;
+      }
+
+      if (fi > 0.01) {
+        drawSingleFadeCurve(startX, startX + fi * pxPerSec, waveTop, waveHeight, true, 'rgba(52, 211, 153, 0.18)', '#34d399');
+      }
+      if (fo > 0.01) {
+        drawSingleFadeCurve(endX - fo * pxPerSec, endX, waveTop, waveHeight, false, 'rgba(251, 191, 36, 0.18)', '#fbbf24');
+      }
+    } else {
+      if (state.fadeIn > 0.01) {
+        const x0 = timeToX(0);
+        drawSingleFadeCurve(x0, x0 + state.fadeIn * pxPerSec, waveTop, waveHeight, true, 'rgba(52, 211, 153, 0.16)', '#34d399');
+      }
+      if (state.fadeOut > 0.01) {
+        const xEnd = timeToX(state.duration);
+        drawSingleFadeCurve(xEnd - state.fadeOut * pxPerSec, xEnd, waveTop, waveHeight, false, 'rgba(251, 191, 36, 0.16)', '#fbbf24');
+      }
+      if (state.crossfade > 0.01 && state.start > 0 && state.end < state.duration) {
+        const cfPx = Math.min(state.crossfade, state.start, state.duration - state.end) * pxPerSec;
+        if (cfPx > 2) {
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+          ctx.fillRect(startX - cfPx, waveTop, cfPx, waveHeight);
+          ctx.fillRect(endX, waveTop, cfPx, waveHeight);
+        }
+      }
+    }
+  }
+
+  function drawSingleFadeCurve(x0, x1, waveTop, waveHeight, isFadeIn, fillStyle, strokeStyle) {
+    const steps = 20;
+    const bottom = waveTop + waveHeight;
+    ctx.save();
+    ctx.beginPath();
+    if (isFadeIn) {
+      ctx.moveTo(x0, waveTop);
+      ctx.lineTo(x1, waveTop);
+      for (let i = steps; i >= 0; i--) {
+        const t = i / steps;
+        const gain = 0.5 * (1 - Math.cos(Math.PI * t));
+        ctx.lineTo(x0 + (x1 - x0) * t, bottom - gain * waveHeight);
+      }
+      ctx.closePath();
+    } else {
+      ctx.moveTo(x0, waveTop);
+      ctx.lineTo(x1, waveTop);
+      ctx.lineTo(x1, bottom);
+      for (let i = steps; i >= 0; i--) {
+        const t = i / steps;
+        const gain = 0.5 * (1 - Math.cos(Math.PI * (1 - t)));
+        ctx.lineTo(x0 + (x1 - x0) * t, bottom - gain * waveHeight);
+      }
+      ctx.closePath();
+    }
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const gain = isFadeIn
+        ? 0.5 * (1 - Math.cos(Math.PI * t))
+        : 0.5 * (1 - Math.cos(Math.PI * (1 - t)));
+      const x = x0 + (x1 - x0) * t;
+      const y = bottom - gain * waveHeight;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawHandle(x, waveTop, waveHeight, side, isKeep) {
+    if (x < -16 || x > state.canvasWidth + 16) return;
+    const isHovered = state.hoverZone === side || state.drag?.type === side;
+    const color = isKeep
+      ? (side === 'start' ? '#6366f1' : '#a855f7')
+      : '#fb7185';
+
+    ctx.save();
+    if (isHovered) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 12;
+    }
+
+    ctx.fillStyle = color;
+    ctx.fillRect(x - 1.5, waveTop, 3, waveHeight);
+
+    const pillW = isHovered ? 14 : 11;
+    const pillH = 38;
+    const pillY = waveTop + (waveHeight - pillH) / 2;
+    roundRect(ctx, x - pillW / 2, pillY, pillW, pillH, 6);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    for (let dy = -7; dy <= 7; dy += 7) {
+      ctx.beginPath();
+      ctx.arc(x, waveTop + waveHeight / 2 + dy, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawHandleBadges(w, waveTop, startX, endX, isKeep) {
+    const startText = formatTime(state.start);
+    const endText = formatTime(state.end);
+    ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
+    const badgeH = 18;
+    const padX = 6;
+    const sw = ctx.measureText(startText).width + padX * 2;
+    const ew = ctx.measureText(endText).width + padX * 2;
+
+    let sx = clamp(startX + 6, 4, w - sw - 4);
+    let ex = clamp(endX - ew - 6, 4, w - ew - 4);
+
+    if (sx + sw + 4 > ex) {
+      sx = clamp(startX - sw - 6, 4, w - sw - 4);
+      ex = clamp(endX + 6, 4, w - ew - 4);
+    }
+
+    const by = waveTop + 6;
+    if (startX >= -20 && startX <= w + 20) {
+      drawBadge(sx, by, sw, badgeH, startText, isKeep ? 'rgba(99, 102, 241, 0.92)' : 'rgba(251, 113, 133, 0.92)');
+    }
+    if (endX >= -20 && endX <= w + 20) {
+      drawBadge(ex, by, ew, badgeH, endText, isKeep ? 'rgba(168, 85, 247, 0.92)' : 'rgba(251, 113, 133, 0.92)');
+    }
+  }
+
+  function drawBadge(x, y, w, h, text, fill) {
+    ctx.fillStyle = fill;
+    roundRect(ctx, x, y, w, h, 5);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + w / 2, y + h / 2 + 0.5);
+  }
+
+  function drawMinimap() {
+    if (!minimapWrap || !minimapCtx) return;
+    const show = state.zoom > 1.01 && state.duration > 0;
+    minimapWrap.classList.toggle('is-visible', show);
+    if (!show) return;
+
+    const w = state.minimapWidth;
+    const h = state.minimapHeight;
+    minimapCtx.clearRect(0, 0, w, h);
+
+    minimapCtx.fillStyle = '#070a12';
+    minimapCtx.fillRect(0, 0, w, h);
+
+    const peaks = state.peaks;
+    if (peaks) {
+      const bars = Math.min(w, 300);
+      const bw = w / bars;
+      minimapCtx.fillStyle = 'rgba(148, 163, 184, 0.42)';
+      for (let i = 0; i < bars; i++) {
+        const p = peaks[Math.floor((i / bars) * peaks.length)];
+        const bh = Math.max(2, p * (h - 6));
+        minimapCtx.fillRect(i * bw, (h - bh) / 2, Math.max(1, bw - 0.5), bh);
+      }
+    }
+
+    const sx = (state.start / state.duration) * w;
+    const ex = (state.end / state.duration) * w;
+    minimapCtx.fillStyle = state.mode === 'keep'
+      ? 'rgba(99, 102, 241, 0.42)'
+      : 'rgba(251, 113, 133, 0.42)';
+    minimapCtx.fillRect(sx, 0, Math.max(2, ex - sx), h);
+
+    const vx = (state.viewStart / state.duration) * w;
+    const vw = (getVisibleDuration() / state.duration) * w;
+    minimapCtx.fillStyle = 'rgba(232, 237, 247, 0.12)';
+    minimapCtx.fillRect(vx, 1, Math.max(12, vw), h - 2);
+    minimapCtx.strokeStyle = '#e8edf7';
+    minimapCtx.lineWidth = 1.5;
+    minimapCtx.strokeRect(vx + 0.75, 1, Math.max(12, vw) - 1.5, h - 2);
+
+    const px = (state.playhead / state.duration) * w;
+    minimapCtx.fillStyle = '#22d3ee';
+    minimapCtx.fillRect(px - 1, 0, 2, h);
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  // ---------- Pointer Interactions ----------
+
+  function hitTest(x, y) {
+    if (state.duration <= 0) return null;
+    if (y <= RULER_HEIGHT) return 'playhead';
+
+    const startX = timeToX(state.start);
+    const endX = timeToX(state.end);
+    const dStart = Math.abs(x - startX);
+    const dEnd = Math.abs(x - endX);
+
+    if (dStart <= HANDLE_HIT_PX && dStart <= dEnd) return 'start';
+    if (dEnd <= HANDLE_HIT_PX) return 'end';
+
+    if (x > startX && x < endX) return 'region';
+    return 'wave';
+  }
+
+  function updateCursor(zone) {
+    if (!canvas) return;
+    if (state.drag) {
+      if (state.drag.type === 'start' || state.drag.type === 'end') {
+        canvas.style.cursor = 'ew-resize';
+      } else if (state.drag.type === 'region' || state.drag.type === 'pan') {
+        canvas.style.cursor = 'grabbing';
+      } else {
+        canvas.style.cursor = 'col-resize';
+      }
       return;
     }
 
-    controller = new AbortController();
-    const { signal } = controller;
+    switch (zone) {
+      case 'start':
+      case 'end':
+        canvas.style.cursor = 'ew-resize';
+        break;
+      case 'region':
+        canvas.style.cursor = 'grab';
+        break;
+      case 'playhead':
+        canvas.style.cursor = 'col-resize';
+        break;
+      default:
+        canvas.style.cursor = 'crosshair';
+        break;
+    }
+  }
 
-    syncLabels();
-    syncPlayLabel();
+  function onCanvasPointerDown(e) {
+    if (e.button !== 0 || state.duration <= 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const t = xToTime(x);
 
-    player.addEventListener('loadedmetadata', () => {
-      if (Number.isFinite(player.duration) && player.duration > 0) {
-        const currentMax = Number(toSlider.max) || 0;
-        if (currentMax <= 0) {
-          const durationStr = player.duration.toFixed(2);
-          fromSlider.max = durationStr;
-          toSlider.max = durationStr;
-          toSlider.value = durationStr;
-          syncLabels();
-        }
+    canvas.setPointerCapture(e.pointerId);
+
+    if (e.shiftKey && y > RULER_HEIGHT) {
+      state.drag = { type: 'create', anchorTime: t, startX: x, moved: false };
+      updateCursor('start');
+      return;
+    }
+
+    const zone = hitTest(x, y);
+    if (zone === 'start' || zone === 'end') {
+      state.drag = { type: zone, startX: x, moved: true };
+    } else if (zone === 'region') {
+      state.drag = {
+        type: 'region',
+        startX: x,
+        clickTime: t,
+        origStart: state.start,
+        origEnd: state.end,
+        moved: false
+      };
+    } else {
+      state.drag = { type: 'playhead', startX: x, moved: true };
+      seekTo(t);
+    }
+
+    updateCursor(zone);
+    draw();
+  }
+
+  function onCanvasPointerMove(e) {
+    if (!canvas || state.duration <= 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = clamp(e.clientX - rect.left, 0, state.canvasWidth);
+    const y = e.clientY - rect.top;
+    const t = xToTime(x);
+
+    state.hoverTime = t;
+
+    if (!state.drag) {
+      state.hoverZone = hitTest(x, y);
+      updateCursor(state.hoverZone);
+      draw();
+      return;
+    }
+
+    const dx = x - state.drag.startX;
+
+    if (state.drag.type === 'start') {
+      state.start = clamp(t, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+      updateReadouts();
+    } else if (state.drag.type === 'end') {
+      state.end = clamp(t, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
+      updateReadouts();
+    } else if (state.drag.type === 'region') {
+      if (!state.drag.moved && Math.abs(dx) >= 4) {
+        state.drag.moved = true;
+        updateCursor('region');
       }
-    }, { signal });
-
-    fromSlider.addEventListener('input', () => {
-      const start = getNumber(fromSlider);
-      const end = getNumber(toSlider);
-
-      if (start >= end) {
-        const minGap = 0.1;
-        const max = Number(toSlider.max) || end;
-        const adjustedEnd = Math.min(max, start + minGap);
-        if (adjustedEnd > start) {
-          toSlider.value = String(adjustedEnd);
-        } else {
-          fromSlider.value = String(Math.max(0, end - minGap));
-        }
+      if (state.drag.moved) {
+        const deltaSec = (dx / Math.max(1, state.canvasWidth)) * getVisibleDuration();
+        const len = state.drag.origEnd - state.drag.origStart;
+        const newStart = clamp(state.drag.origStart + deltaSec, 0, Math.max(0, state.duration - len));
+        state.start = newStart;
+        state.end = newStart + len;
+        updateReadouts();
       }
-
-      syncLabels();
-    }, { signal });
-
-    toSlider.addEventListener('input', () => {
-      const start = getNumber(fromSlider);
-      const end = getNumber(toSlider);
-
-      if (end <= start) {
-        const minGap = 0.1;
-        const adjustedStart = Math.max(0, end - minGap);
-        if (adjustedStart < end) {
-          fromSlider.value = String(adjustedStart);
-        } else {
-          toSlider.value = String(Math.min(Number(toSlider.max) || end, start + minGap));
-        }
+    } else if (state.drag.type === 'create') {
+      state.drag.moved = true;
+      const a = Math.min(state.drag.anchorTime, t);
+      const b = Math.max(state.drag.anchorTime, t);
+      if (b - a >= MIN_SELECTION_SEC) {
+        state.start = a;
+        state.end = b;
+        updateReadouts();
       }
+    } else if (state.drag.type === 'playhead') {
+      seekTo(t);
+    }
 
-      syncLabels();
-    }, { signal });
+    draw();
+  }
 
-    player.addEventListener('timeupdate', () => {
-      const start = getNumber(fromSlider);
-      const end = getNumber(toSlider);
+  function onCanvasPointerUp(e) {
+    if (!state.drag) return;
+    const drag = state.drag;
+    state.drag = null;
 
-      if (end > start && player.currentTime >= end) {
-        player.pause();
-        player.currentTime = start;
-        syncPlayLabel();
+    if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+
+    if (drag.type === 'region' && !drag.moved) {
+      seekTo(drag.clickTime);
+    } else if (drag.type === 'start' || drag.type === 'end' || drag.type === 'region' || drag.type === 'create') {
+      notifyRangeChanged();
+    }
+
+    updateCursor(state.hoverZone);
+    draw();
+  }
+
+  function onCanvasPointerLeave() {
+    if (!state.drag) {
+      state.hoverTime = null;
+      state.hoverZone = null;
+      draw();
+    }
+  }
+
+  function onCanvasWheel(e) {
+    if (state.duration <= 0) return;
+    e.preventDefault();
+
+    const rect = canvas.getBoundingClientRect();
+    const x = clamp(e.clientX - rect.left, 0, state.canvasWidth);
+
+    if (e.shiftKey && state.zoom > 1) {
+      const panSec = (e.deltaY / 300) * getVisibleDuration();
+      state.viewStart += panSec;
+      clampViewStart();
+      draw();
+      return;
+    }
+
+    const anchorTime = xToTime(x);
+    const factor = e.deltaY < 0 ? 1.25 : 0.8;
+    applyZoom(state.zoom * factor, anchorTime, x / Math.max(1, state.canvasWidth));
+  }
+
+  function onMinimapPointerDown(e) {
+    if (state.zoom <= 1 || state.duration <= 0) return;
+    minimapCanvas.setPointerCapture(e.pointerId);
+    panMinimapToClientX(e.clientX);
+    state.drag = { type: 'minimap' };
+  }
+
+  function onMinimapPointerMove(e) {
+    if (state.drag?.type !== 'minimap') return;
+    panMinimapToClientX(e.clientX);
+  }
+
+  function onMinimapPointerUp(e) {
+    if (state.drag?.type !== 'minimap') return;
+    state.drag = null;
+    if (minimapCanvas.hasPointerCapture(e.pointerId)) {
+      minimapCanvas.releasePointerCapture(e.pointerId);
+    }
+  }
+
+  function panMinimapToClientX(clientX) {
+    const rect = minimapCanvas.getBoundingClientRect();
+    const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    state.viewStart = ratio * state.duration - getVisibleDuration() / 2;
+    clampViewStart();
+    draw();
+  }
+
+  // ---------- Zoom Helpers ----------
+
+  function applyZoom(newZoom, anchorTime = null, anchorRatio = 0.5) {
+    const clampedZoom = clamp(newZoom, 1, MAX_ZOOM);
+    const targetTime = anchorTime !== null
+      ? anchorTime
+      : state.viewStart + getVisibleDuration() * anchorRatio;
+
+    state.zoom = clampedZoom;
+    state.viewStart = targetTime - getVisibleDuration() * anchorRatio;
+    clampViewStart();
+    updateZoomLabel();
+    draw();
+  }
+
+  function zoomIn() {
+    const center = (state.start + state.end) / 2;
+    applyZoom(state.zoom * 1.5, state.isPlaying ? state.playhead : center, 0.5);
+  }
+
+  function zoomOut() {
+    applyZoom(state.zoom / 1.5);
+  }
+
+  function zoomReset() {
+    state.zoom = 1;
+    state.viewStart = 0;
+    updateZoomLabel();
+    draw();
+  }
+
+  function zoomToSelection() {
+    const selDur = Math.max(MIN_SELECTION_SEC, state.end - state.start);
+    state.zoom = clamp(state.duration / (selDur * 1.25), 1, MAX_ZOOM);
+    state.viewStart = (state.start + state.end) / 2 - getVisibleDuration() / 2;
+    clampViewStart();
+    updateZoomLabel();
+    draw();
+  }
+
+  function updateZoomLabel() {
+    if (elZoomLabel) {
+      elZoomLabel.textContent = `${state.zoom.toFixed(1)}x`;
+    }
+  }
+
+  // ---------- Playback Engine ----------
+
+  function seekTo(sec) {
+    state.playhead = clamp(sec, 0, state.duration);
+    state.splicePreviewEnd = null;
+    if (audio) {
+      try {
+        audio.currentTime = state.playhead;
+      } catch {
+        // Metadata may still be loading.
       }
-    }, { signal });
+    }
+    updateTimecodeOnly();
+    draw();
+  }
 
-    player.addEventListener('play', syncPlayLabel, { signal });
-    player.addEventListener('pause', syncPlayLabel, { signal });
-    player.addEventListener('ended', syncPlayLabel, { signal });
+  function startPlayback() {
+    if (!audio || state.duration <= 0) return;
 
-    cutButton.addEventListener('click', () => {
-      if (cutButton.disabled || !dotNetReference) {
+    if (state.mode === 'keep') {
+      if (state.playhead < state.start || state.playhead >= state.end - 0.03) {
+        state.playhead = state.start;
+        audio.currentTime = state.start;
+      }
+    } else {
+      if (state.playhead >= state.start && state.playhead < state.end) {
+        state.playhead = state.end < state.duration - 0.05 ? state.end : 0;
+        audio.currentTime = state.playhead;
+      } else if (state.playhead >= state.duration - 0.05) {
+        state.playhead = state.start > 0 ? 0 : state.end;
+        audio.currentTime = state.playhead;
+      }
+    }
+
+    applyLiveVolume(state.playhead);
+    audio.play().then(() => {
+      state.isPlaying = true;
+      updatePlayButton();
+      startRafLoop();
+    }).catch(() => {});
+  }
+
+  function pausePlayback() {
+    if (audio) audio.pause();
+    state.isPlaying = false;
+    state.splicePreviewEnd = null;
+    updatePlayButton();
+    stopRafLoop();
+    draw();
+  }
+
+  function playPause() {
+    if (state.isPlaying) {
+      pausePlayback();
+    } else {
+      state.splicePreviewEnd = null;
+      startPlayback();
+    }
+  }
+
+  function previewSelection() {
+    if (!audio || state.duration <= 0) return;
+
+    if (state.mode === 'keep') {
+      state.splicePreviewEnd = null;
+      state.playhead = state.start;
+      audio.currentTime = state.start;
+      startPlayback();
+    } else {
+      const preRoll = Math.max(0, state.start - 2.0);
+      const postEnd = Math.min(state.duration, state.end + 2.5);
+      state.splicePreviewEnd = postEnd;
+      state.playhead = state.start > 0.05 ? preRoll : state.end;
+      audio.currentTime = state.playhead;
+      startPlayback();
+    }
+  }
+
+  function applyLiveVolume(t) {
+    if (!audio) return;
+    const base = state.muted ? 0 : state.baseVolume;
+    let gain = 1.0;
+
+    if (state.mode === 'keep') {
+      const selDur = Math.max(0.01, state.end - state.start);
+      let fi = Math.max(0, state.fadeIn);
+      let fo = Math.max(0, state.fadeOut);
+      if (fi + fo > selDur) {
+        const scale = selDur / (fi + fo);
+        fi *= scale;
+        fo *= scale;
+      }
+      const rel = t - state.start;
+      if (fi > 0.01 && rel >= 0 && rel < fi) {
+        gain *= 0.5 * (1 - Math.cos(Math.PI * (rel / fi)));
+      }
+      const rem = state.end - t;
+      if (fo > 0.01 && rem >= 0 && rem < fo) {
+        gain *= 0.5 * (1 - Math.cos(Math.PI * (rem / fo)));
+      }
+    } else {
+      if (state.fadeIn > 0.01 && t < state.fadeIn) {
+        gain *= 0.5 * (1 - Math.cos(Math.PI * (t / state.fadeIn)));
+      }
+      const rem = state.duration - t;
+      if (state.fadeOut > 0.01 && rem < state.fadeOut) {
+        gain *= 0.5 * (1 - Math.cos(Math.PI * (rem / state.fadeOut)));
+      }
+    }
+
+    audio.volume = clamp(base * gain, 0, 1);
+  }
+
+  function startRafLoop() {
+    if (rafId !== null) return;
+    const tick = () => {
+      if (!state.isPlaying || !audio) {
+        rafId = null;
         return;
       }
 
-      const start = Number(getNumber(fromSlider).toFixed(2));
-      const end = Number(getNumber(toSlider).toFixed(2));
+      let t = audio.currentTime;
 
-      dotNetReference.invokeMethodAsync('Cut', start, end).catch(() => {
-        // Circuit may have disconnected while the cut request was in flight.
-      });
-    }, { signal });
-
-    playButton.addEventListener('click', () => {
-      const start = getNumber(fromSlider);
-      const end = getNumber(toSlider);
-
-      if (player.currentTime < start || player.currentTime >= end || previousStart !== start) {
-        player.currentTime = start;
-      }
-
-      previousStart = start;
-
-      if (player.paused) {
-        player.play().catch(() => {
-          syncPlayLabel();
-        });
+      if (state.mode === 'keep') {
+        if (t >= state.end) {
+          if (state.loop) {
+            t = state.start;
+            audio.currentTime = t;
+          } else {
+            state.playhead = state.start;
+            audio.currentTime = state.start;
+            pausePlayback();
+            updateTimecodeOnly();
+            return;
+          }
+        }
       } else {
-        player.pause();
+        if (t >= state.start && t < state.end - 0.02) {
+          if (state.end < state.duration - 0.04) {
+            t = state.end;
+            audio.currentTime = t;
+          } else if (state.loop) {
+            t = state.splicePreviewEnd !== null ? Math.max(0, state.start - 2.0) : 0;
+            audio.currentTime = t;
+          } else {
+            state.playhead = 0;
+            audio.currentTime = 0;
+            pausePlayback();
+            updateTimecodeOnly();
+            return;
+          }
+        }
+
+        if (state.splicePreviewEnd !== null && t >= state.splicePreviewEnd) {
+          if (state.loop) {
+            t = state.start > 0.05 ? Math.max(0, state.start - 2.0) : state.end;
+            audio.currentTime = t;
+          } else {
+            pausePlayback();
+            return;
+          }
+        }
       }
 
-      syncPlayLabel();
+      state.playhead = t;
+      applyLiveVolume(t);
+
+      if (state.zoom > 1) {
+        const visEnd = state.viewStart + getVisibleDuration();
+        if (t > visEnd - getVisibleDuration() * 0.05 || t < state.viewStart) {
+          state.viewStart = t - getVisibleDuration() * 0.15;
+          clampViewStart();
+        }
+      }
+
+      updateTimecodeOnly();
+      draw();
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function stopRafLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  // ---------- Quick Actions ----------
+
+  function toggleLoop() {
+    state.loop = !state.loop;
+    if (elLoopBtn) {
+      elLoopBtn.classList.toggle('is-active', state.loop);
+      elLoopBtn.setAttribute('aria-pressed', String(state.loop));
+    }
+    return state.loop;
+  }
+
+  function setInAtPlayhead() {
+    if (state.duration <= 0) return;
+    state.start = clamp(state.playhead, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+    updateReadouts();
+    draw();
+    notifyRangeChanged();
+  }
+
+  function setOutAtPlayhead() {
+    if (state.duration <= 0) return;
+    state.end = clamp(state.playhead, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
+    updateReadouts();
+    draw();
+    notifyRangeChanged();
+  }
+
+  function nudgeHandle(which, deltaSec) {
+    if (state.duration <= 0) return;
+    if (which === 'start') {
+      state.start = clamp(state.start + deltaSec, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+    } else {
+      state.end = clamp(state.end + deltaSec, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
+    }
+    updateReadouts();
+    draw();
+    notifyRangeChanged();
+  }
+
+  function setVolume(vol) {
+    state.baseVolume = clamp(Number(vol) || 0, 0, 1);
+    state.muted = state.baseVolume === 0;
+    applyLiveVolume(state.playhead);
+    updateVolumeUi();
+  }
+
+  function toggleMute() {
+    state.muted = !state.muted;
+    applyLiveVolume(state.playhead);
+    updateVolumeUi();
+  }
+
+  // ---------- DOM Sync ----------
+
+  function updatePlayButton() {
+    if (!elPlayBtn) return;
+    elPlayBtn.classList.toggle('is-playing', state.isPlaying);
+    if (elPlayIcon) {
+      elPlayIcon.textContent = state.isPlaying ? '❚❚' : '▶';
+    }
+    elPlayBtn.title = state.isPlaying ? 'Pause (Space)' : 'Play (Space)';
+    elPlayBtn.setAttribute('aria-label', state.isPlaying ? 'Pause' : 'Play');
+  }
+
+  function updateVolumeUi() {
+    if (elMuteBtn) {
+      const muted = state.muted || state.baseVolume === 0;
+      elMuteBtn.classList.toggle('is-muted', muted);
+      elMuteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+      elMuteBtn.textContent = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
+    }
+    if (elVolSlider && !state.muted) {
+      elVolSlider.value = String(state.baseVolume);
+    }
+  }
+
+  function updateTimecodeOnly() {
+    if (elCurrentTime) elCurrentTime.textContent = formatTime(state.playhead);
+    if (elTotalTime) elTotalTime.textContent = formatTime(state.duration);
+  }
+
+  function computeOutputDuration() {
+    const sel = Math.max(0, state.end - state.start);
+    if (state.mode === 'keep') return sel;
+    const partA = state.start;
+    const partB = Math.max(0, state.duration - state.end);
+    const cf = (partA > 0 && partB > 0) ? Math.min(state.crossfade, partA, partB) : 0;
+    return Math.max(0, partA + partB - cf);
+  }
+
+  function updateReadouts() {
+    updateTimecodeOnly();
+
+    if (elStartInput && document.activeElement !== elStartInput) {
+      elStartInput.value = formatTime(state.start);
+    }
+    if (elEndInput && document.activeElement !== elEndInput) {
+      elEndInput.value = formatTime(state.end);
+    }
+    if (elSelectionDur) {
+      elSelectionDur.textContent = formatTime(Math.max(0, state.end - state.start));
+    }
+    if (elOutputDur) {
+      elOutputDur.textContent = formatTime(computeOutputDuration());
+    }
+  }
+
+  function notifyRangeChanged() {
+    dotNetRef?.invokeMethodAsync(
+      'OnRangeUpdated',
+      Math.round(state.start * 1000) / 1000,
+      Math.round(state.end * 1000) / 1000
+    ).catch(() => {});
+  }
+
+  // ---------- Keyboard Shortcuts ----------
+
+  function onKeyDown(e) {
+    const tag = (e.target?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) return;
+
+    switch (e.code) {
+      case 'Space':
+        e.preventDefault();
+        playPause();
+        break;
+      case 'BracketLeft':
+      case 'KeyI':
+        e.preventDefault();
+        setInAtPlayhead();
+        break;
+      case 'BracketRight':
+      case 'KeyO':
+        e.preventDefault();
+        setOutAtPlayhead();
+        break;
+      case 'KeyL':
+        e.preventDefault();
+        toggleLoop();
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        seekTo(state.playhead - (e.shiftKey ? 2.0 : e.altKey ? 0.1 : 0.5));
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        seekTo(state.playhead + (e.shiftKey ? 2.0 : e.altKey ? 0.1 : 0.5));
+        break;
+      case 'Equal':
+      case 'NumpadAdd':
+        e.preventDefault();
+        zoomIn();
+        break;
+      case 'Minus':
+      case 'NumpadSubtract':
+        e.preventDefault();
+        zoomOut();
+        break;
+      case 'Digit0':
+        e.preventDefault();
+        zoomReset();
+        break;
+    }
+  }
+
+  function bindTimeInput(input, which) {
+    if (!input) return;
+    const { signal } = abortController;
+
+    const commit = () => {
+      const parsed = parseTimeInput(input.value);
+      if (!Number.isFinite(parsed)) {
+        updateReadouts();
+        return;
+      }
+      if (which === 'start') {
+        state.start = clamp(parsed, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+      } else {
+        state.end = clamp(parsed, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
+      }
+      updateReadouts();
+      draw();
+      notifyRangeChanged();
+    };
+
+    input.addEventListener('change', commit, { signal });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commit();
+        input.blur();
+      }
     }, { signal });
-  };
+  }
 
-  const dispose = () => {
-    controller?.abort();
-    controller = undefined;
-    dotNetReference = undefined;
-    player = undefined;
-    playButton = undefined;
-    fromSlider = undefined;
-    toSlider = undefined;
-    fromValue = undefined;
-    toValue = undefined;
-    previousStart = 0;
-  };
+  // ---------- Lifecycle ----------
 
-  return { init, dispose };
+  function init(reference, config) {
+    dispose();
+    dotNetRef = reference;
+
+    audio = document.getElementById('cutterAudio');
+    canvas = document.getElementById('cutterWaveform');
+    minimapCanvas = document.getElementById('cutterMinimap');
+    minimapWrap = document.getElementById('cutterMinimapWrap');
+    loadingOverlay = document.getElementById('cutterWaveLoading');
+
+    elPlayBtn = document.getElementById('cutterPlayBtn');
+    elPlayIcon = document.getElementById('cutterPlayIcon');
+    elCurrentTime = document.getElementById('cutterCurrentTime');
+    elTotalTime = document.getElementById('cutterTotalTime');
+    elStartInput = document.getElementById('cutterStartInput');
+    elEndInput = document.getElementById('cutterEndInput');
+    elSelectionDur = document.getElementById('cutterSelectionDur');
+    elOutputDur = document.getElementById('cutterOutputDur');
+    elZoomLabel = document.getElementById('cutterZoomLabel');
+    elLoopBtn = document.getElementById('cutterLoopBtn');
+    elMuteBtn = document.getElementById('cutterMuteBtn');
+    elVolSlider = document.getElementById('cutterVolSlider');
+
+    if (!audio || !canvas) return;
+
+    ctx = canvas.getContext('2d');
+    minimapCtx = minimapCanvas ? minimapCanvas.getContext('2d') : null;
+    abortController = new AbortController();
+    const { signal } = abortController;
+
+    canvas.addEventListener('pointerdown', onCanvasPointerDown, { signal });
+    canvas.addEventListener('pointermove', onCanvasPointerMove, { signal });
+    canvas.addEventListener('pointerup', onCanvasPointerUp, { signal });
+    canvas.addEventListener('pointercancel', onCanvasPointerUp, { signal });
+    canvas.addEventListener('pointerleave', onCanvasPointerLeave, { signal });
+    canvas.addEventListener('wheel', onCanvasWheel, { passive: false, signal });
+
+    if (minimapCanvas) {
+      minimapCanvas.addEventListener('pointerdown', onMinimapPointerDown, { signal });
+      minimapCanvas.addEventListener('pointermove', onMinimapPointerMove, { signal });
+      minimapCanvas.addEventListener('pointerup', onMinimapPointerUp, { signal });
+      minimapCanvas.addEventListener('pointercancel', onMinimapPointerUp, { signal });
+    }
+
+    audio.addEventListener('loadedmetadata', () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        state.duration = audio.duration;
+        if (state.end <= 0 || state.end > state.duration) {
+          state.end = state.duration;
+        }
+        state.start = clamp(state.start, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+        updateReadouts();
+        draw();
+      }
+    }, { signal });
+
+    audio.addEventListener('ended', () => {
+      if (state.loop) {
+        state.playhead = state.mode === 'keep'
+          ? state.start
+          : (state.start > 0.05 ? 0 : state.end);
+        audio.currentTime = state.playhead;
+        audio.play().catch(() => {});
+      } else {
+        pausePlayback();
+      }
+    }, { signal });
+
+    bindTimeInput(elStartInput, 'start');
+    bindTimeInput(elEndInput, 'end');
+    window.addEventListener('keydown', onKeyDown, { signal });
+
+    resizeObserver = new ResizeObserver(() => resizeCanvases());
+    resizeObserver.observe(canvas);
+    if (minimapCanvas) resizeObserver.observe(minimapCanvas);
+
+    loadTrack(config);
+  }
+
+  function loadTrack(config) {
+    if (!config) return;
+    pausePlayback();
+
+    const duration = Math.max(0, Number(config.duration) || 0);
+    const defaultStart = Number.isFinite(config.start)
+      ? clamp(config.start, 0, Math.max(0, duration - MIN_SELECTION_SEC))
+      : 0;
+    const defaultEnd = Number.isFinite(config.end) && config.end > defaultStart
+      ? clamp(config.end, defaultStart + MIN_SELECTION_SEC, duration)
+      : duration;
+
+    state.audioUrl = config.audioUrl || '';
+    state.duration = duration;
+    state.start = defaultStart;
+    state.end = defaultEnd;
+    state.mode = config.mode === 'remove' ? 'remove' : 'keep';
+    state.fadeIn = Math.max(0, Number(config.fadeIn) || 0);
+    state.fadeOut = Math.max(0, Number(config.fadeOut) || 0);
+    state.crossfade = Math.max(0, Number(config.crossfade) || 0);
+    state.zoom = 1;
+    state.viewStart = 0;
+    state.playhead = defaultStart;
+    state.hoverTime = null;
+    state.drag = null;
+
+    if (audio) {
+      audio.src = state.audioUrl;
+      audio.load();
+      audio.volume = state.muted ? 0 : state.baseVolume;
+    }
+
+    updateVolumeUi();
+    updatePlayButton();
+    updateZoomLabel();
+    updateReadouts();
+    resizeCanvases();
+
+    if (state.audioUrl) {
+      decodeWaveform(state.audioUrl);
+    }
+  }
+
+  function updateOptions(options) {
+    if (!options) return;
+    if (options.mode === 'keep' || options.mode === 'remove') {
+      state.mode = options.mode;
+    }
+    if (Number.isFinite(options.fadeIn)) state.fadeIn = Math.max(0, options.fadeIn);
+    if (Number.isFinite(options.fadeOut)) state.fadeOut = Math.max(0, options.fadeOut);
+    if (Number.isFinite(options.crossfade)) state.crossfade = Math.max(0, options.crossfade);
+
+    updateReadouts();
+    draw();
+  }
+
+  function setRange(startSec, endSec) {
+    if (state.duration <= 0) return;
+    const s = clamp(Number(startSec) || 0, 0, Math.max(0, state.duration - MIN_SELECTION_SEC));
+    const e = clamp(Number(endSec) || state.duration, s + MIN_SELECTION_SEC, state.duration);
+    state.start = s;
+    state.end = e;
+    updateReadouts();
+    draw();
+  }
+
+  function getRange() {
+    return {
+      start: Math.round(state.start * 1000) / 1000,
+      end: Math.round(state.end * 1000) / 1000
+    };
+  }
+
+  function dispose() {
+    decodeToken++;
+    stopRafLoop();
+    if (audio) audio.pause();
+    abortController?.abort();
+    abortController = null;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    dotNetRef = null;
+    audio = null;
+    canvas = null;
+    ctx = null;
+    minimapCanvas = null;
+    minimapCtx = null;
+    state = createDefaultState();
+  }
+
+  return {
+    init,
+    loadTrack,
+    updateOptions,
+    setRange,
+    getRange,
+    playPause,
+    previewSelection,
+    toggleLoop,
+    setInAtPlayhead,
+    setOutAtPlayhead,
+    nudgeHandle,
+    zoomIn,
+    zoomOut,
+    zoomToSelection,
+    zoomReset,
+    setVolume,
+    toggleMute,
+    dispose
+  };
 })();
-
-window.cutterInterop = cutterState;
