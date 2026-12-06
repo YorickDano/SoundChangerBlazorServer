@@ -54,10 +54,11 @@ first start after upgrading, `App_Data/youtube-tracks.json` is imported into the
 database and then removed. The database uses WAL mode and is written in
 transactions, so it survives restarts and does not require a separate server.
 
-For local development, prefer user secrets:
+For local development, keep real credentials out of `appsettings.json` (which is tracked in git with empty secret placeholders) and use user secrets (or the gitignored `appsettings.Development.json`):
 
 ```bash
 dotnet user-secrets set "YoutubeApiSettings:ApiKey" "..." --project SoundChangerBlazorServer
+dotnet user-secrets set "Google:ClientId" "..." --project SoundChangerBlazorServer
 dotnet user-secrets set "Google:ClientSecret" "..." --project SoundChangerBlazorServer
 ```
 

@@ -21,6 +21,8 @@
 **/obj
 **/secrets.dev.yaml
 **/values.dev.yaml
+**/appsettings.Development.json
+**/appsettings.Local.json
 # Windows-only binaries; the Linux image installs ffmpeg and yt-dlp globally.
 **/wwwroot/ffmpeg.exe
 **/wwwroot/yt-dlp.exe

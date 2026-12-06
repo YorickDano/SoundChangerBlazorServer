@@ -379,6 +379,6 @@ FodyWeavers.xsd
 /SoundChangerBlazorServer/Tools/yt-dlp.exe
 /SoundChangerBlazorServer/Tools/ffmpeg.exe
 
-# User secrets / local config - contain real credentials
-SoundChangerBlazorServer/appsettings.json
+# Local config overrides that may contain real credentials
 SoundChangerBlazorServer/appsettings.Development.json
+SoundChangerBlazorServer/appsettings.Local.json

@@ -104,7 +104,7 @@ SoundChangerBlazorServer.sln
 - **External tools:**
   - **Windows:** Bundled `SoundChangerBlazorServer/Tools/ffmpeg.exe` and `yt-dlp.exe` (gitignored); `AudioProcessor.ConfigureFFmpeg(toolsPath)` runs on Windows startup.
   - **Linux / Docker:** `ffmpeg` and `yt-dlp` are installed globally on `PATH` (see `SoundChangerBlazorServer/Dockerfile`); Windows `.exe` files are excluded via MSBuild condition.
-- **Configuration (`appsettings.json` / user secrets / env vars):**
+- **Configuration (`appsettings.json` committed with safe defaults and empty secrets; use `dotnet user-secrets`, gitignored `appsettings.Development.json`, or env vars for real credentials):**
   - `YoutubeApiSettings:ApiKey`
   - `YoutubeDownloaderSettings:BaseVideoUrl`, `BasePlaylistUrl`
   - `Google:ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `TokenUrl`, `AuthUrl`
