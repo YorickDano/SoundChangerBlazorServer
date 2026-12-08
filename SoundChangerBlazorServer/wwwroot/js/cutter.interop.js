@@ -268,17 +268,24 @@ window.cutterInterop = (() => {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Dark studio background matching main.css tokens
+    // 1. Deep sumi-ink studio background matching main.css tokens
     const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-    bgGrad.addColorStop(0, '#0b101c');
-    bgGrad.addColorStop(1, '#070a12');
+    bgGrad.addColorStop(0, '#0b0b0e');
+    bgGrad.addColorStop(1, '#060608');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
+    // Subtle diffused ink mist at top center
+    const mistGrad = ctx.createRadialGradient(w * 0.5, waveTop, 10, w * 0.5, waveTop, w * 0.55);
+    mistGrad.addColorStop(0, 'rgba(255, 255, 255, 0.045)');
+    mistGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = mistGrad;
+    ctx.fillRect(0, waveTop, w, waveHeight);
+
     // Ruler strip
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
     ctx.fillRect(0, 0, w, RULER_HEIGHT);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.strokeStyle = 'rgba(244, 241, 235, 0.08)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, RULER_HEIGHT + 0.5);
@@ -286,7 +293,7 @@ window.cutterInterop = (() => {
     ctx.stroke();
 
     // Subtle centerline
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.strokeStyle = 'rgba(244, 241, 235, 0.06)';
     ctx.beginPath();
     ctx.moveTo(0, midY);
     ctx.lineTo(w, midY);
@@ -314,23 +321,23 @@ window.cutterInterop = (() => {
     if (isKeep) {
       if (selW > 0) {
         const selGrad = ctx.createLinearGradient(selLeft, waveTop, selRight, h);
-        selGrad.addColorStop(0, 'rgba(99, 102, 241, 0.20)');
-        selGrad.addColorStop(0.55, 'rgba(168, 85, 247, 0.16)');
-        selGrad.addColorStop(1, 'rgba(34, 211, 238, 0.16)');
+        selGrad.addColorStop(0, 'rgba(247, 245, 240, 0.11)');
+        selGrad.addColorStop(0.55, 'rgba(236, 234, 229, 0.065)');
+        selGrad.addColorStop(1, 'rgba(247, 245, 240, 0.095)');
         ctx.fillStyle = selGrad;
         ctx.fillRect(selLeft, waveTop, selW, waveHeight);
       }
     } else {
       if (selLeft > 0) {
-        ctx.fillStyle = 'rgba(52, 211, 153, 0.07)';
+        ctx.fillStyle = 'rgba(247, 245, 240, 0.045)';
         ctx.fillRect(0, waveTop, selLeft, waveHeight);
       }
       if (selRight < w) {
-        ctx.fillStyle = 'rgba(52, 211, 153, 0.07)';
+        ctx.fillStyle = 'rgba(247, 245, 240, 0.045)';
         ctx.fillRect(selRight, waveTop, w - selRight, waveHeight);
       }
       if (selW > 0) {
-        ctx.fillStyle = 'rgba(251, 113, 133, 0.18)';
+        ctx.fillStyle = 'rgba(214, 40, 40, 0.17)';
         ctx.fillRect(selLeft, waveTop, selW, waveHeight);
         drawDiagonalHatch(selLeft, waveTop, selW, waveHeight);
       }
@@ -341,7 +348,7 @@ window.cutterInterop = (() => {
 
     // 5. Excluded region veil (Keep mode)
     if (isKeep) {
-      ctx.fillStyle = 'rgba(7, 10, 18, 0.58)';
+      ctx.fillStyle = 'rgba(6, 6, 8, 0.62)';
       if (selLeft > 0) ctx.fillRect(0, waveTop, selLeft, waveHeight);
       if (selRight < w) ctx.fillRect(selRight, waveTop, w - selRight, waveHeight);
     }
@@ -351,17 +358,17 @@ window.cutterInterop = (() => {
 
     // 7. Selection rails & drag pill
     if (selW > 0) {
-      const accent = isKeep ? '#818cf8' : '#fb7185';
+      const accent = isKeep ? 'rgba(247, 245, 240, 0.85)' : '#d62828';
       ctx.fillStyle = accent;
-      ctx.fillRect(selLeft, waveTop, selW, 2.5);
-      ctx.fillRect(selLeft, h - 2.5, selW, 2.5);
+      ctx.fillRect(selLeft, waveTop, selW, 2);
+      ctx.fillRect(selLeft, h - 2, selW, 2);
 
       if (selW > 76) {
         const pillW = 36;
         const pillH = 5;
         const pillX = selLeft + (selW - pillW) / 2;
         const pillY = waveTop + 6;
-        ctx.fillStyle = isKeep ? 'rgba(165, 180, 252, 0.5)' : 'rgba(253, 164, 175, 0.5)';
+        ctx.fillStyle = isKeep ? 'rgba(247, 245, 240, 0.36)' : 'rgba(214, 40, 40, 0.55)';
         roundRect(ctx, pillX, pillY, pillW, pillH, 2.5);
         ctx.fill();
       }
@@ -379,7 +386,7 @@ window.cutterInterop = (() => {
       const hx = timeToX(state.hoverTime);
       if (hx >= 0 && hx <= w) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(232, 237, 247, 0.34)';
+        ctx.strokeStyle = 'rgba(244, 241, 235, 0.32)';
         ctx.setLineDash([3, 3]);
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -390,42 +397,41 @@ window.cutterInterop = (() => {
 
         const label = formatTime(state.hoverTime);
         ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
-        const tw = ctx.measureText(label).width + 10;
+        const tw = ctx.measureText(label).width + 12;
         const bx = clamp(hx - tw / 2, 4, w - tw - 4);
-        ctx.fillStyle = 'rgba(17, 24, 39, 0.94)';
-        roundRect(ctx, bx, h - 22, tw, 17, 4);
+        ctx.fillStyle = 'rgba(16, 16, 20, 0.94)';
+        roundRect(ctx, bx, h - 23, tw, 18, 9);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+        ctx.strokeStyle = 'rgba(244, 241, 235, 0.2)';
         ctx.lineWidth = 1;
         ctx.stroke();
-        ctx.fillStyle = '#e8edf7';
+        ctx.fillStyle = '#eceae5';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, bx + tw / 2, h - 13.5);
+        ctx.fillText(label, bx + tw / 2, h - 14);
       }
     }
 
-    // 11. Playhead
+    // 11. Playhead (crimson bleeding ink droplet)
     const px = timeToX(state.playhead);
     if (px >= -2 && px <= w + 2) {
       ctx.save();
-      ctx.shadowColor = 'rgba(34, 211, 238, 0.85)';
-      ctx.shadowBlur = 8;
-      ctx.strokeStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(214, 40, 40, 0.9)';
+      ctx.shadowBlur = 10;
+      ctx.strokeStyle = '#d62828';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(px, 10);
+      ctx.moveTo(px, 12);
       ctx.lineTo(px, h);
       ctx.stroke();
 
-      ctx.fillStyle = '#22d3ee';
+      ctx.fillStyle = '#d62828';
       ctx.beginPath();
-      ctx.moveTo(px - 6, 4);
-      ctx.lineTo(px + 6, 4);
-      ctx.lineTo(px + 6, 11);
-      ctx.lineTo(px, 18);
-      ctx.lineTo(px - 6, 11);
-      ctx.closePath();
+      ctx.arc(px, 11, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f7f5f0';
+      ctx.beginPath();
+      ctx.arc(px, 11, 2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -449,7 +455,7 @@ window.cutterInterop = (() => {
       if (x < -1 || x > w + 1) continue;
 
       const isMajor = Math.abs(t / majorStep - Math.round(t / majorStep)) < 0.01;
-      ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.42)' : 'rgba(148, 163, 184, 0.16)';
+      ctx.strokeStyle = isMajor ? 'rgba(244, 241, 235, 0.32)' : 'rgba(244, 241, 235, 0.12)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, isMajor ? 14 : 20);
@@ -457,7 +463,7 @@ window.cutterInterop = (() => {
       ctx.stroke();
 
       if (isMajor && x < w - 34) {
-        ctx.fillStyle = '#97a3b8';
+        ctx.fillStyle = '#9e9b94';
         ctx.fillText(formatTime(t, majorStep < 1), x + 4, 4);
       }
     }
@@ -472,18 +478,18 @@ window.cutterInterop = (() => {
 
     const activeGrad = ctx.createLinearGradient(0, waveTop, 0, waveTop + waveHeight);
     if (isKeep) {
-      activeGrad.addColorStop(0, '#a855f7');
-      activeGrad.addColorStop(0.5, '#6366f1');
-      activeGrad.addColorStop(1, '#22d3ee');
+      activeGrad.addColorStop(0, '#f7f5f0');
+      activeGrad.addColorStop(0.5, '#d6d3cc');
+      activeGrad.addColorStop(1, '#9e9b94');
     } else {
-      activeGrad.addColorStop(0, '#34d399');
-      activeGrad.addColorStop(0.5, '#6366f1');
-      activeGrad.addColorStop(1, '#34d399');
+      activeGrad.addColorStop(0, '#f7f5f0');
+      activeGrad.addColorStop(0.5, '#cfccc4');
+      activeGrad.addColorStop(1, '#f7f5f0');
     }
 
     const inactiveColor = isKeep
-      ? 'rgba(148, 163, 184, 0.34)'
-      : 'rgba(251, 113, 133, 0.50)';
+      ? 'rgba(244, 241, 235, 0.24)'
+      : 'rgba(214, 40, 40, 0.50)';
 
     const peaks = state.peaks;
     const peakLen = peaks ? peaks.length : 0;
@@ -510,7 +516,8 @@ window.cutterInterop = (() => {
       const isActiveBar = isKeep ? insideSelection : !insideSelection;
 
       ctx.fillStyle = isActiveBar ? activeGrad : inactiveColor;
-      ctx.fillRect(x, midY - halfH, barWidth, halfH * 2);
+      roundRect(ctx, x, midY - halfH, barWidth, halfH * 2, 1);
+      ctx.fill();
     }
   }
 
@@ -520,7 +527,7 @@ window.cutterInterop = (() => {
     ctx.rect(x, y, width, height);
     ctx.clip();
 
-    ctx.strokeStyle = 'rgba(251, 113, 133, 0.22)';
+    ctx.strokeStyle = 'rgba(214, 40, 40, 0.24)';
     ctx.lineWidth = 1.5;
     const spacing = 14;
     for (let offset = -height; offset < width + height; offset += spacing) {
@@ -544,24 +551,24 @@ window.cutterInterop = (() => {
       }
 
       if (fi > 0.01) {
-        drawSingleFadeCurve(startX, startX + fi * pxPerSec, waveTop, waveHeight, true, 'rgba(52, 211, 153, 0.18)', '#34d399');
+        drawSingleFadeCurve(startX, startX + fi * pxPerSec, waveTop, waveHeight, true, 'rgba(247, 245, 240, 0.14)', '#f7f5f0');
       }
       if (fo > 0.01) {
-        drawSingleFadeCurve(endX - fo * pxPerSec, endX, waveTop, waveHeight, false, 'rgba(251, 191, 36, 0.18)', '#fbbf24');
+        drawSingleFadeCurve(endX - fo * pxPerSec, endX, waveTop, waveHeight, false, 'rgba(214, 40, 40, 0.16)', '#d62828');
       }
     } else {
       if (state.fadeIn > 0.01) {
         const x0 = timeToX(0);
-        drawSingleFadeCurve(x0, x0 + state.fadeIn * pxPerSec, waveTop, waveHeight, true, 'rgba(52, 211, 153, 0.16)', '#34d399');
+        drawSingleFadeCurve(x0, x0 + state.fadeIn * pxPerSec, waveTop, waveHeight, true, 'rgba(247, 245, 240, 0.14)', '#f7f5f0');
       }
       if (state.fadeOut > 0.01) {
         const xEnd = timeToX(state.duration);
-        drawSingleFadeCurve(xEnd - state.fadeOut * pxPerSec, xEnd, waveTop, waveHeight, false, 'rgba(251, 191, 36, 0.16)', '#fbbf24');
+        drawSingleFadeCurve(xEnd - state.fadeOut * pxPerSec, xEnd, waveTop, waveHeight, false, 'rgba(214, 40, 40, 0.16)', '#d62828');
       }
       if (state.crossfade > 0.01 && state.start > 0 && state.end < state.duration) {
         const cfPx = Math.min(state.crossfade, state.start, state.duration - state.end) * pxPerSec;
         if (cfPx > 2) {
-          ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+          ctx.fillStyle = 'rgba(214, 40, 40, 0.22)';
           ctx.fillRect(startX - cfPx, waveTop, cfPx, waveHeight);
           ctx.fillRect(endX, waveTop, cfPx, waveHeight);
         }
@@ -618,13 +625,13 @@ window.cutterInterop = (() => {
     if (x < -16 || x > state.canvasWidth + 16) return;
     const isHovered = state.hoverZone === side || state.drag?.type === side;
     const color = isKeep
-      ? (side === 'start' ? '#6366f1' : '#a855f7')
-      : '#fb7185';
+      ? (side === 'start' ? '#f7f5f0' : '#d6d3cc')
+      : '#d62828';
 
     ctx.save();
     if (isHovered) {
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 12;
+      ctx.shadowColor = isKeep ? 'rgba(255, 255, 255, 0.55)' : 'rgba(214, 40, 40, 0.75)';
+      ctx.shadowBlur = 14;
     }
 
     ctx.fillStyle = color;
@@ -633,14 +640,14 @@ window.cutterInterop = (() => {
     const pillW = isHovered ? 14 : 11;
     const pillH = 38;
     const pillY = waveTop + (waveHeight - pillH) / 2;
-    roundRect(ctx, x - pillW / 2, pillY, pillW, pillH, 6);
+    roundRect(ctx, x - pillW / 2, pillY, pillW, pillH, pillW / 2);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.strokeStyle = isKeep ? 'rgba(10, 10, 14, 0.45)' : 'rgba(255, 255, 255, 0.65)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = isKeep ? '#09090b' : '#ffffff';
     for (let dy = -7; dy <= 7; dy += 7) {
       ctx.beginPath();
       ctx.arc(x, waveTop + waveHeight / 2 + dy, 1.3, 0, Math.PI * 2);
@@ -654,7 +661,7 @@ window.cutterInterop = (() => {
     const endText = formatTime(state.end);
     ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
     const badgeH = 18;
-    const padX = 6;
+    const padX = 7;
     const sw = ctx.measureText(startText).width + padX * 2;
     const ew = ctx.measureText(endText).width + padX * 2;
 
@@ -668,18 +675,18 @@ window.cutterInterop = (() => {
 
     const by = waveTop + 6;
     if (startX >= -20 && startX <= w + 20) {
-      drawBadge(sx, by, sw, badgeH, startText, isKeep ? 'rgba(99, 102, 241, 0.92)' : 'rgba(251, 113, 133, 0.92)');
+      drawBadge(sx, by, sw, badgeH, startText, isKeep ? 'rgba(247, 245, 240, 0.94)' : 'rgba(214, 40, 40, 0.92)', isKeep ? '#09090b' : '#ffffff');
     }
     if (endX >= -20 && endX <= w + 20) {
-      drawBadge(ex, by, ew, badgeH, endText, isKeep ? 'rgba(168, 85, 247, 0.92)' : 'rgba(251, 113, 133, 0.92)');
+      drawBadge(ex, by, ew, badgeH, endText, isKeep ? 'rgba(214, 211, 204, 0.94)' : 'rgba(214, 40, 40, 0.92)', isKeep ? '#09090b' : '#ffffff');
     }
   }
 
-  function drawBadge(x, y, w, h, text, fill) {
+  function drawBadge(x, y, w, h, text, fill, textColor) {
     ctx.fillStyle = fill;
-    roundRect(ctx, x, y, w, h, 5);
+    roundRect(ctx, x, y, w, h, h / 2);
     ctx.fill();
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = textColor || '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, x + w / 2, y + h / 2 + 0.5);
@@ -695,14 +702,14 @@ window.cutterInterop = (() => {
     const h = state.minimapHeight;
     minimapCtx.clearRect(0, 0, w, h);
 
-    minimapCtx.fillStyle = '#070a12';
+    minimapCtx.fillStyle = '#060608';
     minimapCtx.fillRect(0, 0, w, h);
 
     const peaks = state.peaks;
     if (peaks) {
       const bars = Math.min(w, 300);
       const bw = w / bars;
-      minimapCtx.fillStyle = 'rgba(148, 163, 184, 0.42)';
+      minimapCtx.fillStyle = 'rgba(244, 241, 235, 0.34)';
       for (let i = 0; i < bars; i++) {
         const p = peaks[Math.floor((i / bars) * peaks.length)];
         const bh = Math.max(2, p * (h - 6));
@@ -713,20 +720,20 @@ window.cutterInterop = (() => {
     const sx = (state.start / state.duration) * w;
     const ex = (state.end / state.duration) * w;
     minimapCtx.fillStyle = state.mode === 'keep'
-      ? 'rgba(99, 102, 241, 0.42)'
-      : 'rgba(251, 113, 133, 0.42)';
+      ? 'rgba(247, 245, 240, 0.24)'
+      : 'rgba(214, 40, 40, 0.38)';
     minimapCtx.fillRect(sx, 0, Math.max(2, ex - sx), h);
 
     const vx = (state.viewStart / state.duration) * w;
     const vw = (getVisibleDuration() / state.duration) * w;
-    minimapCtx.fillStyle = 'rgba(232, 237, 247, 0.12)';
+    minimapCtx.fillStyle = 'rgba(247, 245, 240, 0.1)';
     minimapCtx.fillRect(vx, 1, Math.max(12, vw), h - 2);
-    minimapCtx.strokeStyle = '#e8edf7';
+    minimapCtx.strokeStyle = 'rgba(247, 245, 240, 0.85)';
     minimapCtx.lineWidth = 1.5;
     minimapCtx.strokeRect(vx + 0.75, 1, Math.max(12, vw) - 1.5, h - 2);
 
     const px = (state.playhead / state.duration) * w;
-    minimapCtx.fillStyle = '#22d3ee';
+    minimapCtx.fillStyle = '#d62828';
     minimapCtx.fillRect(px - 1, 0, 2, h);
   }
 
