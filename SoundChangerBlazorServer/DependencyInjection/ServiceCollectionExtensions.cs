@@ -37,7 +37,7 @@ public static class ServiceCollectionExtensions
         var toolsPath = Path.Combine(environment.ContentRootPath, "Tools");
         Directory.CreateDirectory(audioStoragePath);
 
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() && File.Exists(Path.Combine(toolsPath, "ffmpeg.exe")))
         {
             AudioProcessor.ConfigureFFmpeg(toolsPath);
         }

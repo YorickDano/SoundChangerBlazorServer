@@ -52,7 +52,7 @@ SoundChangerBlazorServer.sln
 | **Google.Apis.YouTube.v3** | YouTube search, video metadata, liked tracks | Official Data API client for search, video details enrichment, and OAuth-authenticated liked music videos. |
 | **Microsoft.Data.Sqlite 11.0.0** | Liked-track cache (`App_Data/youtube-cache.db`) | Embedded, transactional, WAL-mode persistence with `PRAGMA user_version` migrations (currently v3) and no external DB server or ORM overhead. |
 | **ASP.NET Core Data Protection** | Encrypting OAuth refresh tokens | Protects stored Google refresh tokens with keys persisted to `DataProtectionKeys/`. |
-| **Custom CSS (`wwwroot/css/main.css`)** | Design system & responsive layout | Self-contained dark theme without Bootstrap (Bootstrap assets were removed). |
+| **Custom CSS (`wwwroot/css/main.css`)** | Design system & responsive layout | Self-contained Misty Sumi-e Ink Noir dark theme (monochrome diffused ink-wash, circular/capsule geometry, rare crimson hanko red `#d62828` accent, full-color track covers) without Bootstrap (Bootstrap assets were removed). |
 | **xUnit v3 (`xunit.v3 4.0.4`)** | Automated testing | Fast standalone executable unit test suite (`<OutputType>Exe</OutputType>`, `Microsoft.Testing.Platform` configured in `global.json`) covering DSP, audio library concurrency, OAuth, SQLite migrations, and all Blazor ViewModels. |
 
 ---
@@ -102,7 +102,7 @@ SoundChangerBlazorServer.sln
 ## 5. Cross-Platform & Configuration Notes
 
 - **External tools:**
-  - **Windows:** Bundled `SoundChangerBlazorServer/Tools/ffmpeg.exe` and `yt-dlp.exe` (gitignored); `AudioProcessor.ConfigureFFmpeg(toolsPath)` runs on Windows startup.
+  - **Windows:** Bundled `SoundChangerBlazorServer/Tools/ffmpeg.exe`, `ffprobe.exe`, and `yt-dlp.exe` (gitignored); `AudioProcessor.ConfigureFFmpeg(toolsPath)` and `YoutubeDownloader` prefer `Tools/` when present and fall back to global `PATH` binaries otherwise.
   - **Linux / Docker:** `ffmpeg` and `yt-dlp` are installed globally on `PATH` (see `SoundChangerBlazorServer/Dockerfile`); Windows `.exe` files are excluded via MSBuild condition.
 - **Configuration (`appsettings.json` committed with safe defaults and empty secrets; use `dotnet user-secrets`, gitignored `appsettings.Development.json`, or env vars for real credentials):**
   - `YoutubeApiSettings:ApiKey`

@@ -44,12 +44,14 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
 
         var isWindows = OperatingSystem.IsWindows();
         var toolsPath = storageOptions.EffectiveToolsPath;
+        var bundledYtDlp = Path.Combine(toolsPath, "yt-dlp.exe");
+        var bundledFfmpeg = Path.Combine(toolsPath, "ffmpeg.exe");
         _youtubeDL = new YoutubeDL
         {
-            // The bundled Windows binaries are unusable on Linux, where the
-            // Docker image installs both tools globally on PATH.
-            YoutubeDLPath = isWindows ? Path.Combine(toolsPath, "yt-dlp.exe") : "yt-dlp",
-            FFmpegPath = isWindows ? Path.Combine(toolsPath, "ffmpeg.exe") : "ffmpeg",
+            // Prefer bundled Windows binaries when present; otherwise fall back to PATH
+            // (which is also how Linux / Docker resolves globally installed tools).
+            YoutubeDLPath = isWindows && File.Exists(bundledYtDlp) ? bundledYtDlp : "yt-dlp",
+            FFmpegPath = isWindows && File.Exists(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg",
             OutputFolder = storageOptions.RootPath,
             // Video IDs are unique, URL-safe and avoid collisions between
             // tracks with identical titles.

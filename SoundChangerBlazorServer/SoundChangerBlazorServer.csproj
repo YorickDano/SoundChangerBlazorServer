@@ -24,6 +24,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <Content Include="Tools\ffprobe.exe" Condition="Exists('Tools\ffprobe.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="Tools\yt-dlp.exe" Condition="Exists('Tools\yt-dlp.exe')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
@@ -33,6 +37,7 @@
   <!-- Windows binaries are unnecessary in the Linux Docker image, where ffmpeg and yt-dlp are installed globally. -->
   <ItemGroup Condition="!$([MSBuild]::IsOSPlatform('Windows'))">
     <Content Remove="Tools\ffmpeg.exe" />
+    <Content Remove="Tools\ffprobe.exe" />
     <Content Remove="Tools\yt-dlp.exe" />
   </ItemGroup>
 
