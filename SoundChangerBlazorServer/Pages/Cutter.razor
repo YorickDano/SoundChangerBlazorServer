@@ -406,7 +406,11 @@
                                         }
                                     </div>
                                 </div>
-                                <audio class="audio-player" controls preload="metadata" src="@cutter.AudioUrl"></audio>
+                                <CustomAudioPlayer Src="@cutter.AudioUrl"
+                                                   Preload="metadata"
+                                                   FallbackDuration="@cutter.Duration"
+                                                   Compact="true"
+                                                   AriaLabel="@($"Play {cutter.Title}")" />
                             </div>
                             <div class="cut-item-actions">
                                 <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ViewModel.Edit(cutter.FileName)">

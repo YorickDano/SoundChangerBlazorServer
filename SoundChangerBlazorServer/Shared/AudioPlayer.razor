@@ -3,7 +3,7 @@
 @inject AudioPlayerViewModel ViewModel
 @inject IJSRuntime JSRuntime
 
-<aside id="audioParent" class="player-dock" aria-label="Current track player">
+<aside id="audioParent" class="player-dock @(LiveSettings is not null && LivePreviewEnabled ? "is-live" : string.Empty)" aria-label="Current track player">
     <div class="player-track">
         @if (!string.IsNullOrEmpty(AudioFile.ImageUrl))
         {
@@ -40,7 +40,11 @@
     </div>
 
     <div class="player-audio">
-        <audio id="audioPlayer" class="audio-player" controls preload="metadata" src="@AudioFile.AudioUrl"></audio>
+        <CustomAudioPlayer AudioElementId="audioPlayer"
+                           Src="@AudioFile.AudioUrl"
+                           Preload="metadata"
+                           FallbackDuration="@AudioFile.Duration"
+                           AriaLabel="@($"Play {AudioFile.Title}")" />
     </div>
 
     <div class="player-actions">

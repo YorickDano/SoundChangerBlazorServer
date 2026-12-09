@@ -256,36 +256,56 @@
             </div>
 
             <div class="current-track">
-                @if (!string.IsNullOrEmpty(ViewModel.CurrentFile.ImageUrl))
-                {
-                    <img class="current-art" src="@ViewModel.CurrentFile.ImageUrl" alt="" />
-                }
-                else
-                {
-                    <span class="current-art current-art-empty" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none">
-                            <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                            <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
-                            <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
-                        </svg>
-                    </span>
-                }
+                <div class="current-art-wrap">
+                    @if (!string.IsNullOrEmpty(ViewModel.CurrentFile.ImageUrl))
+                    {
+                        <img class="current-art" src="@ViewModel.CurrentFile.ImageUrl" alt="" />
+                    }
+                    else
+                    {
+                        <span class="current-art current-art-empty" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none">
+                                <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                                <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                                <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
+                            </svg>
+                        </span>
+                    }
+                </div>
                 <div class="current-info">
-                    <span class="current-label">Now editing</span>
+                    <div class="current-kicker-row">
+                        <span class="current-label">
+                            <span class="current-label-dot" aria-hidden="true"></span>
+                            Active track
+                        </span>
+                        @if (!string.IsNullOrWhiteSpace(ViewModel.CurrentFile.Extension))
+                        {
+                            <span class="current-format-pill">@ViewModel.CurrentFile.Extension.TrimStart('.').ToUpperInvariant()</span>
+                        }
+                    </div>
                     <h3 class="current-title">@ViewModel.CurrentFile.Title</h3>
                     <div class="current-meta">
                         @if (!string.IsNullOrWhiteSpace(ViewModel.CurrentFile.Author))
                         {
-                            <span>@ViewModel.CurrentFile.Author</span>
+                            <span class="current-meta-chip current-meta-author">@ViewModel.CurrentFile.Author</span>
                         }
-                        <span>@AudioFormatting.Duration(ViewModel.CurrentFile.Duration)</span>
+                        @if (ViewModel.CurrentFile.Duration > TimeSpan.Zero)
+                        {
+                            <span class="current-meta-chip">@AudioFormatting.ShortDuration(ViewModel.CurrentFile.Duration)</span>
+                        }
                         @if (ViewModel.CurrentFile.Size > 0)
                         {
-                            <span>@AudioFormatting.Size(ViewModel.CurrentFile.Size)</span>
+                            <span class="current-meta-chip">@AudioFormatting.Size(ViewModel.CurrentFile.Size)</span>
                         }
+                        <span class="current-meta-chip">Tempo @AudioFormatting.Number(ViewModel.CurrentFile.Tempo)x</span>
+                        <span class="current-meta-chip">Pitch @AudioFormatting.Number(ViewModel.CurrentFile.Pitch)x</span>
                     </div>
                 </div>
-                <span class="status-badge">Ready</span>
+                <div class="current-status-col">
+                    <span class="status-badge @(ViewModel.IsLivePreviewEnabled ? "is-live" : string.Empty)">
+                        @(ViewModel.IsLivePreviewEnabled ? "Live preview" : "Ready")
+                    </span>
+                </div>
             </div>
 
             <div class="settings-grid">
@@ -502,7 +522,11 @@
                                         <span>@AudioFormatting.Duration(file.Duration)</span>
                                     }
                                 </div>
-                                <audio class="audio-player" controls preload="none" src="@file.AudioUrl"></audio>
+                                <CustomAudioPlayer Src="@file.AudioUrl"
+                                                   Preload="none"
+                                                   FallbackDuration="@file.Duration"
+                                                   Compact="true"
+                                                   AriaLabel="@($"Play {file.Title}")" />
                             </div>
                             <div class="library-actions">
                                 <button class="btn btn-secondary btn-sm" @onclick="() => ViewModel.ReturnTo(fileId)">Open</button>

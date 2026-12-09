@@ -1,0 +1,215 @@
+@implements IAsyncDisposable
+@using System.Globalization
+
+@inject IJSRuntime JSRuntime
+
+<div @ref="_rootElement"
+     class="ink-player @(Compact ? "ink-player-compact" : "ink-player-dock")"
+     data-fallback-duration="@FallbackDurationSeconds"
+     data-volume-level="high"
+     role="region"
+     aria-label="@EffectiveAriaLabel">
+
+    <audio id="@AudioElementId"
+           class="ink-player-native"
+           preload="@Preload"
+           src="@Src"></audio>
+
+    <button type="button"
+            class="ink-player-play"
+            data-role="play"
+            aria-label="Play"
+            aria-pressed="false"
+            title="Play">
+        <svg class="ink-icon-play" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M8.5 5.8L18.5 12L8.5 18.2V5.8Z" fill="currentColor" />
+        </svg>
+        <svg class="ink-icon-pause" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="6.5" y="5.5" width="4" height="13" rx="1.4" fill="currentColor" />
+            <rect x="13.5" y="5.5" width="4" height="13" rx="1.4" fill="currentColor" />
+        </svg>
+    </button>
+
+    <span class="ink-player-time ink-player-current" data-role="current">0:00</span>
+
+    <div class="ink-player-seek"
+         data-role="seek"
+         role="slider"
+         tabindex="0"
+         aria-label="Seek timeline"
+         aria-valuemin="0"
+         aria-valuemax="@((int)Math.Round(FallbackDuration.TotalSeconds))"
+         aria-valuenow="0"
+         aria-valuetext="0:00">
+        <span class="ink-player-tooltip" data-role="tooltip" aria-hidden="true">0:00</span>
+        <div class="ink-player-rail">
+            <div class="ink-player-buffered" data-role="buffered"></div>
+            <div class="ink-player-progress" data-role="progress"></div>
+        </div>
+        <span class="ink-player-thumb" data-role="thumb" aria-hidden="true"></span>
+    </div>
+
+    <span class="ink-player-time ink-player-duration" data-role="duration">@InitialDurationText</span>
+
+    <div class="ink-player-volume">
+        <button type="button"
+                class="ink-player-mute"
+                data-role="mute"
+                aria-label="Mute"
+                aria-pressed="false"
+                title="Mute">
+            <svg class="ink-vol-icon ink-vol-high" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M11 5.5L6.5 9.2H3.5V14.8H6.5L11 18.5V5.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                <path d="M14.8 9.2C15.9 10.1 16.5 11 16.5 12C16.5 13 15.9 13.9 14.8 14.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                <path d="M17.6 6.8C19.3 8.2 20.2 10 20.2 12C20.2 14 19.3 15.8 17.6 17.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+            <svg class="ink-vol-icon ink-vol-low" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M11 5.5L6.5 9.2H3.5V14.8H6.5L11 18.5V5.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                <path d="M14.8 9.2C15.9 10.1 16.5 11 16.5 12C16.5 13 15.9 13.9 14.8 14.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+            <svg class="ink-vol-icon ink-vol-muted" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M11 5.5L6.5 9.2H3.5V14.8H6.5L11 18.5V5.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                <path d="M15.2 9.4L20.2 14.6M20.2 9.4L15.2 14.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+        </button>
+        <input type="range"
+               class="ink-player-vol-range"
+               data-role="volume"
+               min="0"
+               max="1"
+               step="0.02"
+               value="1"
+               style="--vol-fill: 100%;"
+               aria-label="Volume" />
+    </div>
+</div>
+
+@code {
+    private ElementReference _rootElement;
+    private bool _initialized;
+    private string? _lastSrc;
+    private double _lastFallbackDuration;
+
+    [Parameter]
+    public string? AudioElementId { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Src { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Preload { get; set; } = "metadata";
+
+    [Parameter]
+    public TimeSpan FallbackDuration { get; set; }
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    private string EffectiveAriaLabel =>
+        string.IsNullOrWhiteSpace(AriaLabel) ? "Audio player" : AriaLabel;
+
+    private string FallbackDurationSeconds =>
+        FallbackDuration > TimeSpan.Zero
+            ? FallbackDuration.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)
+            : "0";
+
+    private string InitialDurationText
+    {
+        get
+        {
+            if (FallbackDuration <= TimeSpan.Zero)
+            {
+                return "0:00";
+            }
+
+            var totalSeconds = (int)Math.Floor(FallbackDuration.TotalSeconds);
+            var hours = totalSeconds / 3600;
+            var minutes = (totalSeconds % 3600) / 60;
+            var seconds = totalSeconds % 60;
+
+            return hours > 0
+                ? $"{hours}:{minutes:00}:{seconds:00}"
+                : $"{minutes}:{seconds:00}";
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var durationSeconds = FallbackDuration > TimeSpan.Zero ? FallbackDuration.TotalSeconds : 0;
+
+        if (firstRender)
+        {
+            _lastSrc = Src;
+            _lastFallbackDuration = durationSeconds;
+
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("customAudioPlayer.init", _rootElement);
+                _initialized = true;
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            return;
+        }
+
+        if (_initialized &&
+            (!string.Equals(_lastSrc, Src, StringComparison.Ordinal) ||
+             Math.Abs(_lastFallbackDuration - durationSeconds) > 0.05))
+        {
+            _lastSrc = Src;
+            _lastFallbackDuration = durationSeconds;
+
+            try
+            {
+                await JSRuntime.InvokeVoidAsync("customAudioPlayer.sync", _rootElement);
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        _initialized = false;
+
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("customAudioPlayer.dispose", _rootElement);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (TaskCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+}
