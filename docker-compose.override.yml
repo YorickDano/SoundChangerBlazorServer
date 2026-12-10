@@ -1,9 +1,9 @@
 services:
   soundchangerblazorserver:
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_HTTP_PORTS=8080
-      # Compose serves plain HTTP, so redirecting to HTTPS would break the app.
+      # Compose serves plain HTTP behind a reverse proxy or localhost; redirecting to HTTPS would break it.
       - HttpsRedirection__Enabled=false
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"

@@ -1,10 +1,13 @@
+using System.Buffers.Text;
+using System.Security.Cryptography;
+using System.Text;
 using SoundChanger.Core.Options;
 
 namespace SoundChanger.Core.OAuth;
 
 /// <summary>
-/// Builds the Google authorization URL. This is separated from the Blazor
-/// redirect logic so it can be unit tested without a browser.
+/// Builds the Google authorization URL with PKCE S256 support. Separated from
+/// HTTP endpoint redirects so it can be unit tested directly.
 /// </summary>
 public sealed class GoogleAuthorizationUrlBuilder
 {
@@ -15,9 +18,21 @@ public sealed class GoogleAuthorizationUrlBuilder
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
     }
 
-    public string Build(string state)
+    public static string ComputePkceCodeChallenge(string codeVerifier)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(codeVerifier);
+        var hash = SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier));
+        return Base64Url.EncodeToString(hash);
+    }
+
+    public string Build(
+        string state,
+        string codeChallenge,
+        string? loginHint = null,
+        string? prompt = "consent")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(codeChallenge);
 
         var authUrl = Require(_settings.AuthUrl, nameof(GoogleOAuthSettings.AuthUrl));
         var clientId = Require(_settings.ClientId, nameof(GoogleOAuthSettings.ClientId));
@@ -31,10 +46,21 @@ public sealed class GoogleAuthorizationUrlBuilder
             ["scope"] = scope,
             ["response_type"] = "code",
             ["access_type"] = "offline",
-            ["prompt"] = "consent",
             ["include_granted_scopes"] = "true",
-            ["state"] = state
+            ["state"] = state,
+            ["code_challenge"] = codeChallenge,
+            ["code_challenge_method"] = "S256"
         };
+
+        if (!string.IsNullOrWhiteSpace(prompt))
+        {
+            parameters["prompt"] = prompt;
+        }
+
+        if (!string.IsNullOrWhiteSpace(loginHint))
+        {
+            parameters["login_hint"] = loginHint;
+        }
 
         var queryString = string.Join("&", parameters
             .Select(p => $"{Uri.EscapeDataString(p.Key)}={Uri.EscapeDataString(p.Value)}"));

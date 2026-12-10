@@ -1,73 +1,70 @@
 # SoundChangerBlazorServer
 
-A web-based audio processing application built with Blazor Server. Users can upload audio, search YouTube, preview and apply tempo/pitch/volume/bass changes in real time, and cut tracks.
+A multi-user web audio processing application built with **.NET 10 Blazor Server**. Visitors can immediately upload audio, search YouTube, preview and apply tempo/pitch/volume/bass changes in real time, and cut tracks in an isolated workspace, or sign in with Google to connect YouTube Music.
 
-The audio library and Google authorization live in memory for the whole process. The YouTube Music track cache is persisted in a local SQLite database. The application is intended to run as a single-user/local application rather than as a multi-tenant service.
+## Multi-user architecture
+
+- **Guest workspaces + optional Google Sign-In:** Visitors receive an isolated, server-signed HttpOnly cookie workspace (`sc_ws`) for Studio and Cutter with no sign-in required. Signing in with Google (`openid email profile`) seamlessly adopts any existing guest tracks into the user's account workspace.
+- **Tenant-isolated audio & media serving:** Audio files, version histories, and cuts live under per-workspace subdirectories (`App_Data/Audio/<workspaceKey>/`) and are served exclusively through `/media/{fileName}` with tenant verification, `Cache-Control: private, no-store`, and HTTP Range (`206`) support.
+- **Ephemeral audio, persistent account state:** Audio workspaces are cleared on server startup and evicted automatically when idle (without touching active tabs). User profiles, DataProtection-encrypted Google OAuth tokens, and per-user YouTube Music liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v4).
+- **Hardened YouTube OAuth:** YouTube Music authorization uses PKCE (`S256`), a single-use cookie-bound state ticket tied to the signed-in user, per-user refresh locking, and one-click token revocation + local cache clearing (**Disconnect YouTube**).
 
 ## Features
 
 ### Audio processing
 - Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg)
-- Real-time live preview for tempo, pitch, volume, and bass boost right in the Studio player (Web Audio API + SoundTouch AudioWorklet)
+- Real-time live preview for tempo, pitch, volume, and bass boost in the Studio player (Web Audio API + SoundTouch AudioWorklet)
 - Independent tempo and pitch export with SoundTouch
-- Volume, bass boost, quality (output sample rate), output format and MP3 bitrate controls
-- Cut tracks with the built-in cutter
-- Download the current track as MP3
+- Volume, bass boost, quality (output sample rate), output format, and MP3 bitrate controls
+- Trim or remove-and-stitch cuts with fade-in, fade-out, and crossfade in the built-in Cutter
+- Download tracks as MP3
 
 ### YouTube integration
 - Search YouTube videos and playlists
-- Download audio with yt-dlp
-- Browse your liked tracks and personalized picks from YouTube Music (Google OAuth)
+- Download audio with `yt-dlp` into the caller's isolated workspace
+- Browse public YouTube Music search and genres, or sign in and connect YouTube Music for per-user liked tracks and personalized recommendations
 
 ## Technology stack
 
-- **Backend:** .NET 10, Blazor Server, ASP.NET Core
+- **Backend:** .NET 10, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
 - **Audio:** NAudio, SoundTouch.Net, FFMpegCore
-- **YouTube:** Google.Apis.YouTube.v3, YoutubeDLSharp (yt-dlp)
-- **Persistence:** SQLite via `Microsoft.Data.Sqlite` for the YouTube Music track cache
-- **UI:** Custom dark CSS design system (`main.css`), native range controls, Web Audio real-time preview
+- **YouTube:** Google.Apis.YouTube.v3, YoutubeDLSharp (`yt-dlp`)
+- **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v4)
+- **UI:** Custom Sumi-e Ink Noir dark CSS design system (`main.css`), Web Audio real-time preview
 
 ## Prerequisites
 
 - .NET 10 SDK
-- FFmpeg and yt-dlp
-  - Windows: place `ffmpeg.exe` and `yt-dlp.exe` in `SoundChangerBlazorServer/Tools` (these files are ignored by git)
-  - Linux/macOS: install both tools and make sure they are on `PATH`
+- FFmpeg and `yt-dlp`
+  - Windows: place `ffmpeg.exe`, `ffprobe.exe`, and `yt-dlp.exe` in `SoundChangerBlazorServer/Tools` (gitignored)
+  - Linux/macOS: install both tools and ensure they are on `PATH`
 - A YouTube Data API key for search/download metadata
-- Google OAuth credentials for YouTube Music (optional)
+- Google OAuth 2.0 Web Client credentials (optional — required for Google Sign-In and YouTube Music likes)
 
 ## Configuration
 
-Configuration lives in `appsettings.json`. The following sections are used:
+Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed with safe defaults and empty secrets):
 
+- `AllowedHosts` – defaults to `localhost;127.0.0.1;[::1]` (set to your domain(s) in production)
+- `Access:RequireSignIn` – require Google Sign-In before accessing the app (default `false`)
+- `Access:AllowedEmails` – optional email allowlist (empty = any Google account; non-empty = invite-only)
+- `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`)
+- `Workspace` – idle timeouts (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CleanupIntervalMinutes`, `CookieLifetimeDays`)
+- `ReverseProxy` – opt-in forwarded headers (`Enabled`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured.
 - `YoutubeApiSettings:ApiKey` – YouTube Data API key
 - `YoutubeDownloaderSettings` – YouTube video/playlist base URLs
-- `Google` – OAuth client ID/secret, scopes, redirect URI and token endpoints
-- `YoutubeCache:DatabasePath` – SQLite database for the liked-track cache
-  (defaults to `App_Data/youtube-cache.db`; relative paths are resolved against
-  the content root)
-- `DataProtection:KeysPath` – optional key directory (defaults to `DataProtectionKeys` in the content root)
-- `HttpsRedirection:Enabled` – set to `false` when the app is served over plain HTTP (defaults to `true`)
+- `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
+- `YoutubeCache:DatabasePath` (or `Storage:DatabasePath`) – SQLite database path (default `App_Data/youtube-cache.db`)
+- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` for encrypting keys at rest on Linux/Docker (Windows uses DPAPI automatically when no certificate is configured)
+- `HttpsRedirection:Enabled` – set to `false` when TLS is terminated upstream or serving plain HTTP locally (default `true`)
 
-The track cache is stored in normalized SQLite tables instead of JSON. On the
-first start after upgrading, `App_Data/youtube-tracks.json` is imported into the
-database and then removed. The database uses WAL mode and is written in
-transactions, so it survives restarts and does not require a separate server.
-
-For local development, keep real credentials out of `appsettings.json` (which is tracked in git with empty secret placeholders) and use user secrets (or the gitignored `appsettings.Development.json`):
+For local development, store secrets outside `appsettings.json` using user secrets (or gitignored `appsettings.Development.json`):
 
 ```bash
 dotnet user-secrets set "YoutubeApiSettings:ApiKey" "..." --project SoundChangerBlazorServer
 dotnet user-secrets set "Google:ClientId" "..." --project SoundChangerBlazorServer
 dotnet user-secrets set "Google:ClientSecret" "..." --project SoundChangerBlazorServer
 ```
-
-In Docker, provide the same values as environment variables, for example
-`Google__ClientSecret` and `YoutubeApiSettings__ApiKey`. The OAuth redirect URI
-must point at the host and port where the browser reaches the container
-(for the default compose setup: `http://localhost:8080/OauthCallback`).
-
-> Keep API keys and OAuth client secrets out of source control by using user secrets locally or environment variables in Docker/production.
 
 ## Run locally
 
@@ -76,49 +73,43 @@ dotnet restore SoundChangerBlazorServer/SoundChangerBlazorServer.csproj
 dotnet run --project SoundChangerBlazorServer
 ```
 
-Open the HTTPS URL printed by the application (the development profile uses
-`https://localhost:7242`).
+Open `https://localhost:7242`.
 
 ## Run with Docker
+
+Default `docker compose` runs in `Production` mode and binds strictly to loopback (`127.0.0.1:8080`) for local use or behind a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel):
 
 ```bash
 docker compose up --build
 ```
 
-Open `http://localhost:8080`. The compose file mounts named volumes for the
-ASP.NET Core data protection keys at `/app/DataProtectionKeys` and for the
-SQLite cache at `/app/App_Data`, so both survive container recreation.
+For local container development with `ASPNETCORE_ENVIRONMENT=Development` and detailed errors:
 
-## Layering
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
 
-The UI is intentionally thin:
+When hosting behind a reverse proxy, pass environment variables such as:
 
-- **Pages/components** contain markup, bindings and the minimal Blazor lifecycle code needed for JavaScript interop. They do not call audio, OAuth or persistence APIs directly.
-- **ViewModels** (`SoundChangerBlazorServer/ViewModels`) own page state and commands: loading files, YouTube search, paging, OAuth callback handling, cutter actions and visualization preparation.
-- **Application services** (`SoundChangerBlazorServer/Services`) contain browser-adjacent orchestration such as uploads and cut creation.
-- **Core/Infrastructure** contain reusable domain logic (audio processing, settings validation) and external integrations (YouTube, Google OAuth, track cache persistence).
+- `AllowedHosts=audio.example.com`
+- `ReverseProxy__Enabled=true`
+- `ReverseProxy__KnownProxies__0=172.18.0.2` (or `ReverseProxy__KnownNetworks__0=172.16.0.0/12`)
+- `Google__ClientId`, `Google__ClientSecret`, `Google__RedirectUri=https://audio.example.com/oauthcallback`
+- `YoutubeApiSettings__ApiKey`
+- `DataProtection__CertificatePath` and `DataProtection__CertificatePassword`
 
-This keeps calculations and business rules testable and out of `.razor` files.
+Named Docker volumes persist `/app/DataProtectionKeys` and `/app/App_Data` across container restarts.
 
 ## Project structure
 
-The solution is split into four projects:
-
-- `SoundChanger.Core` - domain models, audio processing, filename utilities, OAuth state and the in-memory audio library. It has no dependency on ASP.NET Core or Blazor.
-- `SoundChanger.Infrastructure` - YouTube API/yt-dlp integration, Google OAuth token exchange/refresh, token storage and the SQLite track cache.
-- `SoundChangerBlazorServer` - ASP.NET Core host, Blazor pages/components, browser JavaScript interop and configuration.
-- `SoundChanger.Tests` - xUnit unit tests for the core audio logic, OAuth state, token handling, YouTube URL parsing, audio library behavior and SQLite cache migration.
+- `SoundChanger.Core` – framework-free domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), OAuth URL/PKCE builder, and per-workspace `AudioService`.
+- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token exchange/refresh/revoke, `OAuthFlowProtector`, and SQLite v4 persistence (`SqliteDatabase`, `SqliteUserStore`, `SqliteTokenStorageService`, `YoutubeTracksStore`).
+- `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Minimal API endpoints (`/media`, `/auth/*`, `/oauthcallback`), scoped `CircuitUserContext`/`WorkspaceCircuitHandler`, thin Razor pages, ViewModels, and browser JS interop.
+- `SoundChanger.Tests` – xUnit v3 unit and `WebApplicationFactory` HTTP integration tests.
 
 ## Tests
 
-Run the full test suite from the repository root:
-
 ```bash
-dotnet test --solution SoundChangerBlazorServer.sln
-```
-
-Run only the test project:
-
-```bash
+dotnet build SoundChangerBlazorServer.sln -c Release
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
 ```

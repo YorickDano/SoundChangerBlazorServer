@@ -3,14 +3,15 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Options;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Services;
 
 /// <summary>
-/// Handles the browser-only file upload and conversion flow. The resulting
-/// <see cref="AudioFile"/> is registered with the core audio library by the page.
+/// Handles the browser-only file upload and conversion flow scoped to a single
+/// user or guest workspace. The resulting <see cref="AudioFile"/> is registered
+/// with the workspace's <see cref="SoundChanger.Core.Services.Interfaces.IAudioService"/> by the page.
 /// </summary>
 public sealed class AudioUploadService
 {
@@ -19,20 +20,14 @@ public sealed class AudioUploadService
     private static readonly HashSet<string> DirectlySupportedExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".wav", ".mp3" };
 
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
-
-    private readonly AudioStorageOptions _storageOptions;
+    private readonly IUserWorkspace _workspace;
     private readonly ILogger<AudioUploadService> _logger;
-    private readonly Lock _reservationLock = new();
-    private readonly HashSet<string> _reservedPaths = new(PathComparer);
 
     public AudioUploadService(
-        AudioStorageOptions storageOptions,
+        IUserWorkspace workspace,
         ILogger<AudioUploadService>? logger = null)
     {
-        _storageOptions = storageOptions ?? throw new ArgumentNullException(nameof(storageOptions));
+        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _logger = logger ?? NullLogger<AudioUploadService>.Instance;
     }
 
@@ -47,7 +42,7 @@ public sealed class AudioUploadService
     {
         ArgumentNullException.ThrowIfNull(file);
 
-        Directory.CreateDirectory(_storageOptions.RootPath);
+        Directory.CreateDirectory(_workspace.RootPath);
 
         var originalName = Path.GetFileName(file.Name);
         var title = Path.GetFileNameWithoutExtension(originalName);
@@ -57,20 +52,24 @@ public sealed class AudioUploadService
         {
             Title = title,
             Extension = extension,
-            WWWRootPath = _storageOptions.RootPath,
+            WWWRootPath = _workspace.RootPath,
             Size = file.Size,
             Created = true
         };
 
         if (DirectlySupportedExtensions.Contains(extension))
         {
-            var uniqueName = ReserveUniqueFileName(AudioFileName.Sanitize(title), extension);
+            var uniqueName = _workspace.ReserveUniqueFileName(
+                AudioFileName.Sanitize(title),
+                isPathInUse: null,
+                extension);
             audioFile.FileName = uniqueName;
 
             try
             {
                 await SaveUploadedFileAsync(file, audioFile.FilePath, cancellationToken).ConfigureAwait(false);
                 audioFile.Size = new FileInfo(audioFile.FilePath).Length;
+                _workspace.Touch();
                 return audioFile;
             }
             catch
@@ -80,16 +79,17 @@ public sealed class AudioUploadService
             }
             finally
             {
-                ReleaseReservedPaths(audioFile.FilePath);
+                _workspace.ReleaseReservedPaths(audioFile.FilePath);
             }
         }
 
         var sourceExtension = string.IsNullOrEmpty(extension) ? ".upload" : extension;
-        var uniqueBaseName = ReserveUniqueFileName(
+        var uniqueBaseName = _workspace.ReserveUniqueFileName(
             AudioFileName.Sanitize(title),
+            isPathInUse: null,
             sourceExtension,
             ".mp3");
-        var sourcePath = Path.Combine(_storageOptions.RootPath, uniqueBaseName + sourceExtension);
+        var sourcePath = Path.Combine(_workspace.RootPath, uniqueBaseName + sourceExtension);
 
         audioFile.FileName = uniqueBaseName;
         audioFile.Extension = ".mp3";
@@ -111,10 +111,11 @@ public sealed class AudioUploadService
         finally
         {
             TryDelete(sourcePath);
-            ReleaseReservedPaths(sourcePath, audioFile.FilePath);
+            _workspace.ReleaseReservedPaths(sourcePath, audioFile.FilePath);
         }
 
         audioFile.Size = new FileInfo(audioFile.FilePath).Length;
+        _workspace.Touch();
         return audioFile;
     }
 
@@ -129,42 +130,6 @@ public sealed class AudioUploadService
         }
 
         return extension;
-    }
-
-    private string ReserveUniqueFileName(string name, params string[] extensions)
-    {
-        lock (_reservationLock)
-        {
-            var candidate = name;
-            var suffix = 1;
-
-            while (extensions.Any(extension =>
-                   {
-                       var path = Path.Combine(_storageOptions.RootPath, candidate + extension);
-                       return File.Exists(path) || _reservedPaths.Contains(path);
-                   }))
-            {
-                candidate = $"{name}_{++suffix}";
-            }
-
-            foreach (var extension in extensions)
-            {
-                _reservedPaths.Add(Path.Combine(_storageOptions.RootPath, candidate + extension));
-            }
-
-            return candidate;
-        }
-    }
-
-    private void ReleaseReservedPaths(params string[] paths)
-    {
-        lock (_reservationLock)
-        {
-            foreach (var path in paths)
-            {
-                _reservedPaths.Remove(path);
-            }
-        }
     }
 
     private static async Task SaveUploadedFileAsync(

@@ -4,7 +4,16 @@ namespace SoundChanger.Core.Services.Interfaces;
 
 public interface IYoutubeTracksStore
 {
-    Task<SavedYoutubeTracks> LoadAsync(CancellationToken cancellationToken = default);
+    Task<SavedYoutubeTracks> LoadAsync(
+        string userId,
+        CancellationToken cancellationToken = default);
 
-    Task SaveAsync(SavedYoutubeTracks tracks, CancellationToken cancellationToken = default);
+    Task SaveAsync(
+        string userId,
+        SavedYoutubeTracks tracks,
+        CancellationToken cancellationToken = default);
+
+    Task ClearAsync(
+        string userId,
+        CancellationToken cancellationToken = default);
 }

@@ -6,17 +6,19 @@
 
 ## 1. Project Overview
 
-**SoundChangerBlazorServer** is a local, single-user web application built with **.NET 10 Blazor Server** for processing and modifying audio tracks.
+**SoundChangerBlazorServer** is a multi-user web application built with **.NET 10 Blazor Server** for processing and modifying audio tracks.
 
 ### What it does
+- **Guest workspaces + optional Google Sign-In:** Visitors can immediately use **Studio** (`/`) and **Cutter** (`/cutter`) in an isolated, server-signed HttpOnly cookie workspace (`sc_ws`). Visitors can optionally **Sign in with Google** (`openid email profile`) for a stable cross-device identity and **YouTube Music** access (`youtube.readonly` via incremental OAuth). Signing in seamlessly adopts the guest's current audio workspace so uploaded/edited tracks are preserved.
 - **Upload or fetch audio:** Upload local audio files (MP3/WAV directly, other audio formats converted via FFmpeg) or search/load tracks and playlists from YouTube (`yt-dlp` + YouTube Data API v3).
 - **Real-time live modification in Studio:** Adjust **Tempo** (`0.1x–2.0x`), **Pitch** (`0.1x–2.0x`, live worklet clamped to `0.25x–2.0x`), **Volume** (`0–10`), and **Bass boost** (`-10 dB` to `+10 dB`) and hear changes live during playback via Web Audio API + SoundTouch AudioWorklet, with a prominent **Live preview On/Off** switch for instant A/B comparison.
-- **Offline export & version history:** Apply the exact same DSP settings (plus output **Quality** sample-rate scaling, **MP3/WAV** format, and MP3 bitrate `128–320 kbps`) locally using SoundTouch.Net + NAudio + FFmpeg, keeping a session version history with one-click switching, revert, and deletion.
+- **Offline export & version history:** Apply the exact same DSP settings (plus output **Quality** sample-rate scaling, **MP3/WAV** format, and MP3 bitrate `128–320 kbps`) locally using SoundTouch.Net + NAudio + FFmpeg, keeping a per-workspace version history with one-click switching, revert, and deletion.
 - **Audio Cutter:** Trim a segment (`KeepSelection`) or remove a middle section and stitch the edges (`RemoveSelection`) on a unified interactive HiDPI waveform timeline bar, with zoom/minimap, live fade-in/fade-out and splice-skip auditioning, raised-cosine fades, equal-power splice crossfade, MP3/WAV export, chained re-cutting, download, and delete.
-- **YouTube Music browser:** Connect a Google account (read-only OAuth 2.0) to browse liked music videos (category `"10"`), personalized artist recommendation shelves, and full YouTube Music search, backed by a local SQLite cache.
+- **YouTube Music browser:** Public music search and genre browsing work via API key for all visitors. Signed-in users can connect YouTube Music (PKCE + cookie-bound state OAuth 2.0) to browse liked music videos (category `"10"`) and personalized artist recommendation shelves, backed by a per-user SQLite cache and one-click disconnect/revoke.
 
-### Intentional scope boundaries
-- **Single-user/local design:** The audio library (`AudioService`) and OAuth tokens (`TokenStorageService`) live in process memory as shared singletons across circuits. The workspace folder `App_Data/Audio` is cleared on startup by `ClearService`.
+### Architectural & scope boundaries
+- **Ephemeral audio workspaces, persistent account state:** Each guest (`g_<rand>`) or signed-in user (`u_<hash>`) owns an isolated `UserWorkspace` (`IAudioService` + `App_Data/Audio/<workspaceKey>/`). Audio directories are cleared recursively on server startup (`ClearService`) and evicted when idle (`WorkspaceIdleCleanupService`, skipping workspaces with active circuits). User profiles, DataProtection-encrypted OAuth tokens, and per-user liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v4).
+- **Access model:** Open multi-user by default; optional `Access:RequireSignIn`, `Access:AllowedEmails`, and `Access:AllowedNetworks` (CIDR allowlist) restrict access when configured.
 - **Intentionally removed features:** The old canvas **Visualizer** (`/visualizer/{id}`) and **Waveform / AudioExtractor** (`/AudioExtractor`, `/waveform`) pages and all their services/JS/CSS/tests were deliberately removed. Do not re-add them unless requested.
 
 ---
@@ -25,17 +27,18 @@
 
 ```text
 SoundChangerBlazorServer.sln
-├── SoundChanger.Core/            Pure domain & DSP (NO ASP.NET Core / Microsoft.Extensions deps)
-├── SoundChanger.Infrastructure/  YouTube API, yt-dlp, Google OAuth HTTP/DataProtection, SQLite cache
-├── SoundChangerBlazorServer/     Blazor Server host, thin Razor pages, ViewModels, JS interop, CSS
-└── SoundChanger.Tests/           xUnit tests covering Core, Infrastructure, and Blazor ViewModels
+├── SoundChanger.Core/            Pure domain, tenancy & DSP (NO ASP.NET Core / Microsoft.Extensions deps)
+├── SoundChanger.Infrastructure/  YouTube API, yt-dlp, Google OAuth HTTP/PKCE/DataProtection, SQLite v4
+├── SoundChangerBlazorServer/     Blazor Server host, security middleware, Minimal API endpoints, thin Razor pages, ViewModels, JS interop, CSS
+└── SoundChanger.Tests/           xUnit v3 unit & WebApplicationFactory integration tests
 ```
 
 ### Layering rules
-1. **`SoundChanger.Core` stays framework-free:** Keep domain models, DSP providers, `AudioService`, `OAuthStateService`, `GoogleAuthorizationUrlBuilder`, filename/ID utilities, and service interfaces (`IAudioService`, `IYoutubeDownloader`, `IYoutubeMusicService`, `IGoogleTokenService`, `ITokenProvider`, `ITokenStorageService`, `IYoutubeTracksStore`, `INextPageTokenService`, `IOAuthService`) free of ASP.NET Core and `Microsoft.Extensions.*` packages.
-2. **Program to Core interfaces:** ViewModels and web services depend on Core interfaces (`IAudioService`, `IYoutubeMusicService`, `IYoutubeDownloader`, etc.), never concrete Infrastructure types.
-3. **Thin `.razor` components:** Pages and shared components own only markup, bindings, and minimal Blazor lifecycle hooks for JS interop. All state, validation, and orchestration live in `ViewModels/` and `Services/`.
-4. **Centralized DI:** All service, HttpClient, DataProtection, and options registrations live in `SoundChangerBlazorServer/DependencyInjection/ServiceCollectionExtensions.cs` (called from `Program.cs`).
+1. **`SoundChanger.Core` stays framework-free:** Keep domain models (`AudioFile`, `UserProfile`, etc.), DSP providers, tenancy primitives (`WorkspaceKey`, `UserContextSnapshot`, `IUserContext`, `IUserWorkspace`, `IUserWorkspaceManager`, `UserWorkspace`, `UserWorkspaceManager`), `AudioService`, `GoogleAuthorizationUrlBuilder`, filename/ID utilities, and service interfaces (`IAudioService`, `IYoutubeDownloader`, `IYoutubeMusicService`, `IGoogleTokenService`, `ITokenProvider`, `ITokenStorageService`, `IYoutubeTracksStore`, `IUserStore`, `INextPageTokenService`, `IOAuthService`) free of ASP.NET Core and `Microsoft.Extensions.*` packages.
+2. **Program to Core interfaces:** ViewModels and web services depend on Core interfaces (`IAudioService`, `IUserContext`, `IUserWorkspace`, `IYoutubeMusicService`, `IYoutubeDownloader`, etc.), never concrete Infrastructure types.
+3. **Zero `IHttpContextAccessor` in Blazor components/ViewModels:** Identity flows through `ClaimsPrincipal` (`UseAuthentication` + `WorkspaceIdentityMiddleware`) -> `ServerAuthenticationStateProvider` -> scoped `CircuitUserContext`. HTTP endpoints read `HttpContext.User` via `UserContextClaimsReader`.
+4. **Thin `.razor` components:** Pages and shared components own only markup, bindings, and minimal Blazor lifecycle hooks for JS interop. All state, validation, and orchestration live in `ViewModels/` and `Services/`.
+5. **Centralized DI:** All service, HttpClient, Authentication/Authorization, DataProtection, and options registrations live in `SoundChangerBlazorServer/DependencyInjection/ServiceCollectionExtensions.cs` (called from `Program.cs`).
 
 ---
 
@@ -43,74 +46,73 @@ SoundChangerBlazorServer.sln
 
 | Technology | Role | Why it is used |
 | :--- | :--- | :--- |
-| **.NET 10 / Blazor Server** | Web UI & server runtime | Keeps file I/O, FFmpeg, yt-dlp, and NAudio local on the host without exposing REST APIs or shipping heavy WASM binaries. |
+| **.NET 10 / Blazor Server** | Web UI & server runtime | Keeps file I/O, FFmpeg, yt-dlp, and NAudio server-side without shipping heavy WASM binaries. |
+| **ASP.NET Core Cookie + Google Auth** | Multi-user identity & access policy | `sc_auth` HttpOnly cookie + Google OpenID/OAuth sign-in (`UsePkce = true`), paired with anonymous guest `sc_ws` workspaces via `WorkspaceIdentityMiddleware`. |
 | **NAudio 3.3.0** | Float PCM sample pipeline | Clean `ISampleProvider` composition for volume, resampling (`WdlResamplingSampleProvider`), low-shelf EQ (`BiQuadFilter`), clamping, and 16-bit WAV writing. |
-| **SoundTouch.Net 2.3.2** | Offline independent tempo & pitch | Industry-standard WSOLA time-stretching/pitch-shifting. Uses a custom `SoundTouchSampleProvider` adapter because the official NAudio support package targets NAudio 1.x (binary-incompatible with NAudio 3.x). |
-| **Web Audio API + `soundtouch-worklet.js`** | Real-time browser preview | Enables zero-wait live preview of Tempo (`playbackRate` with `preservesPitch`), Pitch (`AudioWorkletNode`), Bass (`BiquadFilterNode` lowshelf 100 Hz), and Volume (`GainNode` + `DynamicsCompressorNode` soft limiter) directly on the Studio `<audio>` element. |
-| **FFMpegCore 6.0.0 (FFmpeg + FFProbe)** | MP3 encoding, cutting, cross-platform decode/probe | NAudio relies on Windows Media Foundation for MP3 decoding. On Linux/macOS, `AudioInput` decodes non-WAV/AIFF via FFmpeg, and `AudioProcessor.GetDuration` uses fast `FFProbe.Analyse` metadata probing to avoid full-file decodes. Uses v6 `FFMpegResult.Success` and `WithStartTime(...)`. |
-| **YoutubeDLSharp + `yt-dlp`** | Downloading YouTube audio & playlist entries | Reliable extraction of YouTube audio streams and playlist metadata without needing a YouTube API key for pasted playlist URLs. |
-| **Google.Apis.YouTube.v3** | YouTube search, video metadata, liked tracks | Official Data API client for search, video details enrichment, and OAuth-authenticated liked music videos. |
-| **Microsoft.Data.Sqlite 11.0.0** | Liked-track cache (`App_Data/youtube-cache.db`) | Embedded, transactional, WAL-mode persistence with `PRAGMA user_version` migrations (currently v3) and no external DB server or ORM overhead. |
-| **ASP.NET Core Data Protection** | Encrypting OAuth refresh tokens | Protects stored Google refresh tokens with keys persisted to `DataProtectionKeys/`. |
-| **Custom CSS (`wwwroot/css/main.css`)** | Design system & responsive layout | Self-contained Misty Sumi-e Ink Noir dark theme (monochrome diffused ink-wash, circular/capsule geometry, rare crimson hanko red `#d62828` accent, full-color track covers) without Bootstrap (Bootstrap assets were removed). |
-| **xUnit v3 (`xunit.v3 4.0.4`)** | Automated testing | Fast standalone executable unit test suite (`<OutputType>Exe</OutputType>`, `Microsoft.Testing.Platform` configured in `global.json`) covering DSP, audio library concurrency, OAuth, SQLite migrations, and all Blazor ViewModels. |
+| **SoundTouch.Net 2.3.2** | Offline independent tempo & pitch | Industry-standard WSOLA time-stretching/pitch-shifting via custom `SoundTouchSampleProvider` adapter. |
+| **Web Audio API + `soundtouch-worklet.js`** | Real-time browser preview | Zero-wait live preview of Tempo, Pitch, Bass (100 Hz lowshelf), and Volume (+ soft limiter) directly on the Studio `<audio>` element. |
+| **FFMpegCore 6.0.0 (FFmpeg + FFProbe)** | MP3 encoding, cutting, cross-platform decode/probe | Cross-platform audio decode/encode and fast `FFProbe.Analyse` metadata probing. |
+| **YoutubeDLSharp + `yt-dlp`** | Downloading YouTube audio & playlist entries | Per-call `YoutubeDL` instances write directly into the caller's isolated workspace directory without cross-user collisions. |
+| **Google.Apis.YouTube.v3** | YouTube search, video metadata, liked tracks | Public endpoints use API key only (safe for global `IMemoryCache`); liked tracks attach only the authenticated caller's OAuth token. |
+| **Microsoft.Data.Sqlite 11.0.0** | Multi-user SQLite store (`App_Data/youtube-cache.db`) | Embedded, transactional, WAL-mode persistence with `PRAGMA user_version` migrations (schema v4: `Users`, `UserOAuthTokens`, `YoutubeTracks`, `YoutubeCacheState`). |
+| **ASP.NET Core Data Protection** | Encrypting cookies, OAuth tickets & SQLite tokens | Persisted to `DataProtectionKeys/` (DPAPI on Windows or X.509 certificate via `DataProtection:CertificatePath`). |
+| **Custom CSS (`wwwroot/css/main.css`)** | Design system & responsive layout | Self-contained Misty Sumi-e Ink Noir dark theme without Bootstrap. |
+| **xUnit v3 (`xunit.v3 4.0.4`) + `Microsoft.AspNetCore.Mvc.Testing`** | Unit & HTTP integration tests | Standalone executable test suite covering DSP, tenancy/workspace isolation, OAuth PKCE/CSRF, SQLite v4 migrations, ViewModels, and Minimal API endpoints. |
 
 ---
 
 ## 4. How Core Workflows Work (Key Files & Invariants)
 
-### A. Studio & Real-Time Live Preview (`/`, `/{id:length(11)}`, `/home`)
-- **Files:** `Pages/Index.razor`, `ViewModels/HomeViewModel.cs`, `Shared/AudioPlayer.razor`, `Shared/CustomAudioPlayer.razor`, `ViewModels/AudioPlayerViewModel.cs`, `wwwroot/js/audio-player.interop.js`, `wwwroot/js/realtime-audio.interop.js`, `wwwroot/js/soundtouch-worklet.js`, `wwwroot/js/app.js`.
-- **Flow:**
-  1. Loading a track (upload via `AudioUploadService`, YouTube search/load, `/youtubemusic` click routing to `/{videoId}`, or opening a version) updates `IAudioService` and sets `HomeViewModel.PendingScrollToEditor = true`.
-  2. `Index.razor` calls `ViewModel.ConsumePendingScrollToEditor()` in `OnAfterRenderAsync` and invokes `window.scrollToElement("edit-section")` so the page smoothly scrolls to Step 02.
-  3. All playback controls across Studio (sticky dock & Version History) and Cutter ("Your cuts") use the reusable `CustomAudioPlayer.razor` component (backed by `wwwroot/js/audio-player.interop.js`) styled in the Sumi-e Ink Noir theme with custom play/pause, scrubbable timeline, hover time preview, volume slider, keyboard seeking, and mutual-exclusion playback across `<audio>` elements.
-  4. `AudioPlayer.razor` renders `CustomAudioPlayer` with `AudioElementId="audioPlayer"`, attaches `window.realtimeAudio` to `#audioPlayer` once (safe against `createMediaElementSource` re-attachment errors), syncs `(Enabled, Tempo, Pitch, Volume, Bass)` on parameter/slider changes using smooth `setTargetAtTime` ramps, and detaches on `DisposeAsync`.
-  5. Clicking **Apply changes** calls `AudioService.ChangeSound(Settings)` -> `AudioProcessor.ProcessAsync` (`SoundTouchSampleProvider` -> `BassBoostSampleProvider` -> `VolumeSampleProvider` -> optional `WdlResamplingSampleProvider` -> `ClampingSampleProvider` -> WAV / optional FFmpeg MP3). On success, `HomeViewModel` calls `Settings.ResetEffects()` so live preview returns to neutral and never double-processes the newly baked track.
+### A. Multi-user Identity, Tenancy & Media Serving
+- **Files:** `SoundChanger.Core/Tenancy/*`, `SoundChangerBlazorServer/Security/*`, `SoundChangerBlazorServer/Endpoints/MediaEndpoints.cs`, `SoundChangerBlazorServer/Endpoints/AuthEndpoints.cs`, `SoundChangerBlazorServer/Services/WorkspaceIdleCleanupService.cs`, `SoundChangerBlazorServer/Program.cs`.
 - **Invariants:**
-  - `HomeViewModel` guards `UploadAsync`, `SearchYoutubeAsync`, `ModifyVideoAsync`, and `ChangeSoundAsync` with `if (IsLoading) return;`.
-  - Errors are **contextual** (`UploadError`, `YoutubeSearchError`, `EffectsError`, `LibraryError`) and render inline right next to the relevant control/section — never as a global top-of-page banner.
+  - `Program.cs` middleware order: `UseForwardedHeaders` (only when `ReverseProxy:Enabled` + explicit `KnownProxies`/`KnownNetworks`) -> `ClientNetworkFilterMiddleware` (when `Access:AllowedNetworks` non-empty) -> exception/HSTS/HTTPS -> `UseStaticFiles` (`wwwroot/` only) -> `UseRouting` -> `UseAuthentication` -> `WorkspaceIdentityMiddleware` -> `UseAuthorization` -> `UseAntiforgery`.
+  - `App_Data/Audio` is **never** mounted with `UseStaticFiles`. All audio playback/downloads use `/media/{fileName}` (`AudioFile.AudioUrl`), which resolves the workspace strictly from `HttpContext.User` claims, validates filename/extension (`.mp3`/`.wav`), enforces path containment inside `App_Data/Audio/<workspaceKey>/`, sets `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`, and serves with `enableRangeProcessing: true` (`206 Partial Content`).
+  - `WorkspaceIdentityMiddleware` attaches guest `sc:workspace_key` via an unauthenticated `ClaimsIdentity` (no `authenticationType`) so `IsAuthenticated` remains `false` for guests and `[Authorize]`/`RequireAuthorization("AppAccess")` works naturally.
+  - `WorkspaceCircuitHandler` increments/decrements `IUserWorkspace.ActiveCircuits` on circuit open/close so `WorkspaceIdleCleanupService` never evicts workspaces with active tabs. Directories are created lazily on first write/download.
+  - Signing in via `/auth/google/login` captures the current guest `sc_ws` key in `AuthenticationProperties.Items["guest_ws"]`; `GoogleSignInHandler.HandleCreatingTicketAsync` checks `Access:AllowedEmails`, upserts `Users`, adopts the guest workspace (resolving filename collisions like `song.mp3` -> `song_2.mp3`), and deletes `sc_ws`.
+  - `POST /auth/logout` and `POST /auth/youtube/disconnect` validate antiforgery tokens (populated in `_Host.cshtml` -> `App.razor` -> scoped `CircuitAntiforgeryToken`).
 
-### B. Audio Library & Static Files
-- **Files:** `SoundChanger.Core/Services/AudioService.cs`, `SoundChangerBlazorServer/Services/AudioUploadService.cs`, `SoundChangerBlazorServer/Services/ClearService.cs`, `SoundChangerBlazorServer/Program.cs`.
+### B. Studio & Real-Time Live Preview (`/`, `/{id:length(11)}`, `/home`)
+- **Files:** `Pages/Index.razor`, `ViewModels/HomeViewModel.cs`, `Shared/AudioPlayer.razor`, `Shared/CustomAudioPlayer.razor`, `ViewModels/AudioPlayerViewModel.cs`, `wwwroot/js/audio-player.interop.js`, `wwwroot/js/realtime-audio.interop.js`, `wwwroot/js/soundtouch-worklet.js`, `wwwroot/js/app.js`.
 - **Invariants:**
-  - Files live in `App_Data/Audio` and are served at `/` via `PhysicalFileProvider` with an explicit `.mp3` / `.wav` whitelist (`ServeUnknownFileTypes = false`).
-  - `AudioService` uses monotonic IDs (`++_nextId`) so IDs are never reused after deletion.
-  - File size & duration probing happen **outside** `_gate` to avoid blocking concurrent operations.
-  - Concurrent YouTube downloads (`_inFlightDownloads`) and MP3 conversions (`_inFlightConversions`) are deduplicated with `Lazy<Task<...>>` and cleaned up using `TryRemove(KeyValuePair.Create(...))`. Orphaned MP3s whose source was deleted mid-conversion are deleted rather than leaked in `_convertedMp3Cache`.
-  - `AudioFileName.Sanitize` caches forbidden chars in `SearchValues<char>` and prefixes Windows reserved device names (`CON`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+  - `IAudioService` is resolved per-workspace (`IUserWorkspaceManager.GetOrCreate(workspaceKey).AudioService`) and uses `Lock _sync` (never held across `await`), monotonic IDs, and shared workspace path reservations.
+  - `ChangeSound(int sourceId, ...)` and `ConvertToMp3(int sourceId, ...)` target explicit track IDs so Studio and Cutter tabs of the same user never mutate each other's export target.
+  - `LoadAudio` and `HomeViewModel.InitializeAsync` match `VideoId == videoId && !IsChanged` so deleting the original does not open a modified version as the original.
+  - `HomeViewModel` guards async operations with `if (IsLoading) return;` and renders contextual inline errors (`UploadError`, `YoutubeSearchError`, `EffectsError`, `LibraryError`).
 
 ### C. Cutter (`/cutter`)
-- **Files:** `Pages/Cutter.razor`, `ViewModels/CutterViewModel.cs`, `Services/CutterService.cs`, `wwwroot/js/cutter.interop.js`, `SoundChanger.Core/Audio/AudioCutSampleProvider.cs`, `SoundChanger.Core/Models/AudioCutMode.cs`, `SoundChanger.Core/Models/AudioCutSettings.cs`.
+- **Files:** `Pages/Cutter.razor`, `ViewModels/CutterViewModel.cs`, `Services/CutterService.cs`, `wwwroot/js/cutter.interop.js`, `SoundChanger.Core/Audio/AudioCutSampleProvider.cs`.
 - **Invariants:**
-  - `AudioCutSampleProvider` performs sample-accurate streaming cuts for both `KeepSelection` (trim) and `RemoveSelection` (cut-out + stitch), with raised-cosine fade-in/fade-out and equal-power splice crossfade, wrapped by `ClampingSampleProvider` and `CancellableSampleProvider` in `AudioProcessor.CutAsync`.
-  - `CutterService.LoadAsync` copies the current `AudioFile` into a snapshot (never mutating shared `AudioService` instances), skips re-probing duration when already known, and guards `DeleteCutAsync` against paths outside `AudioStorageOptions.RootPath` while offloading disk I/O via `Task.Run`.
-  - `Cutter.razor` initializes `cutterInterop.init` in `OnAfterRenderAsync` whenever `!_jsInitialized && !_jsInitializing && ViewModel.IsReady` (handles async `OnInitializedAsync` yields) and reloads tracks via `cutterInterop.loadTrack` when switching source or chaining a cut (`Cut again`).
-  - `CutterViewModel.StateChanged` pushes immediate UI updates so `IsCutting` renders `"Cutting…"` while processing runs.
-  - `LoadError` (no track loaded -> empty state) is separate from `ActionError` (inline dismissible error under the cutter controls without unmounting JS bindings).
+  - `CutterService` and `AudioUploadService` are **Scoped** and depend on `IUserWorkspace`, strictly confining directory scans, cut output, path reservations, and `DeleteCutAsync` containment checks to `_workspace.RootPath`.
+  - `ClearService.ClearFiles()` recursively deletes both top-level files and all `<workspaceKey>/` subdirectories on startup.
 
-### D. YouTube Music & Google OAuth (`/youtubemusic`, `/oauthcallback`)
-- **Files:** `Pages/YoutubeMusic.razor`, `ViewModels/YoutubeMusicViewModel.cs`, `Pages/OauthCallback.razor`, `ViewModels/OAuthCallbackViewModel.cs`, `SoundChanger.Infrastructure/YouTube/*`, `SoundChanger.Infrastructure/OAuth/*`, `SoundChanger.Core/OAuth/*`.
+### D. YouTube Music & Hardened Per-User Google OAuth (`/youtubemusic`, `/auth/youtube/*`, `/oauthcallback`)
+- **Files:** `Pages/YoutubeMusic.razor`, `ViewModels/YoutubeMusicViewModel.cs`, `Endpoints/OAuthEndpoints.cs`, `Endpoints/OAuthCallbackHandler.cs`, `SoundChanger.Infrastructure/Persistence/SqliteDatabase.cs`, `SqliteUserStore.cs`, `SoundChanger.Infrastructure/OAuth/*`, `SoundChanger.Infrastructure/YouTube/*`.
 - **Invariants:**
-  - OAuth uses one-time 10-minute CSRF state tokens (`OAuthStateService`). `OauthCallback.razor` **must** call `StateHasChanged()` after `await ViewModel.ProcessAsync()` in `OnAfterRenderAsync` so errors render instead of spinning forever.
-  - `GoogleTokenProvider` serializes concurrent token refreshes per `ITokenStorageService` via `ConditionalWeakTable<ITokenStorageService, SemaphoreSlim>`.
-  - `YoutubeMusicService` caches public endpoints in `IMemoryCache` for 20 minutes as `IReadOnlyList<YoutubeTrack>` (never returning mutable cached lists) and filters liked videos client-side to Music category `"10"`.
-  - `YoutubeMusicViewModel` implements `IDisposable` (cancels/disposes search `CancellationTokenSource`), always overwrites `NextPageToken` (clearing `CanLoadMore` on the final page), enriches **all** liked tracks missing `Duration`/`ChannelId` (in 50-item chunks, with no 50-track cap) before persisting to SQLite, and tracks `_attemptedEnrichmentIds` per session.
-  - `YoutubeTracksStore` stores tracks in SQLite WAL mode (schema v3: `YoutubeTracks`, `YoutubeCacheState`) with automatic one-time migration from legacy `youtube-tracks.json`.
+  - YouTube OAuth uses HTTP Minimal API endpoints (`GET /auth/youtube/connect`, `GET /oauthcallback`, `POST /auth/youtube/disconnect`) with PKCE (`S256`), a 10-minute DataProtected HttpOnly cookie (`sc_yt_oauth`, `Path=/oauthcallback`) deleted immediately on callback (single-use), constant-time `state` verification, and `ticket.UserId == currentUserId` binding.
+  - `ITokenStorageService` (`SqliteTokenStorageService`) and `IYoutubeTracksStore` (`YoutubeTracksStore`) require an explicit `userId` on every method; both access and refresh tokens are DataProtection-encrypted in SQLite `UserOAuthTokens`.
+  - `GoogleTokenProvider` serializes refreshes per `userId` via singleton `UserRefreshLockRegistry` (`ConcurrentDictionary<string, SemaphoreSlim>`), and clears stored tokens on `invalid_grant`.
+  - `YoutubeMusicService` never attaches user OAuth tokens to public endpoints (`ytmusic:public:...` in `IMemoryCache`); OAuth is used strictly in `GetLikedTracksAsync`.
+  - Schema upgrades from v1–v3 to v4 drop unowned legacy `YoutubeTracks`/`YoutubeCacheState` tables and ignore legacy `youtube-tracks.json` to prevent cross-user data leakage.
 
 ---
 
 ## 5. Cross-Platform & Configuration Notes
 
 - **External tools:**
-  - **Windows:** Bundled `SoundChangerBlazorServer/Tools/ffmpeg.exe`, `ffprobe.exe`, and `yt-dlp.exe` (gitignored); `AudioProcessor.ConfigureFFmpeg(toolsPath)` and `YoutubeDownloader` prefer `Tools/` when present and fall back to global `PATH` binaries otherwise.
-  - **Linux / Docker:** `ffmpeg` and `yt-dlp` are installed globally on `PATH` (see `SoundChangerBlazorServer/Dockerfile`); Windows `.exe` files are excluded via MSBuild condition.
-- **Configuration (`appsettings.json` committed with safe defaults and empty secrets; use `dotnet user-secrets`, gitignored `appsettings.Development.json`, or env vars for real credentials):**
+  - **Windows:** Bundled `SoundChangerBlazorServer/Tools/ffmpeg.exe`, `ffprobe.exe`, and `yt-dlp.exe` (gitignored); falls back to `PATH`.
+  - **Linux / Docker:** `ffmpeg` and `yt-dlp` installed globally on `PATH` (`SoundChangerBlazorServer/Dockerfile`); Windows `.exe` files excluded via MSBuild condition.
+- **Configuration (`appsettings.json` committed with safe defaults and empty secrets; use `dotnet user-secrets`, gitignored `appsettings.Development.json`, or env vars):**
+  - `AllowedHosts` (default `"localhost;127.0.0.1;[::1]"`)
+  - `Access:RequireSignIn` (default `false`), `Access:AllowedEmails` (`[]`), `Access:AllowedNetworks` (`[]` CIDR list)
+  - `Workspace:GuestIdleTimeoutMinutes` (`120`), `UserIdleTimeoutMinutes` (`720`), `CleanupIntervalMinutes` (`15`), `CookieLifetimeDays` (`7`)
+  - `ReverseProxy:Enabled` (`false`), `ForwardLimit` (`1`), `KnownProxies` (`[]`), `KnownNetworks` (`[]`) — throws at startup if `Enabled=true` with empty lists
   - `YoutubeApiSettings:ApiKey`
   - `YoutubeDownloaderSettings:BaseVideoUrl`, `BasePlaylistUrl`
-  - `Google:ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `TokenUrl`, `AuthUrl`
-  - `YoutubeCache:DatabasePath` (default `App_Data/youtube-cache.db`)
-  - `DataProtection:KeysPath` (default `DataProtectionKeys`)
+  - `Google:ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `TokenUrl`, `AuthUrl` (add both `/signin-google` and `/oauthcallback` to Google Cloud Console Authorized Redirect URIs)
+  - `YoutubeCache:DatabasePath` / `Storage:DatabasePath` (default `App_Data/youtube-cache.db`)
+  - `DataProtection:KeysPath` (default `DataProtectionKeys`), `CertificatePath`, `CertificatePassword`
   - `HttpsRedirection:Enabled` (default `true`; `false` in `docker-compose.override.yml`)
 
 ---
@@ -132,14 +134,17 @@ SoundChangerBlazorServer.sln
 dotnet build SoundChangerBlazorServer.sln
 dotnet build SoundChangerBlazorServer.sln -c Release
 
-# Run all unit tests (Core + Infrastructure + ViewModels, via Microsoft.Testing.Platform)
+# Run all unit & integration tests (via Microsoft.Testing.Platform)
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
 
 # Run locally (HTTPS: https://localhost:7242)
 dotnet run --project SoundChangerBlazorServer
 
-# Run with Docker (HTTP: http://localhost:8080)
+# Run with Docker (Production defaults, bound to 127.0.0.1:8080)
 docker compose up --build
+
+# Run with Docker in Development mode
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
 ## 8. CI & Automation

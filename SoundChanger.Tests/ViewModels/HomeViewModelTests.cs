@@ -1,8 +1,7 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Models.YoutubeModels;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.TestHelpers;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.ViewModels;
@@ -156,13 +155,13 @@ public class HomeViewModelTests
 
     private static HomeViewModel CreateViewModel(
         TempDirectory temp,
-        out AudioService audioService,
+        out IAudioService audioService,
         IYoutubeDownloader? downloader = null)
     {
-        var options = new AudioStorageOptions { RootPath = temp.Path };
         downloader ??= new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
-        audioService = new AudioService(options, downloader);
-        var uploadService = new AudioUploadService(options);
+        var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
+        audioService = workspace.AudioService;
+        var uploadService = new AudioUploadService(workspace);
         return new HomeViewModel(audioService, uploadService, downloader, new FakeNavigationManager());
     }
 
@@ -171,7 +170,7 @@ public class HomeViewModelTests
         public int SearchCalls { get; private set; }
 
         public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId, CancellationToken cancellationToken = default) =>
+            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
             Task.FromResult((new YoutubeVideo(), string.Empty));
 
         public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>

@@ -113,7 +113,7 @@ public sealed class HomeViewModel
             return;
         }
 
-        var existing = AudioFiles.FirstOrDefault(file => file.VideoId == videoId);
+        var existing = AudioFiles.FirstOrDefault(file => file.VideoId == videoId && !file.IsChanged);
 
         if (existing is not null)
         {
@@ -291,8 +291,13 @@ public sealed class HomeViewModel
 
         try
         {
+            if (!CurrentFile.Created)
+            {
+                throw new InvalidOperationException("No audio file is loaded.");
+            }
+
             Settings.Normalize();
-            await _audioService.ChangeSound(Settings);
+            await _audioService.ChangeSound(CurrentFile.Id, Settings);
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
             Settings.ResetEffects();

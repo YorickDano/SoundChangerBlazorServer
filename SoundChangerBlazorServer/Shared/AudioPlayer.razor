@@ -57,7 +57,7 @@
             Cut
         </a>
         <button class="btn btn-primary btn-sm"
-                @onclick="ViewModel.DownloadAsync"
+                @onclick="() => ViewModel.DownloadAsync(AudioFile.Id)"
                 disabled="@ViewModel.IsDownloading">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />

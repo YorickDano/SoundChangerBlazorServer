@@ -27,15 +27,55 @@
                 <NavLink href="/cutter" class="app-nav-link">Cutter</NavLink>
             </nav>
 
-            <div class="storage-chip" title="Total size of audio in the workspace">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
-                    <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
-                </svg>
-                <span>@ViewModel.TotalSizeText</span>
+            <div class="header-right">
+                <div class="storage-chip" title="Total size of audio in your workspace">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
+                        <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
+                    </svg>
+                    <span>@ViewModel.TotalSizeText</span>
+                </div>
+
+                @if (ViewModel.IsAuthenticated)
+                {
+                    <div class="account-chip" title="@(ViewModel.Email ?? ViewModel.DisplayName)">
+                        @if (!string.IsNullOrWhiteSpace(ViewModel.AvatarUrl))
+                        {
+                            <img class="account-avatar" src="@ViewModel.AvatarUrl" alt="" referrerpolicy="no-referrer" />
+                        }
+                        else
+                        {
+                            <span class="account-avatar account-avatar-fallback" aria-hidden="true">@ViewModel.UserInitials</span>
+                        }
+                        <span class="account-name">@(ViewModel.DisplayName ?? ViewModel.Email)</span>
+                        <form method="post" action="/auth/logout" class="account-logout-form">
+                            <input type="hidden" name="__RequestVerificationToken" value="@ViewModel.AntiforgeryRequestToken" />
+                            <button type="submit" class="btn btn-ghost btn-xs">Sign out</button>
+                        </form>
+                    </div>
+                }
+                else if (ViewModel.IsGoogleAuthConfigured)
+                {
+                    <a class="btn btn-ghost btn-sm account-signin-link" href="/auth/google/login">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+                            <path d="M20.5 12.2c0-.7-.06-1.36-.18-2H12v3.8h4.76a4.07 4.07 0 01-1.77 2.67v2.22h2.86c1.67-1.54 2.65-3.8 2.65-6.69z" fill="currentColor" />
+                            <path d="M12 21c2.38 0 4.37-.79 5.85-2.14l-2.86-2.22c-.79.53-1.8.84-2.99.84-2.3 0-4.25-1.55-4.95-3.64H4.1v2.29A9 9 0 0012 21z" fill="currentColor" opacity=".75" />
+                            <path d="M7.05 13.84A5.4 5.4 0 016.77 12c0-.64.1-1.26.28-1.84V7.87H4.1A9 9 0 003 12c0 1.45.35 2.82 1.1 4.13l2.95-2.29z" fill="currentColor" opacity=".55" />
+                            <path d="M12 6.52c1.3 0 2.46.45 3.38 1.32l2.53-2.53A9 9 0 004.1 7.87l2.95 2.29C7.75 8.07 9.7 6.52 12 6.52z" fill="currentColor" opacity=".9" />
+                        </svg>
+                        <span>Sign in</span>
+                    </a>
+                }
             </div>
         </div>
     </header>
+
+    @if (ViewModel.CookiesUnavailable)
+    {
+        <div class="workspace-cookie-banner" role="status">
+            Enable cookies in your browser to play, cut, and download audio across requests.
+        </div>
+    }
 
     <main class="app-main">
         @Body
@@ -44,7 +84,7 @@
     <footer class="app-footer">
         <span>SoundChanger</span>
         <span class="footer-sep" aria-hidden="true">·</span>
-        <span>Local audio workspace</span>
+        <span>Audio workspace</span>
         <span class="footer-sep" aria-hidden="true">·</span>
         <span>MP3, WAV and YouTube</span>
     </footer>
