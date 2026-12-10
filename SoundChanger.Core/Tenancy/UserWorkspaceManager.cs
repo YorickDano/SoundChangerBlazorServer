@@ -104,6 +104,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 var guestRootPath = Path.Combine(_baseRootPath, guestWorkspaceKey);
                 _workspaces.TryRemove(guestWorkspaceKey, out var guestWorkspace);
 
+                var shouldDeleteGuestDirectory = true;
                 try
                 {
                     var hasGuestFiles = guestWorkspace is not null && guestWorkspace.AudioService.Any();
@@ -120,12 +121,19 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     }
 
                     userWorkspace.Touch();
-                    MoveGuestContentsIntoUserWorkspace(guestWorkspace, guestRootPath, userWorkspace, cancellationToken);
+                    shouldDeleteGuestDirectory = MoveGuestContentsIntoUserWorkspace(
+                        guestWorkspace,
+                        guestRootPath,
+                        userWorkspace,
+                        cancellationToken);
                 }
                 finally
                 {
                     guestWorkspace?.Dispose();
-                    TryDeleteDirectory(guestRootPath);
+                    if (shouldDeleteGuestDirectory)
+                    {
+                        TryDeleteDirectory(guestRootPath);
+                    }
                 }
             }
         }, cancellationToken);
@@ -268,7 +276,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private Lock GetKeyLock(string workspaceKey) =>
         _keyLocks.GetOrAdd(workspaceKey, static _ => new Lock());
 
-    private static void MoveGuestContentsIntoUserWorkspace(
+    private static bool MoveGuestContentsIntoUserWorkspace(
         UserWorkspace? guestWorkspace,
         string guestRootPath,
         UserWorkspace userWorkspace,
@@ -282,6 +290,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             .ToHashSet(PathComparer);
 
         var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
+        var allFilesMigrated = true;
 
         if (Directory.Exists(guestRootPath))
         {
@@ -304,12 +313,14 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                 try
                 {
-                    MoveFile(sourcePath, destinationPath);
+                    MoveOrCopyFile(sourcePath, destinationPath);
                     existingUserPaths.Add(destinationPath);
                     movedMap[Path.GetFullPath(sourcePath)] = (uniqueBaseName, destinationPath);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    allFilesMigrated = false;
+                    TryDeleteFile(destinationPath);
                     Debug.WriteLine($"Could not move guest file '{sourcePath}' to '{destinationPath}': {ex.Message}");
                 }
                 finally
@@ -321,13 +332,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         if (guestWorkspace is null)
         {
-            return;
+            return allFilesMigrated;
         }
 
         var guestFiles = guestWorkspace.AudioService.GetList();
         if (guestFiles.Count == 0)
         {
-            return;
+            return allFilesMigrated;
         }
 
         var guestCurrent = guestWorkspace.AudioService.GetCurrentFile();
@@ -367,6 +378,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             userWorkspace.AudioService.ImportFiles(imported, importedCurrent);
         }
+
+        return allFilesMigrated;
     }
 
     private static DateTime GetLastActivityUtc(DirectoryInfo directory)
@@ -393,7 +406,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return latest;
     }
 
-    private static void MoveFile(string sourcePath, string destinationPath)
+    private static void MoveOrCopyFile(string sourcePath, string destinationPath)
     {
         try
         {
@@ -401,8 +414,31 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
         catch (IOException)
         {
+            // If the source is currently open for streaming (read-shared), copy it
+            // into the user workspace and attempt best-effort cleanup of the source.
             File.Copy(sourcePath, destinationPath, overwrite: false);
-            File.Delete(sourcePath);
+            TryDeleteFile(sourcePath);
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException ex)
+        {
+            Debug.WriteLine($"Could not delete file '{path}': {ex.Message}");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Debug.WriteLine($"Permission denied deleting file '{path}': {ex.Message}");
         }
     }
 

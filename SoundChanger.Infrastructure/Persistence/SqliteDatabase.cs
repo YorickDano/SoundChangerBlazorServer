@@ -18,7 +18,7 @@ public sealed class SqliteDatabase : IDisposable
     private readonly ILogger<SqliteDatabase> _logger;
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
 
-    private bool _initialized;
+    private volatile bool _initialized;
 
     public SqliteDatabase(
         string databasePath,

@@ -134,6 +134,35 @@ public class UserWorkspaceManagerTests
         Assert.False(Directory.Exists(guestWs.RootPath));
     }
 
+    [Fact]
+    public async Task AdoptGuestWorkspaceAsync_MigratesReadSharedStreamingFileWithoutDataLoss()
+    {
+        using var temp = new TempDirectory();
+        using var manager = new UserWorkspaceManager(
+            new AudioStorageOptions { RootPath = temp.Path },
+            new StubDownloader());
+
+        var guestKey = WorkspaceKey.CreateGuest();
+        var userKey = WorkspaceKey.ForUser("google:streamer");
+
+        var guestWs = manager.GetOrCreate(guestKey);
+        Directory.CreateDirectory(guestWs.RootPath);
+        var guestPath = Path.Combine(guestWs.RootPath, "playing.mp3");
+        File.WriteAllText(guestPath, "streaming-audio");
+        guestWs.AudioService.AddAudio(AudioFile.Init(guestPath, guestWs.RootPath));
+
+        // Hold an open read-shared handle to simulate active browser playback during sign-in.
+        await using (var playbackStream = new FileStream(guestPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        }
+
+        var userWs = manager.GetOrCreate(userKey);
+        var adopted = Assert.Single(userWs.AudioService.GetList());
+        Assert.True(File.Exists(adopted.FilePath));
+        Assert.Equal("streaming-audio", File.ReadAllText(adopted.FilePath));
+    }
+
     private sealed class StubDownloader : IYoutubeDownloader
     {
         public Task<(YoutubeVideo Video, string Path)> Download(
