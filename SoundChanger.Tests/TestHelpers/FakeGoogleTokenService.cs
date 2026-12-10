@@ -7,17 +7,28 @@ internal sealed class FakeGoogleTokenService : IGoogleTokenService
 {
     public int ExchangeCalls { get; private set; }
     public int RefreshCalls { get; private set; }
+    public int RevokeCalls { get; private set; }
+    public string? LastCode { get; private set; }
+    public string? LastCodeVerifier { get; private set; }
     public string? LastRefreshToken { get; private set; }
+    public string? LastRevokedToken { get; private set; }
+    public GoogleTokenResponse? ExchangeResult { get; set; }
     public GoogleTokenResponse? RefreshResult { get; set; }
+    public Func<string, CancellationToken, Task<GoogleTokenResponse>>? OnRefresh { get; set; }
+    public Func<string, CancellationToken, Task>? OnRevoke { get; set; }
 
     public Task<GoogleTokenResponse> ExchangeCodeAsync(
         string code,
+        string codeVerifier,
         CancellationToken cancellationToken = default)
     {
         ExchangeCalls++;
-        return Task.FromResult(new GoogleTokenResponse
+        LastCode = code;
+        LastCodeVerifier = codeVerifier;
+        return Task.FromResult(ExchangeResult ?? new GoogleTokenResponse
         {
             AccessToken = $"exchange-{code}",
+            RefreshToken = $"refresh-{code}",
             ExpiresIn = 3600
         });
     }
@@ -28,11 +39,32 @@ internal sealed class FakeGoogleTokenService : IGoogleTokenService
     {
         RefreshCalls++;
         LastRefreshToken = refreshToken;
+
+        if (OnRefresh is not null)
+        {
+            return OnRefresh(refreshToken, cancellationToken);
+        }
+
         return Task.FromResult(RefreshResult ?? new GoogleTokenResponse
         {
             AccessToken = "refreshed-access",
             RefreshToken = refreshToken,
             ExpiresIn = 3600
         });
+    }
+
+    public Task RevokeAsync(
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        RevokeCalls++;
+        LastRevokedToken = token;
+
+        if (OnRevoke is not null)
+        {
+            return OnRevoke(token, cancellationToken);
+        }
+
+        return Task.CompletedTask;
     }
 }

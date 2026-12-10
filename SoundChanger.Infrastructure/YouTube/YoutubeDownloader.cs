@@ -16,7 +16,8 @@ namespace SoundChanger.Infrastructure.YouTube;
 public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
 {
     private readonly YouTubeService _youTubeService;
-    private readonly YoutubeDL _youtubeDL;
+    private readonly string _ytDlpPath;
+    private readonly string _ffmpegPath;
     private readonly string _apiKey;
     private readonly string _baseVideoUrl;
     private readonly string _basePlaylistUrl;
@@ -46,26 +47,22 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         var toolsPath = storageOptions.EffectiveToolsPath;
         var bundledYtDlp = Path.Combine(toolsPath, "yt-dlp.exe");
         var bundledFfmpeg = Path.Combine(toolsPath, "ffmpeg.exe");
-        _youtubeDL = new YoutubeDL
-        {
-            // Prefer bundled Windows binaries when present; otherwise fall back to PATH
-            // (which is also how Linux / Docker resolves globally installed tools).
-            YoutubeDLPath = isWindows && File.Exists(bundledYtDlp) ? bundledYtDlp : "yt-dlp",
-            FFmpegPath = isWindows && File.Exists(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg",
-            OutputFolder = storageOptions.RootPath,
-            // Video IDs are unique, URL-safe and avoid collisions between
-            // tracks with identical titles.
-            OutputFileTemplate = "%(id)s.%(ext)s"
-        };
+
+        // Prefer bundled Windows binaries when present; otherwise fall back to PATH
+        // (which is also how Linux / Docker resolves globally installed tools).
+        _ytDlpPath = isWindows && File.Exists(bundledYtDlp) ? bundledYtDlp : "yt-dlp";
+        _ffmpegPath = isWindows && File.Exists(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg";
     }
 
     public Task<(YoutubeVideo Video, string Path)> Download(
         string videoId,
+        string outputDirectory,
         CancellationToken cancellationToken = default) =>
-        Download(videoId, AudioConversionFormat.Mp3, cancellationToken);
+        Download(videoId, outputDirectory, AudioConversionFormat.Mp3, cancellationToken);
 
     public async Task<(YoutubeVideo Video, string Path)> Download(
         string videoId,
+        string outputDirectory,
         AudioConversionFormat audioFormat,
         CancellationToken cancellationToken = default)
     {
@@ -74,11 +71,15 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
             throw new ArgumentException($"'{videoId}' is not a valid YouTube video ID.", nameof(videoId));
         }
 
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         EnsureApiKey();
+
+        Directory.CreateDirectory(outputDirectory);
+        var youtubeDl = CreateYoutubeDl(outputDirectory);
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var videoTask = GetVideo(videoId, linkedCts.Token);
-        var downloadTask = _youtubeDL.RunAudioDownload(
+        var downloadTask = youtubeDl.RunAudioDownload(
             _baseVideoUrl + videoId, audioFormat, linkedCts.Token);
 
         YoutubeVideo video;
@@ -97,6 +98,13 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
 
         if (!result.Success || string.IsNullOrWhiteSpace(result.Data) || !File.Exists(result.Data))
         {
+            var errorText = result.ErrorOutput is { Length: > 0 }
+                ? string.Join(" | ", result.ErrorOutput)
+                : "No error output reported.";
+            _logger.LogWarning(
+                "yt-dlp failed to download YouTube video '{VideoId}': {ErrorOutput}",
+                videoId,
+                errorText);
             return (video, string.Empty);
         }
 
@@ -180,12 +188,20 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
             throw new InvalidOperationException($"YouTube playlist '{query}' was not found.");
         }
 
-        var result = await _youtubeDL
+        var youtubeDl = CreateYoutubeDl(outputDirectory: null);
+        var result = await youtubeDl
             .RunVideoDataFetch(_basePlaylistUrl + Uri.EscapeDataString(playlistId), cancellationToken)
             .ConfigureAwait(false);
 
         if (!result.Success || result.Data?.Entries is null)
         {
+            var errorText = result.ErrorOutput is { Length: > 0 }
+                ? string.Join(" | ", result.ErrorOutput)
+                : "No error output reported.";
+            _logger.LogWarning(
+                "yt-dlp failed to fetch YouTube playlist '{PlaylistId}': {ErrorOutput}",
+                playlistId,
+                errorText);
             throw new InvalidOperationException($"Could not load YouTube playlist '{query}'.");
         }
 
@@ -210,6 +226,25 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
     }
 
     public void Dispose() => _youTubeService.Dispose();
+
+    private YoutubeDL CreateYoutubeDl(string? outputDirectory)
+    {
+        var youtubeDl = new YoutubeDL
+        {
+            YoutubeDLPath = _ytDlpPath,
+            FFmpegPath = _ffmpegPath,
+            // Video IDs are unique, URL-safe and avoid collisions between
+            // tracks with identical titles.
+            OutputFileTemplate = "%(id)s.%(ext)s"
+        };
+
+        if (!string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            youtubeDl.OutputFolder = outputDirectory;
+        }
+
+        return youtubeDl;
+    }
 
     private async Task CleanupFailedDownloadAsync(Task<RunResult<string>> downloadTask)
     {

@@ -7,7 +7,18 @@ namespace SoundChanger.Tests.Core;
 public class GoogleAuthorizationUrlBuilderTests
 {
     [Fact]
-    public void Build_IncludesEncodedOAuthParameters()
+    public void ComputePkceCodeChallenge_MatchesRfc7636AppendixBTestVector()
+    {
+        const string verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        const string expectedChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+        var challenge = GoogleAuthorizationUrlBuilder.ComputePkceCodeChallenge(verifier);
+
+        Assert.Equal(expectedChallenge, challenge);
+    }
+
+    [Fact]
+    public void Build_IncludesEncodedOAuthAndPkceParameters()
     {
         var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthSettings
         {
@@ -17,7 +28,11 @@ public class GoogleAuthorizationUrlBuilderTests
             Scope = "scope one scope two"
         });
 
-        var url = builder.Build("state value");
+        var url = builder.Build(
+            state: "state value",
+            codeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            loginHint: "user@example.com",
+            prompt: "consent");
         var query = QueryHelpers.ParseQuery(new Uri(url).Query);
 
         Assert.StartsWith("https://accounts.example.com/auth?", url);
@@ -29,6 +44,28 @@ public class GoogleAuthorizationUrlBuilderTests
         Assert.Equal("consent", query["prompt"]);
         Assert.Equal("true", query["include_granted_scopes"]);
         Assert.Equal("state value", query["state"]);
+        Assert.Equal("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", query["code_challenge"]);
+        Assert.Equal("S256", query["code_challenge_method"]);
+        Assert.Equal("user@example.com", query["login_hint"]);
+    }
+
+    [Fact]
+    public void Build_OmitsPromptAndLoginHintWhenNull()
+    {
+        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthSettings
+        {
+            AuthUrl = "https://accounts.example.com/auth",
+            ClientId = "client",
+            RedirectUri = "https://localhost/callback",
+            Scope = "scope"
+        });
+
+        var url = builder.Build("state", "challenge", loginHint: null, prompt: null);
+        var query = QueryHelpers.ParseQuery(new Uri(url).Query);
+
+        Assert.False(query.ContainsKey("prompt"));
+        Assert.False(query.ContainsKey("login_hint"));
+        Assert.Equal("S256", query["code_challenge_method"]);
     }
 
     [Fact]
@@ -42,7 +79,7 @@ public class GoogleAuthorizationUrlBuilderTests
             Scope = "scope"
         });
 
-        var url = builder.Build("state");
+        var url = builder.Build("state", "challenge");
 
         Assert.Contains("?tenant=test&client_id=client", url);
     }
@@ -57,6 +94,6 @@ public class GoogleAuthorizationUrlBuilderTests
             RedirectUri = "https://localhost/callback"
         });
 
-        Assert.Throws<InvalidOperationException>(() => builder.Build("state"));
+        Assert.Throws<InvalidOperationException>(() => builder.Build("state", "challenge"));
     }
 }

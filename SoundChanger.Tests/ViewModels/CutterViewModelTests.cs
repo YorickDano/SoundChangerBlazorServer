@@ -1,8 +1,7 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Models.YoutubeModels;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.TestHelpers;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.ViewModels;
@@ -171,20 +170,20 @@ public class CutterViewModelTests
 
     private static CutterViewModel CreateViewModel(
         TempDirectory temp,
-        out AudioService audioService,
+        out IAudioService audioService,
         out FakeNavigationManager navigationManager)
     {
-        var options = new AudioStorageOptions { RootPath = temp.Path };
-        audioService = new AudioService(options, new StubDownloader());
+        var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, new StubDownloader());
+        audioService = workspace.AudioService;
         navigationManager = new FakeNavigationManager();
-        var cutterService = new CutterService(audioService, options);
+        var cutterService = new CutterService(workspace);
         return new CutterViewModel(cutterService, audioService, navigationManager);
     }
 
     private sealed class StubDownloader : IYoutubeDownloader
     {
         public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId, CancellationToken cancellationToken = default) =>
+            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
             Task.FromResult((new YoutubeVideo(), string.Empty));
 
         public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>

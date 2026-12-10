@@ -2,8 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Services;
@@ -14,37 +13,28 @@ public sealed record CutterPageState(
     string? Error);
 
 /// <summary>
-/// Application logic for loading, creating, and deleting cut fragments. The
-/// component only forwards user actions and renders the returned state.
+/// Application logic for loading, creating, and deleting cut fragments within
+/// the caller's isolated workspace.
 /// </summary>
 public sealed class CutterService
 {
     private static readonly HashSet<string> SupportedAudioExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".mp3", ".wav" };
 
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
-
-    private readonly IAudioService _audioService;
-    private readonly AudioStorageOptions _storageOptions;
+    private readonly IUserWorkspace _workspace;
     private readonly ILogger<CutterService> _logger;
-    private readonly Lock _reservationLock = new();
-    private readonly HashSet<string> _reservedPaths = new(PathComparer);
 
     public CutterService(
-        IAudioService audioService,
-        AudioStorageOptions storageOptions,
+        IUserWorkspace workspace,
         ILogger<CutterService>? logger = null)
     {
-        _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
-        _storageOptions = storageOptions ?? throw new ArgumentNullException(nameof(storageOptions));
+        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _logger = logger ?? NullLogger<CutterService>.Instance;
     }
 
     public async Task<CutterPageState> LoadAsync(CancellationToken cancellationToken = default)
     {
-        var currentFile = _audioService.GetCurrentFile();
+        var currentFile = _workspace.AudioService.GetCurrentFile();
 
         if (!currentFile.Created || string.IsNullOrEmpty(currentFile.FilePath) || !File.Exists(currentFile.FilePath))
         {
@@ -67,7 +57,12 @@ public sealed class CutterService
         {
             var cutters = await Task.Run(async () =>
             {
-                var files = await FileUtils.GetAllFilesContains(_storageOptions.RootPath, "Cutter")
+                if (!Directory.Exists(_workspace.RootPath))
+                {
+                    return [];
+                }
+
+                var files = await FileUtils.GetAllFilesContains(_workspace.RootPath, "Cutter")
                     .ConfigureAwait(false);
 
                 return files
@@ -85,7 +80,7 @@ public sealed class CutterService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not load existing cut files from '{RootPath}'.", _storageOptions.RootPath);
+            _logger.LogWarning(ex, "Could not load existing cut files from '{RootPath}'.", _workspace.RootPath);
             return new CutterPageState(
                 snapshot,
                 [],
@@ -147,15 +142,19 @@ public sealed class CutterService
             Mp3Bitrate = Math.Clamp(settings.Mp3Bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate)
         };
 
+        Directory.CreateDirectory(_workspace.RootPath);
+
         var cutter = new AudioFile();
         source.CopyTo(cutter);
 
         var modeLabel = normalized.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
         cutter.Title = $"{source.Title} ({modeLabel})";
-        cutter.FileName = AudioFileName.ForCut(source.Title, normalized);
         cutter.Extension = normalized.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
-        cutter.WWWRootPath = _storageOptions.RootPath;
-        ReserveUniqueFileName(cutter);
+        cutter.WWWRootPath = _workspace.RootPath;
+        cutter.FileName = _workspace.ReserveUniqueFileName(
+            AudioFileName.ForCut(source.Title, normalized),
+            isPathInUse: null,
+            cutter.Extension);
 
         try
         {
@@ -172,11 +171,12 @@ public sealed class CutterService
             cutter.Created = true;
             cutter.IsChanged = true;
 
+            _workspace.Touch();
             return cutter;
         }
         finally
         {
-            ReleaseReservedPath(cutter.FilePath);
+            _workspace.ReleaseReservedPaths(cutter.FilePath);
         }
     }
 
@@ -189,17 +189,10 @@ public sealed class CutterService
             return false;
         }
 
-        var fullRoot = Path.GetFullPath(_storageOptions.RootPath);
         var fullTarget = Path.GetFullPath(cut.FilePath);
-        var rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
-            ? fullRoot
-            : fullRoot + Path.DirectorySeparatorChar;
-
-        if (!fullTarget.StartsWith(rootWithSep, OperatingSystem.IsWindows()
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal))
+        if (!WorkspacePathGuard.IsWithinRoot(_workspace.RootPath, fullTarget))
         {
-            _logger.LogWarning("Refused to delete file outside audio storage root: '{FilePath}'.", fullTarget);
+            _logger.LogWarning("Refused to delete file outside workspace audio root: '{FilePath}'.", fullTarget);
             return false;
         }
 
@@ -250,7 +243,7 @@ public sealed class CutterService
 
     private AudioFile CreateCutAudioFile(string path)
     {
-        var file = AudioFile.Init(path, _storageOptions.RootPath);
+        var file = AudioFile.Init(path, _workspace.RootPath);
         file.Size = new FileInfo(path).Length;
 
         try
@@ -263,30 +256,5 @@ public sealed class CutterService
         }
 
         return file;
-    }
-
-    private void ReserveUniqueFileName(AudioFile file)
-    {
-        lock (_reservationLock)
-        {
-            var baseName = file.FileName;
-            var suffix = 1;
-
-            while (File.Exists(file.FilePath) || _reservedPaths.Contains(file.FilePath))
-            {
-                suffix++;
-                file.FileName = $"{baseName}_{suffix}";
-            }
-
-            _reservedPaths.Add(file.FilePath);
-        }
-    }
-
-    private void ReleaseReservedPath(string filePath)
-    {
-        lock (_reservationLock)
-        {
-            _reservedPaths.Remove(filePath);
-        }
     }
 }

@@ -8,6 +8,93 @@ namespace SoundChanger.Tests.ViewModels;
 
 public class YoutubeMusicViewModelTests
 {
+    private const string DefaultUserId = "google:user-1";
+
+    [Fact]
+    public async Task InitializeAsync_GuestState_RequiresSignInAndAllowsPublicSearch()
+    {
+        var musicService = new FakeYoutubeMusicService
+        {
+            OnSearch = (_, _) => Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(
+                ([new YoutubeTrack { Id = "pub-1", Title = "Public Song" }], null))
+        };
+
+        using var vm = new YoutubeMusicViewModel(
+            musicService,
+            new YoutubeNextPageTokenService(),
+            new FakeTokenStorageService(),
+            new FakeYoutubeTracksStore(),
+            FakeUserContext.Guest());
+
+        await vm.InitializeAsync();
+
+        Assert.True(vm.NeedsSignIn);
+        Assert.True(vm.NeedsYoutubeConnection);
+        Assert.True(vm.NeedsAuthorization);
+        Assert.False(vm.IsConnected);
+        Assert.Equal("Sign in with Google", vm.ConnectButtonLabel);
+
+        vm.SearchQuery = "synthwave";
+        await vm.SearchAsync();
+
+        var result = Assert.Single(vm.SearchResults);
+        Assert.Equal("pub-1", result.Id);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_UnconfiguredGoogleOAuth_DisablesSignInWithClearHint()
+    {
+        var emptyGoogle = Microsoft.Extensions.Options.Options.Create(new SoundChanger.Core.Options.GoogleOAuthSettings());
+        using var vm = new YoutubeMusicViewModel(
+            new FakeYoutubeMusicService(),
+            new YoutubeNextPageTokenService(),
+            new FakeTokenStorageService(),
+            new FakeYoutubeTracksStore(),
+            FakeUserContext.Guest(),
+            emptyGoogle);
+
+        await vm.InitializeAsync();
+
+        Assert.False(vm.IsGoogleAuthConfigured);
+        Assert.Contains("not configured", vm.HeaderMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_SignedInWithoutYoutubeTokens_PromptsConnectYoutube()
+    {
+        using var vm = new YoutubeMusicViewModel(
+            new FakeYoutubeMusicService(),
+            new YoutubeNextPageTokenService(),
+            new FakeTokenStorageService(),
+            new FakeYoutubeTracksStore(),
+            FakeUserContext.Authenticated(DefaultUserId));
+
+        await vm.InitializeAsync();
+
+        Assert.False(vm.NeedsSignIn);
+        Assert.True(vm.NeedsYoutubeConnection);
+        Assert.True(vm.NeedsAuthorization);
+        Assert.Equal("Connect YouTube Music", vm.ConnectButtonLabel);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_AppliesSafeAuthFeedbackFromQuery()
+    {
+        using var vm = new YoutubeMusicViewModel(
+            new FakeYoutubeMusicService(),
+            new YoutubeNextPageTokenService(),
+            new FakeTokenStorageService(),
+            new FakeYoutubeTracksStore(),
+            FakeUserContext.Authenticated(DefaultUserId));
+
+        await vm.InitializeAsync(auth: "failed", reason: "state");
+        Assert.Contains("expired or was invalid", vm.Error);
+
+        await vm.InitializeAsync(auth: "disconnected", reason: null);
+        Assert.Contains("disconnected", vm.StatusMessage);
+        Assert.Null(vm.Error);
+    }
+
     [Fact]
     public async Task LoadMoreLikedAsync_ClearsNextPageTokenWhenLastPageReached()
     {
@@ -21,28 +108,33 @@ public class YoutubeMusicViewModelTests
             }
         };
         var pageToken = new YoutubeNextPageTokenService { NextPageToken = "page-2" };
-        var tokens = new FakeTokenStorageService { AccessToken = "token" };
-        var store = new FakeYoutubeTracksStore
+        var tokens = new FakeTokenStorageService();
+        tokens.Seed(DefaultUserId, "token");
+        var store = new FakeYoutubeTracksStore();
+        store.Seed(DefaultUserId, new SavedYoutubeTracks
         {
-            Stored = new SavedYoutubeTracks
+            NextPageToken = "page-2",
+            Tracks =
             {
-                NextPageToken = "page-2",
-                Tracks =
-                {
-                    new YoutubeTrack { Id = "t1", Title = "Track 1", CategoryId = "10", Duration = TimeSpan.FromMinutes(2), ChannelId = "ch-1" }
-                }
+                new YoutubeTrack { Id = "t1", Title = "Track 1", CategoryId = "10", Duration = TimeSpan.FromMinutes(2), ChannelId = "ch-1" }
             }
-        };
+        });
 
-        using var vm = new YoutubeMusicViewModel(musicService, pageToken, tokens, store);
+        using var vm = new YoutubeMusicViewModel(
+            musicService,
+            pageToken,
+            tokens,
+            store,
+            FakeUserContext.Authenticated(DefaultUserId));
         await vm.InitializeAsync();
         await vm.LoadMoreLikedAsync();
 
+        Assert.True(vm.IsConnected);
         Assert.Null(pageToken.NextPageToken);
         var likesShelf = Assert.Single(vm.Shelves, s => s.Key == "likes");
         Assert.False(likesShelf.CanLoadMore);
         Assert.Equal(2, likesShelf.Tracks.Count);
-        Assert.Null(store.Stored.NextPageToken);
+        Assert.Null(store.Get(DefaultUserId).NextPageToken);
     }
 
     [Fact]
@@ -65,29 +157,33 @@ public class YoutubeMusicViewModelTests
             }
         };
         var pageToken = new YoutubeNextPageTokenService();
-        var tokens = new FakeTokenStorageService { AccessToken = "token" };
-        var store = new FakeYoutubeTracksStore
+        var tokens = new FakeTokenStorageService();
+        tokens.Seed(DefaultUserId, "token");
+        var store = new FakeYoutubeTracksStore();
+        store.Seed(DefaultUserId, new SavedYoutubeTracks
         {
-            Stored = new SavedYoutubeTracks
-            {
-                Tracks = Enumerable.Range(1, 50)
-                    .Select(i => new YoutubeTrack
-                    {
-                        Id = $"t{i}",
-                        Title = $"Track {i}",
-                        CategoryId = "10",
-                        Duration = i == 1 ? null : TimeSpan.FromMinutes(3),
-                        ChannelId = i == 1 ? null : "ch-existing"
-                    })
-                    .ToList()
-            }
-        };
+            Tracks = Enumerable.Range(1, 50)
+                .Select(i => new YoutubeTrack
+                {
+                    Id = $"t{i}",
+                    Title = $"Track {i}",
+                    CategoryId = "10",
+                    Duration = i == 1 ? null : TimeSpan.FromMinutes(3),
+                    ChannelId = i == 1 ? null : "ch-existing"
+                })
+                .ToList()
+        });
 
-        using var vm = new YoutubeMusicViewModel(musicService, pageToken, tokens, store);
+        using var vm = new YoutubeMusicViewModel(
+            musicService,
+            pageToken,
+            tokens,
+            store,
+            FakeUserContext.Authenticated(DefaultUserId));
         await vm.InitializeAsync();
 
         Assert.True(store.SaveCalls > 0);
-        var savedFirst = store.Stored.Tracks.First(t => t.Id == "t1");
+        var savedFirst = store.Get(DefaultUserId).Tracks.First(t => t.Id == "t1");
         Assert.Equal(TimeSpan.FromMinutes(4), savedFirst.Duration);
         Assert.Equal("ch-1", savedFirst.ChannelId);
     }
@@ -121,22 +217,24 @@ public class YoutubeMusicViewModelTests
             };
         }
 
-        var store = new FakeYoutubeTracksStore
-        {
-            Stored = new SavedYoutubeTracks { Tracks = tracks }
-        };
+        var tokens = new FakeTokenStorageService();
+        tokens.Seed(DefaultUserId, "token");
+        var store = new FakeYoutubeTracksStore();
+        store.Seed(DefaultUserId, new SavedYoutubeTracks { Tracks = tracks });
 
         using var vm = new YoutubeMusicViewModel(
             musicService,
             new YoutubeNextPageTokenService(),
-            new FakeTokenStorageService { AccessToken = "token" },
-            store);
+            tokens,
+            store,
+            FakeUserContext.Authenticated(DefaultUserId));
 
         await vm.InitializeAsync();
 
-        var track120 = store.Stored.Tracks.First(t => t.Id == "t120");
+        var savedTracks = store.Get(DefaultUserId).Tracks;
+        var track120 = savedTracks.First(t => t.Id == "t120");
         Assert.Equal(TimeSpan.FromSeconds(300), track120.Duration);
-        Assert.All(store.Stored.Tracks, t => Assert.NotNull(t.Duration));
+        Assert.All(savedTracks, t => Assert.NotNull(t.Duration));
     }
 
     [Fact]
@@ -170,7 +268,8 @@ public class YoutubeMusicViewModelTests
             musicService,
             new YoutubeNextPageTokenService(),
             new FakeTokenStorageService(),
-            new FakeYoutubeTracksStore());
+            new FakeYoutubeTracksStore(),
+            FakeUserContext.Guest());
 
         vm.SearchQuery = "first";
         var firstTask = vm.SearchAsync();
@@ -195,23 +294,35 @@ public class YoutubeMusicViewModelTests
             new YoutubeNextPageTokenService(),
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
-            clock);
+            FakeUserContext.Guest(),
+            timeProvider: clock);
 
         Assert.Equal("Good morning", vm.Greeting);
     }
 
     private sealed class FakeYoutubeTracksStore : IYoutubeTracksStore
     {
-        public SavedYoutubeTracks Stored { get; set; } = new();
+        private readonly Dictionary<string, SavedYoutubeTracks> _byUser = new(StringComparer.Ordinal);
         public int SaveCalls { get; private set; }
 
-        public Task<SavedYoutubeTracks> LoadAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(Stored);
+        public void Seed(string userId, SavedYoutubeTracks tracks) => _byUser[userId] = tracks;
 
-        public Task SaveAsync(SavedYoutubeTracks tracks, CancellationToken cancellationToken = default)
+        public SavedYoutubeTracks Get(string userId) =>
+            _byUser.TryGetValue(userId, out var stored) ? stored : new SavedYoutubeTracks();
+
+        public Task<SavedYoutubeTracks> LoadAsync(string userId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Get(userId));
+
+        public Task SaveAsync(string userId, SavedYoutubeTracks tracks, CancellationToken cancellationToken = default)
         {
             SaveCalls++;
-            Stored = tracks;
+            _byUser[userId] = tracks;
+            return Task.CompletedTask;
+        }
+
+        public Task ClearAsync(string userId, CancellationToken cancellationToken = default)
+        {
+            _byUser.Remove(userId);
             return Task.CompletedTask;
         }
     }

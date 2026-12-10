@@ -27,9 +27,9 @@ public class AudioFile
     public string AudioPath => FileName + Extension;
 
     /// <summary>
-    /// URL-safe path for the file, relative to the application root.
+    /// URL-safe path for the file, served through the tenant-isolated media endpoint.
     /// </summary>
-    public string AudioUrl => "/" + Uri.EscapeDataString(AudioPath);
+    public string AudioUrl => "/media/" + Uri.EscapeDataString(AudioPath);
 
     public void CopyTo(AudioFile anotherAf)
     {

@@ -4,11 +4,14 @@ using SoundChanger.Core.Services.Enums;
 namespace SoundChanger.Core.Services.Interfaces;
 
 /// <summary>
-/// Thread-safe in-memory audio library managing loaded and processed tracks.
+/// Thread-safe in-memory audio library managing loaded and processed tracks
+/// for a single user or guest workspace.
 /// </summary>
 public interface IAudioService
 {
     event Action? LibraryChanged;
+
+    string WorkspaceRootPath { get; }
 
     bool Any();
 
@@ -32,9 +35,15 @@ public interface IAudioService
 
     void AddAudio(AudioFile audio);
 
+    void ImportFiles(IEnumerable<AudioFile> files, AudioFile? preferredCurrent = null);
+
     Task<bool> LoadAudio(string videoId, CancellationToken cancellationToken = default);
 
     Task ChangeSound(AudioFileChangeSettings settings, CancellationToken cancellationToken = default);
 
+    Task ChangeSound(int sourceId, AudioFileChangeSettings settings, CancellationToken cancellationToken = default);
+
     Task<AudioFile> ConvertCurrentToMp3(CancellationToken cancellationToken = default);
+
+    Task<AudioFile> ConvertToMp3(int sourceId, CancellationToken cancellationToken = default);
 }

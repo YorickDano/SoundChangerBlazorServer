@@ -13,8 +13,9 @@ using SoundChanger.Core.Services.Interfaces;
 namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
-/// Read-only YouTube Music catalogue access. Public endpoints use the API key
-/// (and an OAuth token when one is available); liked tracks require OAuth.
+/// Read-only YouTube Music catalogue access. Public endpoints use the application
+/// API key only (so shared caches are tenant-safe); liked tracks require the
+/// authenticated caller's Google OAuth token.
 /// </summary>
 public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
 {
@@ -52,16 +53,12 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
 
     public Task AuthorizeAsync() => _oauthService.AuthorizeAsync();
 
-    /// <summary>
-    /// The most popular music videos for the current region. This is the same
-    /// chart that powers the "Trending" row on YouTube Music.
-    /// </summary>
     public async Task<IReadOnlyList<YoutubeTrack>> GetMostPopularTracksAsync(
         int maxResults = 30,
         string? regionCode = null,
         CancellationToken cancellationToken = default)
     {
-        var key = $"ytmusic:popular:{maxResults}:{regionCode}";
+        var key = $"ytmusic:public:popular:{maxResults}:{regionCode}";
 
         var cached = await _cache.GetOrCreateAsync(key, async entry =>
         {
@@ -72,7 +69,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
             request.VideoCategoryId = MusicCategoryId;
             request.MaxResults = ClampResults(maxResults);
             request.RegionCode = regionCode;
-            request.AccessToken = await TryGetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
 
             var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
             return (IReadOnlyList<YoutubeTrack>)ToTracks(response.Items).AsReadOnly();
@@ -81,16 +77,11 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
         return cached ?? [];
     }
 
-    /// <summary>
-    /// Fresh music videos ordered by upload date. The Data API does not expose
-    /// a dedicated "new releases" feed, so a date-ordered music search is the
-    /// closest public equivalent.
-    /// </summary>
     public async Task<IReadOnlyList<YoutubeTrack>> GetNewReleasesAsync(
         int maxResults = 24,
         CancellationToken cancellationToken = default)
     {
-        var key = $"ytmusic:new:{maxResults}";
+        var key = $"ytmusic:public:new:{maxResults}";
 
         var cached = await _cache.GetOrCreateAsync(key, async entry =>
         {
@@ -103,7 +94,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
             request.Order = SearchResource.ListRequest.OrderEnum.Date;
             request.PublishedAfterDateTimeOffset = _timeProvider.GetUtcNow().AddDays(-180);
             request.MaxResults = ClampResults(maxResults);
-            request.AccessToken = await TryGetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
 
             var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
             var tracks = ToTracks(response.Items);
@@ -118,10 +108,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
         return cached ?? [];
     }
 
-    /// <summary>
-    /// Popular videos from a channel. Used to build the "Because you liked..."
-    /// rows from the artists that appear most often in the user's likes.
-    /// </summary>
     public async Task<IReadOnlyList<YoutubeTrack>> GetChannelTracksAsync(
         string channelId,
         int maxResults = 20,
@@ -129,7 +115,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
 
-        var key = $"ytmusic:channel:{channelId}:{maxResults}";
+        var key = $"ytmusic:public:channel:{channelId}:{maxResults}";
 
         var cached = await _cache.GetOrCreateAsync(key, async entry =>
         {
@@ -141,7 +127,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
             request.VideoCategoryId = MusicCategoryId;
             request.Order = SearchResource.ListRequest.OrderEnum.ViewCount;
             request.MaxResults = ClampResults(maxResults);
-            request.AccessToken = await TryGetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
 
             var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
             var tracks = ToTracks(response.Items);
@@ -156,10 +141,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
         return cached ?? [];
     }
 
-    /// <summary>
-    /// Free-text YouTube Music search. Results are enriched with duration and
-    /// view counts so the UI can render full rows and cards.
-    /// </summary>
     public async Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> SearchTracksAsync(
         string query,
         int maxResults = 25,
@@ -174,7 +155,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
         request.VideoCategoryId = MusicCategoryId;
         request.MaxResults = ClampResults(maxResults);
         request.PageToken = pageToken;
-        request.AccessToken = await TryGetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
 
         var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
         var tracks = ToTracks(response.Items);
@@ -187,8 +167,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                // Snippet data is enough to render the row when the optional
-                // details call fails (for example because the quota ran out).
                 _logger.LogDebug(ex, "Skipping optional metadata enrichment for search query '{Query}'.", query);
             }
         }
@@ -196,11 +174,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
         return (tracks, response.NextPageToken);
     }
 
-    /// <summary>
-    /// Loads full metadata for known video IDs. Used to fill in duration and
-    /// view counts for liked tracks that were cached before those fields were
-    /// added to the local database.
-    /// </summary>
     public async Task<IReadOnlyList<YoutubeTrack>> GetTracksByIdsAsync(
         IEnumerable<string> ids,
         CancellationToken cancellationToken = default)
@@ -213,15 +186,11 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
             .ToList();
 
         var tracks = new List<YoutubeTrack>(idList.Count);
-        var accessToken = idList.Count > 0
-            ? await TryGetAccessTokenAsync(cancellationToken).ConfigureAwait(false)
-            : null;
 
         foreach (var chunk in idList.Chunk(50))
         {
             var request = _youtubeService.Videos.List("snippet,contentDetails,statistics");
             request.Id = string.Join(",", chunk);
-            request.AccessToken = accessToken;
 
             var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
             tracks.AddRange(ToTracks(response.Items));
@@ -230,11 +199,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
         return tracks;
     }
 
-    /// <summary>
-    /// The user's liked music videos. Only videos in the Music category
-    /// (category ID "10") are returned — regular liked videos are excluded.
-    /// This is the only call that requires a Google OAuth token.
-    /// </summary>
     public async Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(
         string? nextPageToken = null,
         int maxResults = 50,
@@ -253,9 +217,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
 
             var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
 
-            // The Data API does not reliably filter liked videos by category
-            // server-side when myRating=like is used, so filter client-side to
-            // keep only music-category videos (category ID "10").
             var musicVideos = (response.Items ?? Enumerable.Empty<Video>())
                 .Where(video => string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal))
                 .ToList();
@@ -303,25 +264,6 @@ public sealed class YoutubeMusicService : IYoutubeMusicService, IDisposable
                 ? track.MergeWith(detail)
                 : track)
             .ToList();
-    }
-
-    private async Task<string?> TryGetAccessTokenAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            // Public requests still work with the API key when the user has not
-            // connected an account or the stored token can no longer be used.
-            _logger.LogDebug(ex, "Proceeding with API key only because no OAuth access token was available.");
-            return null;
-        }
     }
 
     private static int ClampResults(int maxResults) => Math.Clamp(maxResults, 1, 50);

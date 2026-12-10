@@ -31,7 +31,9 @@ public sealed class AudioPlayerViewModel
 
     public void ClearError() => ErrorMessage = null;
 
-    public async Task DownloadAsync()
+    public Task DownloadAsync() => DownloadAsync(sourceId: null);
+
+    public async Task DownloadAsync(int? sourceId)
     {
         if (IsDownloading)
         {
@@ -43,7 +45,9 @@ public sealed class AudioPlayerViewModel
 
         try
         {
-            var mp3File = await _audioService.ConvertCurrentToMp3();
+            var mp3File = sourceId is > 0
+                ? await _audioService.ConvertToMp3(sourceId.Value)
+                : await _audioService.ConvertCurrentToMp3();
 
             await _jsRuntime.InvokeVoidAsync(
                 "downloadFileFromFile",

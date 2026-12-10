@@ -6,6 +6,7 @@ public interface IYoutubeDownloader
 {
     Task<(YoutubeVideo Video, string Path)> Download(
         string videoId,
+        string outputDirectory,
         CancellationToken cancellationToken = default);
 
     Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default);

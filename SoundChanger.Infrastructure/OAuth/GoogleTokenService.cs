@@ -10,6 +10,7 @@ namespace SoundChanger.Infrastructure.OAuth;
 public sealed class GoogleTokenService : IGoogleTokenService
 {
     public const string HttpClientName = "GoogleOAuth";
+    public const string DefaultRevokeUrl = "https://oauth2.googleapis.com/revoke";
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly GoogleOAuthSettings _settings;
@@ -24,13 +25,16 @@ public sealed class GoogleTokenService : IGoogleTokenService
 
     public Task<GoogleTokenResponse> ExchangeCodeAsync(
         string code,
+        string codeVerifier,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        ArgumentException.ThrowIfNullOrWhiteSpace(codeVerifier);
 
         return RequestTokenAsync(new Dictionary<string, string>
         {
             ["code"] = code,
+            ["code_verifier"] = codeVerifier,
             ["client_id"] = Require(_settings.ClientId, nameof(GoogleOAuthSettings.ClientId)),
             ["client_secret"] = Require(_settings.ClientSecret, nameof(GoogleOAuthSettings.ClientSecret)),
             ["redirect_uri"] = Require(_settings.RedirectUri, nameof(GoogleOAuthSettings.RedirectUri)),
@@ -51,6 +55,27 @@ public sealed class GoogleTokenService : IGoogleTokenService
             ["refresh_token"] = refreshToken,
             ["grant_type"] = "refresh_token"
         }, cancellationToken);
+    }
+
+    public async Task RevokeAsync(
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+
+        using var client = _httpClientFactory.CreateClient(HttpClientName);
+        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["token"] = token
+        });
+        using var response = await client.PostAsync(DefaultRevokeUrl, content, cancellationToken)
+                                         .ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException(BuildErrorMessage(response.StatusCode, body));
+        }
     }
 
     private async Task<GoogleTokenResponse> RequestTokenAsync(

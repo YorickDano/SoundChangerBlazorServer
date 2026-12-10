@@ -41,6 +41,22 @@ public sealed class ClearService : IClearService
                     _logger.LogWarning(ex, "Permission denied while removing audio workspace file '{FilePath}'.", file.FullName);
                 }
             }
+
+            foreach (var subdirectory in directoryInfo.EnumerateDirectories())
+            {
+                try
+                {
+                    subdirectory.Delete(recursive: true);
+                }
+                catch (IOException ex)
+                {
+                    _logger.LogDebug(ex, "Could not remove audio workspace directory '{DirectoryPath}'.", subdirectory.FullName);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    _logger.LogWarning(ex, "Permission denied while removing audio workspace directory '{DirectoryPath}'.", subdirectory.FullName);
+                }
+            }
         });
     }
 }

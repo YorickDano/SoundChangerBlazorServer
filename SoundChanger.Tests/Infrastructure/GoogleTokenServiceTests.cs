@@ -17,13 +17,16 @@ public class GoogleTokenServiceTests
     };
 
     [Fact]
-    public async Task ExchangeCodeAsync_PostsAuthorizationCodeGrant()
+    public async Task ExchangeCodeAsync_PostsAuthorizationCodeGrantWithCodeVerifier()
     {
         var handler = new StubHttpMessageHandler(_ => JsonResponses.Json(
             """{"access_token":"access","refresh_token":"refresh","expires_in":3600}"""));
         var service = CreateService(handler);
 
-        var token = await service.ExchangeCodeAsync("authorization-code", TestContext.Current.CancellationToken);
+        var token = await service.ExchangeCodeAsync(
+            "authorization-code",
+            "pkce-verifier-value",
+            TestContext.Current.CancellationToken);
 
         Assert.Equal("access", token.AccessToken);
         Assert.Equal("refresh", token.RefreshToken);
@@ -33,6 +36,7 @@ public class GoogleTokenServiceTests
 
         var form = handler.LastRequestBody!;
         Assert.Contains("code=authorization-code", form);
+        Assert.Contains("code_verifier=pkce-verifier-value", form);
         Assert.Contains("client_id=client", form);
         Assert.Contains("client_secret=secret", form);
         Assert.Contains("redirect_uri=https%3A%2F%2Flocalhost%2Fcallback", form);
@@ -56,6 +60,19 @@ public class GoogleTokenServiceTests
     }
 
     [Fact]
+    public async Task RevokeAsync_PostsTokenToGoogleRevokeEndpoint()
+    {
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var service = CreateService(handler);
+
+        await service.RevokeAsync("token-to-revoke", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpMethod.Post, handler.LastRequest!.Method);
+        Assert.Equal(GoogleTokenService.DefaultRevokeUrl, handler.LastRequest.RequestUri!.ToString());
+        Assert.Contains("token=token-to-revoke", handler.LastRequestBody!);
+    }
+
+    [Fact]
     public async Task ExchangeCodeAsync_ThrowsForUnsuccessfulResponse()
     {
         var handler = new StubHttpMessageHandler(_ =>
@@ -63,7 +80,7 @@ public class GoogleTokenServiceTests
         var service = CreateService(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.ExchangeCodeAsync("bad-code", TestContext.Current.CancellationToken));
+            () => service.ExchangeCodeAsync("bad-code", "verifier", TestContext.Current.CancellationToken));
 
         Assert.Contains("400", exception.Message);
         Assert.Contains("invalid_grant", exception.Message);
@@ -78,7 +95,7 @@ public class GoogleTokenServiceTests
         var service = CreateService(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.ExchangeCodeAsync("code", TestContext.Current.CancellationToken));
+            () => service.ExchangeCodeAsync("code", "verifier", TestContext.Current.CancellationToken));
 
         Assert.Contains("401", exception.Message);
         Assert.Contains("invalid_client", exception.Message);
@@ -93,7 +110,7 @@ public class GoogleTokenServiceTests
         var service = CreateService(handler);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.ExchangeCodeAsync("code", TestContext.Current.CancellationToken));
+            () => service.ExchangeCodeAsync("code", "verifier", TestContext.Current.CancellationToken));
     }
 
     [Fact]

@@ -1,29 +1,20 @@
-﻿using Microsoft.Extensions.Options;
-using Microsoft.JSInterop;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Options;
+﻿using Microsoft.AspNetCore.Components;
 using SoundChanger.Core.Services.Interfaces;
 
 namespace SoundChangerBlazorServer.Services.OAuth;
 
 public sealed class GoogleOAuthService : IOAuthService
 {
-    private readonly GoogleAuthorizationUrlBuilder _urlBuilder;
-    private readonly IJSRuntime _jsRuntime;
-    private readonly OAuthStateService _stateService;
+    private readonly NavigationManager _navigationManager;
 
-    public GoogleOAuthService(IOptions<GoogleOAuthSettings> settings,
-                              IJSRuntime jsRuntime,
-                              OAuthStateService stateService)
+    public GoogleOAuthService(NavigationManager navigationManager)
     {
-        _urlBuilder = new GoogleAuthorizationUrlBuilder(settings.Value);
-        _jsRuntime = jsRuntime;
-        _stateService = stateService;
+        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
     }
 
-    public async Task AuthorizeAsync()
+    public Task AuthorizeAsync()
     {
-        var url = _urlBuilder.Build(_stateService.Create());
-        await _jsRuntime.InvokeVoidAsync("open", url, "_self");
+        _navigationManager.NavigateTo("/auth/youtube/connect", forceLoad: true);
+        return Task.CompletedTask;
     }
 }
