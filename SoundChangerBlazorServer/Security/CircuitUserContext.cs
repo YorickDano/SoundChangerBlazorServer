@@ -30,12 +30,24 @@ public sealed class CircuitUserContext : IUserContext
                 {
                     return _snapshot;
                 }
+            }
 
-                var authState = _authenticationStateProvider
-                    .GetAuthenticationStateAsync()
-                    .GetAwaiter()
-                    .GetResult();
-                _snapshot = UserContextClaimsReader.FromPrincipalOrFallback(authState.User);
+            // Blazor Server's ServerAuthenticationStateProvider returns an already-completed
+            // Task populated at circuit start. Read it without blocking; refuse sync-over-async
+            // if a custom provider returns an incomplete Task before EnsureInitializedAsync().
+            var authStateTask = _authenticationStateProvider.GetAuthenticationStateAsync();
+            if (!authStateTask.IsCompleted)
+            {
+                throw new InvalidOperationException(
+                    "CircuitUserContext has not been initialized yet. Await EnsureInitializedAsync() before accessing Current.");
+            }
+
+            var resolved = UserContextClaimsReader.FromPrincipalOrFallback(
+                authStateTask.GetAwaiter().GetResult().User);
+
+            lock (_sync)
+            {
+                _snapshot ??= resolved;
                 return _snapshot;
             }
         }
