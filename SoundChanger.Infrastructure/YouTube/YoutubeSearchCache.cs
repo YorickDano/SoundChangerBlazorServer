@@ -99,7 +99,9 @@ public sealed class YoutubeSearchCache : IDisposable
 
         if (key.Length > MaxCacheableKeyLength)
         {
-            return await factory().WaitAsync(cancellationToken).ConfigureAwait(false);
+            var uncached = factory();
+            ObserveFault(uncached);
+            return await uncached.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (_cache.TryGetValue(key, out T? cached) && cached is not null)
@@ -107,42 +109,54 @@ public sealed class YoutubeSearchCache : IDisposable
             return cached;
         }
 
-        var load = _inFlight.GetOrAdd(
-            key,
-            _ => new Lazy<Task<object>>(() => LoadAndCacheAsync(key, factory)));
+        Lazy<Task<object>>? created = null;
+        created = new Lazy<Task<object>>(() =>
+        {
+            var task = LoadAndCacheAsync(key, created!, factory);
+            ObserveFault(task);
+            return task;
+        });
 
-        try
-        {
-            var result = await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return (T)result;
-        }
-        finally
-        {
-            if (load.IsValueCreated && load.Value.IsCompleted)
-            {
-                _inFlight.TryRemove(KeyValuePair.Create(key, load));
-            }
-        }
+        var load = _inFlight.GetOrAdd(key, created);
+        var result = await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return (T)result;
     }
 
     public void Dispose() => _cache.Dispose();
 
-    private async Task<object> LoadAndCacheAsync<T>(string key, Func<Task<T>> factory)
+    private async Task<object> LoadAndCacheAsync<T>(
+        string key,
+        Lazy<Task<object>> entry,
+        Func<Task<T>> factory)
         where T : class
     {
-        // Re-check once inside the single-flight load in case a preceding flight just populated the cache.
-        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
+        try
         {
-            return cached;
+            // Re-check once inside the single-flight load in case a preceding flight just populated the cache.
+            if (_cache.TryGetValue(key, out T? cached) && cached is not null)
+            {
+                return cached;
+            }
+
+            var value = await factory().ConfigureAwait(false);
+            _cache.Set(key, value, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = _duration,
+                Size = 1
+            });
+
+            return value;
         }
-
-        var value = await factory().ConfigureAwait(false);
-        _cache.Set(key, value, new MemoryCacheEntryOptions
+        finally
         {
-            AbsoluteExpirationRelativeToNow = _duration,
-            Size = 1
-        });
-
-        return value;
+            _inFlight.TryRemove(KeyValuePair.Create(key, entry));
+        }
     }
+
+    private static void ObserveFault(Task task) =>
+        _ = task.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 }

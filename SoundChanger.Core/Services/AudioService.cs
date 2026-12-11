@@ -753,9 +753,19 @@ public sealed class AudioService : IAudioService, IDisposable
         private readonly Lazy<Task<T>> _task;
         private int _waiters;
         private bool _closed;
+        private bool _ctsDisposed;
 
         public CoalescedOperation(Func<CancellationToken, Task<T>> factory) =>
-            _task = new Lazy<Task<T>>(() => factory(_cts.Token));
+            _task = new Lazy<Task<T>>(() =>
+            {
+                var task = RunAsync(factory);
+                _ = task.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                return task;
+            });
 
         public bool IsCompleted => _task.IsValueCreated && _task.Value.IsCompleted;
 
@@ -793,7 +803,16 @@ public sealed class AudioService : IAudioService, IDisposable
 
         public void CancelIfRunning()
         {
-            if (!_task.IsValueCreated || !_task.Value.IsCompleted)
+            var canCancel = false;
+            lock (_stateLock)
+            {
+                if (!_ctsDisposed && (!_task.IsValueCreated || !_task.Value.IsCompleted))
+                {
+                    canCancel = true;
+                }
+            }
+
+            if (canCancel)
             {
                 try
                 {
@@ -801,6 +820,22 @@ public sealed class AudioService : IAudioService, IDisposable
                 }
                 catch (ObjectDisposedException)
                 {
+                }
+            }
+        }
+
+        private async Task<T> RunAsync(Func<CancellationToken, Task<T>> factory)
+        {
+            try
+            {
+                return await factory(_cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    _ctsDisposed = true;
+                    _cts.Dispose();
                 }
             }
         }

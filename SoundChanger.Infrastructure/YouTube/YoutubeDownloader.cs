@@ -187,22 +187,24 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
 
-        var (key, extractedPlaylistId) = YoutubeSearchCache.BuildPlaylistCacheKey(query);
-        if (!string.IsNullOrEmpty(extractedPlaylistId))
+        var (key, playlistId) = YoutubeSearchCache.BuildPlaylistCacheKey(query);
+        if (string.IsNullOrEmpty(playlistId))
         {
-            return await _searchCache.GetOrCreateAsync(
+            // Cache only the resolved playlist ID under the free-text query key so the
+            // full YoutubePlaylist payload lives exclusively under the canonical ID key.
+            playlistId = await _searchCache.GetOrCreateAsync(
                 key,
-                () => FetchPlaylistByIdAsync(extractedPlaylistId, query, CancellationToken.None),
+                () => ResolvePlaylistIdAsync(query, CancellationToken.None),
                 cancellationToken).ConfigureAwait(false);
         }
 
         return await _searchCache.GetOrCreateAsync(
-            key,
-            () => SearchAndFetchPlaylistAsync(query, CancellationToken.None),
+            YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
+            () => FetchPlaylistByIdAsync(playlistId, query, CancellationToken.None),
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<YoutubePlaylist> SearchAndFetchPlaylistAsync(
+    private async Task<string> ResolvePlaylistIdAsync(
         string query,
         CancellationToken cancellationToken)
     {
@@ -219,10 +221,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
             throw new InvalidOperationException($"YouTube playlist '{query}' was not found.");
         }
 
-        return await _searchCache.GetOrCreateAsync(
-            YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
-            () => FetchPlaylistByIdAsync(playlistId, query, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
+        return playlistId;
     }
 
     private async Task<YoutubePlaylist> FetchPlaylistByIdAsync(

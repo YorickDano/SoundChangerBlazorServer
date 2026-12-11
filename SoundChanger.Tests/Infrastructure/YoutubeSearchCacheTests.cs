@@ -104,4 +104,25 @@ public class YoutubeSearchCacheTests
         Assert.Equal("v1", await cache.GetOrCreateAsync("k1", () => Task.FromResult("v1-reload"), ct));
         Assert.Equal("v3-reload", await cache.GetOrCreateAsync("k3", () => Task.FromResult("v3-reload"), ct));
     }
+
+    [Fact]
+    public async Task GetOrCreateAsync_CancelledWaiterDoesNotLeaveStaleFaultedInFlightEntry()
+    {
+        using var cache = new YoutubeSearchCache();
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var callerCts = new CancellationTokenSource();
+
+        var abandoned = cache.GetOrCreateAsync("yt:search:video:cancel", () => gate.Task, callerCts.Token);
+        await callerCts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+
+        // Underlying load faults after the lone waiter has already left.
+        gate.SetException(new InvalidOperationException("upstream error"));
+        await Task.Yield();
+
+        // A subsequent caller retries cleanly instead of observing the stale faulted task.
+        var recovered = await cache.GetOrCreateAsync("yt:search:video:cancel", () => Task.FromResult("ok"), ct);
+        Assert.Equal("ok", recovered);
+    }
 }
