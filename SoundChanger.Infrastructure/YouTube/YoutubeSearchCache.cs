@@ -91,7 +91,8 @@ public sealed class YoutubeSearchCache : IDisposable
     public async Task<T> GetOrCreateAsync<T>(
         string key,
         Func<Task<T>> factory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<T, bool>? shouldCache = null)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -112,7 +113,7 @@ public sealed class YoutubeSearchCache : IDisposable
         Lazy<Task<object>>? created = null;
         created = new Lazy<Task<object>>(() =>
         {
-            var task = LoadAndCacheAsync(key, created!, factory);
+            var task = LoadAndCacheAsync(key, created!, factory, shouldCache);
             ObserveFault(task);
             return task;
         });
@@ -127,7 +128,8 @@ public sealed class YoutubeSearchCache : IDisposable
     private async Task<object> LoadAndCacheAsync<T>(
         string key,
         Lazy<Task<object>> entry,
-        Func<Task<T>> factory)
+        Func<Task<T>> factory,
+        Func<T, bool>? shouldCache)
         where T : class
     {
         try
@@ -139,11 +141,14 @@ public sealed class YoutubeSearchCache : IDisposable
             }
 
             var value = await factory().ConfigureAwait(false);
-            _cache.Set(key, value, new MemoryCacheEntryOptions
+            if (shouldCache is null || shouldCache(value))
             {
-                AbsoluteExpirationRelativeToNow = _duration,
-                Size = 1
-            });
+                _cache.Set(key, value, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = _duration,
+                    Size = 1
+                });
+            }
 
             return value;
         }

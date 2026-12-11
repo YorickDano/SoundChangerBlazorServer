@@ -201,7 +201,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         return await _searchCache.GetOrCreateAsync(
             YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
             () => FetchPlaylistByIdAsync(playlistId, query, CancellationToken.None),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            shouldCache: static playlist => playlist.Videos?.Any() == true).ConfigureAwait(false);
     }
 
     private async Task<string> ResolvePlaylistIdAsync(

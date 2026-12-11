@@ -125,4 +125,47 @@ public class YoutubeSearchCacheTests
         var recovered = await cache.GetOrCreateAsync("yt:search:video:cancel", () => Task.FromResult("ok"), ct);
         Assert.Equal("ok", recovered);
     }
+
+    [Fact]
+    public async Task GetOrCreateAsync_SkipsCachingWhenShouldCacheReturnsFalse()
+    {
+        using var cache = new YoutubeSearchCache();
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+
+        var first = await cache.GetOrCreateAsync(
+            "yt:search:playlist:id:PLempty",
+            () =>
+            {
+                calls++;
+                return Task.FromResult(Array.Empty<string>());
+            },
+            ct,
+            shouldCache: static items => items.Length > 0);
+
+        var second = await cache.GetOrCreateAsync(
+            "yt:search:playlist:id:PLempty",
+            () =>
+            {
+                calls++;
+                return Task.FromResult(new[] { "track-1" });
+            },
+            ct,
+            shouldCache: static items => items.Length > 0);
+
+        var third = await cache.GetOrCreateAsync(
+            "yt:search:playlist:id:PLempty",
+            () =>
+            {
+                calls++;
+                return Task.FromResult(new[] { "track-2" });
+            },
+            ct,
+            shouldCache: static items => items.Length > 0);
+
+        Assert.Empty(first);
+        Assert.Equal(["track-1"], second);
+        Assert.Equal(["track-1"], third);
+        Assert.Equal(2, calls);
+    }
 }
