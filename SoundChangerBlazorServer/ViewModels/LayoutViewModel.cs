@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
@@ -12,24 +13,33 @@ public sealed class LayoutViewModel
     private readonly IAudioService _audioService;
     private readonly IUserContext _userContext;
     private readonly CircuitAntiforgeryToken _antiforgeryToken;
+    private readonly IUserWorkspace? _workspace;
 
     public LayoutViewModel(
         IAudioService audioService,
         IUserContext userContext,
         IOptions<GoogleOAuthSettings> googleSettings,
-        CircuitAntiforgeryToken antiforgeryToken)
+        CircuitAntiforgeryToken antiforgeryToken,
+        IUserWorkspace? workspace = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         ArgumentNullException.ThrowIfNull(googleSettings);
         _antiforgeryToken = antiforgeryToken ?? throw new ArgumentNullException(nameof(antiforgeryToken));
+        _workspace = workspace;
 
         IsGoogleAuthConfigured = !string.IsNullOrWhiteSpace(googleSettings.Value.ClientId)
             && !string.IsNullOrWhiteSpace(googleSettings.Value.ClientSecret);
     }
 
     public string TotalSizeText =>
-        $"{_audioService.GetAllSize().ToString("F2", CultureInfo.InvariantCulture)} MB";
+        _workspace is null
+            ? $"{_audioService.GetAllSize().ToString("F2", CultureInfo.InvariantCulture)} MB"
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"{ToMegabytes(_workspace.GetUsedBytes()):F1} / {ToMegabytes(_workspace.QuotaBytes):F0} MB");
+
+    public bool IsJobQueued => _workspace?.JobState == AudioJobState.Queued;
 
     public bool IsAuthenticated => _userContext.Current.IsAuthenticated;
 
@@ -44,6 +54,8 @@ public sealed class LayoutViewModel
     public bool IsGoogleAuthConfigured { get; }
 
     public string? AntiforgeryRequestToken => _antiforgeryToken.RequestToken;
+
+    private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
 
     public string UserInitials
     {

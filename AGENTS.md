@@ -18,6 +18,7 @@
 
 ### Architectural & scope boundaries
 - **Ephemeral audio workspaces, persistent account state:** Each guest (`g_<rand>`) or signed-in user (`u_<hash>`) owns an isolated `UserWorkspace` (`IAudioService` + `App_Data/Audio/<workspaceKey>/`). Audio directories are cleared recursively on server startup (`ClearService`) and evicted when idle (`WorkspaceIdleCleanupService`, skipping workspaces with active circuits). User profiles, DataProtection-encrypted OAuth tokens, and per-user liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v4).
+- **Resource limits & fairness:** `AudioLimitsOptions` (Core, `AudioLimits` section) sets per-workspace disk quotas, max source/output duration, max upload size, and the shared `AudioJobScheduler` lanes. `ActionRateLimiter` (web, `RateLimits` section) throttles interactive Search/Download/Upload/Process actions per account (signed-in) or per client IP (guests).
 - **Access model:** Open multi-user by default; optional `Access:RequireSignIn`, `Access:AllowedEmails`, and `Access:AllowedNetworks` (CIDR allowlist) restrict access when configured.
 - **Intentionally removed features:** The old canvas **Visualizer** (`/visualizer/{id}`) and **Waveform / AudioExtractor** (`/AudioExtractor`, `/waveform`) pages and all their services/JS/CSS/tests were deliberately removed. Do not re-add them unless requested.
 
@@ -81,6 +82,14 @@ SoundChangerBlazorServer.sln
   - `LoadAudio` and `HomeViewModel.InitializeAsync` match `VideoId == videoId && !IsChanged` so deleting the original does not open a modified version as the original.
   - `HomeViewModel` guards async operations with `if (IsLoading) return;` and renders contextual inline errors (`UploadError`, `YoutubeSearchError`, `EffectsError`, `LibraryError`).
 
+### B2. Resource Limits, Job Queue & Rate Limiting
+- **Files:** `SoundChanger.Core/Options/AudioLimitsOptions.cs`, `SoundChanger.Core/Jobs/AudioJobScheduler.cs`, `SoundChanger.Core/Audio/AudioSizeEstimator.cs`, `SoundChanger.Core/Services/UserFacingException.cs`, `SoundChanger.Infrastructure/YouTube/YoutubeDownloadPolicy.cs`, `SoundChangerBlazorServer/Services/ActionRateLimiter.cs`, `SoundChangerBlazorServer/Security/RateLimitOptions.cs`.
+- **Invariants:**
+  - Every CPU-heavy or download operation runs through `IUserWorkspace.RunJobAsync(AudioJobKind, ...)` (AudioService `ChangeSound`/`ConvertToMp3`/`LoadAudio`, `CutterService.CutAsync`, non-MP3/WAV upload conversion). The singleton `AudioJobScheduler` bounds concurrency per lane (`Processing`, `Download`), rejects with `AudioJobRejectedException` when a lane's queue is full or the workspace already has a job, and reports `AudioJobState` (`Queued`/`Running`/`Idle`) to `IUserWorkspace.JobStateChanged` (MainLayout shows a queue banner). Never call `RunJobAsync` from inside another job of the same workspace.
+  - Quotas: call `IUserWorkspace.EnsureCapacity(estimate)` before a write (`AudioSizeEstimator` gives upper bounds) and `EnsureCapacity(0)` after it, deleting the new file on failure. Uploads are capped by `MaxUploadBytes` and remaining quota via `OpenReadStream(maxAllowedSize)`, then probed for duration.
+  - YouTube downloads fetch `snippet,contentDetails` first and reject live/upcoming broadcasts, unknown durations, and tracks over `MaxTrackDuration` before yt-dlp runs. Studio video/playlist search results are cached in `IMemoryCache` (`yt:search:*`, 30 min, API-key data only).
+  - Limit/queue/rate-limit errors derive from `UserFacingException`; ViewModels show `ex.Message` inline. Interactive actions run over SignalR, so rate limiting is done in ViewModels via `ActionRateLimiter.EnsureAllowed`, not HTTP middleware. The client IP reaches the circuit as the request-only `sc:client_ip` claim added by `WorkspaceIdentityMiddleware`.
+
 ### C. Cutter (`/cutter`)
 - **Files:** `Pages/Cutter.razor`, `ViewModels/CutterViewModel.cs`, `Services/CutterService.cs`, `wwwroot/js/cutter.interop.js`, `SoundChanger.Core/Audio/AudioCutSampleProvider.cs`.
 - **Invariants:**
@@ -114,6 +123,7 @@ SoundChangerBlazorServer.sln
   - `YoutubeCache:DatabasePath` / `Storage:DatabasePath` (default `App_Data/youtube-cache.db`)
   - `DataProtection:KeysPath` (default `DataProtectionKeys`), `CertificatePath`, `CertificatePassword`
   - `HttpsRedirection:Enabled` (default `true`; `false` in `docker-compose.override.yml`)
+  - `AudioLimits:*` (quotas, durations, upload size, job concurrency/queue, playlist cap) and `RateLimits:*` (`Enabled`, `Search`/`Download`/`Upload`/`Process` with `PermitLimit` + `WindowSeconds`)
 
 ---
 

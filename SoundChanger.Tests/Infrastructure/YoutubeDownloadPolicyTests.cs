@@ -1,0 +1,49 @@
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
+using SoundChanger.Infrastructure.YouTube;
+
+namespace SoundChanger.Tests.Infrastructure;
+
+public class YoutubeDownloadPolicyTests
+{
+    private static readonly AudioLimitsOptions Limits = new() { MaxTrackDurationMinutes = 30 };
+
+    [Theory]
+    [InlineData("PT4M13S", 253)]
+    [InlineData("PT1H2M", 3720)]
+    [InlineData("P0D", 0)]
+    [InlineData("", 0)]
+    [InlineData(null, 0)]
+    [InlineData("not-a-duration", 0)]
+    public void ParseIsoDuration_ParsesYoutubeDurations(string? value, int expectedSeconds)
+    {
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), YoutubeDownloadPolicy.ParseIsoDuration(value));
+    }
+
+    [Fact]
+    public void EnsureDownloadAllowed_AcceptsRegularTrackWithinLimit()
+    {
+        YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(4), "none", Limits);
+        YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(30), null, Limits);
+    }
+
+    [Theory]
+    [InlineData("live")]
+    [InlineData("upcoming")]
+    public void EnsureDownloadAllowed_RejectsLiveAndUpcomingBroadcasts(string liveBroadcastContent)
+    {
+        Assert.Throws<AudioLimitExceededException>(() =>
+            YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(3), liveBroadcastContent, Limits));
+    }
+
+    [Fact]
+    public void EnsureDownloadAllowed_RejectsUnknownAndTooLongDurations()
+    {
+        Assert.Throws<AudioLimitExceededException>(() =>
+            YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.Zero, "none", Limits));
+
+        var ex = Assert.Throws<AudioLimitExceededException>(() =>
+            YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(95), "none", Limits));
+        Assert.Contains("95 min", ex.Message, StringComparison.Ordinal);
+    }
+}

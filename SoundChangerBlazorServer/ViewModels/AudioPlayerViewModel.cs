@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -53,6 +54,10 @@ public sealed class AudioPlayerViewModel
                 "downloadFileFromFile",
                 mp3File.Title + mp3File.Extension,
                 mp3File.AudioUrl);
+        }
+        catch (UserFacingException ex)
+        {
+            ErrorMessage = ex.Message;
         }
         catch (Exception ex)
         {

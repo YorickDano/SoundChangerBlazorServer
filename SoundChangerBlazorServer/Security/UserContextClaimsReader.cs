@@ -35,6 +35,7 @@ public static class UserContextClaimsReader
         var avatarUrl = isAuthenticated
             ? principal.FindFirstValue(WorkspaceClaims.AvatarUrl)
             : null;
+        var clientIp = principal.FindFirstValue(WorkspaceClaims.ClientIp);
         var cookiesUnavailable = string.Equals(
             principal.FindFirstValue(WorkspaceClaims.CookiesUnavailable),
             "true",
@@ -47,7 +48,8 @@ public static class UserContextClaimsReader
             email,
             displayName,
             avatarUrl,
-            cookiesUnavailable);
+            cookiesUnavailable,
+            string.IsNullOrWhiteSpace(clientIp) ? null : clientIp);
     }
 
     public static UserContextSnapshot FromPrincipalOrFallback(ClaimsPrincipal? principal)

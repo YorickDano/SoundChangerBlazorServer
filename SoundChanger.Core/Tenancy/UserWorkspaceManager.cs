@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
@@ -15,13 +16,17 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly TimeProvider _timeProvider;
+    private readonly AudioLimitsOptions _limits;
+    private readonly AudioJobScheduler? _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lock> _keyLocks = new(StringComparer.Ordinal);
 
     public UserWorkspaceManager(
         AudioStorageOptions storageOptions,
         IYoutubeDownloader youtubeDownloader,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        AudioLimitsOptions? limits = null,
+        AudioJobScheduler? jobScheduler = null)
     {
         ArgumentNullException.ThrowIfNull(storageOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(storageOptions.RootPath);
@@ -29,6 +34,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         _baseRootPath = Path.GetFullPath(storageOptions.RootPath);
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _limits = limits ?? new AudioLimitsOptions();
+        _jobScheduler = jobScheduler;
     }
 
     public IUserWorkspace GetOrCreate(string workspaceKey)
@@ -45,7 +52,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
 
             var rootPath = Path.Combine(_baseRootPath, workspaceKey);
-            var created = new UserWorkspace(workspaceKey, rootPath, _youtubeDownloader, _timeProvider);
+            var created = CreateWorkspace(workspaceKey, rootPath);
             _workspaces[workspaceKey] = created;
             return created;
         }
@@ -116,7 +123,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     if (!_workspaces.TryGetValue(userWorkspaceKey, out var userWorkspace))
                     {
                         var userRootPath = Path.Combine(_baseRootPath, userWorkspaceKey);
-                        userWorkspace = new UserWorkspace(userWorkspaceKey, userRootPath, _youtubeDownloader, _timeProvider);
+                        userWorkspace = CreateWorkspace(userWorkspaceKey, userRootPath);
                         _workspaces[userWorkspaceKey] = userWorkspace;
                     }
 
@@ -272,6 +279,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
     }
+
+    private UserWorkspace CreateWorkspace(string workspaceKey, string rootPath) =>
+        new(workspaceKey, rootPath, _youtubeDownloader, _timeProvider, _limits, _jobScheduler);
 
     private Lock GetKeyLock(string workspaceKey) =>
         _keyLocks.GetOrAdd(workspaceKey, static _ => new Lock());

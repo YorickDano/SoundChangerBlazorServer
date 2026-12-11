@@ -1,6 +1,7 @@
 using Google.Apis.Services;
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -15,7 +16,14 @@ namespace SoundChanger.Infrastructure.YouTube;
 
 public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
 {
+    // search.list costs 100 of the default 10,000 daily API units, so identical
+    // searches from any visitor are served from memory.
+    private static readonly TimeSpan SearchCacheDuration = TimeSpan.FromMinutes(30);
+    private const int MaxCacheableQueryLength = 200;
+
     private readonly YouTubeService _youTubeService;
+    private readonly IMemoryCache? _cache;
+    private readonly AudioLimitsOptions _limits;
     private readonly string _ytDlpPath;
     private readonly string _ffmpegPath;
     private readonly string _apiKey;
@@ -27,7 +35,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         AudioStorageOptions storageOptions,
         IOptions<YoutubeApiSettings> youtubeApiSettings,
         IOptions<YoutubeDownloaderSettings> youtubeDownloadSettings,
-        ILogger<YoutubeDownloader>? logger = null)
+        ILogger<YoutubeDownloader>? logger = null,
+        IMemoryCache? cache = null,
+        AudioLimitsOptions? limits = null)
     {
         ArgumentNullException.ThrowIfNull(storageOptions);
         ArgumentNullException.ThrowIfNull(youtubeApiSettings);
@@ -42,6 +52,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         _baseVideoUrl = youtubeDownloadSettings.Value.BaseVideoUrl;
         _basePlaylistUrl = youtubeDownloadSettings.Value.BasePlaylistUrl;
         _logger = logger ?? NullLogger<YoutubeDownloader>.Instance;
+        _cache = cache;
+        _limits = limits ?? new AudioLimitsOptions();
 
         var isWindows = OperatingSystem.IsWindows();
         var toolsPath = storageOptions.EffectiveToolsPath;
@@ -74,27 +86,17 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         EnsureApiKey();
 
+        // Check metadata first so long videos and live streams are rejected
+        // before yt-dlp spends bandwidth, CPU, and workspace quota on them.
+        var (video, duration, liveBroadcastContent) = await GetVideoDetailsAsync(videoId, cancellationToken)
+            .ConfigureAwait(false);
+        YoutubeDownloadPolicy.EnsureDownloadAllowed(duration, liveBroadcastContent, _limits);
+
         Directory.CreateDirectory(outputDirectory);
         var youtubeDl = CreateYoutubeDl(outputDirectory);
-
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var videoTask = GetVideo(videoId, linkedCts.Token);
-        var downloadTask = youtubeDl.RunAudioDownload(
-            _baseVideoUrl + videoId, audioFormat, linkedCts.Token);
-
-        YoutubeVideo video;
-        try
-        {
-            video = await videoTask.ConfigureAwait(false);
-        }
-        catch
-        {
-            await linkedCts.CancelAsync().ConfigureAwait(false);
-            await CleanupFailedDownloadAsync(downloadTask).ConfigureAwait(false);
-            throw;
-        }
-
-        var result = await downloadTask.ConfigureAwait(false);
+        var result = await youtubeDl
+            .RunAudioDownload(_baseVideoUrl + videoId, audioFormat, cancellationToken)
+            .ConfigureAwait(false);
 
         if (!result.Success || string.IsNullOrWhiteSpace(result.Data) || !File.Exists(result.Data))
         {
@@ -113,27 +115,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
 
     public async Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        EnsureApiKey();
-
-        var search = _youTubeService.Videos.List("snippet");
-        search.Id = id;
-        var response = await search.ExecuteAsync(cancellationToken)
-                                   .ConfigureAwait(false);
-
-        var item = response.Items?.FirstOrDefault()
-                   ?? throw new InvalidOperationException($"YouTube video '{id}' was not found.");
-        var snippet = item.Snippet
-                      ?? throw new InvalidOperationException($"YouTube video '{id}' has no metadata.");
-
-        return new YoutubeVideo
-        {
-            Title = snippet.Title ?? string.Empty,
-            Url = _baseVideoUrl + item.Id,
-            ImgUrl = snippet.Thumbnails?.Medium?.Url ?? string.Empty,
-            Id = item.Id,
-            ChannelTitle = snippet.ChannelTitle ?? string.Empty
-        };
+        var (video, _, _) = await GetVideoDetailsAsync(id, cancellationToken).ConfigureAwait(false);
+        return video;
     }
 
     public async Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
@@ -143,6 +126,47 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         EnsureApiKey();
 
+        return await GetOrCreateCachedAsync(
+            "yt:search:video:",
+            query,
+            () => SearchVideosAsync(query, cancellationToken)).ConfigureAwait(false);
+    }
+
+    private async Task<(YoutubeVideo Video, TimeSpan Duration, string? LiveBroadcastContent)> GetVideoDetailsAsync(
+        string id,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        EnsureApiKey();
+
+        // contentDetails is free on top of snippet (videos.list costs 1 unit).
+        var search = _youTubeService.Videos.List("snippet,contentDetails");
+        search.Id = id;
+        var response = await search.ExecuteAsync(cancellationToken)
+                                   .ConfigureAwait(false);
+
+        var item = response.Items?.FirstOrDefault()
+                   ?? throw new InvalidOperationException($"YouTube video '{id}' was not found.");
+        var snippet = item.Snippet
+                      ?? throw new InvalidOperationException($"YouTube video '{id}' has no metadata.");
+
+        var video = new YoutubeVideo
+        {
+            Title = snippet.Title ?? string.Empty,
+            Url = _baseVideoUrl + item.Id,
+            ImgUrl = snippet.Thumbnails?.Medium?.Url ?? string.Empty,
+            Id = item.Id,
+            ChannelTitle = snippet.ChannelTitle ?? string.Empty
+        };
+
+        var duration = YoutubeDownloadPolicy.ParseIsoDuration(item.ContentDetails?.Duration);
+        return (video, duration, snippet.LiveBroadcastContent);
+    }
+
+    private async Task<List<YoutubeVideo>> SearchVideosAsync(
+        string query,
+        CancellationToken cancellationToken)
+    {
         var search = _youTubeService.Search.List("snippet");
         search.Q = query;
         search.Type = "video";
@@ -170,6 +194,16 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
 
+        return await GetOrCreateCachedAsync(
+            "yt:search:playlist:",
+            query,
+            () => FetchPlaylistAsync(query, cancellationToken)).ConfigureAwait(false);
+    }
+
+    private async Task<YoutubePlaylist> FetchPlaylistAsync(
+        string query,
+        CancellationToken cancellationToken)
+    {
         var playlistId = YoutubeUrlParser.ExtractPlaylistId(query);
 
         if (string.IsNullOrEmpty(playlistId))
@@ -213,6 +247,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
             ImgUrl = result.Data.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
             Videos = result.Data.Entries
                 .Where(x => !string.IsNullOrEmpty(x.ID))
+                .Take(_limits.EffectiveMaxPlaylistItems)
                 .Select(x => new YoutubeVideo
                 {
                     Id = x.ID,
@@ -246,20 +281,28 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         return youtubeDl;
     }
 
-    private async Task CleanupFailedDownloadAsync(Task<RunResult<string>> downloadTask)
+    /// <summary>
+    /// Serves public (API key only, never per-user) results from the shared
+    /// cache. Only successful results are cached; failures are retried.
+    /// </summary>
+    private async Task<T> GetOrCreateCachedAsync<T>(string keyPrefix, string query, Func<Task<T>> factory)
+        where T : class
     {
-        try
+        var normalized = query.Trim().ToLowerInvariant();
+        if (_cache is null || normalized.Length > MaxCacheableQueryLength)
         {
-            var result = await downloadTask.ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(result.Data) && File.Exists(result.Data))
-            {
-                File.Delete(result.Data);
-            }
+            return await factory().ConfigureAwait(false);
         }
-        catch (Exception ex)
+
+        var key = keyPrefix + normalized;
+        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
         {
-            _logger.LogDebug(ex, "Aborted YouTube audio download cleanup.");
+            return cached;
         }
+
+        var value = await factory().ConfigureAwait(false);
+        _cache.Set(key, value, SearchCacheDuration);
+        return value;
     }
 
     private SearchResource.ListRequest GetSearchRequest(string query)

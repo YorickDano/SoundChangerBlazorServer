@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
@@ -158,16 +159,37 @@ public sealed class CutterService
 
         try
         {
-            await AudioProcessor.CutAsync(
-                source.FilePath,
-                cutter.FilePath,
-                normalized,
-                cancellationToken).ConfigureAwait(false);
+            await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
+            {
+                // The cut never outlasts its source, so the source length bounds the output size.
+                _workspace.EnsureCapacity(AudioSizeEstimator.EstimateBytes(
+                    source.Duration,
+                    normalized.OutputFormat,
+                    normalized.Mp3Bitrate));
 
-            cutter.Size = new FileInfo(cutter.FilePath).Length;
-            cutter.Duration = await Task.Run(
-                () => AudioProcessor.GetDuration(cutter.FilePath),
-                cancellationToken).ConfigureAwait(false);
+                await AudioProcessor.CutAsync(
+                    source.FilePath,
+                    cutter.FilePath,
+                    normalized,
+                    ct).ConfigureAwait(false);
+
+                try
+                {
+                    _workspace.EnsureCapacity(0);
+                }
+                catch
+                {
+                    TryDeleteFile(cutter.FilePath);
+                    throw;
+                }
+
+                cutter.Size = new FileInfo(cutter.FilePath).Length;
+                cutter.Duration = await Task.Run(
+                    () => AudioProcessor.GetDuration(cutter.FilePath),
+                    ct).ConfigureAwait(false);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+
             cutter.Created = true;
             cutter.IsChanged = true;
 
@@ -239,6 +261,21 @@ public sealed class CutterService
         }
 
         return snapshot;
+    }
+
+    private void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not remove cut file '{FilePath}'.", path);
+        }
     }
 
     private AudioFile CreateCutAudioFile(string path)

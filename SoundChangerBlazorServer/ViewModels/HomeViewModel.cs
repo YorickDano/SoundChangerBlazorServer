@@ -4,7 +4,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Models.YoutubeModels;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Services;
 
@@ -21,6 +23,8 @@ public sealed class HomeViewModel
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly NavigationManager _navigationManager;
     private readonly ILogger<HomeViewModel> _logger;
+    private readonly ActionRateLimiter? _rateLimiter;
+    private readonly IUserContext? _userContext;
 
     private string? _youtubeSearch;
 
@@ -29,13 +33,17 @@ public sealed class HomeViewModel
         AudioUploadService audioUploadService,
         IYoutubeDownloader youtubeDownloader,
         NavigationManager navigationManager,
-        ILogger<HomeViewModel>? logger = null)
+        ILogger<HomeViewModel>? logger = null,
+        ActionRateLimiter? rateLimiter = null,
+        IUserContext? userContext = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _audioUploadService = audioUploadService ?? throw new ArgumentNullException(nameof(audioUploadService));
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
         _logger = logger ?? NullLogger<HomeViewModel>.Instance;
+        _rateLimiter = rateLimiter;
+        _userContext = userContext;
     }
 
     public AudioFile CurrentFile { get; private set; } = new();
@@ -153,14 +161,19 @@ public sealed class HomeViewModel
 
         try
         {
+            EnsureAllowed(RateLimitedAction.Upload);
             var audioFile = await _audioUploadService.ReadAsync(e.File);
             _audioService.AddAudio(audioFile);
             PendingScrollToEditor = true;
         }
+        catch (UserFacingException ex)
+        {
+            UploadError = ex.Message;
+        }
         catch (IOException ex)
         {
             _logger.LogWarning(ex, "Upload failed for '{FileName}'.", e.File.Name);
-            UploadError = "Could not read the selected file. Make sure it is under 256 MB and accessible.";
+            UploadError = "Could not read the selected file. Make sure it is within the size limit and accessible.";
         }
         catch (Exception ex)
         {
@@ -192,12 +205,17 @@ public sealed class HomeViewModel
 
         try
         {
+            EnsureAllowed(RateLimitedAction.Search);
             var query = YoutubeSearch.Trim();
             Videos = YoutubeSearchType == "video"
                 ? (await _youtubeDownloader.GetVideosAsync(query)).ToList()
                 : (await _youtubeDownloader.GetPlaylistAsync(query)).Videos.ToList();
 
             AreVideosHidden = false;
+        }
+        catch (UserFacingException ex)
+        {
+            YoutubeSearchError = ex.Message;
         }
         catch (InvalidOperationException ex)
         {
@@ -227,6 +245,7 @@ public sealed class HomeViewModel
 
         try
         {
+            EnsureAllowed(RateLimitedAction.Download);
             var loaded = await _audioService.LoadAudio(videoId);
 
             if (loaded)
@@ -237,6 +256,10 @@ public sealed class HomeViewModel
             {
                 YoutubeSearchError = "Could not download this track. It may be unavailable or blocked by YouTube.";
             }
+        }
+        catch (UserFacingException ex)
+        {
+            YoutubeSearchError = ex.Message;
         }
         catch (InvalidOperationException ex)
         {
@@ -296,11 +319,16 @@ public sealed class HomeViewModel
                 throw new InvalidOperationException("No audio file is loaded.");
             }
 
+            EnsureAllowed(RateLimitedAction.Process);
             Settings.Normalize();
             await _audioService.ChangeSound(CurrentFile.Id, Settings);
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
             Settings.ResetEffects();
+        }
+        catch (UserFacingException ex)
+        {
+            EffectsError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -385,6 +413,14 @@ public sealed class HomeViewModel
     public void ToggleVideos() => AreVideosHidden = !AreVideosHidden;
 
     public void TogglePreviousFiles() => ArePreviousFilesVisible = !ArePreviousFilesVisible;
+
+    private void EnsureAllowed(RateLimitedAction action)
+    {
+        if (_rateLimiter is not null && _userContext is not null)
+        {
+            _rateLimiter.EnsureAllowed(action, _userContext.Current);
+        }
+    }
 
     private void Refresh()
     {

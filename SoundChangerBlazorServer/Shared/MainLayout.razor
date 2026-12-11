@@ -3,6 +3,7 @@
 
 @inject LayoutViewModel ViewModel
 @inject IAudioService AudioService
+@inject SoundChanger.Core.Tenancy.IUserWorkspace Workspace
 
 <PageTitle>SoundChanger</PageTitle>
 
@@ -28,7 +29,7 @@
             </nav>
 
             <div class="header-right">
-                <div class="storage-chip" title="Total size of audio in your workspace">
+                <div class="storage-chip" title="Storage used by your workspace / your storage limit">
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                         <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
                         <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
@@ -77,6 +78,13 @@
         </div>
     }
 
+    @if (ViewModel.IsJobQueued)
+    {
+        <div class="job-queue-banner" role="status" aria-live="polite">
+            The server is busy — your audio job is waiting in the queue and will start automatically.
+        </div>
+    }
+
     <main class="app-main">
         @Body
     </main>
@@ -95,10 +103,11 @@
 
     protected override void OnInitialized()
     {
-        AudioService.LibraryChanged += HandleLibraryChanged;
+        AudioService.LibraryChanged += HandleWorkspaceChanged;
+        Workspace.JobStateChanged += HandleWorkspaceChanged;
     }
 
-    private void HandleLibraryChanged()
+    private void HandleWorkspaceChanged()
     {
         if (_disposed)
         {
@@ -118,6 +127,7 @@
     public void Dispose()
     {
         _disposed = true;
-        AudioService.LibraryChanged -= HandleLibraryChanged;
+        AudioService.LibraryChanged -= HandleWorkspaceChanged;
+        Workspace.JobStateChanged -= HandleWorkspaceChanged;
     }
 }

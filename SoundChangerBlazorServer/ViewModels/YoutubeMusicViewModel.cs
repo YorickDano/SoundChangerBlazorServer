@@ -4,10 +4,12 @@ using Microsoft.Extensions.Options;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.OAuth;
 using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Models;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -34,6 +36,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<YoutubeMusicViewModel> _logger;
+    private readonly ActionRateLimiter? _rateLimiter;
 
     private readonly List<YoutubeTrack> _likedTracks = [];
     private readonly HashSet<string> _likedTrackIds = new(StringComparer.Ordinal);
@@ -56,7 +59,8 @@ public sealed class YoutubeMusicViewModel : IDisposable
         IOptions<GoogleOAuthSettings>? googleSettings = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
         TimeProvider? timeProvider = null,
-        ILogger<YoutubeMusicViewModel>? logger = null)
+        ILogger<YoutubeMusicViewModel>? logger = null,
+        ActionRateLimiter? rateLimiter = null)
     {
         _musicService = musicService ?? throw new ArgumentNullException(nameof(musicService));
         _nextPageTokenService = nextPageTokenService ?? throw new ArgumentNullException(nameof(nextPageTokenService));
@@ -66,6 +70,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
         _antiforgeryToken = antiforgeryToken;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<YoutubeMusicViewModel>.Instance;
+        _rateLimiter = rateLimiter;
 
         var oauth = googleSettings?.Value;
         IsGoogleAuthConfigured = oauth is null
@@ -274,6 +279,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
         try
         {
+            _rateLimiter?.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
             var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
                 query,
                 SearchPageSize,
@@ -290,6 +296,10 @@ public sealed class YoutubeMusicViewModel : IDisposable
         catch (OperationCanceledException)
         {
             // A newer search replaced this one.
+        }
+        catch (UserFacingException ex)
+        {
+            SearchError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -332,6 +342,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
         try
         {
+            _rateLimiter?.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
             var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
                 query,
                 SearchPageSize,
@@ -360,6 +371,10 @@ public sealed class YoutubeMusicViewModel : IDisposable
         catch (OperationCanceledException)
         {
             // A new search replaced the current result set.
+        }
+        catch (UserFacingException ex)
+        {
+            SearchError = ex.Message;
         }
         catch (Exception ex)
         {

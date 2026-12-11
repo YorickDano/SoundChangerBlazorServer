@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Models.YoutubeModels;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Enums;
 using SoundChanger.Core.Services.Interfaces;
@@ -23,6 +25,12 @@ public sealed class AudioService : IAudioService, IDisposable
         ? StringComparison.OrdinalIgnoreCase
         : StringComparison.Ordinal;
 
+    /// <summary>
+    /// Space reserved before a YouTube download whose size is not known yet;
+    /// the real size is verified once the file is on disk.
+    /// </summary>
+    private const long DownloadReserveBytes = 10L * 1024 * 1024;
+
     private readonly List<AudioFile> _audioFiles = [];
     private readonly HashSet<string> _localReservedPaths = new(PathComparer);
     private readonly Dictionary<string, AudioFile> _convertedMp3Cache = new(PathComparer);
@@ -32,6 +40,7 @@ public sealed class AudioService : IAudioService, IDisposable
     private readonly string _workspaceRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly IUserWorkspace? _workspace;
+    private readonly AudioLimitsOptions _limits;
     private AudioFile _audioFile = new();
     private int _nextId;
 
@@ -48,13 +57,15 @@ public sealed class AudioService : IAudioService, IDisposable
     public AudioService(
         string workspaceRootPath,
         IYoutubeDownloader youtubeDownloader,
-        IUserWorkspace? workspace = null)
+        IUserWorkspace? workspace = null,
+        AudioLimitsOptions? limits = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRootPath);
 
         _workspaceRootPath = Path.GetFullPath(workspaceRootPath);
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _workspace = workspace;
+        _limits = limits ?? workspace?.Limits ?? new AudioLimitsOptions();
     }
 
     /// <summary>
@@ -353,6 +364,7 @@ public sealed class AudioService : IAudioService, IDisposable
 
         AudioFile newAudioFile;
         string sourcePath;
+        TimeSpan sourceDuration;
 
         lock (_sync)
         {
@@ -365,6 +377,7 @@ public sealed class AudioService : IAudioService, IDisposable
                          ?? throw new KeyNotFoundException($"Audio file with id {sourceId} was not found.");
 
             sourcePath = source.FilePath;
+            sourceDuration = source.Duration;
             newAudioFile = new AudioFile();
             source.CopyTo(newAudioFile);
 
@@ -376,13 +389,37 @@ public sealed class AudioService : IAudioService, IDisposable
 
         try
         {
-            Directory.CreateDirectory(_workspaceRootPath);
+            // Validate before queueing so nobody waits in line just to be rejected.
+            var duration = sourceDuration > TimeSpan.Zero
+                ? sourceDuration
+                : await ProbeDurationAsync(sourcePath, cancellationToken).ConfigureAwait(false);
 
-            await AudioProcessor.ProcessAsync(
-                sourcePath,
-                newAudioFile.FilePath,
-                settings,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            // Tempo stretches the output: 0.1x turns 6 minutes into an hour.
+            var outputDuration = duration / settings.Tempo;
+            if (outputDuration > _limits.MaxOutputDuration)
+            {
+                throw AudioLimitExceededException.OutputTooLong(outputDuration, _limits.MaxOutputDuration);
+            }
+
+            await RunJobAsync(AudioJobKind.Processing, async ct =>
+            {
+                _workspace?.EnsureCapacity(AudioSizeEstimator.EstimateBytes(
+                    outputDuration,
+                    settings.OutputFormat,
+                    settings.Mp3Bitrate,
+                    settings.Quality));
+
+                Directory.CreateDirectory(_workspaceRootPath);
+
+                await AudioProcessor.ProcessAsync(
+                    sourcePath,
+                    newAudioFile.FilePath,
+                    settings,
+                    cancellationToken: ct).ConfigureAwait(false);
+
+                EnsureWithinQuotaOrDelete(newAudioFile.FilePath);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
 
             newAudioFile.Created = true;
             newAudioFile.Tempo = settings.Tempo;
@@ -496,10 +533,22 @@ public sealed class AudioService : IAudioService, IDisposable
 
         try
         {
-            Directory.CreateDirectory(_workspaceRootPath);
+            await RunJobAsync(AudioJobKind.Processing, async ct =>
+            {
+                _workspace?.EnsureCapacity(AudioSizeEstimator.EstimateBytes(
+                    sourceSnapshot.Duration,
+                    AudioOutputFormat.Mp3));
 
-            await AudioProcessor.ConvertToMp3Async(sourceSnapshot.FilePath, mp3File.FilePath)
-                                .ConfigureAwait(false);
+                Directory.CreateDirectory(_workspaceRootPath);
+
+                await AudioProcessor.ConvertToMp3Async(
+                    sourceSnapshot.FilePath,
+                    mp3File.FilePath,
+                    cancellationToken: ct).ConfigureAwait(false);
+
+                EnsureWithinQuotaOrDelete(mp3File.FilePath);
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
 
             mp3File.Created = true;
             mp3File.Size = new FileInfo(mp3File.FilePath).Length;
@@ -539,9 +588,22 @@ public sealed class AudioService : IAudioService, IDisposable
 
     private async Task<bool> DownloadAndRegisterAsync(string videoId)
     {
-        Directory.CreateDirectory(_workspaceRootPath);
+        var fileInfo = await RunJobAsync<(YoutubeVideo Video, string Path)>(AudioJobKind.Download, async ct =>
+        {
+            _workspace?.EnsureCapacity(DownloadReserveBytes);
+            Directory.CreateDirectory(_workspaceRootPath);
 
-        var fileInfo = await _youtubeDownloader.Download(videoId, _workspaceRootPath).ConfigureAwait(false);
+            var downloaded = await _youtubeDownloader
+                .Download(videoId, _workspaceRootPath, ct)
+                .ConfigureAwait(false);
+
+            if (!string.IsNullOrEmpty(downloaded.Path))
+            {
+                EnsureWithinQuotaOrDelete(downloaded.Path);
+            }
+
+            return downloaded;
+        }, CancellationToken.None).ConfigureAwait(false);
 
         if (string.IsNullOrEmpty(fileInfo.Path))
         {
@@ -578,6 +640,50 @@ public sealed class AudioService : IAudioService, IDisposable
         LibraryChanged?.Invoke();
         return true;
     }
+
+    private Task<T> RunJobAsync<T>(
+        AudioJobKind kind,
+        Func<CancellationToken, Task<T>> job,
+        CancellationToken cancellationToken) =>
+        _workspace is null
+            ? job(cancellationToken)
+            : _workspace.RunJobAsync(kind, job, cancellationToken);
+
+    /// <summary>
+    /// Verifies the workspace is still within its quota after a write; removes
+    /// the new file and rethrows when it is not.
+    /// </summary>
+    private void EnsureWithinQuotaOrDelete(string path)
+    {
+        if (_workspace is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _workspace.EnsureCapacity(0);
+        }
+        catch (AudioLimitExceededException)
+        {
+            TryDeleteFile(path);
+            throw;
+        }
+    }
+
+    private static Task<TimeSpan> ProbeDurationAsync(string path, CancellationToken cancellationToken) =>
+        Task.Run(() =>
+        {
+            try
+            {
+                return AudioProcessor.GetDuration(path);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Debug.WriteLine($"Could not read audio duration for '{path}': {ex.Message}");
+                return TimeSpan.Zero;
+            }
+        }, cancellationToken);
 
     private bool IsPathReferenced(string filePath) =>
         _audioFiles.Any(file => string.Equals(file.FilePath, filePath, PathComparison));
