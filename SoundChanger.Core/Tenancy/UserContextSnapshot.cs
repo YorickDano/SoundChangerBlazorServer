@@ -7,4 +7,5 @@ public sealed record UserContextSnapshot(
     string? Email,
     string? DisplayName,
     string? AvatarUrl,
-    bool CookiesUnavailable = false);
+    bool CookiesUnavailable = false,
+    string? ClientIp = null);

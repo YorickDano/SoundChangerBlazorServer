@@ -3,6 +3,7 @@ using SoundChanger.Core.Models.YoutubeModels;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.TestHelpers;
+using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.ViewModels;
 
@@ -151,6 +152,35 @@ public class HomeViewModelTests
 
         Assert.True(vm.IsCurrentFile(first.Id));
         Assert.False(vm.CanReturnToPrevious);
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_ShowsInlineErrorWhenRateLimited()
+    {
+        using var temp = new TempDirectory();
+        var downloader = new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
+        var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
+        var limiter = new ActionRateLimiter(Microsoft.Extensions.Options.Options.Create(new RateLimitOptions
+        {
+            Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
+        }));
+        var vm = new HomeViewModel(
+            workspace.AudioService,
+            new AudioUploadService(workspace),
+            downloader,
+            new FakeNavigationManager(),
+            rateLimiter: limiter,
+            userContext: FakeUserContext.Guest(workspace.WorkspaceKey));
+
+        vm.YoutubeSearch = "synthwave";
+        await vm.SearchYoutubeAsync();
+        Assert.Null(vm.YoutubeSearchError);
+
+        await vm.SearchYoutubeAsync();
+
+        Assert.Equal(1, downloader.SearchCalls);
+        Assert.StartsWith("Too many requests", vm.YoutubeSearchError, StringComparison.Ordinal);
+        Assert.False(vm.IsLoading);
     }
 
     private static HomeViewModel CreateViewModel(

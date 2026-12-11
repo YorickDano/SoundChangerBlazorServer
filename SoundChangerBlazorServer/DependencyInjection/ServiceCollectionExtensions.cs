@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models.YoutubeModels;
 using SoundChanger.Core.OAuth;
 using SoundChanger.Core.Options;
@@ -39,6 +40,14 @@ public static class ServiceCollectionExtensions
         services.Configure<AccessOptions>(configuration.GetSection(AccessOptions.SectionName));
         services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
         services.Configure<ReverseProxyOptions>(configuration.GetSection(ReverseProxyOptions.SectionName));
+        services.Configure<RateLimitOptions>(configuration.GetSection(RateLimitOptions.SectionName));
+
+        // Resource limits: quotas, durations, and the shared audio job queue.
+        var audioLimits = configuration.GetSection(AudioLimitsOptions.SectionName).Get<AudioLimitsOptions>()
+            ?? new AudioLimitsOptions();
+        services.AddSingleton(audioLimits);
+        services.AddSingleton<AudioJobScheduler>();
+        services.AddSingleton<ActionRateLimiter>();
 
         services.AddMemoryCache();
         services.AddHttpClient();

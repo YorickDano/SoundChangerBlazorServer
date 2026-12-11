@@ -1,3 +1,5 @@
+using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 
@@ -13,14 +15,18 @@ public sealed class UserWorkspace : IUserWorkspace
     private readonly Lock _reservationLock = new();
     private readonly HashSet<string> _reservedPaths = new(PathComparer);
     private readonly AudioService _audioService;
+    private readonly AudioJobScheduler? _jobScheduler;
     private long _lastAccessedUtcTicks;
     private int _activeCircuits;
+    private int _jobState;
 
     public UserWorkspace(
         string workspaceKey,
         string rootPath,
         IYoutubeDownloader youtubeDownloader,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        AudioLimitsOptions? limits = null,
+        AudioJobScheduler? jobScheduler = null)
     {
         if (!Tenancy.WorkspaceKey.IsValid(workspaceKey))
         {
@@ -35,6 +41,9 @@ public sealed class UserWorkspace : IUserWorkspace
         IsGuest = Tenancy.WorkspaceKey.IsGuest(workspaceKey);
         _timeProvider = timeProvider ?? TimeProvider.System;
         _lastAccessedUtcTicks = _timeProvider.GetUtcNow().UtcTicks;
+        Limits = limits ?? new AudioLimitsOptions();
+        QuotaBytes = Limits.GetQuotaBytes(IsGuest);
+        _jobScheduler = jobScheduler;
         _audioService = new AudioService(RootPath, youtubeDownloader, this);
     }
 
@@ -50,6 +59,14 @@ public sealed class UserWorkspace : IUserWorkspace
         new(Interlocked.Read(ref _lastAccessedUtcTicks), TimeSpan.Zero);
 
     public int ActiveCircuits => Volatile.Read(ref _activeCircuits);
+
+    public AudioLimitsOptions Limits { get; }
+
+    public long QuotaBytes { get; }
+
+    public AudioJobState JobState => (AudioJobState)Volatile.Read(ref _jobState);
+
+    public event Action? JobStateChanged;
 
     public void Touch() =>
         Interlocked.Exchange(ref _lastAccessedUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
@@ -129,5 +146,88 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
+    public long GetUsedBytes()
+    {
+        if (!Directory.Exists(RootPath))
+        {
+            return 0;
+        }
+
+        long total = 0;
+
+        try
+        {
+            foreach (var file in new DirectoryInfo(RootPath).EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    total += file.Length;
+                }
+                catch (FileNotFoundException)
+                {
+                    // Deleted between enumeration and stat.
+                }
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return total;
+    }
+
+    public void EnsureCapacity(long additionalBytes)
+    {
+        var used = GetUsedBytes();
+        if (used + Math.Max(0, additionalBytes) > QuotaBytes)
+        {
+            throw AudioLimitExceededException.Quota(used, QuotaBytes);
+        }
+    }
+
+    public async Task<T> RunJobAsync<T>(
+        AudioJobKind kind,
+        Func<CancellationToken, Task<T>> job,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        Touch();
+
+        try
+        {
+            if (_jobScheduler is null)
+            {
+                SetJobState(AudioJobState.Running);
+                try
+                {
+                    return await job(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    SetJobState(AudioJobState.Idle);
+                }
+            }
+
+            return await _jobScheduler
+                .RunAsync(WorkspaceKey, kind, job, SetJobState, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Touch();
+        }
+    }
+
     public void Dispose() => _audioService.Dispose();
+
+    private void SetJobState(AudioJobState state)
+    {
+        if (Interlocked.Exchange(ref _jobState, (int)state) != (int)state)
+        {
+            JobStateChanged?.Invoke();
+        }
+    }
 }

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Claims;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
@@ -12,13 +14,16 @@ public sealed class WorkspaceIdentityMiddleware
     private readonly IUserWorkspaceManager _workspaceManager;
     private readonly WorkspaceOptions _workspaceOptions;
     private readonly ILogger<WorkspaceIdentityMiddleware> _logger;
+    private readonly bool _reverseProxyEnabled;
+    private int _unforwardedProxyWarningLogged;
 
     public WorkspaceIdentityMiddleware(
         RequestDelegate next,
         IDataProtectionProvider dataProtectionProvider,
         IUserWorkspaceManager workspaceManager,
         IOptions<WorkspaceOptions> workspaceOptions,
-        ILogger<WorkspaceIdentityMiddleware> logger)
+        ILogger<WorkspaceIdentityMiddleware> logger,
+        IOptions<ReverseProxyOptions>? reverseProxyOptions = null)
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
@@ -26,11 +31,15 @@ public sealed class WorkspaceIdentityMiddleware
         _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
         _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _reverseProxyEnabled = reverseProxyOptions?.Value.Enabled == true;
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        WarnIfBehindUnconfiguredProxy(context);
+        AttachClientIp(context);
 
         if (context.User.Identity?.IsAuthenticated == true)
         {
@@ -96,6 +105,70 @@ public sealed class WorkspaceIdentityMiddleware
         // Passing no authenticationType keeps IsAuthenticated == false for guests
         // while still flowing workspace claims into Blazor's ServerAuthenticationStateProvider.
         context.User.AddIdentity(new ClaimsIdentity(claims));
+    }
+
+    /// <summary>
+    /// Guests are rate limited per client IP. Behind a reverse proxy that is not
+    /// configured as trusted, every guest appears with the proxy's address and
+    /// shares one budget, so tell the operator once instead of failing silently.
+    /// </summary>
+    private void WarnIfBehindUnconfiguredProxy(HttpContext context)
+    {
+        if (_reverseProxyEnabled
+            || !context.Request.Headers.ContainsKey("X-Forwarded-For")
+            || Interlocked.Exchange(ref _unforwardedProxyWarningLogged, 1) != 0)
+        {
+            return;
+        }
+
+        _logger.LogWarning(
+            "Requests include X-Forwarded-For but ReverseProxy:Enabled is false. All guests behind the proxy share its address ({RemoteIp}) for rate limiting; configure ReverseProxy:KnownProxies/KnownNetworks.",
+            context.Connection.RemoteIpAddress?.ToString() ?? "<unknown>");
+    }
+
+    /// <summary>
+    /// Flows the caller's network address into the circuit's claims so
+    /// interactive actions can be rate limited per client. The claim lives in a
+    /// request-only identity and is never written into the auth cookie.
+    /// </summary>
+    private static void AttachClientIp(HttpContext context)
+    {
+        if (context.User.HasClaim(c => c.Type == WorkspaceClaims.ClientIp))
+        {
+            return;
+        }
+
+        var partition = ToRateLimitPartition(context.Connection.RemoteIpAddress);
+        if (partition is not null)
+        {
+            context.User.AddIdentity(new ClaimsIdentity(new[] { new Claim(WorkspaceClaims.ClientIp, partition) }));
+        }
+    }
+
+    /// <summary>
+    /// IPv4 addresses are used as-is; IPv6 addresses are reduced to their /64
+    /// prefix, since a single subscriber usually controls a whole /64.
+    /// </summary>
+    public static string? ToRateLimitPartition(IPAddress? address)
+    {
+        if (address is null)
+        {
+            return null;
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address.ToString();
+        }
+
+        var bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new IPAddress(bytes) + "/64";
     }
 
     private void TouchIfPresent(string workspaceKey)
