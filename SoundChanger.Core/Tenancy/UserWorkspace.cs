@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
@@ -13,12 +14,16 @@ public sealed class UserWorkspace : IUserWorkspace
 
     private readonly TimeProvider _timeProvider;
     private readonly Lock _reservationLock = new();
+    private readonly Lock _quotaLock = new();
     private readonly HashSet<string> _reservedPaths = new(PathComparer);
     private readonly AudioService _audioService;
     private readonly AudioJobScheduler? _jobScheduler;
     private long _lastAccessedUtcTicks;
+    private long _cachedUsedBytes = -1;
+    private long _reservedBytes;
     private int _activeCircuits;
-    private int _jobState;
+    private int _processingJobState;
+    private int _downloadJobState;
 
     public UserWorkspace(
         string workspaceKey,
@@ -45,6 +50,7 @@ public sealed class UserWorkspace : IUserWorkspace
         QuotaBytes = Limits.GetQuotaBytes(IsGuest);
         _jobScheduler = jobScheduler;
         _audioService = new AudioService(RootPath, youtubeDownloader, this);
+        _audioService.LibraryChanged += NotifyStorageChanged;
     }
 
     public string WorkspaceKey { get; }
@@ -64,9 +70,43 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public long QuotaBytes { get; }
 
-    public AudioJobState JobState => (AudioJobState)Volatile.Read(ref _jobState);
+    public long CachedUsedBytes
+    {
+        get
+        {
+            var cached = Interlocked.Read(ref _cachedUsedBytes);
+            return cached >= 0 ? cached : GetUsedBytes();
+        }
+    }
+
+    public AudioJobState JobState => ComputeCombinedJobState();
+
+    public int QueuedJobsInLane
+    {
+        get
+        {
+            if (_jobScheduler is null)
+            {
+                return 0;
+            }
+
+            if ((AudioJobState)Volatile.Read(ref _processingJobState) == AudioJobState.Queued)
+            {
+                return _jobScheduler.GetQueuedCount(AudioJobKind.Processing);
+            }
+
+            if ((AudioJobState)Volatile.Read(ref _downloadJobState) == AudioJobState.Queued)
+            {
+                return _jobScheduler.GetQueuedCount(AudioJobKind.Download);
+            }
+
+            return 0;
+        }
+    }
 
     public event Action? JobStateChanged;
+
+    public event Action? StorageChanged;
 
     public void Touch() =>
         Interlocked.Exchange(ref _lastAccessedUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
@@ -150,6 +190,7 @@ public sealed class UserWorkspace : IUserWorkspace
     {
         if (!Directory.Exists(RootPath))
         {
+            Interlocked.Exchange(ref _cachedUsedBytes, 0);
             return 0;
         }
 
@@ -176,16 +217,56 @@ public sealed class UserWorkspace : IUserWorkspace
         {
         }
 
+        Interlocked.Exchange(ref _cachedUsedBytes, total);
         return total;
     }
 
-    public void EnsureCapacity(long additionalBytes)
+    public long EnsureCapacity(long additionalBytes)
+    {
+        lock (_quotaLock)
+        {
+            return EnsureCapacityLocked(additionalBytes);
+        }
+    }
+
+    public WorkspaceCapacityReservation ReserveCapacity(long bytes)
+    {
+        var reserve = Math.Max(0, bytes);
+        long remainingBefore;
+
+        lock (_quotaLock)
+        {
+            remainingBefore = EnsureCapacityLocked(reserve);
+            _reservedBytes += reserve;
+        }
+
+        return new WorkspaceCapacityReservation(remainingBefore, () =>
+        {
+            lock (_quotaLock)
+            {
+                _reservedBytes = Math.Max(0, _reservedBytes - reserve);
+            }
+
+            Interlocked.Exchange(ref _cachedUsedBytes, -1);
+        });
+    }
+
+    private long EnsureCapacityLocked(long additionalBytes)
     {
         var used = GetUsedBytes();
-        if (used + Math.Max(0, additionalBytes) > QuotaBytes)
+        var committed = used + _reservedBytes;
+        if (committed + Math.Max(0, additionalBytes) > QuotaBytes)
         {
-            throw AudioLimitExceededException.Quota(used, QuotaBytes);
+            throw AudioLimitExceededException.Quota(committed, QuotaBytes);
         }
+
+        return Math.Max(0, QuotaBytes - committed);
+    }
+
+    public void NotifyStorageChanged()
+    {
+        Interlocked.Exchange(ref _cachedUsedBytes, -1);
+        RaiseEventSafely(StorageChanged, nameof(StorageChanged));
     }
 
     public async Task<T> RunJobAsync<T>(
@@ -200,19 +281,28 @@ public sealed class UserWorkspace : IUserWorkspace
         {
             if (_jobScheduler is null)
             {
-                SetJobState(AudioJobState.Running);
+                ref var slot = ref GetJobStateSlot(kind);
+                if (Interlocked.CompareExchange(
+                        ref slot,
+                        (int)AudioJobState.Running,
+                        (int)AudioJobState.Idle) != (int)AudioJobState.Idle)
+                {
+                    throw new AudioJobRejectedException(AudioJobRejectedException.WorkspaceBusyMessage);
+                }
+
+                RaiseEventSafely(JobStateChanged, nameof(JobStateChanged));
                 try
                 {
                     return await job(cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
-                    SetJobState(AudioJobState.Idle);
+                    SetJobState(kind, AudioJobState.Idle);
                 }
             }
 
             return await _jobScheduler
-                .RunAsync(WorkspaceKey, kind, job, SetJobState, cancellationToken)
+                .RunAsync(WorkspaceKey, kind, job, state => SetJobState(kind, state), cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -221,13 +311,56 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
-    public void Dispose() => _audioService.Dispose();
-
-    private void SetJobState(AudioJobState state)
+    public void Dispose()
     {
-        if (Interlocked.Exchange(ref _jobState, (int)state) != (int)state)
+        _audioService.LibraryChanged -= NotifyStorageChanged;
+        _audioService.Dispose();
+    }
+
+    private ref int GetJobStateSlot(AudioJobKind kind) =>
+        ref (kind == AudioJobKind.Download ? ref _downloadJobState : ref _processingJobState);
+
+    private AudioJobState ComputeCombinedJobState()
+    {
+        var processing = (AudioJobState)Volatile.Read(ref _processingJobState);
+        var download = (AudioJobState)Volatile.Read(ref _downloadJobState);
+
+        if (processing == AudioJobState.Queued || download == AudioJobState.Queued)
         {
-            JobStateChanged?.Invoke();
+            return AudioJobState.Queued;
+        }
+
+        if (processing == AudioJobState.Running || download == AudioJobState.Running)
+        {
+            return AudioJobState.Running;
+        }
+
+        return AudioJobState.Idle;
+    }
+
+    private void SetJobState(AudioJobKind kind, AudioJobState state)
+    {
+        ref var slot = ref GetJobStateSlot(kind);
+        if (Interlocked.Exchange(ref slot, (int)state) != (int)state)
+        {
+            RaiseEventSafely(JobStateChanged, nameof(JobStateChanged));
+        }
+    }
+
+    private static void RaiseEventSafely(Action? handler, string eventName)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        try
+        {
+            handler();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"UserWorkspace.{eventName} subscriber threw: {ex.Message}");
         }
     }
 }

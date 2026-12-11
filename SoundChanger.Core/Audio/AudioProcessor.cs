@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using FFMpegCore;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Services;
 
 namespace SoundChanger.Core.Audio;
 
@@ -205,7 +207,11 @@ public static class AudioProcessor
         }
     }
 
-    public static TimeSpan GetDuration(string path)
+    public readonly record struct AudioMediaInfo(TimeSpan Duration, int SampleRate, int Channels);
+
+    public static TimeSpan GetDuration(string path) => GetAudioInfo(path).Duration;
+
+    public static AudioMediaInfo GetAudioInfo(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -214,30 +220,82 @@ public static class AudioProcessor
             throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
         }
 
-        // On non-Windows platforms, probing metadata with FFProbe avoids decoding
-        // an entire compressed file to a temporary WAV just to read its duration.
-        if (!OperatingSystem.IsWindows())
+        // Probe compressed formats with FFProbe when available (avoids decoding whole files
+        // on Linux and supports formats like .ogg/.opus/.flac that NAudio cannot read on Windows).
+        var extension = Path.GetExtension(path).ToLowerInvariant();
+        if (extension is not ".wav" and not ".aiff")
         {
-            var extension = Path.GetExtension(path).ToLowerInvariant();
-            if (extension is not ".wav" and not ".aiff")
+            try
             {
-                try
+                var mediaInfo = FFProbe.Analyse(path);
+                if (mediaInfo.Duration > TimeSpan.Zero)
                 {
-                    var mediaInfo = FFProbe.Analyse(path);
-                    if (mediaInfo.Duration > TimeSpan.Zero)
-                    {
-                        return mediaInfo.Duration;
-                    }
+                    var stream = mediaInfo.PrimaryAudioStream;
+                    return new AudioMediaInfo(
+                        mediaInfo.Duration,
+                        stream?.SampleRateHz ?? 0,
+                        stream?.Channels ?? 0);
                 }
-                catch
-                {
-                    // Fall back to AudioInput when FFProbe cannot read container metadata.
-                }
+            }
+            catch
+            {
+                // Fall back to AudioInput when FFProbe is unavailable or cannot parse metadata.
             }
         }
 
         using var reader = AudioInput.Open(path);
-        return reader.TotalTime;
+        return new AudioMediaInfo(reader.TotalTime, reader.WaveFormat.SampleRate, reader.WaveFormat.Channels);
+    }
+
+    /// <summary>
+    /// Probes audio metadata on a background thread and throws
+    /// <see cref="AudioLimitExceededException.UnreadableAudio"/> when the file
+    /// cannot be decoded or has zero duration (fail-closed).
+    /// </summary>
+    public static async Task<AudioMediaInfo> ProbeAudioInfoOrThrowAsync(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        var info = await Task.Run(() =>
+        {
+            try
+            {
+                return GetAudioInfo(path);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Debug.WriteLine($"Could not read audio metadata for '{path}': {ex.Message}");
+                return default;
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (info.Duration <= TimeSpan.Zero)
+        {
+            throw AudioLimitExceededException.UnreadableAudio();
+        }
+
+        return info;
+    }
+
+    /// <summary>
+    /// Returns cached metadata when sufficient for size/duration checks, or
+    /// probes the file via <see cref="ProbeAudioInfoOrThrowAsync"/> when
+    /// duration or WAV format details are missing.
+    /// </summary>
+    public static Task<AudioMediaInfo> EnsureAudioInfoAsync(
+        string path,
+        TimeSpan duration,
+        int sampleRate,
+        int channels,
+        AudioOutputFormat outputFormat,
+        CancellationToken cancellationToken = default)
+    {
+        var needsProbe = duration <= TimeSpan.Zero
+            || (outputFormat == AudioOutputFormat.Wav && (sampleRate <= 0 || channels <= 0));
+
+        return needsProbe
+            ? ProbeAudioInfoOrThrowAsync(path, cancellationToken)
+            : Task.FromResult(new AudioMediaInfo(duration, sampleRate, channels));
     }
 
     private static void WriteEffectsWav(

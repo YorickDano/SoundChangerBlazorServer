@@ -24,7 +24,8 @@ public class YoutubeMusicViewModelTests
             new YoutubeNextPageTokenService(),
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
-            FakeUserContext.Guest());
+            FakeUserContext.Guest(),
+            TestRateLimiters.Disabled());
 
         await vm.InitializeAsync();
 
@@ -51,6 +52,7 @@ public class YoutubeMusicViewModelTests
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
             FakeUserContext.Guest(),
+            TestRateLimiters.Disabled(),
             emptyGoogle);
 
         await vm.InitializeAsync();
@@ -67,7 +69,8 @@ public class YoutubeMusicViewModelTests
             new YoutubeNextPageTokenService(),
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
-            FakeUserContext.Authenticated(DefaultUserId));
+            FakeUserContext.Authenticated(DefaultUserId),
+            TestRateLimiters.Disabled());
 
         await vm.InitializeAsync();
 
@@ -85,7 +88,8 @@ public class YoutubeMusicViewModelTests
             new YoutubeNextPageTokenService(),
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
-            FakeUserContext.Authenticated(DefaultUserId));
+            FakeUserContext.Authenticated(DefaultUserId),
+            TestRateLimiters.Disabled());
 
         await vm.InitializeAsync(auth: "failed", reason: "state");
         Assert.Contains("expired or was invalid", vm.Error);
@@ -125,7 +129,8 @@ public class YoutubeMusicViewModelTests
             pageToken,
             tokens,
             store,
-            FakeUserContext.Authenticated(DefaultUserId));
+            FakeUserContext.Authenticated(DefaultUserId),
+            TestRateLimiters.Disabled());
         await vm.InitializeAsync();
         await vm.LoadMoreLikedAsync();
 
@@ -179,7 +184,8 @@ public class YoutubeMusicViewModelTests
             pageToken,
             tokens,
             store,
-            FakeUserContext.Authenticated(DefaultUserId));
+            FakeUserContext.Authenticated(DefaultUserId),
+            TestRateLimiters.Disabled());
         await vm.InitializeAsync();
 
         Assert.True(store.SaveCalls > 0);
@@ -227,7 +233,8 @@ public class YoutubeMusicViewModelTests
             new YoutubeNextPageTokenService(),
             tokens,
             store,
-            FakeUserContext.Authenticated(DefaultUserId));
+            FakeUserContext.Authenticated(DefaultUserId),
+            TestRateLimiters.Disabled());
 
         await vm.InitializeAsync();
 
@@ -269,7 +276,8 @@ public class YoutubeMusicViewModelTests
             new YoutubeNextPageTokenService(),
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
-            FakeUserContext.Guest());
+            FakeUserContext.Guest(),
+            TestRateLimiters.Disabled());
 
         vm.SearchQuery = "first";
         var firstTask = vm.SearchAsync();
@@ -295,6 +303,7 @@ public class YoutubeMusicViewModelTests
             new FakeTokenStorageService(),
             new FakeYoutubeTracksStore(),
             FakeUserContext.Guest(),
+            TestRateLimiters.Disabled(),
             timeProvider: clock);
 
         Assert.Equal("Good morning", vm.Greeting);

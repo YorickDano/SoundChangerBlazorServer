@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 
@@ -159,13 +160,28 @@ public sealed class CutterService
 
         try
         {
+            var info = await AudioProcessor.EnsureAudioInfoAsync(
+                source.FilePath,
+                source.Duration,
+                source.SampleRate,
+                source.Channels,
+                normalized.OutputFormat,
+                cancellationToken).ConfigureAwait(false);
+
+            var expectedDuration = EstimateCutDuration(info.Duration, normalized);
+            var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+                expectedDuration,
+                normalized.OutputFormat,
+                normalized.Mp3Bitrate,
+                sampleRate: info.SampleRate,
+                channels: info.Channels);
+
+            // Fail fast before waiting in queue, then re-verify inside the slot.
+            _workspace.EnsureCapacity(estimatedBytes);
+
             await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                // The cut never outlasts its source, so the source length bounds the output size.
-                _workspace.EnsureCapacity(AudioSizeEstimator.EstimateBytes(
-                    source.Duration,
-                    normalized.OutputFormat,
-                    normalized.Mp3Bitrate));
+                _workspace.EnsureCapacity(estimatedBytes);
 
                 await AudioProcessor.CutAsync(
                     source.FilePath,
@@ -184,9 +200,12 @@ public sealed class CutterService
                 }
 
                 cutter.Size = new FileInfo(cutter.FilePath).Length;
-                cutter.Duration = await Task.Run(
-                    () => AudioProcessor.GetDuration(cutter.FilePath),
+                var cutInfo = await Task.Run(
+                    () => AudioProcessor.GetAudioInfo(cutter.FilePath),
                     ct).ConfigureAwait(false);
+                cutter.Duration = cutInfo.Duration;
+                cutter.SampleRate = cutInfo.SampleRate;
+                cutter.Channels = cutInfo.Channels;
                 return true;
             }, cancellationToken).ConfigureAwait(false);
 
@@ -194,6 +213,7 @@ public sealed class CutterService
             cutter.IsChanged = true;
 
             _workspace.Touch();
+            _workspace.NotifyStorageChanged();
             return cutter;
         }
         finally
@@ -226,7 +246,21 @@ public sealed class CutterService
             }
         }, cancellationToken).ConfigureAwait(false);
 
+        _workspace.NotifyStorageChanged();
         return true;
+    }
+
+    private static TimeSpan EstimateCutDuration(TimeSpan sourceDuration, AudioCutSettings settings)
+    {
+        var totalSeconds = Math.Max(0, sourceDuration.TotalSeconds);
+        var start = Math.Clamp(settings.StartSeconds, 0, totalSeconds);
+        var end = Math.Clamp(settings.EndSeconds, start, totalSeconds);
+        var selection = Math.Max(0, end - start);
+
+        var expectedSeconds = settings.Mode == AudioCutMode.RemoveSelection
+            ? Math.Max(0, totalSeconds - selection)
+            : selection;
+        return TimeSpan.FromSeconds(expectedSeconds);
     }
 
     private async Task<AudioFile?> CreateSnapshotAsync(AudioFile source, CancellationToken cancellationToken)

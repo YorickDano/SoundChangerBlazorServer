@@ -17,6 +17,8 @@ public class AudioFile
     public double Pitch { get; set; } = 1;
     public double Rate { get; set; } = 1;
     public TimeSpan Duration { get; set; }
+    public int SampleRate { get; set; }
+    public int Channels { get; set; }
     public long Size { get; set; }
     public bool IsChanged { get; set; }
 
@@ -45,6 +47,8 @@ public class AudioFile
         anotherAf.Pitch = Pitch;
         anotherAf.Rate = Rate;
         anotherAf.Duration = Duration;
+        anotherAf.SampleRate = SampleRate;
+        anotherAf.Channels = Channels;
         anotherAf.Size = Size;
         anotherAf.IsChanged = IsChanged;
     }

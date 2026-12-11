@@ -169,8 +169,8 @@ public class HomeViewModelTests
             new AudioUploadService(workspace),
             downloader,
             new FakeNavigationManager(),
-            rateLimiter: limiter,
-            userContext: FakeUserContext.Guest(workspace.WorkspaceKey));
+            limiter,
+            FakeUserContext.Guest(workspace.WorkspaceKey));
 
         vm.YoutubeSearch = "synthwave";
         await vm.SearchYoutubeAsync();
@@ -183,6 +183,39 @@ public class HomeViewModelTests
         Assert.False(vm.IsLoading);
     }
 
+    [Fact]
+    public async Task ModifyVideoAsync_DoesNotConsumeDownloadPermitWhenTrackAlreadyLoaded()
+    {
+        using var temp = new TempDirectory();
+        var wavePath = AudioTestData.CreateWave(temp.Path, "cached.wav", seconds: 0.5);
+        var downloader = new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
+        using var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
+        var loaded = AudioFile.Init(wavePath, temp.Path);
+        loaded.VideoId = "dQw4w9WgXcQ";
+        workspace.AudioService.AddAudio(loaded);
+
+        using var limiter = TestRateLimiters.WithOptions(new RateLimitOptions
+        {
+            Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
+        });
+        var userContext = FakeUserContext.Guest(workspace.WorkspaceKey);
+        // Exhaust the download permit completely.
+        limiter.EnsureAllowed(RateLimitedAction.Download, userContext.Current);
+
+        var vm = new HomeViewModel(
+            workspace.AudioService,
+            new AudioUploadService(workspace),
+            downloader,
+            new FakeNavigationManager(),
+            limiter,
+            userContext);
+
+        await vm.ModifyVideoAsync("dQw4w9WgXcQ");
+
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.True(vm.PendingScrollToEditor);
+    }
+
     private static HomeViewModel CreateViewModel(
         TempDirectory temp,
         out IAudioService audioService,
@@ -192,7 +225,13 @@ public class HomeViewModelTests
         var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
         audioService = workspace.AudioService;
         var uploadService = new AudioUploadService(workspace);
-        return new HomeViewModel(audioService, uploadService, downloader, new FakeNavigationManager());
+        return new HomeViewModel(
+            audioService,
+            uploadService,
+            downloader,
+            new FakeNavigationManager(),
+            TestRateLimiters.Disabled(),
+            FakeUserContext.Guest(workspace.WorkspaceKey));
     }
 
     private sealed class BlockingYoutubeDownloader(Task<IEnumerable<YoutubeVideo>> searchTask) : IYoutubeDownloader

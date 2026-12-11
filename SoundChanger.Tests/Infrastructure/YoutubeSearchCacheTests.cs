@@ -1,0 +1,107 @@
+using SoundChanger.Infrastructure.YouTube;
+
+namespace SoundChanger.Tests.Infrastructure;
+
+public class YoutubeSearchCacheTests
+{
+    [Theory]
+    [InlineData("  LoFi   Beats\t\nMix  ", "lofi beats mix")]
+    [InlineData("Synthwave", "synthwave")]
+    [InlineData("   ", "")]
+    public void NormalizeSearchQuery_TrimsCollapsesWhitespaceAndLowercases(string input, string expected)
+    {
+        Assert.Equal(expected, YoutubeSearchCache.NormalizeSearchQuery(input));
+    }
+
+    [Fact]
+    public void BuildPlaylistCacheKey_UsesCaseSensitiveExtractedIdForDifferentUrlFormats()
+    {
+        const string playlistId = "PLaBcDeFgHiJkLmNoPqRsTuVwXyZ1234";
+
+        var (fromFullUrl, id1) = YoutubeSearchCache.BuildPlaylistCacheKey(
+            $"https://www.youtube.com/playlist?list={playlistId}");
+        var (fromWatchUrl, id2) = YoutubeSearchCache.BuildPlaylistCacheKey(
+            $"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list={playlistId}");
+        var (fromListFragment, id3) = YoutubeSearchCache.BuildPlaylistCacheKey($"list={playlistId}");
+        var (differentCase, id4) = YoutubeSearchCache.BuildPlaylistCacheKey($"list={playlistId.ToLowerInvariant()}");
+
+        Assert.Equal(playlistId, id1);
+        Assert.Equal(playlistId, id2);
+        Assert.Equal(playlistId, id3);
+        Assert.Equal(fromFullUrl, fromWatchUrl);
+        Assert.Equal(fromFullUrl, fromListFragment);
+        Assert.NotEqual(fromFullUrl, differentCase);
+        Assert.Equal(playlistId.ToLowerInvariant(), id4);
+    }
+
+    [Fact]
+    public void BuildPlaylistCacheKey_NormalizesFreeTextPlaylistQueries()
+    {
+        var (k1, id1) = YoutubeSearchCache.BuildPlaylistCacheKey("  Chill   Synthwave ");
+        var (k2, id2) = YoutubeSearchCache.BuildPlaylistCacheKey("chill synthwave");
+
+        Assert.Null(id1);
+        Assert.Null(id2);
+        Assert.Equal(k1, k2);
+    }
+
+    [Fact]
+    public async Task GetOrCreateAsync_CoalescesConcurrentRequestsForSameKey()
+    {
+        using var cache = new YoutubeSearchCache();
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var invocations = 0;
+
+        var tasks = Enumerable.Range(0, 10)
+            .Select(_ => cache.GetOrCreateAsync("yt:search:video:lofi", () =>
+            {
+                Interlocked.Increment(ref invocations);
+                return gate.Task;
+            }))
+            .ToArray();
+
+        gate.SetResult("shared-result");
+        var results = await Task.WhenAll(tasks);
+
+        Assert.Equal(1, invocations);
+        Assert.All(results, r => Assert.Equal("shared-result", r));
+    }
+
+    [Fact]
+    public async Task GetOrCreateAsync_DoesNotCacheFailures()
+    {
+        using var cache = new YoutubeSearchCache();
+        var attempts = 0;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            cache.GetOrCreateAsync<string>("yt:search:video:flaky", () =>
+            {
+                attempts++;
+                return Task.FromException<string>(new InvalidOperationException("transient"));
+            }));
+
+        var value = await cache.GetOrCreateAsync("yt:search:video:flaky", () =>
+        {
+            attempts++;
+            return Task.FromResult("recovered");
+        });
+
+        Assert.Equal("recovered", value);
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public async Task GetOrCreateAsync_RespectsBoundedSizeLimit()
+    {
+        using var cache = new YoutubeSearchCache(sizeLimit: 2);
+        var ct = TestContext.Current.CancellationToken;
+
+        await cache.GetOrCreateAsync("k1", () => Task.FromResult("v1"), ct);
+        await cache.GetOrCreateAsync("k2", () => Task.FromResult("v2"), ct);
+        await cache.GetOrCreateAsync("k3", () => Task.FromResult("v3"), ct);
+
+        // Existing entries remain cached while the over-limit entry was not retained past SizeLimit.
+        Assert.Equal("v1", await cache.GetOrCreateAsync("k1", () => Task.FromResult("v1-reload"), ct));
+        Assert.Equal("v3-reload", await cache.GetOrCreateAsync("k3", () => Task.FromResult("v3-reload"), ct));
+    }
+}

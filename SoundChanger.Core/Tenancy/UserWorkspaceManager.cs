@@ -133,6 +133,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         guestRootPath,
                         userWorkspace,
                         cancellationToken);
+                    userWorkspace.NotifyStorageChanged();
                 }
                 finally
                 {

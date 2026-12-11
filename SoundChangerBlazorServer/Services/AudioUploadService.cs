@@ -43,16 +43,16 @@ public sealed class AudioUploadService
         ArgumentNullException.ThrowIfNull(file);
 
         // The browser-declared size is checked up front for a friendly error;
-        // OpenReadStream(maxAllowedSize) enforces the real byte count.
+        // ReserveCapacity prevents concurrent uploads from racing past the quota,
+        // and OpenReadStream(maxAllowedSize) enforces the real byte count.
         var maxUploadBytes = _workspace.Limits.MaxUploadBytes;
         if (file.Size > maxUploadBytes)
         {
             throw AudioLimitExceededException.UploadTooLarge(maxUploadBytes);
         }
 
-        _workspace.EnsureCapacity(file.Size);
-        var remainingBytes = Math.Max(0, _workspace.QuotaBytes - _workspace.GetUsedBytes());
-        var maxAllowedBytes = Math.Min(maxUploadBytes, remainingBytes);
+        using var reservation = _workspace.ReserveCapacity(file.Size);
+        var maxAllowedBytes = Math.Min(maxUploadBytes, reservation.RemainingBytes);
 
         Directory.CreateDirectory(_workspace.RootPath);
 
@@ -80,8 +80,12 @@ public sealed class AudioUploadService
             try
             {
                 await SaveUploadedFileAsync(file, audioFile.FilePath, maxAllowedBytes, cancellationToken).ConfigureAwait(false);
+                // Release the in-flight reservation before EnsureCapacity(0) counts the written file on disk.
+                reservation.Dispose();
+
                 await ValidateStoredFileAsync(audioFile, cancellationToken).ConfigureAwait(false);
                 _workspace.Touch();
+                _workspace.NotifyStorageChanged();
                 return audioFile;
             }
             catch
@@ -109,8 +113,24 @@ public sealed class AudioUploadService
         try
         {
             await SaveUploadedFileAsync(file, sourcePath, maxAllowedBytes, cancellationToken).ConfigureAwait(false);
+            reservation.Dispose();
+
+            // Probe duration and verify projected MP3 quota BEFORE queueing FFmpeg so
+            // long or unreadable uploads never wait in line or burn CPU.
+            var sourceInfo = await AudioProcessor.ProbeAudioInfoOrThrowAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            if (sourceInfo.Duration > _workspace.Limits.MaxTrackDuration)
+            {
+                throw AudioLimitExceededException.TrackTooLong(sourceInfo.Duration, _workspace.Limits.MaxTrackDuration);
+            }
+
+            var sourceBytes = new FileInfo(sourcePath).Length;
+            var estimatedMp3Bytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
+            var netAdditionalBytes = Math.Max(0, estimatedMp3Bytes - sourceBytes);
+            _workspace.EnsureCapacity(netAdditionalBytes);
+
             await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
             {
+                _workspace.EnsureCapacity(netAdditionalBytes);
                 await AudioProcessor.ConvertToMp3Async(
                     sourcePath,
                     audioFile.FilePath,
@@ -140,12 +160,13 @@ public sealed class AudioUploadService
         }
 
         _workspace.Touch();
+        _workspace.NotifyStorageChanged();
         return audioFile;
     }
 
     /// <summary>
-    /// Rejects stored files that push the workspace over its quota or exceed the
-    /// maximum track duration, deleting them; records size and duration otherwise.
+    /// Rejects stored files that push the workspace over its quota, cannot be probed,
+    /// or exceed the maximum track duration, deleting them; records metadata otherwise.
     /// </summary>
     private async Task ValidateStoredFileAsync(AudioFile audioFile, CancellationToken cancellationToken)
     {
@@ -154,33 +175,20 @@ public sealed class AudioUploadService
             audioFile.Size = new FileInfo(audioFile.FilePath).Length;
             _workspace.EnsureCapacity(0);
 
-            var duration = await Task.Run(() => TryGetDuration(audioFile.FilePath), cancellationToken)
-                .ConfigureAwait(false);
-            if (duration > _workspace.Limits.MaxTrackDuration)
+            var info = await AudioProcessor.ProbeAudioInfoOrThrowAsync(audioFile.FilePath, cancellationToken).ConfigureAwait(false);
+            if (info.Duration > _workspace.Limits.MaxTrackDuration)
             {
-                throw AudioLimitExceededException.TrackTooLong(duration, _workspace.Limits.MaxTrackDuration);
+                throw AudioLimitExceededException.TrackTooLong(info.Duration, _workspace.Limits.MaxTrackDuration);
             }
 
-            audioFile.Duration = duration;
+            audioFile.Duration = info.Duration;
+            audioFile.SampleRate = info.SampleRate;
+            audioFile.Channels = info.Channels;
         }
         catch
         {
             TryDelete(audioFile.FilePath);
             throw;
-        }
-    }
-
-    private TimeSpan TryGetDuration(string path)
-    {
-        try
-        {
-            return AudioProcessor.GetDuration(path);
-        }
-        catch (Exception ex)
-        {
-            // Unreadable files are rejected later by the processing pipeline.
-            _logger.LogDebug(ex, "Could not probe duration of uploaded file '{FilePath}'.", path);
-            return TimeSpan.Zero;
         }
     }
 

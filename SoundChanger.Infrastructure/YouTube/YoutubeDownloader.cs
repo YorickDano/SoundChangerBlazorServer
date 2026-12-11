@@ -1,7 +1,6 @@
 using Google.Apis.Services;
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -16,13 +15,8 @@ namespace SoundChanger.Infrastructure.YouTube;
 
 public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
 {
-    // search.list costs 100 of the default 10,000 daily API units, so identical
-    // searches from any visitor are served from memory.
-    private static readonly TimeSpan SearchCacheDuration = TimeSpan.FromMinutes(30);
-    private const int MaxCacheableQueryLength = 200;
-
     private readonly YouTubeService _youTubeService;
-    private readonly IMemoryCache? _cache;
+    private readonly YoutubeSearchCache _searchCache = new();
     private readonly AudioLimitsOptions _limits;
     private readonly string _ytDlpPath;
     private readonly string _ffmpegPath;
@@ -36,7 +30,6 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         IOptions<YoutubeApiSettings> youtubeApiSettings,
         IOptions<YoutubeDownloaderSettings> youtubeDownloadSettings,
         ILogger<YoutubeDownloader>? logger = null,
-        IMemoryCache? cache = null,
         AudioLimitsOptions? limits = null)
     {
         ArgumentNullException.ThrowIfNull(storageOptions);
@@ -52,7 +45,6 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         _baseVideoUrl = youtubeDownloadSettings.Value.BaseVideoUrl;
         _basePlaylistUrl = youtubeDownloadSettings.Value.BasePlaylistUrl;
         _logger = logger ?? NullLogger<YoutubeDownloader>.Instance;
-        _cache = cache;
         _limits = limits ?? new AudioLimitsOptions();
 
         var isWindows = OperatingSystem.IsWindows();
@@ -126,10 +118,11 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         EnsureApiKey();
 
-        return await GetOrCreateCachedAsync(
-            "yt:search:video:",
-            query,
-            () => SearchVideosAsync(query, cancellationToken)).ConfigureAwait(false);
+        var key = YoutubeSearchCache.BuildVideoSearchCacheKey(query);
+        return await _searchCache.GetOrCreateAsync(
+            key,
+            () => SearchVideosAsync(query.Trim(), CancellationToken.None),
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<(YoutubeVideo Video, TimeSpan Duration, string? LiveBroadcastContent)> GetVideoDetailsAsync(
@@ -194,34 +187,49 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
 
-        return await GetOrCreateCachedAsync(
-            "yt:search:playlist:",
-            query,
-            () => FetchPlaylistAsync(query, cancellationToken)).ConfigureAwait(false);
+        var (key, extractedPlaylistId) = YoutubeSearchCache.BuildPlaylistCacheKey(query);
+        if (!string.IsNullOrEmpty(extractedPlaylistId))
+        {
+            return await _searchCache.GetOrCreateAsync(
+                key,
+                () => FetchPlaylistByIdAsync(extractedPlaylistId, query, CancellationToken.None),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        return await _searchCache.GetOrCreateAsync(
+            key,
+            () => SearchAndFetchPlaylistAsync(query, CancellationToken.None),
+            cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<YoutubePlaylist> FetchPlaylistAsync(
+    private async Task<YoutubePlaylist> SearchAndFetchPlaylistAsync(
         string query,
         CancellationToken cancellationToken)
     {
-        var playlistId = YoutubeUrlParser.ExtractPlaylistId(query);
-
-        if (string.IsNullOrEmpty(playlistId))
-        {
-            EnsureApiKey();
-            var searchListResponse = await GetSearchRequest(query)
-                .ExecuteAsync(cancellationToken)
-                .ConfigureAwait(false);
-            playlistId = searchListResponse.Items?
-                .FirstOrDefault(x => !string.IsNullOrEmpty(x.Id?.PlaylistId))?
-                .Id.PlaylistId;
-        }
+        EnsureApiKey();
+        var searchListResponse = await GetSearchRequest(query)
+            .ExecuteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var playlistId = searchListResponse.Items?
+            .FirstOrDefault(x => !string.IsNullOrEmpty(x.Id?.PlaylistId))?
+            .Id.PlaylistId;
 
         if (string.IsNullOrEmpty(playlistId))
         {
             throw new InvalidOperationException($"YouTube playlist '{query}' was not found.");
         }
 
+        return await _searchCache.GetOrCreateAsync(
+            YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
+            () => FetchPlaylistByIdAsync(playlistId, query, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<YoutubePlaylist> FetchPlaylistByIdAsync(
+        string playlistId,
+        string originalQuery,
+        CancellationToken cancellationToken)
+    {
         var youtubeDl = CreateYoutubeDl(outputDirectory: null);
         var result = await youtubeDl
             .RunVideoDataFetch(_basePlaylistUrl + Uri.EscapeDataString(playlistId), cancellationToken)
@@ -236,7 +244,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
                 "yt-dlp failed to fetch YouTube playlist '{PlaylistId}': {ErrorOutput}",
                 playlistId,
                 errorText);
-            throw new InvalidOperationException($"Could not load YouTube playlist '{query}'.");
+            throw new InvalidOperationException($"Could not load YouTube playlist '{originalQuery}'.");
         }
 
         return new YoutubePlaylist
@@ -260,7 +268,11 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         };
     }
 
-    public void Dispose() => _youTubeService.Dispose();
+    public void Dispose()
+    {
+        _youTubeService.Dispose();
+        _searchCache.Dispose();
+    }
 
     private YoutubeDL CreateYoutubeDl(string? outputDirectory)
     {
@@ -279,30 +291,6 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         }
 
         return youtubeDl;
-    }
-
-    /// <summary>
-    /// Serves public (API key only, never per-user) results from the shared
-    /// cache. Only successful results are cached; failures are retried.
-    /// </summary>
-    private async Task<T> GetOrCreateCachedAsync<T>(string keyPrefix, string query, Func<Task<T>> factory)
-        where T : class
-    {
-        var normalized = query.Trim().ToLowerInvariant();
-        if (_cache is null || normalized.Length > MaxCacheableQueryLength)
-        {
-            return await factory().ConfigureAwait(false);
-        }
-
-        var key = keyPrefix + normalized;
-        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
-        {
-            return cached;
-        }
-
-        var value = await factory().ConfigureAwait(false);
-        _cache.Set(key, value, SearchCacheDuration);
-        return value;
     }
 
     private SearchResource.ListRequest GetSearchRequest(string query)

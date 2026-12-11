@@ -34,8 +34,8 @@ public sealed class AudioService : IAudioService, IDisposable
     private readonly List<AudioFile> _audioFiles = [];
     private readonly HashSet<string> _localReservedPaths = new(PathComparer);
     private readonly Dictionary<string, AudioFile> _convertedMp3Cache = new(PathComparer);
-    private readonly ConcurrentDictionary<string, Lazy<Task<bool>>> _inFlightDownloads = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<Task<AudioFile>>> _inFlightConversions = new(PathComparer);
+    private readonly ConcurrentDictionary<string, CoalescedOperation<bool>> _inFlightDownloads = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CoalescedOperation<AudioFile>> _inFlightConversions = new(PathComparer);
     private readonly Lock _sync = new();
     private readonly string _workspaceRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
@@ -316,21 +316,11 @@ public sealed class AudioService : IAudioService, IDisposable
             }
         }
 
-        var downloadTask = _inFlightDownloads.GetOrAdd(
+        return await RunCoalescedAsync(
+            _inFlightDownloads,
             videoId,
-            id => new Lazy<Task<bool>>(() => DownloadAndRegisterAsync(id)));
-
-        try
-        {
-            return await downloadTask.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (downloadTask.IsValueCreated && downloadTask.Value.IsCompleted)
-            {
-                _inFlightDownloads.TryRemove(KeyValuePair.Create(videoId, downloadTask));
-            }
-        }
+            ct => DownloadAndRegisterAsync(videoId, ct),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public Task ChangeSound(
@@ -365,6 +355,8 @@ public sealed class AudioService : IAudioService, IDisposable
         AudioFile newAudioFile;
         string sourcePath;
         TimeSpan sourceDuration;
+        int sourceSampleRate;
+        int sourceChannels;
 
         lock (_sync)
         {
@@ -378,6 +370,8 @@ public sealed class AudioService : IAudioService, IDisposable
 
             sourcePath = source.FilePath;
             sourceDuration = source.Duration;
+            sourceSampleRate = source.SampleRate;
+            sourceChannels = source.Channels;
             newAudioFile = new AudioFile();
             source.CopyTo(newAudioFile);
 
@@ -389,26 +383,35 @@ public sealed class AudioService : IAudioService, IDisposable
 
         try
         {
-            // Validate before queueing so nobody waits in line just to be rejected.
-            var duration = sourceDuration > TimeSpan.Zero
-                ? sourceDuration
-                : await ProbeDurationAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            // Validate duration and quota before queueing so nobody waits in line just to be rejected.
+            var info = await AudioProcessor.EnsureAudioInfoAsync(
+                sourcePath,
+                sourceDuration,
+                sourceSampleRate,
+                sourceChannels,
+                settings.OutputFormat,
+                cancellationToken).ConfigureAwait(false);
 
             // Tempo stretches the output: 0.1x turns 6 minutes into an hour.
-            var outputDuration = duration / settings.Tempo;
+            var outputDuration = info.Duration / settings.Tempo;
             if (outputDuration > _limits.MaxOutputDuration)
             {
                 throw AudioLimitExceededException.OutputTooLong(outputDuration, _limits.MaxOutputDuration);
             }
 
+            var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+                outputDuration,
+                settings.OutputFormat,
+                settings.Mp3Bitrate,
+                settings.Quality,
+                info.SampleRate,
+                info.Channels);
+
+            _workspace?.EnsureCapacity(estimatedBytes);
+
             await RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                _workspace?.EnsureCapacity(AudioSizeEstimator.EstimateBytes(
-                    outputDuration,
-                    settings.OutputFormat,
-                    settings.Mp3Bitrate,
-                    settings.Quality));
-
+                _workspace?.EnsureCapacity(estimatedBytes);
                 Directory.CreateDirectory(_workspaceRootPath);
 
                 await AudioProcessor.ProcessAsync(
@@ -427,7 +430,7 @@ public sealed class AudioService : IAudioService, IDisposable
             newAudioFile.Rate = 1;
             newAudioFile.Size = new FileInfo(newAudioFile.FilePath).Length;
             newAudioFile.IsChanged = true;
-            TrySetDuration(newAudioFile);
+            TrySetAudioInfo(newAudioFile);
 
             lock (_sync)
             {
@@ -491,20 +494,49 @@ public sealed class AudioService : IAudioService, IDisposable
             source.CopyTo(sourceSnapshot);
         }
 
-        var conversionTask = _inFlightConversions.GetOrAdd(
+        return await RunCoalescedAsync(
+            _inFlightConversions,
             sourceSnapshot.FilePath,
-            _ => new Lazy<Task<AudioFile>>(() => ConvertAndCacheMp3Async(sourceSnapshot)));
+            ct => ConvertAndCacheMp3Async(sourceSnapshot, ct),
+            cancellationToken).ConfigureAwait(false);
+    }
 
-        try
+    public bool HasLoadedVideo(string videoId)
+    {
+        if (string.IsNullOrWhiteSpace(videoId))
         {
-            return await conversionTask.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return false;
         }
-        finally
+
+        lock (_sync)
         {
-            if (conversionTask.IsValueCreated && conversionTask.Value.IsCompleted)
+            return _audioFiles.Any(file =>
+                file.VideoId == videoId
+                && !file.IsChanged
+                && File.Exists(file.FilePath));
+        }
+    }
+
+    public bool NeedsMp3Conversion(int? sourceId = null)
+    {
+        lock (_sync)
+        {
+            if (_audioFiles.Count == 0)
             {
-                _inFlightConversions.TryRemove(KeyValuePair.Create(sourceSnapshot.FilePath, conversionTask));
+                return false;
             }
+
+            var source = sourceId is > 0
+                ? _audioFiles.FirstOrDefault(x => x.Id == sourceId.Value)
+                : (_audioFile.Created ? _audioFile : null);
+
+            if (source is null || source.IsMp3)
+            {
+                return false;
+            }
+
+            return !(_convertedMp3Cache.TryGetValue(source.FilePath, out var cached)
+                     && File.Exists(cached.FilePath));
         }
     }
 
@@ -513,7 +545,7 @@ public sealed class AudioService : IAudioService, IDisposable
         // No unmanaged resources held; preserved for interface/lifetime symmetry.
     }
 
-    private async Task<AudioFile> ConvertAndCacheMp3Async(AudioFile sourceSnapshot)
+    private async Task<AudioFile> ConvertAndCacheMp3Async(AudioFile sourceSnapshot, CancellationToken cancellationToken)
     {
         var mp3File = new AudioFile();
         sourceSnapshot.CopyTo(mp3File);
@@ -533,12 +565,17 @@ public sealed class AudioService : IAudioService, IDisposable
 
         try
         {
+            var duration = sourceSnapshot.Duration > TimeSpan.Zero
+                ? sourceSnapshot.Duration
+                : (await AudioProcessor.ProbeAudioInfoOrThrowAsync(sourceSnapshot.FilePath, cancellationToken).ConfigureAwait(false)).Duration;
+            var estimatedBytes = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Mp3);
+
+            // Fail fast before waiting in queue, then re-verify once a slot is acquired.
+            _workspace?.EnsureCapacity(estimatedBytes);
+
             await RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                _workspace?.EnsureCapacity(AudioSizeEstimator.EstimateBytes(
-                    sourceSnapshot.Duration,
-                    AudioOutputFormat.Mp3));
-
+                _workspace?.EnsureCapacity(estimatedBytes);
                 Directory.CreateDirectory(_workspaceRootPath);
 
                 await AudioProcessor.ConvertToMp3Async(
@@ -548,11 +585,11 @@ public sealed class AudioService : IAudioService, IDisposable
 
                 EnsureWithinQuotaOrDelete(mp3File.FilePath);
                 return true;
-            }, CancellationToken.None).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
 
             mp3File.Created = true;
             mp3File.Size = new FileInfo(mp3File.FilePath).Length;
-            TrySetDuration(mp3File);
+            TrySetAudioInfo(mp3File);
 
             var orphaned = false;
 
@@ -577,6 +614,7 @@ public sealed class AudioService : IAudioService, IDisposable
                 throw new InvalidOperationException("The source audio file was removed during conversion.");
             }
 
+            _workspace?.NotifyStorageChanged();
             return mp3File;
         }
         catch
@@ -586,8 +624,11 @@ public sealed class AudioService : IAudioService, IDisposable
         }
     }
 
-    private async Task<bool> DownloadAndRegisterAsync(string videoId)
+    private async Task<bool> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
     {
+        // Fail fast before waiting in the download queue, then re-verify inside the slot.
+        _workspace?.EnsureCapacity(DownloadReserveBytes);
+
         var fileInfo = await RunJobAsync<(YoutubeVideo Video, string Path)>(AudioJobKind.Download, async ct =>
         {
             _workspace?.EnsureCapacity(DownloadReserveBytes);
@@ -603,7 +644,7 @@ public sealed class AudioService : IAudioService, IDisposable
             }
 
             return downloaded;
-        }, CancellationToken.None).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
 
         if (string.IsNullOrEmpty(fileInfo.Path))
         {
@@ -620,7 +661,7 @@ public sealed class AudioService : IAudioService, IDisposable
             ? Path.GetFileNameWithoutExtension(fileInfo.Path)
             : fileInfo.Video.Title;
         audioFile.Size = new FileInfo(audioFile.FilePath).Length;
-        TrySetDuration(audioFile);
+        TrySetAudioInfo(audioFile);
         audioFile.Created = true;
 
         lock (_sync)
@@ -671,19 +712,99 @@ public sealed class AudioService : IAudioService, IDisposable
         }
     }
 
-    private static Task<TimeSpan> ProbeDurationAsync(string path, CancellationToken cancellationToken) =>
-        Task.Run(() =>
+    private static async Task<T> RunCoalescedAsync<T>(
+        ConcurrentDictionary<string, CoalescedOperation<T>> map,
+        string key,
+        Func<CancellationToken, Task<T>> factory,
+        CancellationToken cancellationToken)
+    {
+        while (true)
         {
+            var operation = map.GetOrAdd(key, _ => new CoalescedOperation<T>(factory));
+            if (!operation.TryEnterWaiter())
+            {
+                map.TryRemove(KeyValuePair.Create(key, operation));
+                continue;
+            }
+
             try
             {
-                return AudioProcessor.GetDuration(path);
+                return await operation.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            finally
             {
-                Debug.WriteLine($"Could not read audio duration for '{path}': {ex.Message}");
-                return TimeSpan.Zero;
+                if (operation.ExitWaiter())
+                {
+                    map.TryRemove(KeyValuePair.Create(key, operation));
+                    operation.CancelIfRunning();
+                }
+                else if (operation.IsCompleted)
+                {
+                    map.TryRemove(KeyValuePair.Create(key, operation));
+                }
             }
-        }, cancellationToken);
+        }
+    }
+
+    private sealed class CoalescedOperation<T>
+    {
+        private readonly Lock _stateLock = new();
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Lazy<Task<T>> _task;
+        private int _waiters;
+        private bool _closed;
+
+        public CoalescedOperation(Func<CancellationToken, Task<T>> factory) =>
+            _task = new Lazy<Task<T>>(() => factory(_cts.Token));
+
+        public bool IsCompleted => _task.IsValueCreated && _task.Value.IsCompleted;
+
+        public bool TryEnterWaiter()
+        {
+            lock (_stateLock)
+            {
+                if (_closed)
+                {
+                    return false;
+                }
+
+                _waiters++;
+                return true;
+            }
+        }
+
+        public Task<T> WaitAsync(CancellationToken cancellationToken) =>
+            _task.Value.WaitAsync(cancellationToken);
+
+        public bool ExitWaiter()
+        {
+            lock (_stateLock)
+            {
+                _waiters--;
+                if (_waiters == 0)
+                {
+                    _closed = true;
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        public void CancelIfRunning()
+        {
+            if (!_task.IsValueCreated || !_task.Value.IsCompleted)
+            {
+                try
+                {
+                    _cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+    }
 
     private bool IsPathReferenced(string filePath) =>
         _audioFiles.Any(file => string.Equals(file.FilePath, filePath, PathComparison));
@@ -742,19 +863,22 @@ public sealed class AudioService : IAudioService, IDisposable
 
         if (file.Duration <= TimeSpan.Zero)
         {
-            TrySetDuration(file);
+            TrySetAudioInfo(file);
         }
     }
 
-    private static void TrySetDuration(AudioFile file)
+    private static void TrySetAudioInfo(AudioFile file)
     {
         try
         {
-            file.Duration = AudioProcessor.GetDuration(file.FilePath);
+            var info = AudioProcessor.GetAudioInfo(file.FilePath);
+            file.Duration = info.Duration;
+            file.SampleRate = info.SampleRate;
+            file.Channels = info.Channels;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Could not read audio duration for '{file.FilePath}': {ex.Message}");
+            Debug.WriteLine($"Could not read audio metadata for '{file.FilePath}': {ex.Message}");
         }
     }
 

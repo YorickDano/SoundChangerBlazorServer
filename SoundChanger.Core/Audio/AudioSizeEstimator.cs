@@ -17,7 +17,9 @@ public static class AudioSizeEstimator
         TimeSpan duration,
         AudioOutputFormat format,
         int mp3Bitrate = AudioProcessor.DefaultMp3Bitrate,
-        double quality = 1.0)
+        double quality = 1.0,
+        int? sampleRate = null,
+        int? channels = null)
     {
         var seconds = Math.Max(0, duration.TotalSeconds);
 
@@ -27,7 +29,9 @@ public static class AudioSizeEstimator
             return (long)(seconds * bitrate * 1000 / 8);
         }
 
-        var sampleRate = AssumedSampleRate * Math.Clamp(quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
-        return (long)(seconds * sampleRate * AssumedChannels * BytesPerSample) + WavHeaderBytes;
+        var effectiveSampleRate = (sampleRate is > 0 ? sampleRate.Value : AssumedSampleRate)
+            * Math.Clamp(quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
+        var effectiveChannels = channels is > 0 ? channels.Value : AssumedChannels;
+        return (long)(seconds * effectiveSampleRate * effectiveChannels * BytesPerSample) + WavHeaderBytes;
     }
 }
