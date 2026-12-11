@@ -47,6 +47,9 @@ public sealed class AudioLimitExceededException : UserFacingException
             CultureInfo.InvariantCulture,
             $"Files larger than {ToMegabytes(limitBytes):F0} MB are not supported."));
 
+    public static AudioLimitExceededException UnreadableAudio() =>
+        new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.");
+
     private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
 }
 

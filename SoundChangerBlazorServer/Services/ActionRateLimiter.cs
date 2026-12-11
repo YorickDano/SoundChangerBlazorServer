@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
@@ -42,23 +43,35 @@ public sealed class RateLimitExceededException : UserFacingException
 /// <summary>
 /// Rate limits interactive Blazor actions. These run over the SignalR circuit,
 /// so ASP.NET Core's HTTP rate-limiting middleware never sees them.
+/// Uses token-bucket limiters stored in bounded per-action caches so boundary
+/// double-bursts are prevented, RetryAfter is always exact, and idle caller
+/// partitions are automatically evicted.
 /// </summary>
 public sealed class ActionRateLimiter : IDisposable
 {
+    public const int DefaultMaxPartitionsPerAction = 10_000;
+
     private readonly bool _enabled;
-    private readonly Dictionary<RateLimitedAction, PartitionedRateLimiter<string>> _limiters;
+    private readonly Dictionary<RateLimitedAction, ActionPartitionStore> _stores;
 
     public ActionRateLimiter(IOptions<RateLimitOptions> options)
+        : this(options, DefaultMaxPartitionsPerAction)
+    {
+    }
+
+    internal ActionRateLimiter(IOptions<RateLimitOptions> options, int maxPartitionsPerAction)
     {
         ArgumentNullException.ThrowIfNull(options);
         var value = options.Value;
         _enabled = value.Enabled;
-        _limiters = new Dictionary<RateLimitedAction, PartitionedRateLimiter<string>>
+
+        var partitionCap = Math.Max(1, maxPartitionsPerAction);
+        _stores = new Dictionary<RateLimitedAction, ActionPartitionStore>
         {
-            [RateLimitedAction.Search] = CreateLimiter(value.Search),
-            [RateLimitedAction.Download] = CreateLimiter(value.Download),
-            [RateLimitedAction.Upload] = CreateLimiter(value.Upload),
-            [RateLimitedAction.Process] = CreateLimiter(value.Process)
+            [RateLimitedAction.Search] = new(value.Search, partitionCap),
+            [RateLimitedAction.Download] = new(value.Download, partitionCap),
+            [RateLimitedAction.Upload] = new(value.Upload, partitionCap),
+            [RateLimitedAction.Process] = new(value.Process, partitionCap)
         };
     }
 
@@ -75,14 +88,29 @@ public sealed class ActionRateLimiter : IDisposable
             return;
         }
 
-        using var lease = _limiters[action].AttemptAcquire(GetPartitionKey(caller));
-        if (lease.IsAcquired)
-        {
-            return;
-        }
+        var store = _stores[action];
+        var partitionKey = GetPartitionKey(caller);
 
-        TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-        throw new RateLimitExceededException(retryAfter);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var limiter = store.GetOrCreate(partitionKey);
+
+            try
+            {
+                using var lease = limiter.AttemptAcquire();
+                if (lease.IsAcquired)
+                {
+                    return;
+                }
+
+                TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
+                throw new RateLimitExceededException(retryAfter);
+            }
+            catch (ObjectDisposedException) when (attempt == 0)
+            {
+                // Partition was evicted and disposed between lookup and acquire; retry once.
+            }
+        }
     }
 
     public static string GetPartitionKey(UserContextSnapshot caller)
@@ -101,24 +129,89 @@ public sealed class ActionRateLimiter : IDisposable
 
     public void Dispose()
     {
-        foreach (var limiter in _limiters.Values)
+        foreach (var store in _stores.Values)
         {
-            limiter.Dispose();
+            store.Dispose();
         }
     }
 
-    private static PartitionedRateLimiter<string> CreateLimiter(RateLimitRule rule)
+    private sealed class ActionPartitionStore : IDisposable
     {
-        var permitLimit = Math.Max(1, rule.PermitLimit);
-        var window = TimeSpan.FromSeconds(Math.Max(1, rule.WindowSeconds));
+        private readonly Lock _createLock = new();
+        private readonly MemoryCache _cache;
+        private readonly int _tokenLimit;
+        private readonly int _tokensPerPeriod;
+        private readonly TimeSpan _replenishmentPeriod;
+        private readonly TimeSpan _slidingExpiration;
 
-        return PartitionedRateLimiter.Create<string, string>(key =>
-            RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
+        public ActionPartitionStore(RateLimitRule? rule, int maxPartitions)
+        {
+            var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
+            var windowSeconds = Math.Max(1, effectiveRule.WindowSeconds);
+
+            _tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
+            var window = TimeSpan.FromSeconds(windowSeconds);
+
+            // Spread replenishment smoothly across the window (1 token per Window/PermitLimit,
+            // floored at 50 ms for high-rate rules) so callers cannot double-burst at window boundaries.
+            var periodMs = window.TotalMilliseconds / _tokenLimit;
+            if (periodMs >= 50)
             {
-                PermitLimit = permitLimit,
-                Window = window,
-                QueueLimit = 0,
-                AutoReplenishment = true
-            }));
+                _tokensPerPeriod = 1;
+                _replenishmentPeriod = TimeSpan.FromMilliseconds(periodMs);
+            }
+            else
+            {
+                _replenishmentPeriod = TimeSpan.FromMilliseconds(50);
+                _tokensPerPeriod = Math.Max(1, (int)Math.Ceiling(_tokenLimit / (window.TotalMilliseconds / 50.0)));
+            }
+
+            _slidingExpiration = window + TimeSpan.FromMinutes(1);
+            _cache = new MemoryCache(new MemoryCacheOptions
+            {
+                SizeLimit = maxPartitions
+            });
+        }
+
+        public TokenBucketRateLimiter GetOrCreate(string partitionKey)
+        {
+            if (_cache.TryGetValue(partitionKey, out TokenBucketRateLimiter? existing) && existing is not null)
+            {
+                return existing;
+            }
+
+            lock (_createLock)
+            {
+                if (_cache.TryGetValue(partitionKey, out existing) && existing is not null)
+                {
+                    return existing;
+                }
+
+                var created = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+                {
+                    TokenLimit = _tokenLimit,
+                    TokensPerPeriod = _tokensPerPeriod,
+                    ReplenishmentPeriod = _replenishmentPeriod,
+                    QueueLimit = 0,
+                    AutoReplenishment = true
+                });
+
+                var entryOptions = new MemoryCacheEntryOptions
+                {
+                    SlidingExpiration = _slidingExpiration,
+                    Size = 1
+                };
+                entryOptions.RegisterPostEvictionCallback(static (_, value, _, _) =>
+                {
+                    (value as IDisposable)?.Dispose();
+                });
+
+                _cache.Set(partitionKey, created, entryOptions);
+
+                return created;
+            }
+        }
+
+        public void Dispose() => _cache.Dispose();
     }
 }

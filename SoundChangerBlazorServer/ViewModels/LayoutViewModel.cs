@@ -37,9 +37,24 @@ public sealed class LayoutViewModel
             ? $"{_audioService.GetAllSize().ToString("F2", CultureInfo.InvariantCulture)} MB"
             : string.Create(
                 CultureInfo.InvariantCulture,
-                $"{ToMegabytes(_workspace.GetUsedBytes()):F1} / {ToMegabytes(_workspace.QuotaBytes):F0} MB");
+                $"{ToMegabytes(_workspace.CachedUsedBytes):F1} / {ToMegabytes(_workspace.QuotaBytes):F0} MB");
 
     public bool IsJobQueued => _workspace?.JobState == AudioJobState.Queued;
+
+    public int QueuedJobsInLane => _workspace?.QueuedJobsInLane ?? 0;
+
+    public string QueueBannerText
+    {
+        get
+        {
+            var queued = QueuedJobsInLane;
+            return queued > 1
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The server is busy — your audio job is waiting in the queue ({queued} jobs queued) and will start automatically.")
+                : "The server is busy — your audio job is waiting in the queue and will start automatically.";
+        }
+    }
 
     public bool IsAuthenticated => _userContext.Current.IsAuthenticated;
 

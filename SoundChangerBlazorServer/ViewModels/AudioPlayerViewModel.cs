@@ -3,6 +3,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Tenancy;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -14,15 +16,21 @@ public sealed class AudioPlayerViewModel
 {
     private readonly IAudioService _audioService;
     private readonly IJSRuntime _jsRuntime;
+    private readonly ActionRateLimiter _rateLimiter;
+    private readonly IUserContext _userContext;
     private readonly ILogger<AudioPlayerViewModel> _logger;
 
     public AudioPlayerViewModel(
         IAudioService audioService,
         IJSRuntime jsRuntime,
+        ActionRateLimiter rateLimiter,
+        IUserContext userContext,
         ILogger<AudioPlayerViewModel>? logger = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _jsRuntime = jsRuntime ?? throw new ArgumentNullException(nameof(jsRuntime));
+        _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
+        _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<AudioPlayerViewModel>.Instance;
     }
 
@@ -46,6 +54,11 @@ public sealed class AudioPlayerViewModel
 
         try
         {
+            if (_audioService.NeedsMp3Conversion(sourceId))
+            {
+                _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
+            }
+
             var mp3File = sourceId is > 0
                 ? await _audioService.ConvertToMp3(sourceId.Value)
                 : await _audioService.ConvertCurrentToMp3();

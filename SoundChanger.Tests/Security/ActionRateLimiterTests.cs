@@ -100,4 +100,25 @@ public class ActionRateLimiterTests
     {
         Assert.Equal(expected, WorkspaceIdentityMiddleware.ToRateLimitPartition(IPAddress.Parse(address)));
     }
+
+    [Fact]
+    public void RateLimitOptions_IsValid_RejectsInvalidRulesWhenEnabled()
+    {
+        Assert.True(new RateLimitOptions().IsValid(out _));
+        Assert.True(new RateLimitOptions { Enabled = false, Search = new RateLimitRule { PermitLimit = 0, WindowSeconds = 0 } }.IsValid(out _));
+
+        Assert.False(new RateLimitOptions { Search = new RateLimitRule { PermitLimit = 0, WindowSeconds = 60 } }.IsValid(out _));
+        Assert.False(new RateLimitOptions { Upload = new RateLimitRule { PermitLimit = 5, WindowSeconds = 0 } }.IsValid(out _));
+    }
+
+    [Fact]
+    public void EnsureAllowed_HandlesManyDistinctCallersWithoutThrowing()
+    {
+        using var limiter = CreateLimiter(permitLimit: 1);
+
+        for (var i = 0; i < 100; i++)
+        {
+            limiter.EnsureAllowed(RateLimitedAction.Search, Guest($"198.51.100.{i}"));
+        }
+    }
 }

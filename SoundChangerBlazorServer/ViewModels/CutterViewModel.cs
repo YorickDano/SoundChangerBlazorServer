@@ -26,24 +26,24 @@ public sealed class CutterViewModel
     private readonly IAudioService _audioService;
     private readonly NavigationManager _navigationManager;
     private readonly ILogger<CutterViewModel> _logger;
-    private readonly ActionRateLimiter? _rateLimiter;
-    private readonly IUserContext? _userContext;
+    private readonly ActionRateLimiter _rateLimiter;
+    private readonly IUserContext _userContext;
     private readonly List<AudioFile> _cutters = [];
 
     public CutterViewModel(
         CutterService cutterService,
         IAudioService audioService,
         NavigationManager navigationManager,
-        ILogger<CutterViewModel>? logger = null,
-        ActionRateLimiter? rateLimiter = null,
-        IUserContext? userContext = null)
+        ActionRateLimiter rateLimiter,
+        IUserContext userContext,
+        ILogger<CutterViewModel>? logger = null)
     {
         _cutterService = cutterService ?? throw new ArgumentNullException(nameof(cutterService));
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
+        _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<CutterViewModel>.Instance;
-        _rateLimiter = rateLimiter;
-        _userContext = userContext;
     }
 
     public event Action? StateChanged;
@@ -299,10 +299,7 @@ public sealed class CutterViewModel
                 Mp3Bitrate = Mp3Bitrate
             };
 
-            if (_rateLimiter is not null && _userContext is not null)
-            {
-                _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
-            }
+            _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 
             var cutter = await _cutterService.CutAsync(CurrentFile, settings, cancellationToken);
             _cutters.Insert(0, cutter);

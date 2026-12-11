@@ -177,7 +177,12 @@ public class CutterViewModelTests
         audioService = workspace.AudioService;
         navigationManager = new FakeNavigationManager();
         var cutterService = new CutterService(workspace);
-        return new CutterViewModel(cutterService, audioService, navigationManager);
+        return new CutterViewModel(
+            cutterService,
+            audioService,
+            navigationManager,
+            TestRateLimiters.Disabled(),
+            FakeUserContext.Guest(workspace.WorkspaceKey));
     }
 
     private sealed class StubDownloader : IYoutubeDownloader

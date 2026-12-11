@@ -23,8 +23,8 @@ public sealed class HomeViewModel
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly NavigationManager _navigationManager;
     private readonly ILogger<HomeViewModel> _logger;
-    private readonly ActionRateLimiter? _rateLimiter;
-    private readonly IUserContext? _userContext;
+    private readonly ActionRateLimiter _rateLimiter;
+    private readonly IUserContext _userContext;
 
     private string? _youtubeSearch;
 
@@ -33,17 +33,17 @@ public sealed class HomeViewModel
         AudioUploadService audioUploadService,
         IYoutubeDownloader youtubeDownloader,
         NavigationManager navigationManager,
-        ILogger<HomeViewModel>? logger = null,
-        ActionRateLimiter? rateLimiter = null,
-        IUserContext? userContext = null)
+        ActionRateLimiter rateLimiter,
+        IUserContext userContext,
+        ILogger<HomeViewModel>? logger = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _audioUploadService = audioUploadService ?? throw new ArgumentNullException(nameof(audioUploadService));
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
+        _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<HomeViewModel>.Instance;
-        _rateLimiter = rateLimiter;
-        _userContext = userContext;
     }
 
     public AudioFile CurrentFile { get; private set; } = new();
@@ -245,7 +245,11 @@ public sealed class HomeViewModel
 
         try
         {
-            EnsureAllowed(RateLimitedAction.Download);
+            if (!_audioService.HasLoadedVideo(videoId))
+            {
+                EnsureAllowed(RateLimitedAction.Download);
+            }
+
             var loaded = await _audioService.LoadAudio(videoId);
 
             if (loaded)
@@ -414,13 +418,8 @@ public sealed class HomeViewModel
 
     public void TogglePreviousFiles() => ArePreviousFilesVisible = !ArePreviousFilesVisible;
 
-    private void EnsureAllowed(RateLimitedAction action)
-    {
-        if (_rateLimiter is not null && _userContext is not null)
-        {
-            _rateLimiter.EnsureAllowed(action, _userContext.Current);
-        }
-    }
+    private void EnsureAllowed(RateLimitedAction action) =>
+        _rateLimiter.EnsureAllowed(action, _userContext.Current);
 
     private void Refresh()
     {

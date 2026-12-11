@@ -40,11 +40,15 @@ public static class ServiceCollectionExtensions
         services.Configure<AccessOptions>(configuration.GetSection(AccessOptions.SectionName));
         services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
         services.Configure<ReverseProxyOptions>(configuration.GetSection(ReverseProxyOptions.SectionName));
-        services.Configure<RateLimitOptions>(configuration.GetSection(RateLimitOptions.SectionName));
+        services.AddSingleton<IValidateOptions<RateLimitOptions>, RateLimitOptionsValidator>();
+        services.AddOptions<RateLimitOptions>()
+            .Bind(configuration.GetSection(RateLimitOptions.SectionName))
+            .ValidateOnStart();
 
         // Resource limits: quotas, durations, and the shared audio job queue.
         var audioLimits = configuration.GetSection(AudioLimitsOptions.SectionName).Get<AudioLimitsOptions>()
             ?? new AudioLimitsOptions();
+        audioLimits.Validate();
         services.AddSingleton(audioLimits);
         services.AddSingleton<AudioJobScheduler>();
         services.AddSingleton<ActionRateLimiter>();

@@ -36,7 +36,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<YoutubeMusicViewModel> _logger;
-    private readonly ActionRateLimiter? _rateLimiter;
+    private readonly ActionRateLimiter _rateLimiter;
 
     private readonly List<YoutubeTrack> _likedTracks = [];
     private readonly HashSet<string> _likedTrackIds = new(StringComparer.Ordinal);
@@ -56,21 +56,21 @@ public sealed class YoutubeMusicViewModel : IDisposable
         ITokenStorageService tokenStorage,
         IYoutubeTracksStore tracksStore,
         IUserContext userContext,
+        ActionRateLimiter rateLimiter,
         IOptions<GoogleOAuthSettings>? googleSettings = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
         TimeProvider? timeProvider = null,
-        ILogger<YoutubeMusicViewModel>? logger = null,
-        ActionRateLimiter? rateLimiter = null)
+        ILogger<YoutubeMusicViewModel>? logger = null)
     {
         _musicService = musicService ?? throw new ArgumentNullException(nameof(musicService));
         _nextPageTokenService = nextPageTokenService ?? throw new ArgumentNullException(nameof(nextPageTokenService));
         _tokenStorage = tokenStorage ?? throw new ArgumentNullException(nameof(tokenStorage));
         _tracksStore = tracksStore ?? throw new ArgumentNullException(nameof(tracksStore));
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
+        _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
         _antiforgeryToken = antiforgeryToken;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<YoutubeMusicViewModel>.Instance;
-        _rateLimiter = rateLimiter;
 
         var oauth = googleSettings?.Value;
         IsGoogleAuthConfigured = oauth is null
@@ -279,7 +279,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
         try
         {
-            _rateLimiter?.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
+            _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
             var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
                 query,
                 SearchPageSize,
@@ -342,7 +342,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
         try
         {
-            _rateLimiter?.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
+            _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
             var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
                 query,
                 SearchPageSize,

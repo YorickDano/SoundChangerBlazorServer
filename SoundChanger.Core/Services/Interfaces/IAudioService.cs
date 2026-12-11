@@ -46,4 +46,16 @@ public interface IAudioService
     Task<AudioFile> ConvertCurrentToMp3(CancellationToken cancellationToken = default);
 
     Task<AudioFile> ConvertToMp3(int sourceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns true when the original (unmodified) track for <paramref name="videoId"/>
+    /// is already loaded and present on disk in this workspace.
+    /// </summary>
+    bool HasLoadedVideo(string videoId);
+
+    /// <summary>
+    /// Returns true when downloading the target track as MP3 will require
+    /// running FFmpeg conversion (i.e. it is neither already MP3 nor cached).
+    /// </summary>
+    bool NeedsMp3Conversion(int? sourceId = null);
 }

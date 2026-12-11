@@ -81,7 +81,7 @@
     @if (ViewModel.IsJobQueued)
     {
         <div class="job-queue-banner" role="status" aria-live="polite">
-            The server is busy — your audio job is waiting in the queue and will start automatically.
+            @ViewModel.QueueBannerText
         </div>
     }
 
@@ -105,6 +105,7 @@
     {
         AudioService.LibraryChanged += HandleWorkspaceChanged;
         Workspace.JobStateChanged += HandleWorkspaceChanged;
+        Workspace.StorageChanged += HandleWorkspaceChanged;
     }
 
     private void HandleWorkspaceChanged()
@@ -129,5 +130,6 @@
         _disposed = true;
         AudioService.LibraryChanged -= HandleWorkspaceChanged;
         Workspace.JobStateChanged -= HandleWorkspaceChanged;
+        Workspace.StorageChanged -= HandleWorkspaceChanged;
     }
 }

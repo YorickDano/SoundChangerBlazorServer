@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Options;
+
 namespace SoundChangerBlazorServer.Security;
 
 /// <summary>
@@ -22,6 +24,50 @@ public sealed class RateLimitOptions
 
     /// <summary>Effect exports and cuts.</summary>
     public RateLimitRule Process { get; set; } = new() { PermitLimit = 40, WindowSeconds = 600 };
+
+    public bool IsValid(out string? error)
+    {
+        if (!Enabled)
+        {
+            error = null;
+            return true;
+        }
+
+        if (!ValidateRule(Search, nameof(Search), out error)
+            || !ValidateRule(Download, nameof(Download), out error)
+            || !ValidateRule(Upload, nameof(Upload), out error)
+            || !ValidateRule(Process, nameof(Process), out error))
+        {
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool ValidateRule(RateLimitRule? rule, string name, out string? error)
+    {
+        if (rule is null)
+        {
+            error = $"{SectionName}:{name} must be configured when {SectionName}:Enabled is true.";
+            return false;
+        }
+
+        if (rule.PermitLimit < 1)
+        {
+            error = $"{SectionName}:{name}:{nameof(RateLimitRule.PermitLimit)} must be at least 1.";
+            return false;
+        }
+
+        if (rule.WindowSeconds < 1)
+        {
+            error = $"{SectionName}:{name}:{nameof(RateLimitRule.WindowSeconds)} must be at least 1.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
 }
 
 public sealed class RateLimitRule
@@ -29,4 +75,15 @@ public sealed class RateLimitRule
     public int PermitLimit { get; set; }
 
     public int WindowSeconds { get; set; }
+}
+
+public sealed class RateLimitOptionsValidator : IValidateOptions<RateLimitOptions>
+{
+    public ValidateOptionsResult Validate(string? name, RateLimitOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.IsValid(out var error)
+            ? ValidateOptionsResult.Success
+            : ValidateOptionsResult.Fail(error ?? "RateLimits configuration is invalid.");
+    }
 }

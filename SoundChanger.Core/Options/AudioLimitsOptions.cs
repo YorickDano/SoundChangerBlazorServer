@@ -39,15 +39,18 @@ public sealed class AudioLimitsOptions
     /// <summary>Most playlist entries returned to the UI.</summary>
     public int MaxPlaylistItems { get; set; } = 200;
 
+    private const double MaxSafeMegabytes = 1_000_000_000; // ~1 PB, well below long.MaxValue bytes.
+    private const double MaxSafeDurationMinutes = 525_600; // 1 year, well below TimeSpan.MaxValue.
+
     public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
 
     public long UserQuotaBytes => MegabytesToBytes(UserQuotaMegabytes);
 
     public long MaxUploadBytes => MegabytesToBytes(MaxUploadMegabytes);
 
-    public TimeSpan MaxTrackDuration => TimeSpan.FromMinutes(Math.Max(0.01, MaxTrackDurationMinutes));
+    public TimeSpan MaxTrackDuration => TimeSpan.FromMinutes(Math.Clamp(MaxTrackDurationMinutes, 0.01, MaxSafeDurationMinutes));
 
-    public TimeSpan MaxOutputDuration => TimeSpan.FromMinutes(Math.Max(0.01, MaxOutputDurationMinutes));
+    public TimeSpan MaxOutputDuration => TimeSpan.FromMinutes(Math.Clamp(MaxOutputDurationMinutes, 0.01, MaxSafeDurationMinutes));
 
     public int EffectiveMaxConcurrentProcessingJobs =>
         MaxConcurrentProcessingJobs > 0
@@ -62,6 +65,60 @@ public sealed class AudioLimitsOptions
 
     public long GetQuotaBytes(bool isGuest) => isGuest ? GuestQuotaBytes : UserQuotaBytes;
 
-    private static long MegabytesToBytes(double megabytes) =>
-        (long)(Math.Max(0, megabytes) * 1024 * 1024);
+    /// <summary>
+    /// Validates configuration values at startup so typos or negative limits fail fast
+    /// instead of being silently clamped.
+    /// </summary>
+    public void Validate()
+    {
+        ValidateRange(GuestQuotaMegabytes, nameof(GuestQuotaMegabytes), MaxSafeMegabytes);
+        ValidateRange(UserQuotaMegabytes, nameof(UserQuotaMegabytes), MaxSafeMegabytes);
+        ValidateRange(MaxUploadMegabytes, nameof(MaxUploadMegabytes), MaxSafeMegabytes);
+        ValidateRange(MaxTrackDurationMinutes, nameof(MaxTrackDurationMinutes), MaxSafeDurationMinutes);
+        ValidateRange(MaxOutputDurationMinutes, nameof(MaxOutputDurationMinutes), MaxSafeDurationMinutes);
+
+        if (MaxConcurrentProcessingJobs < 0)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(MaxConcurrentProcessingJobs)} must be 0 (auto) or positive.");
+        }
+
+        if (MaxConcurrentDownloads < 1)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(MaxConcurrentDownloads)} must be at least 1.");
+        }
+
+        if (MaxQueuedJobs < 0)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(MaxQueuedJobs)} must be 0 or greater.");
+        }
+
+        if (MaxPlaylistItems < 1)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(MaxPlaylistItems)} must be at least 1.");
+        }
+    }
+
+    private static void ValidateRange(double value, string name, double max)
+    {
+        if (!double.IsFinite(value) || value <= 0 || value > max)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{name} must be a finite number greater than 0 and at most {max}.");
+        }
+    }
+
+    private static long MegabytesToBytes(double megabytes)
+    {
+        if (!double.IsFinite(megabytes) || megabytes <= 0)
+        {
+            return 0;
+        }
+
+        var clamped = Math.Min(megabytes, MaxSafeMegabytes);
+        return (long)(clamped * 1024 * 1024);
+    }
 }

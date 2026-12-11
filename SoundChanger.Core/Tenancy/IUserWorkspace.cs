@@ -23,11 +23,26 @@ public interface IUserWorkspace : IDisposable
     /// <summary>Disk quota for this workspace in bytes.</summary>
     long QuotaBytes { get; }
 
+    /// <summary>
+    /// Cached bytes stored on disk under <see cref="RootPath"/>, suitable for
+    /// frequent UI renders without walking the filesystem on every render.
+    /// </summary>
+    long CachedUsedBytes { get; }
+
     /// <summary>State of this workspace's current audio job, for UI status.</summary>
     AudioJobState JobState { get; }
 
+    /// <summary>
+    /// Number of queued jobs in the lane this workspace is currently waiting on,
+    /// or 0 when not queued.
+    /// </summary>
+    int QueuedJobsInLane { get; }
+
     /// <summary>Raised (on any thread) when <see cref="JobState"/> changes.</summary>
     event Action? JobStateChanged;
+
+    /// <summary>Raised (on any thread) when files in this workspace change on disk.</summary>
+    event Action? StorageChanged;
 
     void Touch();
 
@@ -42,22 +57,52 @@ public interface IUserWorkspace : IDisposable
 
     void ReleaseReservedPaths(params string[] paths);
 
-    /// <summary>Bytes currently stored on disk under <see cref="RootPath"/>.</summary>
+    /// <summary>Authoritative bytes currently stored on disk under <see cref="RootPath"/>.</summary>
     long GetUsedBytes();
 
     /// <summary>
     /// Throws <see cref="Services.AudioLimitExceededException"/> when writing
-    /// <paramref name="additionalBytes"/> more would exceed the quota. Call with
-    /// zero after a write to verify the workspace is still within its quota.
+    /// <paramref name="additionalBytes"/> more would exceed the quota, and returns
+    /// remaining available bytes before the write. Call with zero after a write to
+    /// verify the workspace is still within its quota.
     /// </summary>
-    void EnsureCapacity(long additionalBytes);
+    long EnsureCapacity(long additionalBytes);
+
+    /// <summary>
+    /// Atomically checks quota and reserves <paramref name="bytes"/> for an
+    /// in-flight write (such as concurrent direct uploads), preventing TOCTOU races.
+    /// Dispose the returned reservation once the write completes or fails.
+    /// </summary>
+    WorkspaceCapacityReservation ReserveCapacity(long bytes);
+
+    /// <summary>Invalidates cached disk usage and notifies UI listeners.</summary>
+    void NotifyStorageChanged();
 
     /// <summary>
     /// Runs expensive audio work through the shared job scheduler (bounded
-    /// global concurrency, one job per workspace) and tracks <see cref="JobState"/>.
+    /// global concurrency, one job per lane per workspace) and tracks <see cref="JobState"/>.
     /// </summary>
     Task<T> RunJobAsync<T>(
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
         CancellationToken cancellationToken = default);
+}
+
+public sealed class WorkspaceCapacityReservation : IDisposable
+{
+    private Action? _release;
+
+    internal WorkspaceCapacityReservation(long remainingBytesBeforeReservation, Action release)
+    {
+        RemainingBytes = remainingBytesBeforeReservation;
+        _release = release;
+    }
+
+    /// <summary>Bytes available before this reservation was applied.</summary>
+    public long RemainingBytes { get; }
+
+    public void Dispose()
+    {
+        Interlocked.Exchange(ref _release, null)?.Invoke();
+    }
 }
