@@ -1,6 +1,8 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Options;
 using SoundChanger.Tests.TestHelpers;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Core;
 
@@ -86,6 +88,48 @@ public class AudioInputTests
 
         Assert.Throws<FileNotFoundException>(() =>
             AudioInput.Open(temp.File("does-not-exist.wav"), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Open_CompressedMp3AndRenamedWav_DecodesViaFFmpegAndCleansUpTempFile()
+    {
+        if (ExternalToolsStartupCheck.FindMissingTools(new ExternalToolsOptions()).Contains("ffmpeg"))
+        {
+            Assert.Skip("ffmpeg is not available on PATH in this environment.");
+        }
+
+        using var temp = new TempDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var sourceWav = WriteStereoPcm16Wave(temp.File("source.wav"), new WaveFormat(44100, 16, 2));
+        var mp3Path = temp.File("encoded.mp3");
+        await AudioProcessor.ConvertToMp3Async(sourceWav, mp3Path, bitrate: 128, cancellationToken: ct);
+
+        var renamedWavPath = temp.File("actually-mp3.wav");
+        File.Copy(mp3Path, renamedWavPath);
+
+        foreach (var path in new[] { mp3Path, renamedWavPath })
+        {
+            var tempFilesBefore = Directory.GetFiles(Path.GetTempPath(), "soundchanger-input-*.wav")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            using (var input = AudioInput.Open(path, ct))
+            {
+                Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
+                Assert.Equal(44100, input.WaveFormat.SampleRate);
+                Assert.Equal(2, input.WaveFormat.Channels);
+                Assert.InRange(input.TotalTime.TotalSeconds, 0.9, 1.15);
+
+                var buffer = new float[2048];
+                var read = input.Read(buffer);
+                Assert.True(read > 0);
+                Assert.Contains(buffer[..read], sample => Math.Abs(sample) > 0.01f);
+            }
+
+            var leftoverTempFiles = Directory.GetFiles(Path.GetTempPath(), "soundchanger-input-*.wav")
+                .Where(file => !tempFilesBefore.Contains(file))
+                .ToList();
+            Assert.Empty(leftoverTempFiles);
+        }
     }
 
     private static string WriteStereoPcm16Wave(string path, WaveFormat format)
