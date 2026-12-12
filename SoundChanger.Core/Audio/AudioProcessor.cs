@@ -53,6 +53,8 @@ public static class AudioProcessor
             }
 
             var distance = Math.Abs(candidate - clamped);
+            if (distance == 0) return candidate; 
+
             if (distance < bestDistance)
             {
                 bestDistance = distance;
