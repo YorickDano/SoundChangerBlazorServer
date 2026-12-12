@@ -1,11 +1,11 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -18,9 +18,7 @@ public sealed class CutterViewModel
 {
     public const double MinSelectionSeconds = 0.1;
 
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
+    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
 
     private readonly CutterService _cutterService;
     private readonly IAudioService _audioService;
