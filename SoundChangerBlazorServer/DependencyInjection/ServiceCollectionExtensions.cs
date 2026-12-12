@@ -40,6 +40,7 @@ public static class ServiceCollectionExtensions
         services.Configure<AccessOptions>(configuration.GetSection(AccessOptions.SectionName));
         services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
         services.Configure<ReverseProxyOptions>(configuration.GetSection(ReverseProxyOptions.SectionName));
+        services.Configure<SecurityHeadersOptions>(configuration.GetSection(SecurityHeadersOptions.SectionName));
         services.AddSingleton<IValidateOptions<RateLimitOptions>, RateLimitOptionsValidator>();
         services.AddOptions<RateLimitOptions>()
             .Bind(configuration.GetSection(RateLimitOptions.SectionName))
@@ -123,8 +124,10 @@ public static class ServiceCollectionExtensions
         // Per-workspace web services & background cleanup
         services.AddScoped<AudioUploadService>();
         services.AddScoped<CutterService>();
+        services.AddSingleton<TempAudioFileSweeper>();
         services.AddSingleton<IClearService, ClearService>();
         services.AddHostedService<WorkspaceIdleCleanupService>();
+        services.AddHostedService<StorageJanitor>();
 
         // ViewModels
         services.AddTransient<LayoutViewModel>();

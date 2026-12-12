@@ -134,6 +134,8 @@ public sealed class AudioUploadService
                 await AudioProcessor.ConvertToMp3Async(
                     sourcePath,
                     audioFile.FilePath,
+                    AudioProcessor.DefaultMp3Bitrate,
+                    sourceInfo.Channels > 0 ? sourceInfo.Channels : null,
                     cancellationToken: ct).ConfigureAwait(false);
                 return true;
             }, cancellationToken).ConfigureAwait(false);

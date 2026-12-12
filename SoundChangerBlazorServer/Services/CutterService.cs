@@ -157,6 +157,7 @@ public sealed class CutterService
             AudioFileName.ForCut(source.Title, normalized),
             isPathInUse: null,
             cutter.Extension);
+        _workspace.ReservePaths(source.FilePath);
 
         try
         {
@@ -177,6 +178,7 @@ public sealed class CutterService
                 channels: info.Channels);
 
             // Fail fast before waiting in queue, then re-verify inside the slot.
+            AudioSizeEstimator.EnsureWavSizeAllowed(estimatedBytes, normalized.OutputFormat);
             _workspace.EnsureCapacity(estimatedBytes);
 
             await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
@@ -200,9 +202,7 @@ public sealed class CutterService
                 }
 
                 cutter.Size = new FileInfo(cutter.FilePath).Length;
-                var cutInfo = await Task.Run(
-                    () => AudioProcessor.GetAudioInfo(cutter.FilePath),
-                    ct).ConfigureAwait(false);
+                var cutInfo = await AudioProcessor.GetAudioInfoAsync(cutter.FilePath, ct).ConfigureAwait(false);
                 cutter.Duration = cutInfo.Duration;
                 cutter.SampleRate = cutInfo.SampleRate;
                 cutter.Channels = cutInfo.Channels;
@@ -218,7 +218,7 @@ public sealed class CutterService
         }
         finally
         {
-            _workspace.ReleaseReservedPaths(cutter.FilePath);
+            _workspace.ReleaseReservedPaths(source.FilePath, cutter.FilePath);
         }
     }
 
@@ -279,9 +279,9 @@ public sealed class CutterService
         {
             try
             {
-                snapshot.Duration = await Task.Run(
-                    () => AudioProcessor.GetDuration(snapshot.FilePath),
-                    cancellationToken).ConfigureAwait(false);
+                var info = await AudioProcessor.GetAudioInfoAsync(snapshot.FilePath, cancellationToken)
+                    .ConfigureAwait(false);
+                snapshot.Duration = info.Duration;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

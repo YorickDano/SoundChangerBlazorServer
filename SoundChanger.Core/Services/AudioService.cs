@@ -25,12 +25,6 @@ public sealed class AudioService : IAudioService, IDisposable
         ? StringComparison.OrdinalIgnoreCase
         : StringComparison.Ordinal;
 
-    /// <summary>
-    /// Space reserved before a YouTube download whose size is not known yet;
-    /// the real size is verified once the file is on disk.
-    /// </summary>
-    private const long DownloadReserveBytes = 10L * 1024 * 1024;
-
     private readonly List<AudioFile> _audioFiles = [];
     private readonly HashSet<string> _localReservedPaths = new(PathComparer);
     private readonly Dictionary<string, AudioFile> _convertedMp3Cache = new(PathComparer);
@@ -407,6 +401,7 @@ public sealed class AudioService : IAudioService, IDisposable
                 info.SampleRate,
                 info.Channels);
 
+            AudioSizeEstimator.EnsureWavSizeAllowed(estimatedBytes, settings.OutputFormat);
             _workspace?.EnsureCapacity(estimatedBytes);
 
             await RunJobAsync(AudioJobKind.Processing, async ct =>
@@ -430,7 +425,7 @@ public sealed class AudioService : IAudioService, IDisposable
             newAudioFile.Rate = 1;
             newAudioFile.Size = new FileInfo(newAudioFile.FilePath).Length;
             newAudioFile.IsChanged = true;
-            TrySetAudioInfo(newAudioFile);
+            await TrySetAudioInfoAsync(newAudioFile, cancellationToken).ConfigureAwait(false);
 
             lock (_sync)
             {
@@ -540,6 +535,32 @@ public sealed class AudioService : IAudioService, IDisposable
         }
     }
 
+    public IReadOnlyCollection<string> GetReferencedPaths()
+    {
+        lock (_sync)
+        {
+            var paths = new HashSet<string>(PathComparer);
+
+            foreach (var file in _audioFiles)
+            {
+                if (!string.IsNullOrWhiteSpace(file.FilePath))
+                {
+                    paths.Add(Path.GetFullPath(file.FilePath));
+                }
+            }
+
+            foreach (var cached in _convertedMp3Cache.Values)
+            {
+                if (!string.IsNullOrWhiteSpace(cached.FilePath))
+                {
+                    paths.Add(Path.GetFullPath(cached.FilePath));
+                }
+            }
+
+            return paths;
+        }
+    }
+
     public void Dispose()
     {
         // No unmanaged resources held; preserved for interface/lifetime symmetry.
@@ -581,6 +602,8 @@ public sealed class AudioService : IAudioService, IDisposable
                 await AudioProcessor.ConvertToMp3Async(
                     sourceSnapshot.FilePath,
                     mp3File.FilePath,
+                    AudioProcessor.DefaultMp3Bitrate,
+                    sourceSnapshot.Channels > 0 ? sourceSnapshot.Channels : null,
                     cancellationToken: ct).ConfigureAwait(false);
 
                 EnsureWithinQuotaOrDelete(mp3File.FilePath);
@@ -589,7 +612,7 @@ public sealed class AudioService : IAudioService, IDisposable
 
             mp3File.Created = true;
             mp3File.Size = new FileInfo(mp3File.FilePath).Length;
-            TrySetAudioInfo(mp3File);
+            await TrySetAudioInfoAsync(mp3File, cancellationToken).ConfigureAwait(false);
 
             var orphaned = false;
 
@@ -626,69 +649,84 @@ public sealed class AudioService : IAudioService, IDisposable
 
     private async Task<bool> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
     {
-        // Fail fast before waiting in the download queue, then re-verify inside the slot.
-        _workspace?.EnsureCapacity(DownloadReserveBytes);
+        // Fail fast before waiting in the download queue using MaxDownloadBytes as the estimate,
+        // then re-verify inside the slot and protect the downloaded file from eviction until registered.
+        var reserveEstimate = _limits.MaxDownloadBytes;
+        _workspace?.EnsureCapacity(reserveEstimate);
 
-        var fileInfo = await RunJobAsync<(YoutubeVideo Video, string Path)>(AudioJobKind.Download, async ct =>
+        string? reservedDownloadPath = null;
+        try
         {
-            _workspace?.EnsureCapacity(DownloadReserveBytes);
-            Directory.CreateDirectory(_workspaceRootPath);
-
-            var downloaded = await _youtubeDownloader
-                .Download(videoId, _workspaceRootPath, ct)
-                .ConfigureAwait(false);
-
-            if (!string.IsNullOrEmpty(downloaded.Path))
+            var fileInfo = await RunJobAsync<(YoutubeVideo Video, string Path)>(AudioJobKind.Download, async ct =>
             {
-                EnsureWithinQuotaOrDelete(downloaded.Path);
+                _workspace?.EnsureCapacity(reserveEstimate);
+                Directory.CreateDirectory(_workspaceRootPath);
+
+                var downloaded = await _youtubeDownloader
+                    .Download(videoId, _workspaceRootPath, ct)
+                    .ConfigureAwait(false);
+
+                if (!string.IsNullOrEmpty(downloaded.Path))
+                {
+                    reservedDownloadPath = downloaded.Path;
+                    _workspace?.ReservePaths(reservedDownloadPath);
+                    EnsureWithinQuotaOrDelete(downloaded.Path);
+                }
+
+                return downloaded;
+            }, cancellationToken).ConfigureAwait(false);
+
+            if (string.IsNullOrEmpty(fileInfo.Path))
+            {
+                return false;
             }
 
-            return downloaded;
-        }, cancellationToken).ConfigureAwait(false);
+            var audioFile = AudioFile.Init(fileInfo.Path, _workspaceRootPath);
+            audioFile.VideoId = videoId;
+            audioFile.Author = fileInfo.Video.ChannelTitle?.Replace("- Topic", string.Empty).Trim();
+            audioFile.ImageUrl = string.IsNullOrWhiteSpace(fileInfo.Video.ImgUrl)
+                ? null
+                : fileInfo.Video.ImgUrl;
+            audioFile.Title = string.IsNullOrWhiteSpace(fileInfo.Video.Title)
+                ? Path.GetFileNameWithoutExtension(fileInfo.Path)
+                : fileInfo.Video.Title;
+            audioFile.Size = new FileInfo(audioFile.FilePath).Length;
+            await TrySetAudioInfoAsync(audioFile, cancellationToken).ConfigureAwait(false);
+            audioFile.Created = true;
 
-        if (string.IsNullOrEmpty(fileInfo.Path))
-        {
-            return false;
-        }
-
-        var audioFile = AudioFile.Init(fileInfo.Path, _workspaceRootPath);
-        audioFile.VideoId = videoId;
-        audioFile.Author = fileInfo.Video.ChannelTitle?.Replace("- Topic", string.Empty).Trim();
-        audioFile.ImageUrl = string.IsNullOrWhiteSpace(fileInfo.Video.ImgUrl)
-            ? null
-            : fileInfo.Video.ImgUrl;
-        audioFile.Title = string.IsNullOrWhiteSpace(fileInfo.Video.Title)
-            ? Path.GetFileNameWithoutExtension(fileInfo.Path)
-            : fileInfo.Video.Title;
-        audioFile.Size = new FileInfo(audioFile.FilePath).Length;
-        TrySetAudioInfo(audioFile);
-        audioFile.Created = true;
-
-        lock (_sync)
-        {
-            var existing = _audioFiles.FirstOrDefault(f => f.VideoId == videoId && !f.IsChanged);
-            if (existing is not null && File.Exists(existing.FilePath))
+            lock (_sync)
             {
-                _audioFile = existing;
-                return true;
+                var existing = _audioFiles.FirstOrDefault(f => f.VideoId == videoId && !f.IsChanged);
+                if (existing is not null && File.Exists(existing.FilePath))
+                {
+                    _audioFile = existing;
+                    return true;
+                }
+
+                audioFile.Id = ++_nextId;
+                _audioFiles.Add(audioFile);
+                _audioFile = audioFile;
             }
 
-            audioFile.Id = ++_nextId;
-            _audioFiles.Add(audioFile);
-            _audioFile = audioFile;
+            LibraryChanged?.Invoke();
+            return true;
         }
-
-        LibraryChanged?.Invoke();
-        return true;
+        finally
+        {
+            if (!string.IsNullOrEmpty(reservedDownloadPath))
+            {
+                ReleaseReservedPath(reservedDownloadPath);
+            }
+        }
     }
 
     private Task<T> RunJobAsync<T>(
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
         CancellationToken cancellationToken) =>
-        _workspace is null
-            ? job(cancellationToken)
-            : _workspace.RunJobAsync(kind, job, cancellationToken);
+        _workspace is not null
+            ? _workspace.RunJobAsync(kind, job, cancellationToken)
+            : AsyncTimeout.RunJobAsync(kind, _limits, job, cancellationToken);
 
     /// <summary>
     /// Verifies the workspace is still within its quota after a write; removes
@@ -902,6 +940,25 @@ public sealed class AudioService : IAudioService, IDisposable
         }
     }
 
+    private static async Task TrySetAudioInfoAsync(AudioFile file, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var info = await AudioProcessor.GetAudioInfoAsync(file.FilePath, cancellationToken).ConfigureAwait(false);
+            file.Duration = info.Duration;
+            file.SampleRate = info.SampleRate;
+            file.Channels = info.Channels;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Could not read audio metadata for '{file.FilePath}': {ex.Message}");
+        }
+    }
+
     private static void TrySetAudioInfo(AudioFile file)
     {
         try
@@ -933,11 +990,12 @@ public sealed class AudioService : IAudioService, IDisposable
         }
         catch (IOException ex)
         {
-            Debug.WriteLine($"Could not delete audio file '{path}': {ex.Message}");
+            // On Windows a streamed or in-use file may be locked briefly; StorageJanitor sweeps it later.
+            Trace.TraceInformation($"Deferred deletion of locked audio file '{path}': {ex.Message}");
         }
         catch (UnauthorizedAccessException ex)
         {
-            Debug.WriteLine($"Permission denied deleting audio file '{path}': {ex.Message}");
+            Trace.TraceInformation($"Permission denied deleting audio file '{path}': {ex.Message}");
         }
     }
 }

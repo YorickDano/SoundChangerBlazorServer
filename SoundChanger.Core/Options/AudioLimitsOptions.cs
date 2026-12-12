@@ -39,8 +39,28 @@ public sealed class AudioLimitsOptions
     /// <summary>Most playlist entries returned to the UI.</summary>
     public int MaxPlaylistItems { get; set; } = 200;
 
+    /// <summary>Maximum single YouTube audio download size passed to yt-dlp (--max-filesize), in megabytes.</summary>
+    public double MaxDownloadMegabytes { get; set; } = 200;
+
+    /// <summary>Maximum time a single YouTube download or playlist fetch may run, in seconds.</summary>
+    public int DownloadTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>Maximum time a single audio processing, cutting, or conversion job may run, in seconds.</summary>
+    public int ProcessingTimeoutSeconds { get; set; } = 600;
+
+    /// <summary>Maximum combined disk usage across all workspaces, in megabytes.</summary>
+    public double MaxGlobalStorageMegabytes { get; set; } = 10_240;
+
+    /// <summary>How long an unreferenced file inside an active workspace may stay before cleanup, in minutes.</summary>
+    public int UnreferencedFileTtlMinutes { get; set; } = 360;
+
+    /// <summary>Interval between periodic StorageJanitor sweeps, in minutes.</summary>
+    public int JanitorIntervalMinutes { get; set; } = 15;
+
     private const double MaxSafeMegabytes = 1_000_000_000; // ~1 PB, well below long.MaxValue bytes.
     private const double MaxSafeDurationMinutes = 525_600; // 1 year, well below TimeSpan.MaxValue.
+    private const int MaxSafeTimeoutSeconds = 86_400; // 24 hours.
+    private const int MaxSafeJanitorMinutes = 43_200; // 30 days.
 
     public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
 
@@ -48,9 +68,27 @@ public sealed class AudioLimitsOptions
 
     public long MaxUploadBytes => MegabytesToBytes(MaxUploadMegabytes);
 
+    public long MaxDownloadBytes => MegabytesToBytes(MaxDownloadMegabytes);
+
+    public long MaxGlobalStorageBytes => MegabytesToBytes(MaxGlobalStorageMegabytes);
+
     public TimeSpan MaxTrackDuration => TimeSpan.FromMinutes(Math.Clamp(MaxTrackDurationMinutes, 0.01, MaxSafeDurationMinutes));
 
     public TimeSpan MaxOutputDuration => TimeSpan.FromMinutes(Math.Clamp(MaxOutputDurationMinutes, 0.01, MaxSafeDurationMinutes));
+
+    public TimeSpan DownloadTimeout => TimeSpan.FromSeconds(Math.Clamp(DownloadTimeoutSeconds, 1, MaxSafeTimeoutSeconds));
+
+    public TimeSpan ProcessingTimeout => TimeSpan.FromSeconds(Math.Clamp(ProcessingTimeoutSeconds, 1, MaxSafeTimeoutSeconds));
+
+    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeJanitorMinutes));
+
+    /// <summary>
+    /// Age threshold for sweeping orphaned <c>soundchanger-*.wav</c> temp files:
+    /// <c>ProcessingTimeout * 2</c>, so an active processing job's temp WAV can never be deleted mid-run.
+    /// </summary>
+    public TimeSpan TempFileMaxAge => TimeSpan.FromTicks(ProcessingTimeout.Ticks * 2);
+
+    public TimeSpan JanitorInterval => TimeSpan.FromMinutes(Math.Clamp(JanitorIntervalMinutes, 1, MaxSafeJanitorMinutes));
 
     public int EffectiveMaxConcurrentProcessingJobs =>
         MaxConcurrentProcessingJobs > 0
@@ -74,6 +112,8 @@ public sealed class AudioLimitsOptions
         ValidateRange(GuestQuotaMegabytes, nameof(GuestQuotaMegabytes), MaxSafeMegabytes);
         ValidateRange(UserQuotaMegabytes, nameof(UserQuotaMegabytes), MaxSafeMegabytes);
         ValidateRange(MaxUploadMegabytes, nameof(MaxUploadMegabytes), MaxSafeMegabytes);
+        ValidateRange(MaxDownloadMegabytes, nameof(MaxDownloadMegabytes), MaxSafeMegabytes);
+        ValidateRange(MaxGlobalStorageMegabytes, nameof(MaxGlobalStorageMegabytes), MaxSafeMegabytes);
         ValidateRange(MaxTrackDurationMinutes, nameof(MaxTrackDurationMinutes), MaxSafeDurationMinutes);
         ValidateRange(MaxOutputDurationMinutes, nameof(MaxOutputDurationMinutes), MaxSafeDurationMinutes);
 
@@ -100,6 +140,11 @@ public sealed class AudioLimitsOptions
             throw new InvalidOperationException(
                 $"{SectionName}:{nameof(MaxPlaylistItems)} must be at least 1.");
         }
+
+        ValidateIntRange(DownloadTimeoutSeconds, nameof(DownloadTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
+        ValidateIntRange(ProcessingTimeoutSeconds, nameof(ProcessingTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
+        ValidateIntRange(UnreferencedFileTtlMinutes, nameof(UnreferencedFileTtlMinutes), 1, MaxSafeJanitorMinutes);
+        ValidateIntRange(JanitorIntervalMinutes, nameof(JanitorIntervalMinutes), 1, MaxSafeJanitorMinutes);
     }
 
     private static void ValidateRange(double value, string name, double max)
@@ -108,6 +153,15 @@ public sealed class AudioLimitsOptions
         {
             throw new InvalidOperationException(
                 $"{SectionName}:{name} must be a finite number greater than 0 and at most {max}.");
+        }
+    }
+
+    private static void ValidateIntRange(int value, string name, int min, int max)
+    {
+        if (value < min || value > max)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{name} must be between {min} and {max}.");
         }
     }
 

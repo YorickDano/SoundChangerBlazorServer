@@ -36,7 +36,7 @@ window.realtimeAudio = (() => {
   function normalizeState(state) {
     return {
       enabled: state?.enabled !== false,
-      tempo: clamp(state?.tempo, 0.1, 2.0, 1.0),
+      tempo: clamp(state?.tempo, 0.25, 2.0, 1.0),
       pitch: clamp(state?.pitch, 0.25, 2.0, 1.0),
       volume: clamp(state?.volume, 0.0, 10.0, 1.0),
       bass: clamp(state?.bass, 0.0, 2.0, 1.0)

@@ -1,15 +1,39 @@
 using System.Xml;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
+using YoutubeDLSharp.Options;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
 /// Decides whether a YouTube video may be downloaded, based on metadata from
-/// the Data API, before yt-dlp spends bandwidth, CPU, and disk on it.
+/// the Data API, and builds belt-and-braces yt-dlp download options so limits
+/// are enforced even when upstream metadata is missing or stale.
 /// </summary>
 public static class YoutubeDownloadPolicy
 {
+    public const int DefaultSocketTimeoutSeconds = 30;
+
+    /// <summary>
+    /// Builds per-download yt-dlp <see cref="OptionSet"/> overrides enforcing
+    /// file size, duration, non-live, single-video, and socket timeout limits.
+    /// </summary>
+    public static OptionSet BuildDownloadOptions(AudioLimitsOptions limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+
+        var maxFilesizeMb = Math.Max(1, (long)Math.Ceiling(limits.MaxDownloadBytes / (1024.0 * 1024.0)));
+        var maxDurationSeconds = Math.Max(1, (int)Math.Floor(limits.MaxTrackDuration.TotalSeconds));
+
+        return new OptionSet
+        {
+            MaxFilesize = $"{maxFilesizeMb}M",
+            MatchFilters = $"duration <=? {maxDurationSeconds} & !is_live",
+            NoPlaylist = true,
+            SocketTimeout = DefaultSocketTimeoutSeconds
+        };
+    }
+
     /// <summary>
     /// Parses an ISO 8601 duration such as <c>PT4M13S</c>; returns
     /// <see cref="TimeSpan.Zero"/> for missing or malformed values.

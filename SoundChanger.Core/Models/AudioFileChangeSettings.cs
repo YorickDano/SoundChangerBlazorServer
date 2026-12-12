@@ -19,7 +19,7 @@ public class AudioFileChangeSettings
     public void Normalize()
     {
         Tempo = Math.Round(Math.Clamp(Tempo, AudioProcessor.MinTempo, AudioProcessor.MaxTempo), 2);
-        Pitch = Math.Round(Math.Clamp(Pitch, AudioProcessor.MinTempo, AudioProcessor.MaxTempo), 2);
+        Pitch = Math.Round(Math.Clamp(Pitch, AudioProcessor.MinPitch, AudioProcessor.MaxPitch), 2);
         Volume = Math.Round(Math.Clamp(Volume, AudioProcessor.MinVolume, AudioProcessor.MaxVolume), 2);
         Bass = Math.Round(Math.Clamp(Bass, AudioProcessor.MinBass, AudioProcessor.MaxBass), 2);
         Quality = Math.Round(Math.Clamp(Quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality), 2);

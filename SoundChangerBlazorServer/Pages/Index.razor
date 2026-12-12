@@ -1,6 +1,7 @@
 ﻿@page "/"
 @page "/{id:length(11)}"
 @page "/home"
+@implements IDisposable
 
 @using System.Globalization
 
@@ -317,13 +318,17 @@
                     <input id="tempo"
                            class="range"
                            type="range"
-                           min="0.1"
-                           max="2"
+                           min="@AudioFormatting.Number(ViewModel.MinTempo)"
+                           max="@AudioFormatting.Number(ViewModel.MaxTempo)"
                            step="0.01"
                            value="@AudioFormatting.Number(ViewModel.Settings.Tempo)"
-                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Tempo, 0.1, 2);"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Tempo, ViewModel.MinTempo, ViewModel.MaxTempo);"
                            @oninput="e => ViewModel.SetTempo(Parse(e))" />
-                    <div class="control-scale"><span>0.1x</span><span>2x</span></div>
+                    <div class="control-scale"><span>@(AudioFormatting.Number(ViewModel.MinTempo))x</span><span>@(AudioFormatting.Number(ViewModel.MaxTempo))x</span></div>
+                    @if (ViewModel.ShowTempoPreviewClampHint)
+                    {
+                        <p class="control-hint">Live preview clamps at @(AudioFormatting.Number(ViewModel.MinLivePreviewTempo))x; export uses @(AudioFormatting.Number(ViewModel.Settings.Tempo))x.</p>
+                    }
                 </div>
 
                 <div class="control-card">
@@ -334,13 +339,17 @@
                     <input id="pitch"
                            class="range"
                            type="range"
-                           min="0.1"
-                           max="2"
+                           min="@AudioFormatting.Number(ViewModel.MinPitch)"
+                           max="@AudioFormatting.Number(ViewModel.MaxPitch)"
                            step="0.01"
                            value="@AudioFormatting.Number(ViewModel.Settings.Pitch)"
-                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Pitch, 0.1, 2);"
+                           style="--fill: @AudioFormatting.Percent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
                            @oninput="e => ViewModel.SetPitch(Parse(e))" />
-                    <div class="control-scale"><span>0.1x</span><span>2x</span></div>
+                    <div class="control-scale"><span>@(AudioFormatting.Number(ViewModel.MinPitch))x</span><span>@(AudioFormatting.Number(ViewModel.MaxPitch))x</span></div>
+                    @if (ViewModel.ShowPitchPreviewClampHint)
+                    {
+                        <p class="control-hint">Live preview clamps at @(AudioFormatting.Number(ViewModel.MinLivePreviewPitch))x; export uses @(AudioFormatting.Number(ViewModel.Settings.Pitch))x.</p>
+                    }
                 </div>
 
                 <div class="control-card">
@@ -612,4 +621,6 @@
         double.TryParse(args.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
             ? value
             : null;
+
+    public void Dispose() => ViewModel.Dispose();
 }

@@ -216,6 +216,96 @@ public class HomeViewModelTests
         Assert.True(vm.PendingScrollToEditor);
     }
 
+    [Fact]
+    public async Task SearchYoutubeAsync_DoesNotLeakRawInvalidOperationExceptionMessages()
+    {
+        using var temp = new TempDirectory();
+        var failingTask = Task.FromException<IEnumerable<YoutubeVideo>>(
+            new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey."));
+        var downloader = new BlockingYoutubeDownloader(failingTask);
+        using var vm = CreateViewModel(temp, out _, downloader);
+
+        vm.YoutubeSearch = "synthwave";
+        await vm.SearchYoutubeAsync();
+
+        Assert.NotNull(vm.YoutubeSearchError);
+        Assert.DoesNotContain("YoutubeApiSettings", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ApiKey", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("(ref:", vm.YoutubeSearchError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dispose_CancelsInFlightSearchWithoutSettingError()
+    {
+        using var temp = new TempDirectory();
+        var downloader = new CancellableYoutubeDownloader();
+        var vm = CreateViewModel(temp, out _, downloader);
+
+        vm.YoutubeSearch = "ambient";
+        var searchTask = vm.SearchYoutubeAsync();
+        await downloader.Started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+        vm.Dispose();
+        await searchTask;
+
+        Assert.True(downloader.WasCanceled);
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.False(vm.IsLoading);
+    }
+
+    [Fact]
+    public void PreviewClampHints_ShowOnlyWhenLivePreviewEnabledAndBelowMinimum()
+    {
+        using var temp = new TempDirectory();
+        using var vm = CreateViewModel(temp, out _);
+
+        Assert.False(vm.ShowTempoPreviewClampHint);
+        Assert.False(vm.ShowPitchPreviewClampHint);
+
+        vm.SetTempo(0.15);
+        vm.SetPitch(0.20);
+        Assert.True(vm.ShowTempoPreviewClampHint);
+        Assert.True(vm.ShowPitchPreviewClampHint);
+
+        vm.ToggleLivePreview();
+        Assert.False(vm.ShowTempoPreviewClampHint);
+        Assert.False(vm.ShowPitchPreviewClampHint);
+    }
+
+    private sealed class CancellableYoutubeDownloader : IYoutubeDownloader
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool WasCanceled { get; private set; }
+
+        public Task<(YoutubeVideo Video, string Path)> Download(
+            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
+            Task.FromResult((new YoutubeVideo(), string.Empty));
+
+        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new YoutubeVideo { Id = id });
+
+        public async Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
+            string query, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult();
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+                return [];
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                WasCanceled = true;
+                throw;
+            }
+        }
+
+        public Task<YoutubePlaylist> GetPlaylistAsync(
+            string query, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new YoutubePlaylist());
+    }
+
     private static HomeViewModel CreateViewModel(
         TempDirectory temp,
         out IAudioService audioService,

@@ -28,35 +28,20 @@ namespace SoundChanger.Core.Audio
 
         public static AudioInput Open(string path)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+            ValidateInputPath(path);
 
-            if (!File.Exists(path))
-            {
-                throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
-            }
-
-            var extension = Path.GetExtension(path).ToLowerInvariant();
-            var canReadDirectly = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-                                  || extension is ".wav" or ".aiff";
-
-            if (canReadDirectly)
+            if (CanReadDirectly(path))
             {
                 return new AudioInput(new AudioFileReader(path), temporaryPath: null);
             }
 
-            var temporaryPath = Path.Combine(Path.GetTempPath(),
-                                             $"soundchanger-input-{Guid.NewGuid():N}.wav");
+            var temporaryPath = CreateTemporaryWavPath();
 
             try
             {
                 // MP3 (and any other compressed format) is decoded by FFmpeg on
                 // Linux/macOS because NAudio has no cross-platform MP3 decoder.
-                var decoded = FFMpegArguments
-                    .FromFileInput(path)
-                    .OutputToFile(temporaryPath, overwrite: true, options => options
-                        .WithAudioCodec("pcm_s16le")
-                        .WithCustomArgument("-vn"))
-                    .ProcessSynchronously();
+                var decoded = BuildDecodeArguments(path, temporaryPath).ProcessSynchronously();
 
                 if (!decoded.Success)
                 {
@@ -71,6 +56,66 @@ namespace SoundChanger.Core.Audio
                 throw;
             }
         }
+
+        public static async Task<AudioInput> OpenAsync(string path, CancellationToken cancellationToken = default)
+        {
+            ValidateInputPath(path);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (CanReadDirectly(path))
+            {
+                return new AudioInput(new AudioFileReader(path), temporaryPath: null);
+            }
+
+            var temporaryPath = CreateTemporaryWavPath();
+
+            try
+            {
+                var decoded = await BuildDecodeArguments(path, temporaryPath)
+                    .CancellableThrough(cancellationToken)
+                    .ProcessAsynchronously()
+                    .ConfigureAwait(false);
+
+                if (!decoded.Success)
+                {
+                    throw new InvalidOperationException($"FFmpeg could not decode '{path}'.");
+                }
+
+                return new AudioInput(new AudioFileReader(temporaryPath), temporaryPath);
+            }
+            catch
+            {
+                TryDelete(temporaryPath);
+                throw;
+            }
+        }
+
+        private static void ValidateInputPath(string path)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+            if (!File.Exists(path))
+            {
+                throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
+            }
+        }
+
+        private static FFMpegArgumentProcessor BuildDecodeArguments(string inputPath, string outputPath) =>
+            FFMpegArguments
+                .FromFileInput(inputPath)
+                .OutputToFile(outputPath, overwrite: true, options => options
+                    .WithAudioCodec("pcm_s16le")
+                    .WithCustomArgument("-vn"));
+
+        private static bool CanReadDirectly(string path)
+        {
+            var extension = Path.GetExtension(path).ToLowerInvariant();
+            return RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                   || extension is ".wav" or ".aiff";
+        }
+
+        private static string CreateTemporaryWavPath() =>
+            Path.Combine(Path.GetTempPath(), $"soundchanger-input-{Guid.NewGuid():N}.wav");
 
         public int Read(Span<float> buffer) => _reader.Read(buffer);
 

@@ -112,4 +112,15 @@ public class AudioFileNameTests
         Assert.NotEqual(reserved, result, StringComparer.OrdinalIgnoreCase);
         Assert.StartsWith("_", result);
     }
+
+    [Fact]
+    public void IsGeneratedCutFileName_MatchesGeneratedCutsAndIgnoresArbitraryTitles()
+    {
+        var cut = AudioFileName.ForCut("Song", new AudioCutSettings { StartSeconds = 1, EndSeconds = 5 }) + ".mp3";
+
+        Assert.True(AudioFileName.IsGeneratedCutFileName(cut));
+        Assert.False(AudioFileName.IsGeneratedCutFileName("Cutter demo.mp3"));
+        Assert.False(AudioFileName.IsGeneratedCutFileName("Track cutter.wav"));
+        Assert.False(AudioFileName.IsGeneratedCutFileName(null));
+    }
 }

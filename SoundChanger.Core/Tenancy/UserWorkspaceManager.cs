@@ -3,7 +3,9 @@ using System.Diagnostics;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Tenancy;
 
@@ -266,6 +268,33 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }, cancellationToken);
     }
 
+    public Task<WorkspaceSweepResult> SweepUnreferencedFilesAsync(
+        TimeSpan minAge,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            var totalRemoved = 0;
+            long totalFreed = 0;
+
+            foreach (var key in _workspaces.Keys.ToArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!_workspaces.TryGetValue(key, out var workspace))
+                {
+                    continue;
+                }
+
+                var swept = workspace.EvictUnreferencedFiles(minAge);
+                totalRemoved += swept.FilesRemoved;
+                totalFreed += swept.BytesFreed;
+            }
+
+            return new WorkspaceSweepResult(totalRemoved, totalFreed);
+        }, cancellationToken);
+    }
+
     public void Dispose()
     {
         foreach (var key in _workspaces.Keys.ToArray())
@@ -282,7 +311,63 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     }
 
     private UserWorkspace CreateWorkspace(string workspaceKey, string rootPath) =>
-        new(workspaceKey, rootPath, _youtubeDownloader, _timeProvider, _limits, _jobScheduler);
+        new(
+            workspaceKey,
+            rootPath,
+            _youtubeDownloader,
+            _timeProvider,
+            _limits,
+            _jobScheduler,
+            EnsureGlobalCapacity);
+
+    private void EnsureGlobalCapacity(long additionalBytes)
+    {
+        var maxGlobalBytes = _limits.MaxGlobalStorageBytes;
+        if (maxGlobalBytes <= 0)
+        {
+            return;
+        }
+
+        var incoming = Math.Max(0, additionalBytes);
+
+        // Fast O(workspaces) in-memory check avoids walking the filesystem on the hot path.
+        long cachedTotal = 0;
+        foreach (var workspace in _workspaces.Values)
+        {
+            cachedTotal += workspace.CachedUsedBytes;
+        }
+
+        if (cachedTotal + incoming <= maxGlobalBytes)
+        {
+            return;
+        }
+
+        // Only verify from disk and reclaim unreferenced files when approaching the global cap.
+        var totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
+        if (totalUsed + incoming <= maxGlobalBytes)
+        {
+            return;
+        }
+
+        var needed = totalUsed + incoming - maxGlobalBytes;
+        long reclaimed = 0;
+        foreach (var workspace in _workspaces.Values)
+        {
+            if (reclaimed >= needed)
+            {
+                break;
+            }
+
+            var swept = workspace.EvictUnreferencedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
+            reclaimed += swept.BytesFreed;
+        }
+
+        totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
+        if (totalUsed + incoming > maxGlobalBytes)
+        {
+            throw AudioLimitExceededException.GlobalStorageFull();
+        }
+    }
 
     private Lock GetKeyLock(string workspaceKey) =>
         _keyLocks.GetOrAdd(workspaceKey, static _ => new Lock());

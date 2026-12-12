@@ -5,6 +5,7 @@ using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -12,13 +13,14 @@ namespace SoundChangerBlazorServer.ViewModels;
 /// Browser-facing actions for the sticky audio player. The component owns only
 /// the markup and lifecycle; download preparation happens here.
 /// </summary>
-public sealed class AudioPlayerViewModel
+public sealed class AudioPlayerViewModel : IDisposable
 {
     private readonly IAudioService _audioService;
     private readonly IJSRuntime _jsRuntime;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
     private readonly ILogger<AudioPlayerViewModel> _logger;
+    private readonly ViewModelCancellation _lifetime = new();
 
     public AudioPlayerViewModel(
         IAudioService audioService,
@@ -44,7 +46,7 @@ public sealed class AudioPlayerViewModel
 
     public async Task DownloadAsync(int? sourceId)
     {
-        if (IsDownloading)
+        if (IsDownloading || _lifetime.IsDisposed)
         {
             return;
         }
@@ -60,22 +62,29 @@ public sealed class AudioPlayerViewModel
             }
 
             var mp3File = sourceId is > 0
-                ? await _audioService.ConvertToMp3(sourceId.Value)
-                : await _audioService.ConvertCurrentToMp3();
+                ? await _audioService.ConvertToMp3(sourceId.Value, _lifetime.Token)
+                : await _audioService.ConvertCurrentToMp3(_lifetime.Token);
 
             await _jsRuntime.InvokeVoidAsync(
                 "downloadFileFromFile",
+                _lifetime.Token,
                 mp3File.Title + mp3File.Extension,
                 mp3File.AudioUrl);
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (UserFacingException ex)
         {
-            ErrorMessage = ex.Message;
+            ErrorMessage = ex.UserMessage;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not prepare track download.");
-            ErrorMessage = "Could not prepare the MP3 download.";
+            ErrorMessage = UiErrorFormatting.WithCorrelationId(
+                "Could not prepare the MP3 download.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not prepare track download (ref: {CorrelationId}).", correlationId);
         }
         finally
         {
@@ -99,4 +108,6 @@ public sealed class AudioPlayerViewModel
         {
         }
     }
+
+    public void Dispose() => _lifetime.Dispose();
 }

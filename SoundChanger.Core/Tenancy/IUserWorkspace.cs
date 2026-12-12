@@ -55,10 +55,22 @@ public interface IUserWorkspace : IDisposable
         Func<string, bool>? isPathInUse,
         params string[] extensions);
 
+    void ReservePaths(params string[] paths);
+
     void ReleaseReservedPaths(params string[] paths);
+
+    /// <summary>Returns normalized full file paths currently reserved by in-flight writes.</summary>
+    IReadOnlyCollection<string> GetReservedPaths();
 
     /// <summary>Authoritative bytes currently stored on disk under <see cref="RootPath"/>.</summary>
     long GetUsedBytes();
+
+    /// <summary>
+    /// Deletes unreferenced, unreserved files older than <paramref name="minAge"/>
+    /// inside this workspace (oldest first). When <paramref name="bytesToFree"/> is set,
+    /// stops as soon as at least that many bytes have been reclaimed.
+    /// </summary>
+    WorkspaceSweepResult EvictUnreferencedFiles(TimeSpan minAge, long? bytesToFree = null);
 
     /// <summary>
     /// Throws <see cref="Services.AudioLimitExceededException"/> when writing
