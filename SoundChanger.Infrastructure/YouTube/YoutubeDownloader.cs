@@ -26,13 +26,12 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
     private readonly ILogger<YoutubeDownloader> _logger;
 
     public YoutubeDownloader(
-        AudioStorageOptions storageOptions,
         IOptions<YoutubeApiSettings> youtubeApiSettings,
         IOptions<YoutubeDownloaderSettings> youtubeDownloadSettings,
         ILogger<YoutubeDownloader>? logger = null,
-        AudioLimitsOptions? limits = null)
+        AudioLimitsOptions? limits = null,
+        ExternalToolsOptions? externalTools = null)
     {
-        ArgumentNullException.ThrowIfNull(storageOptions);
         ArgumentNullException.ThrowIfNull(youtubeApiSettings);
         ArgumentNullException.ThrowIfNull(youtubeDownloadSettings);
 
@@ -47,15 +46,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         _logger = logger ?? NullLogger<YoutubeDownloader>.Instance;
         _limits = limits ?? new AudioLimitsOptions();
 
-        var isWindows = OperatingSystem.IsWindows();
-        var toolsPath = storageOptions.EffectiveToolsPath;
-        var bundledYtDlp = Path.Combine(toolsPath, "yt-dlp.exe");
-        var bundledFfmpeg = Path.Combine(toolsPath, "ffmpeg.exe");
-
-        // Prefer bundled Windows binaries when present; otherwise fall back to PATH
-        // (which is also how Linux / Docker resolves globally installed tools).
-        _ytDlpPath = isWindows && File.Exists(bundledYtDlp) ? bundledYtDlp : "yt-dlp";
-        _ffmpegPath = isWindows && File.Exists(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg";
+        var tools = externalTools ?? new ExternalToolsOptions();
+        _ytDlpPath = tools.ResolveYtDlpPath(YoutubeDLSharp.Utils.YtDlpBinaryName);
+        _ffmpegPath = tools.ResolveFFmpegPath(YoutubeDLSharp.Utils.FfmpegBinaryName);
     }
 
     public Task<(YoutubeVideo Video, string Path)> Download(

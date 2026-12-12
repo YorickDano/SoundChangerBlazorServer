@@ -78,19 +78,19 @@ public static class ServiceCollectionExtensions
         var audioStoragePath = string.IsNullOrWhiteSpace(configuredAudioPath)
             ? Path.Combine(environment.ContentRootPath, "App_Data", "Audio")
             : Path.GetFullPath(configuredAudioPath, environment.ContentRootPath);
-        var toolsPath = Path.Combine(environment.ContentRootPath, "Tools");
         Directory.CreateDirectory(audioStoragePath);
 
-        if (OperatingSystem.IsWindows() && File.Exists(Path.Combine(toolsPath, "ffmpeg.exe")))
-        {
-            AudioProcessor.ConfigureFFmpeg(toolsPath);
-        }
+        var externalTools = (configuration.GetSection(ExternalToolsOptions.SectionName).Get<ExternalToolsOptions>()
+            ?? new ExternalToolsOptions())
+            .Resolve(environment.ContentRootPath);
+
+        AudioProcessor.ConfigureFFmpeg(externalTools.GetFFmpegBinaryFolder());
 
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(externalTools);
         services.AddSingleton(new AudioStorageOptions
         {
-            RootPath = audioStoragePath,
-            ToolsPath = toolsPath
+            RootPath = audioStoragePath
         });
 
         // Persistence (SQLite v4)
@@ -239,10 +239,6 @@ public static class ServiceCollectionExtensions
             var resolvedCertPath = Path.GetFullPath(certPath, environment.ContentRootPath);
             var certificate = X509CertificateLoader.LoadPkcs12FromFile(resolvedCertPath, certPassword);
             dpBuilder.ProtectKeysWithCertificate(certificate);
-        }
-        else if (OperatingSystem.IsWindows())
-        {
-            dpBuilder.ProtectKeysWithDpapi();
         }
         else
         {

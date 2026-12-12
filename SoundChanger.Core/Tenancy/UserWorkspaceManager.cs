@@ -4,14 +4,13 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Tenancy;
 
 public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
+    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
 
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;

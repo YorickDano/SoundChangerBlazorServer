@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Options;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.Interfaces;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
@@ -18,6 +20,10 @@ public static class WebApplicationExtensions
             app.Logger.LogWarning(
                 "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for production multi-user deployments.");
         }
+
+        ExternalToolsStartupCheck.LogMissingTools(
+            app.Services.GetRequiredService<ExternalToolsOptions>(),
+            app.Logger);
     }
 
     public static WebApplication UseSoundChangerPipeline(this WebApplication app)

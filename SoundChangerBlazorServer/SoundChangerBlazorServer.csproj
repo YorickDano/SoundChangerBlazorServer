@@ -5,8 +5,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>a998dd1f-27dc-4aef-b4a6-eb5b25054125</UserSecretsId>
-    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
-    <DockerComposeProjectPath>..\docker-compose.dcproj</DockerComposeProjectPath>
     <DisableBrowserLink>true</DisableBrowserLink>
   </PropertyGroup>
 
@@ -17,29 +15,6 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.Google" Version="10.0.0" />
-    <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.23.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Content Include="Tools\ffmpeg.exe" Condition="Exists('Tools\ffmpeg.exe')">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
-    <Content Include="Tools\ffprobe.exe" Condition="Exists('Tools\ffprobe.exe')">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
-    <Content Include="Tools\yt-dlp.exe" Condition="Exists('Tools\yt-dlp.exe')">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
-  </ItemGroup>
-
-  <!-- Windows binaries are unnecessary in the Linux Docker image, where ffmpeg and yt-dlp are installed globally. -->
-  <ItemGroup Condition="!$([MSBuild]::IsOSPlatform('Windows'))">
-    <Content Remove="Tools\ffmpeg.exe" />
-    <Content Remove="Tools\ffprobe.exe" />
-    <Content Remove="Tools\yt-dlp.exe" />
   </ItemGroup>
 
 </Project>

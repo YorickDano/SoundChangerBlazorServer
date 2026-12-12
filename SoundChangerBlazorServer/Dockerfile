@@ -14,8 +14,7 @@ RUN dotnet publish "SoundChangerBlazorServer.csproj" -c Release -o /app/publish 
 # Stage 2: Run
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 
-# The Windows binaries bundled in wwwroot do not run on Linux, so ffmpeg and
-# a current yt-dlp release are installed globally instead.
+# Install ffmpeg and a current yt-dlp release on PATH (the same PATH-based lookup used on Windows).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg python3 curl ca-certificates \
     && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
