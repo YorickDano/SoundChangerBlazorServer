@@ -14,10 +14,7 @@ public static class WorkspacePathGuard
             ? fullRoot
             : fullRoot + Path.DirectorySeparatorChar;
         var fullCandidate = Path.GetFullPath(candidatePath);
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
 
-        return fullCandidate.StartsWith(rootWithSep, comparison);
+        return fullCandidate.StartsWith(rootWithSep, FileSystemPathComparison.Comparison);
     }
 }

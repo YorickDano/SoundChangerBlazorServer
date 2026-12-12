@@ -17,13 +17,8 @@ namespace SoundChanger.Core.Services;
 /// </summary>
 public sealed class AudioService : IAudioService, IDisposable
 {
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
-
-    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
-        ? StringComparison.OrdinalIgnoreCase
-        : StringComparison.Ordinal;
+    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
+    private static readonly StringComparison PathComparison = FileSystemPathComparison.Comparison;
 
     /// <summary>
     /// Space reserved before a YouTube download whose size is not known yet;

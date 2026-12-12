@@ -49,14 +49,14 @@ SoundChangerBlazorServer.sln
 | :--- | :--- | :--- |
 | **.NET 10 / Blazor Server** | Web UI & server runtime | Keeps file I/O, FFmpeg, yt-dlp, and NAudio server-side without shipping heavy WASM binaries. |
 | **ASP.NET Core Cookie + Google Auth** | Multi-user identity & access policy | `sc_auth` HttpOnly cookie + Google OpenID/OAuth sign-in (`UsePkce = true`), paired with anonymous guest `sc_ws` workspaces via `WorkspaceIdentityMiddleware`. |
-| **NAudio 3.3.0** | Float PCM sample pipeline | Clean `ISampleProvider` composition for volume, resampling (`WdlResamplingSampleProvider`), low-shelf EQ (`BiQuadFilter`), clamping, and 16-bit WAV writing. |
+| **NAudio.Core 3.3.0** | Cross-platform float PCM sample pipeline | Pure managed C# (no Windows-only WASAPI/WinMM/Media Foundation) for WAV/AIFF reading, `SampleChannel`, volume, resampling (`WdlResamplingSampleProvider`), low-shelf EQ (`BiQuadFilter`), clamping, and 16-bit WAV writing. |
 | **SoundTouch.Net 2.3.2** | Offline independent tempo & pitch | Industry-standard WSOLA time-stretching/pitch-shifting via custom `SoundTouchSampleProvider` adapter. |
 | **Web Audio API + `soundtouch-worklet.js`** | Real-time browser preview | Zero-wait live preview of Tempo, Pitch, Bass (100 Hz lowshelf), and Volume (+ soft limiter) directly on the Studio `<audio>` element. |
 | **FFMpegCore 6.0.0 (FFmpeg + FFProbe)** | MP3 encoding, cutting, cross-platform decode/probe | Cross-platform audio decode/encode and fast `FFProbe.Analyse` metadata probing. |
 | **YoutubeDLSharp + `yt-dlp`** | Downloading YouTube audio & playlist entries | Per-call `YoutubeDL` instances write directly into the caller's isolated workspace directory without cross-user collisions. |
 | **Google.Apis.YouTube.v3** | YouTube search, video metadata, liked tracks | Public endpoints use API key only (safe for global `IMemoryCache`); liked tracks attach only the authenticated caller's OAuth token. |
 | **Microsoft.Data.Sqlite 11.0.0** | Multi-user SQLite store (`App_Data/youtube-cache.db`) | Embedded, transactional, WAL-mode persistence with `PRAGMA user_version` migrations (schema v4: `Users`, `UserOAuthTokens`, `YoutubeTracks`, `YoutubeCacheState`). |
-| **ASP.NET Core Data Protection** | Encrypting cookies, OAuth tickets & SQLite tokens | Persisted to `DataProtectionKeys/` (DPAPI on Windows or X.509 certificate via `DataProtection:CertificatePath`). |
+| **ASP.NET Core Data Protection** | Encrypting cookies, OAuth tickets & SQLite tokens | Persisted to `DataProtectionKeys/` and encrypted uniformly across Windows & Linux via X.509 `.pfx` (`DataProtection:CertificatePath` + `CertificatePassword`). |
 | **Custom CSS (`wwwroot/css/main.css`)** | Design system & responsive layout | Self-contained Misty Sumi-e Ink Noir dark theme without Bootstrap. |
 | **xUnit v3 (`xunit.v3 4.0.4`) + `Microsoft.AspNetCore.Mvc.Testing`** | Unit & HTTP integration tests | Standalone executable test suite covering DSP, tenancy/workspace isolation, OAuth PKCE/CSRF, SQLite v4 migrations, ViewModels, and Minimal API endpoints. |
 
@@ -110,9 +110,12 @@ SoundChangerBlazorServer.sln
 
 ## 5. Cross-Platform & Configuration Notes
 
-- **External tools:**
-  - **Windows:** Bundled `SoundChangerBlazorServer/Tools/ffmpeg.exe`, `ffprobe.exe`, and `yt-dlp.exe` (gitignored); falls back to `PATH`.
-  - **Linux / Docker:** `ffmpeg` and `yt-dlp` installed globally on `PATH` (`SoundChangerBlazorServer/Dockerfile`); Windows `.exe` files excluded via MSBuild condition.
+- **External tools (`ffmpeg`, `ffprobe`, `yt-dlp`):**
+  - **Unified `PATH`-first discovery on both Windows and Linux:** `FFMpegCore` and `YoutubeDLSharp` resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from the system `PATH` by default (Windows: `winget install Gyan.FFmpeg yt-dlp.yt-dlp`; Linux/Docker: installed globally in `SoundChangerBlazorServer/Dockerfile`).
+  - **Optional config override (`ExternalTools` section):** Set `ExternalTools:BinaryFolder` (or explicit `YtDlpPath` / `FFmpegPath`) to point at a custom directory on either OS without hardcoded `Tools/*.exe` or OS branches.
+  - **Startup probe (`ExternalToolsStartupCheck`):** Non-blocking startup check in `Program.cs` logs a warning with OS install instructions if `ffmpeg`, `ffprobe`, or `yt-dlp` cannot be located via `ExternalTools` or `PATH`.
+- **Audio decoding (`AudioInput`):** Uncompressed PCM/IEEE float `.wav` and `.aiff` are read directly in-process via `NAudio.Core` (`WaveFileReader`/`AiffFileReader` + `SampleChannel`); all compressed formats (`.mp3`, `.ogg`, `.flac`, `.m4a`, ADPCM `.wav`, etc.) are decoded via FFmpeg to a temporary 32-bit IEEE float WAV (`pcm_f32le`) identically on Windows and Linux.
+- **Filesystem path semantics (`FileSystemPathComparison`):** Host path case-sensitivity (used by `WorkspacePathGuard` and path reservation sets) is centralized in `SoundChanger.Core/Utils/FileSystemPathComparison.cs`.
 - **Configuration (`appsettings.json` committed with safe defaults and empty secrets; use `dotnet user-secrets`, gitignored `appsettings.Development.json`, or env vars):**
   - `AllowedHosts` (default `"localhost;127.0.0.1;[::1]"`)
   - `Access:RequireSignIn` (default `false`), `Access:AllowedEmails` (`[]`), `Access:AllowedNetworks` (`[]` CIDR list)
@@ -122,7 +125,8 @@ SoundChangerBlazorServer.sln
   - `YoutubeDownloaderSettings:BaseVideoUrl`, `BasePlaylistUrl`
   - `Google:ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `TokenUrl`, `AuthUrl` (add both `/signin-google` and `/oauthcallback` to Google Cloud Console Authorized Redirect URIs)
   - `YoutubeCache:DatabasePath` / `Storage:DatabasePath` (default `App_Data/youtube-cache.db`)
-  - `DataProtection:KeysPath` (default `DataProtectionKeys`), `CertificatePath`, `CertificatePassword`
+  - `ExternalTools:BinaryFolder`, `YtDlpPath`, `FFmpegPath` (optional; leave empty to use `PATH` on Windows & Linux)
+  - `DataProtection:KeysPath` (default `DataProtectionKeys`), `CertificatePath`, `CertificatePassword` (unified cross-platform `.pfx` encryption)
   - `HttpsRedirection:Enabled` (default `true`; `false` in `docker-compose.override.yml`)
   - `AudioLimits:*` (quotas, durations, upload size, job concurrency/queue, playlist cap) and `RateLimits:*` (`Enabled`, `Search`/`Download`/`Upload`/`Process` with `PermitLimit` + `WindowSeconds`)
 
@@ -160,7 +164,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 ## 8. CI & Automation
 
-- **Build & Test (`.github/workflows/ci-tests.yml`):** Runs on `push`/`pull_request` to `master` (and manual `workflow_dispatch`) on `ubuntu-latest` with .NET 10, NuGet caching, Release build of `SoundChangerBlazorServer.sln`, and `dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build`.
+- **Build & Test (`.github/workflows/ci-tests.yml`):** Runs on `push`/`pull_request` to `master` (and manual `workflow_dispatch`) across both `ubuntu-latest` and `windows-latest` with .NET 10, NuGet caching, Release build of `SoundChangerBlazorServer.sln`, and `dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build`.
 - **AI PR Code Review (`.github/workflows/ai-pr-review.yml`, `.github/scripts/ai_pr_review.py`):** Runs on pull requests (and via manual `workflow_dispatch`) using the **Google AI Studio Gemini API** free tier (`GEMINI_API_KEY` repository secret). Defaults to `gemini-3.8-flash` (override via repo variable `AI_REVIEW_MODEL`, falls back to `gemini-3.6-flash` / `gemini-3.5-flash-lite` / `gemini-4-hydrogen`), loads conventions from `AGENTS.md`, and maintains a single sticky review comment per PR in English.
 
 ---

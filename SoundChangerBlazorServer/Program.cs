@@ -1,6 +1,8 @@
+using SoundChanger.Core.Options;
 using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.Interfaces;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -34,6 +36,10 @@ if (dataProtectionKeysUnencrypted && app.Environment.IsProduction())
     app.Logger.LogWarning(
         "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for production multi-user deployments.");
 }
+
+ExternalToolsStartupCheck.LogMissingTools(
+    app.Services.GetRequiredService<ExternalToolsOptions>(),
+    app.Logger);
 
 if (forwardedHeadersOptions is not null)
 {
