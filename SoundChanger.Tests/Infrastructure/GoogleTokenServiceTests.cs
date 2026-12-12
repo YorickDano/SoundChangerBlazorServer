@@ -2,26 +2,30 @@ using System.Net;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Http;
 
 namespace SoundChanger.Tests.Infrastructure;
 
+[TestCategory(TestCategory.Unit)]
 public class GoogleTokenServiceTests
 {
-    private static GoogleOAuthSettings Settings => new()
+    private static GoogleOAuthSettings Settings => TestOptions.GoogleOAuth(o =>
     {
-        ClientId = "client",
-        ClientSecret = "secret",
-        RedirectUri = "https://localhost/callback",
-        TokenUrl = "https://accounts.example.com/token"
-    };
+        o.ClientId = "client";
+        o.ClientSecret = "secret";
+        o.RedirectUri = "https://localhost/callback";
+        o.TokenUrl = "https://accounts.example.com/token";
+    });
 
     [Fact]
     public async Task ExchangeCodeAsync_PostsAuthorizationCodeGrantWithCodeVerifier()
     {
-        var handler = new StubHttpMessageHandler(_ => JsonResponses.Json(
+        using var handler = new StubHttpMessageHandler(_ => HttpTestResponses.Json(
             """{"access_token":"access","refresh_token":"refresh","expires_in":3600}"""));
-        var service = CreateService(handler);
+        using var factory = new StubHttpClientFactory(handler);
+        var service = new GoogleTokenService(factory, Options.Create(Settings));
 
         var token = await service.ExchangeCodeAsync(
             "authorization-code",
@@ -47,9 +51,10 @@ public class GoogleTokenServiceTests
     [Fact]
     public async Task RefreshTokenAsync_PostsRefreshTokenGrant()
     {
-        var handler = new StubHttpMessageHandler(_ => JsonResponses.Json(
+        using var handler = new StubHttpMessageHandler(_ => HttpTestResponses.Json(
             """{"access_token":"new-access","expires_in":1800}"""));
-        var service = CreateService(handler);
+        using var factory = new StubHttpClientFactory(handler);
+        var service = new GoogleTokenService(factory, Options.Create(Settings));
 
         var token = await service.RefreshTokenAsync("old-refresh", TestContext.Current.CancellationToken);
 
@@ -62,8 +67,9 @@ public class GoogleTokenServiceTests
     [Fact]
     public async Task RevokeAsync_PostsTokenToGoogleRevokeEndpoint()
     {
-        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
-        var service = CreateService(handler);
+        using var handler = new StubHttpMessageHandler(_ => HttpTestResponses.Status(HttpStatusCode.OK));
+        using var factory = new StubHttpClientFactory(handler);
+        var service = new GoogleTokenService(factory, Options.Create(Settings));
 
         await service.RevokeAsync("token-to-revoke", TestContext.Current.CancellationToken);
 
@@ -75,9 +81,10 @@ public class GoogleTokenServiceTests
     [Fact]
     public async Task ExchangeCodeAsync_ThrowsForUnsuccessfulResponse()
     {
-        var handler = new StubHttpMessageHandler(_ =>
-            JsonResponses.Json("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest));
-        var service = CreateService(handler);
+        using var handler = new StubHttpMessageHandler(_ =>
+            HttpTestResponses.Json("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest));
+        using var factory = new StubHttpClientFactory(handler);
+        var service = new GoogleTokenService(factory, Options.Create(Settings));
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.ExchangeCodeAsync("bad-code", "verifier", TestContext.Current.CancellationToken));
@@ -89,10 +96,11 @@ public class GoogleTokenServiceTests
     [Fact]
     public async Task ExchangeCodeAsync_ReportsInvalidClientErrorFromGoogle()
     {
-        var handler = new StubHttpMessageHandler(_ => JsonResponses.Json(
+        using var handler = new StubHttpMessageHandler(_ => HttpTestResponses.Json(
             """{"error":"invalid_client","error_description":"The provided client secret is invalid."}""",
             HttpStatusCode.Unauthorized));
-        var service = CreateService(handler);
+        using var factory = new StubHttpClientFactory(handler);
+        var service = new GoogleTokenService(factory, Options.Create(Settings));
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.ExchangeCodeAsync("code", "verifier", TestContext.Current.CancellationToken));
@@ -106,8 +114,9 @@ public class GoogleTokenServiceTests
     [Fact]
     public async Task ExchangeCodeAsync_ThrowsWhenAccessTokenIsMissing()
     {
-        var handler = new StubHttpMessageHandler(_ => JsonResponses.Json("""{"expires_in":3600}"""));
-        var service = CreateService(handler);
+        using var handler = new StubHttpMessageHandler(_ => HttpTestResponses.Json("""{"expires_in":3600}"""));
+        using var factory = new StubHttpClientFactory(handler);
+        var service = new GoogleTokenService(factory, Options.Create(Settings));
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.ExchangeCodeAsync("code", "verifier", TestContext.Current.CancellationToken));
@@ -119,7 +128,4 @@ public class GoogleTokenServiceTests
         Assert.Throws<ArgumentNullException>(() =>
             new GoogleTokenService(null!, Options.Create(Settings)));
     }
-
-    private static GoogleTokenService CreateService(StubHttpMessageHandler handler) =>
-        new(new StubHttpClientFactory(handler), Options.Create(Settings));
 }

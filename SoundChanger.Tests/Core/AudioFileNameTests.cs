@@ -1,8 +1,10 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
+using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.Unit)]
 public class AudioFileNameTests
 {
     [Theory]

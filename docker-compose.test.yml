@@ -1,0 +1,45 @@
+services:
+  oauth-mock:
+    image: wiremock/wiremock:3.12.1
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/__admin/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  soundchanger-sut:
+    build:
+      context: .
+      dockerfile: SoundChangerBlazorServer/Dockerfile
+    depends_on:
+      oauth-mock:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_HTTP_PORTS=8080
+      - HttpsRedirection__Enabled=false
+      - AllowedHosts=localhost;127.0.0.1;[::1];soundchanger-sut
+      - Google__ClientId=compose-test-client-id
+      - Google__ClientSecret=compose-test-client-secret
+      - Google__AuthUrl=http://oauth-mock:8080/o/oauth2/v2/auth
+      - Google__TokenUrl=http://oauth-mock:8080/token
+      - Google__RedirectUri=http://soundchanger-sut:8080/oauthcallback
+      - Google__Scope=https://www.googleapis.com/auth/youtube.readonly
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  test-runner:
+    build:
+      context: ./SoundChanger.IntegrationTests
+      dockerfile: Dockerfile.tests
+    depends_on:
+      soundchanger-sut:
+        condition: service_healthy
+    volumes:
+      - ./TestResults:/results
+    environment:
+      - TEST_BASE_URL=http://soundchanger-sut:8080
+      - WIREMOCK_ADMIN_URL=http://oauth-mock:8080

@@ -1,21 +1,21 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Models.YoutubeModels;
-using SoundChanger.Core.Services.Interfaces;
-using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.ViewModels;
 
+[TestCategory(TestCategory.Unit)]
 public class HomeViewModelTests
 {
     [Fact]
     public void ResetSettings_RestoresEffectDefaultsAndKeepsOutputFormat()
     {
-        using var temp = new TempDirectory();
-        var vm = CreateViewModel(temp, out _);
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
 
         vm.SetTempo(1.5);
         vm.SetPitch(0.8);
@@ -37,8 +37,8 @@ public class HomeViewModelTests
     [Fact]
     public void ToggleLivePreview_TogglesState()
     {
-        using var temp = new TempDirectory();
-        var vm = CreateViewModel(temp, out _);
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
 
         Assert.True(vm.IsLivePreviewEnabled);
 
@@ -52,10 +52,9 @@ public class HomeViewModelTests
     [Fact]
     public async Task ChangeSoundAsync_ResetsLivePreviewEffectsAfterExport()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 1.5);
-        var vm = CreateViewModel(temp, out var audioService);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        using var harness = new StudioTestHarness();
+        harness.Workspace.AddWaveTrack("source.wav", seconds: 1.5);
+        var vm = harness.ViewModel;
         await vm.InitializeAsync(null);
 
         vm.SetTempo(1.2);
@@ -77,8 +76,8 @@ public class HomeViewModelTests
     [Fact]
     public async Task SearchYoutubeAsync_EmptyQuery_SetsContextualSearchErrorAndClearsOnInput()
     {
-        using var temp = new TempDirectory();
-        var vm = CreateViewModel(temp, out _);
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
 
         vm.YoutubeSearch = "   ";
         await vm.SearchYoutubeAsync();
@@ -94,10 +93,9 @@ public class HomeViewModelTests
     [Fact]
     public async Task ReturnTo_SetsPendingScrollToEditorOnce()
     {
-        using var temp = new TempDirectory();
-        var vm = CreateViewModel(temp, out var audioService);
-        var file = new AudioFile { FileName = "song", Extension = ".wav", Created = true };
-        audioService.AddAudio(file);
+        using var harness = new StudioTestHarness();
+        var file = harness.Workspace.AddMetadataTrack("song");
+        var vm = harness.ViewModel;
         await vm.InitializeAsync(null);
 
         Assert.False(vm.ConsumePendingScrollToEditor());
@@ -111,10 +109,10 @@ public class HomeViewModelTests
     [Fact]
     public async Task SearchYoutubeAsync_IgnoresConcurrentInvocationsWhileLoading()
     {
-        using var temp = new TempDirectory();
         var gate = new TaskCompletionSource<IEnumerable<YoutubeVideo>>();
-        var downloader = new BlockingYoutubeDownloader(gate.Task);
-        var vm = CreateViewModel(temp, out _, downloader);
+        using var harness = new StudioTestHarness()
+            .WithDownloader(d => d.OnSearch = (_, _) => gate.Task);
+        var vm = harness.ViewModel;
 
         vm.YoutubeSearch = "synthwave";
 
@@ -122,9 +120,9 @@ public class HomeViewModelTests
         Assert.True(vm.IsLoading);
 
         await vm.SearchYoutubeAsync();
-        Assert.Equal(1, downloader.SearchCalls);
+        Assert.Equal(1, harness.Downloader.SearchCalls);
 
-        gate.SetResult([new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Track" }]);
+        gate.SetResult([YoutubeDataBuilder.Video()]);
         await first;
 
         Assert.False(vm.IsLoading);
@@ -134,13 +132,10 @@ public class HomeViewModelTests
     [Fact]
     public async Task InitializeAsync_TracksCurrentFileAndPreviousNavigationState()
     {
-        using var temp = new TempDirectory();
-        var vm = CreateViewModel(temp, out var audioService);
-
-        var first = new AudioFile { FileName = "a", Extension = ".wav", Created = true };
-        var second = new AudioFile { FileName = "b", Extension = ".wav", Created = true };
-        audioService.AddAudio(first);
-        audioService.AddAudio(second);
+        using var harness = new StudioTestHarness();
+        var first = harness.Workspace.AddMetadataTrack("a");
+        var second = harness.Workspace.AddMetadataTrack("b");
+        var vm = harness.ViewModel;
 
         await vm.InitializeAsync(null);
 
@@ -157,20 +152,9 @@ public class HomeViewModelTests
     [Fact]
     public async Task SearchYoutubeAsync_ShowsInlineErrorWhenRateLimited()
     {
-        using var temp = new TempDirectory();
-        var downloader = new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
-        var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
-        var limiter = new ActionRateLimiter(Microsoft.Extensions.Options.Options.Create(new RateLimitOptions
-        {
-            Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
-        }));
-        var vm = new HomeViewModel(
-            workspace.AudioService,
-            new AudioUploadService(workspace),
-            downloader,
-            new FakeNavigationManager(),
-            limiter,
-            FakeUserContext.Guest(workspace.WorkspaceKey));
+        using var harness = new StudioTestHarness()
+            .WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        var vm = harness.ViewModel;
 
         vm.YoutubeSearch = "synthwave";
         await vm.SearchYoutubeAsync();
@@ -178,7 +162,7 @@ public class HomeViewModelTests
 
         await vm.SearchYoutubeAsync();
 
-        Assert.Equal(1, downloader.SearchCalls);
+        Assert.Equal(1, harness.Downloader.SearchCalls);
         Assert.StartsWith("Too many requests", vm.YoutubeSearchError, StringComparison.Ordinal);
         Assert.False(vm.IsLoading);
     }
@@ -186,44 +170,24 @@ public class HomeViewModelTests
     [Fact]
     public async Task ModifyVideoAsync_DoesNotConsumeDownloadPermitWhenTrackAlreadyLoaded()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "cached.wav", seconds: 0.5);
-        var downloader = new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
-        using var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
-        var loaded = AudioFile.Init(wavePath, temp.Path);
-        loaded.VideoId = "dQw4w9WgXcQ";
-        workspace.AudioService.AddAudio(loaded);
+        using var harness = new StudioTestHarness()
+            .WithRateLimit(o => o.Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        harness.Workspace.AddWaveTrack("cached.wav", seconds: 0.5, videoId: "dQw4w9WgXcQ");
+        harness.ExhaustRateLimit(RateLimitedAction.Download);
 
-        using var limiter = TestRateLimiters.WithOptions(new RateLimitOptions
-        {
-            Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
-        });
-        var userContext = FakeUserContext.Guest(workspace.WorkspaceKey);
-        // Exhaust the download permit completely.
-        limiter.EnsureAllowed(RateLimitedAction.Download, userContext.Current);
+        await harness.ViewModel.ModifyVideoAsync("dQw4w9WgXcQ");
 
-        var vm = new HomeViewModel(
-            workspace.AudioService,
-            new AudioUploadService(workspace),
-            downloader,
-            new FakeNavigationManager(),
-            limiter,
-            userContext);
-
-        await vm.ModifyVideoAsync("dQw4w9WgXcQ");
-
-        Assert.Null(vm.YoutubeSearchError);
-        Assert.True(vm.PendingScrollToEditor);
+        Assert.Null(harness.ViewModel.YoutubeSearchError);
+        Assert.True(harness.ViewModel.PendingScrollToEditor);
     }
 
     [Fact]
     public async Task SearchYoutubeAsync_DoesNotLeakRawInvalidOperationExceptionMessages()
     {
-        using var temp = new TempDirectory();
-        var failingTask = Task.FromException<IEnumerable<YoutubeVideo>>(
-            new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey."));
-        var downloader = new BlockingYoutubeDownloader(failingTask);
-        using var vm = CreateViewModel(temp, out _, downloader);
+        using var harness = new StudioTestHarness()
+            .WithDownloader(d => d.OnSearch = (_, _) => Task.FromException<IEnumerable<YoutubeVideo>>(
+                new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey.")));
+        var vm = harness.ViewModel;
 
         vm.YoutubeSearch = "synthwave";
         await vm.SearchYoutubeAsync();
@@ -237,18 +201,34 @@ public class HomeViewModelTests
     [Fact]
     public async Task Dispose_CancelsInFlightSearchWithoutSettingError()
     {
-        using var temp = new TempDirectory();
-        var downloader = new CancellableYoutubeDownloader();
-        var vm = CreateViewModel(temp, out _, downloader);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wasCanceled = false;
+
+        using var harness = new StudioTestHarness()
+            .WithDownloader(d => d.OnSearch = async (_, ct) =>
+            {
+                started.TrySetResult();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                    return [];
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    wasCanceled = true;
+                    throw;
+                }
+            });
+        var vm = harness.ViewModel;
 
         vm.YoutubeSearch = "ambient";
         var searchTask = vm.SearchYoutubeAsync();
-        await downloader.Started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
 
         vm.Dispose();
         await searchTask;
 
-        Assert.True(downloader.WasCanceled);
+        Assert.True(wasCanceled);
         Assert.Null(vm.YoutubeSearchError);
         Assert.False(vm.IsLoading);
     }
@@ -256,8 +236,8 @@ public class HomeViewModelTests
     [Fact]
     public void PreviewClampHints_ShowOnlyWhenLivePreviewEnabledAndBelowMinimum()
     {
-        using var temp = new TempDirectory();
-        using var vm = CreateViewModel(temp, out _);
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
 
         Assert.False(vm.ShowTempoPreviewClampHint);
         Assert.False(vm.ShowPitchPreviewClampHint);
@@ -270,80 +250,5 @@ public class HomeViewModelTests
         vm.ToggleLivePreview();
         Assert.False(vm.ShowTempoPreviewClampHint);
         Assert.False(vm.ShowPitchPreviewClampHint);
-    }
-
-    private sealed class CancellableYoutubeDownloader : IYoutubeDownloader
-    {
-        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public bool WasCanceled { get; private set; }
-
-        public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
-            Task.FromResult((new YoutubeVideo(), string.Empty));
-
-        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubeVideo { Id = id });
-
-        public async Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
-            string query, CancellationToken cancellationToken = default)
-        {
-            Started.TrySetResult();
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
-                return [];
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                WasCanceled = true;
-                throw;
-            }
-        }
-
-        public Task<YoutubePlaylist> GetPlaylistAsync(
-            string query, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubePlaylist());
-    }
-
-    private static HomeViewModel CreateViewModel(
-        TempDirectory temp,
-        out IAudioService audioService,
-        IYoutubeDownloader? downloader = null)
-    {
-        downloader ??= new BlockingYoutubeDownloader(Task.FromResult<IEnumerable<YoutubeVideo>>([]));
-        var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, downloader);
-        audioService = workspace.AudioService;
-        var uploadService = new AudioUploadService(workspace);
-        return new HomeViewModel(
-            audioService,
-            uploadService,
-            downloader,
-            new FakeNavigationManager(),
-            TestRateLimiters.Disabled(),
-            FakeUserContext.Guest(workspace.WorkspaceKey));
-    }
-
-    private sealed class BlockingYoutubeDownloader(Task<IEnumerable<YoutubeVideo>> searchTask) : IYoutubeDownloader
-    {
-        public int SearchCalls { get; private set; }
-
-        public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
-            Task.FromResult((new YoutubeVideo(), string.Empty));
-
-        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubeVideo { Id = id });
-
-        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
-            string query, CancellationToken cancellationToken = default)
-        {
-            SearchCalls++;
-            return searchTask;
-        }
-
-        public Task<YoutubePlaylist> GetPlaylistAsync(
-            string query, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubePlaylist());
     }
 }

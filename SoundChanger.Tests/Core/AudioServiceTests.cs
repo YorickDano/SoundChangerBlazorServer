@@ -3,21 +3,25 @@ using SoundChanger.Core.Models.YoutubeModels;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Enums;
-using SoundChanger.Core.Services.Interfaces;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.Unit)]
 public class AudioServiceTests
 {
     [Fact]
     public void AddAudio_AssignsIdsAndTracksCurrentFile()
     {
-        using var temp = new TempDirectory();
-        var service = CreateService(temp);
+        using var dir = new TestDirectory();
+        var service = CreateService(dir);
 
-        service.AddAudio(new AudioFile { FileName = "one", Extension = ".wav", Size = 1024 });
-        service.AddAudio(new AudioFile { FileName = "two", Extension = ".wav", Size = 2048 });
+        service.AddAudio(AudioFileBuilder.Metadata("one", size: 1024));
+        service.AddAudio(AudioFileBuilder.Metadata("two", size: 2048));
 
         Assert.True(service.Any());
         Assert.Equal(2, service.GetList().Count);
@@ -29,13 +33,13 @@ public class AudioServiceTests
     [Fact]
     public void Delete_RemovesFileAndFallsBackToPrevious()
     {
-        using var temp = new TempDirectory();
-        var first = new AudioFile { FileName = "one", Extension = ".wav" };
-        var second = new AudioFile { FileName = "two", Extension = ".wav" };
-        File.WriteAllText(temp.File("one.wav"), "one");
-        File.WriteAllText(temp.File("two.wav"), "two");
+        using var dir = new TestDirectory();
+        var first = AudioFileBuilder.Metadata("one");
+        var second = AudioFileBuilder.Metadata("two");
+        dir.WriteText("one.wav", "one");
+        dir.WriteText("two.wav", "two");
 
-        var service = CreateService(temp);
+        var service = CreateService(dir);
         service.AddAudio(first);
         service.AddAudio(second);
 
@@ -49,8 +53,8 @@ public class AudioServiceTests
     [Fact]
     public void ReturnTo_UnknownId_Throws()
     {
-        using var temp = new TempDirectory();
-        var service = CreateService(temp);
+        using var dir = new TestDirectory();
+        var service = CreateService(dir);
 
         Assert.Throws<KeyNotFoundException>(() => service.ReturnTo(42));
     }
@@ -58,23 +62,17 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadAudio_AddsDownloadedFileToWorkspaceDirectory()
     {
-        using var temp = new TempDirectory();
-        var path = AudioTestData.CreateWave(temp.Path, "downloaded.wav");
-        var downloader = new FakeYoutubeDownloader
-        {
-            Result = (new YoutubeVideo
-            {
-                Title = "Downloaded title",
-                ChannelTitle = "Artist - Topic",
-                ImgUrl = "https://example.test/image.jpg"
-            }, path)
-        };
-        var service = CreateService(temp, downloader);
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.Path, "downloaded.wav");
+        var downloader = new FakeYoutubeDownloader().WithDownloadResult(
+            YoutubeDataBuilder.Video(title: "Downloaded title", channelTitle: "Artist - Topic"),
+            path);
+        var service = CreateService(dir, downloader);
 
         var loaded = await service.LoadAudio("video-id", TestContext.Current.CancellationToken);
 
         Assert.True(loaded);
-        Assert.Equal(Path.GetFullPath(temp.Path), downloader.LastOutputDirectory);
+        Assert.Equal(Path.GetFullPath(dir.Path), downloader.LastOutputDirectory);
         Assert.Single(service.GetList());
         Assert.Equal("video-id", service.GetCurrentFile().VideoId);
         Assert.Equal("Downloaded title", service.GetCurrentFile().Title);
@@ -86,16 +84,16 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadAudio_ReusesExistingOriginalTrack()
     {
-        using var temp = new TempDirectory();
-        var path = AudioTestData.CreateWave(temp.Path, "downloaded.wav");
-        var downloader = new FakeYoutubeDownloader
-        {
-            Result = (new YoutubeVideo { Title = "Downloaded" }, path)
-        };
-        var service = CreateService(temp, downloader);
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.Path, "downloaded.wav");
+        var downloader = new FakeYoutubeDownloader().WithDownloadResult(
+            new YoutubeVideo { Title = "Downloaded" },
+            path);
+        var service = CreateService(dir, downloader);
+        var ct = TestContext.Current.CancellationToken;
 
-        await service.LoadAudio("video-id", TestContext.Current.CancellationToken);
-        await service.LoadAudio("video-id", TestContext.Current.CancellationToken);
+        await service.LoadAudio("video-id", ct);
+        await service.LoadAudio("video-id", ct);
 
         Assert.Equal(1, downloader.DownloadCalls);
         Assert.Single(service.GetList());
@@ -104,24 +102,19 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadAudio_SkipsChangedVersionAndDownloadsOriginal()
     {
-        using var temp = new TempDirectory();
-        var changedPath = AudioTestData.CreateWave(temp.Path, "changed.wav");
-        var originalPath = AudioTestData.CreateWave(temp.Path, "original.wav");
-        var downloader = new FakeYoutubeDownloader
-        {
-            Result = (new YoutubeVideo { Title = "Original" }, originalPath)
-        };
-        var service = CreateService(temp, downloader);
-        service.AddAudio(new AudioFile
-        {
-            FileName = "changed",
-            Title = "Changed",
-            Extension = ".wav",
-            VideoId = "dQw4w9WgXcQ",
-            IsChanged = true,
-            Created = true,
-            Size = new FileInfo(changedPath).Length
-        });
+        using var dir = new TestDirectory();
+        var changedPath = AudioTestFiles.WriteWave(dir.Path, "changed.wav");
+        var originalPath = AudioTestFiles.WriteWave(dir.Path, "original.wav");
+        var downloader = new FakeYoutubeDownloader().WithDownloadResult(
+            new YoutubeVideo { Title = "Original" },
+            originalPath);
+        var service = CreateService(dir, downloader);
+        service.AddAudio(AudioFileBuilder.Metadata(
+            fileName: "changed",
+            title: "Changed",
+            videoId: "dQw4w9WgXcQ",
+            isChanged: true,
+            size: new FileInfo(changedPath).Length));
 
         var loaded = await service.LoadAudio("dQw4w9WgXcQ", TestContext.Current.CancellationToken);
 
@@ -135,12 +128,8 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadAudio_ReturnsFalseWhenDownloadFails()
     {
-        using var temp = new TempDirectory();
-        var downloader = new FakeYoutubeDownloader
-        {
-            Result = (new YoutubeVideo(), string.Empty)
-        };
-        var service = CreateService(temp, downloader);
+        using var dir = new TestDirectory();
+        var service = CreateService(dir, new FakeYoutubeDownloader());
 
         Assert.False(await service.LoadAudio("missing", TestContext.Current.CancellationToken));
         Assert.Empty(service.GetList());
@@ -149,108 +138,58 @@ public class AudioServiceTests
     [Fact]
     public async Task ChangeSound_CreatesProcessedFile()
     {
-        using var temp = new TempDirectory();
-        var path = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 1.5);
-        var service = CreateService(temp);
-        service.AddAudio(new AudioFile
-        {
-            FileName = "source",
-            Title = "Source",
-            Extension = ".wav",
-            Created = true,
-            Size = new FileInfo(path).Length
-        });
+        using var workspace = new TestWorkspace();
+        workspace.AddWaveTrack("source.wav", seconds: 1.5, title: "Source");
 
-        await service.ChangeSound(new AudioFileChangeSettings
-        {
-            Tempo = 1.1,
-            Pitch = 1.0,
-            Volume = 1.0,
-            Quality = 1.0,
-            OutputFormat = AudioOutputFormat.Wav
-        }, TestContext.Current.CancellationToken);
+        await workspace.AudioService.ChangeSound(
+            AudioFileBuilder.WavChange(tempo: 1.1),
+            TestContext.Current.CancellationToken);
 
-        Assert.Equal(2, service.GetList().Count);
-        Assert.True(service.GetCurrentFile().IsChanged);
-        Assert.Contains("T-1.1_P-1_V-1_Q-1_wav", service.GetCurrentFile().FileName);
-        Assert.True(File.Exists(service.GetCurrentFile().FilePath));
+        Assert.Equal(2, workspace.AudioService.GetList().Count);
+        Assert.True(workspace.AudioService.GetCurrentFile().IsChanged);
+        Assert.Contains("T-1.1_P-1_V-1_Q-1_wav", workspace.AudioService.GetCurrentFile().FileName);
+        Assert.True(File.Exists(workspace.AudioService.GetCurrentFile().FilePath));
     }
 
     [Fact]
     public async Task ChangeSound_WithExplicitSourceId_TargetsSpecifiedNonCurrentTrack()
     {
-        using var temp = new TempDirectory();
-        var firstPath = AudioTestData.CreateWave(temp.Path, "first.wav", seconds: 1.5);
-        var secondPath = AudioTestData.CreateWave(temp.Path, "second.wav", seconds: 1.5);
-        var service = CreateService(temp);
+        using var workspace = new TestWorkspace();
+        var first = workspace.AddWaveTrack("first.wav", seconds: 1.5, title: "First Song");
+        var second = workspace.AddWaveTrack("second.wav", seconds: 1.5, title: "Second Song");
+        Assert.Equal(second.Id, workspace.AudioService.GetCurrentFile().Id);
 
-        var first = new AudioFile
-        {
-            FileName = "first",
-            Title = "First Song",
-            Extension = ".wav",
-            Created = true,
-            Size = new FileInfo(firstPath).Length
-        };
-        var second = new AudioFile
-        {
-            FileName = "second",
-            Title = "Second Song",
-            Extension = ".wav",
-            Created = true,
-            Size = new FileInfo(secondPath).Length
-        };
-
-        service.AddAudio(first);
-        service.AddAudio(second);
-        Assert.Equal(second.Id, service.GetCurrentFile().Id);
-
-        await service.ChangeSound(
+        await workspace.AudioService.ChangeSound(
             first.Id,
-            new AudioFileChangeSettings
-            {
-                Tempo = 1.2,
-                Pitch = 1.0,
-                Volume = 1.0,
-                Quality = 1.0,
-                OutputFormat = AudioOutputFormat.Wav
-            },
+            AudioFileBuilder.WavChange(tempo: 1.2),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("First Song", service.GetCurrentFile().Title);
-        Assert.True(service.GetCurrentFile().IsChanged);
+        Assert.Equal("First Song", workspace.AudioService.GetCurrentFile().Title);
+        Assert.True(workspace.AudioService.GetCurrentFile().IsChanged);
     }
 
     [Fact]
     public void SeparateInstances_AreCompletelyIsolated()
     {
-        using var tempA = new TempDirectory();
-        using var tempB = new TempDirectory();
+        using var workspaceA = new TestWorkspace();
+        using var workspaceB = new TestWorkspace();
 
-        var serviceA = CreateService(tempA);
-        var serviceB = CreateService(tempB);
+        workspaceA.AddMetadataTrack("a");
 
-        serviceA.AddAudio(new AudioFile { FileName = "a", Extension = ".wav", Created = true });
-
-        Assert.True(serviceA.Any());
-        Assert.False(serviceB.Any());
-        Assert.Empty(serviceB.GetList());
+        Assert.True(workspaceA.AudioService.Any());
+        Assert.False(workspaceB.AudioService.Any());
+        Assert.Empty(workspaceB.AudioService.GetList());
     }
 
     [Fact]
     public void Delete_DoesNotReuseIdsForSubsequentFiles()
     {
-        using var temp = new TempDirectory();
-        var service = CreateService(temp);
+        using var workspace = new TestWorkspace();
 
-        var first = new AudioFile { FileName = "one", Extension = ".wav" };
-        var second = new AudioFile { FileName = "two", Extension = ".wav" };
-        var third = new AudioFile { FileName = "three", Extension = ".wav" };
-
-        service.AddAudio(first);
-        service.AddAudio(second);
-        service.Delete(second.Id);
-        service.AddAudio(third);
+        var first = workspace.AddMetadataTrack("one");
+        var second = workspace.AddMetadataTrack("two");
+        workspace.AudioService.Delete(second.Id);
+        var third = workspace.AddMetadataTrack("three");
 
         Assert.Equal(1, first.Id);
         Assert.Equal(2, second.Id);
@@ -260,53 +199,21 @@ public class AudioServiceTests
     [Fact]
     public void CanReturnToPrevious_TracksPositionInHistory()
     {
-        using var temp = new TempDirectory();
-        var service = CreateService(temp);
+        using var workspace = new TestWorkspace();
+        var service = workspace.AudioService;
 
         Assert.False(service.CanReturnToPrevious());
 
-        service.AddAudio(new AudioFile { FileName = "one", Extension = ".wav" });
+        workspace.AddMetadataTrack("one");
         Assert.False(service.CanReturnToPrevious());
 
-        service.AddAudio(new AudioFile { FileName = "two", Extension = ".wav" });
+        workspace.AddMetadataTrack("two");
         Assert.True(service.CanReturnToPrevious());
 
         service.ReturnToPrevious();
         Assert.False(service.CanReturnToPrevious());
     }
 
-    private static AudioService CreateService(TempDirectory temp, IYoutubeDownloader? downloader = null) =>
-        new(new AudioStorageOptions { RootPath = temp.Path },
-            downloader ?? new FakeYoutubeDownloader());
-
-    private sealed class FakeYoutubeDownloader : IYoutubeDownloader
-    {
-        public int DownloadCalls { get; private set; }
-        public string? LastOutputDirectory { get; private set; }
-        public (YoutubeVideo Video, string Path) Result { get; set; } =
-            (new YoutubeVideo(), string.Empty);
-
-        public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId,
-            string outputDirectory,
-            CancellationToken cancellationToken = default)
-        {
-            DownloadCalls++;
-            LastOutputDirectory = outputDirectory;
-            return Task.FromResult(Result);
-        }
-
-        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubeVideo { Id = id });
-
-        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
-            string query,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IEnumerable<YoutubeVideo>>([]);
-
-        public Task<YoutubePlaylist> GetPlaylistAsync(
-            string query,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubePlaylist());
-    }
+    private static AudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null) =>
+        new(new AudioStorageOptions { RootPath = dir.Path }, downloader ?? new FakeYoutubeDownloader());
 }

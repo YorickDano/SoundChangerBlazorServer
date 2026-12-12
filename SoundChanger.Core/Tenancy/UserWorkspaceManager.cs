@@ -11,9 +11,7 @@ namespace SoundChanger.Core.Tenancy;
 
 public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
+    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
 
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;

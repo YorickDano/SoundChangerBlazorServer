@@ -24,6 +24,7 @@
 **/appsettings.Development.json
 **/appsettings.Local.json
 # Windows-only binaries; the Linux image installs ffmpeg and yt-dlp globally.
+**/Tools/*.exe
 **/wwwroot/ffmpeg.exe
 **/wwwroot/yt-dlp.exe
 
@@ -35,6 +36,7 @@
 
 # Tests are not needed in the production image.
 **/SoundChanger.Tests
+**/SoundChanger.IntegrationTests
 LICENSE
 README.md
 !**/.gitignore

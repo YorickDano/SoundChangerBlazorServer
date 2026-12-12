@@ -64,8 +64,9 @@ public static class AudioProcessor
     }
 
     /// <summary>
-    /// Points FFMpegCore at an application-local FFmpeg binary. On Linux the
-    /// tool is normally installed on PATH, so this is only needed on Windows.
+    /// Points FFMpegCore at an explicit directory containing ffmpeg/ffprobe binaries.
+    /// When left unset, FFMpegCore resolves ffmpeg and ffprobe from the system PATH
+    /// identically on Windows and Linux.
     /// </summary>
     public static void ConfigureFFmpeg(string? binaryFolder)
     {
@@ -277,7 +278,7 @@ public static class AudioProcessor
         ValidateExistingAudioFile(path);
 
         // Probe compressed formats with FFProbe when available (avoids decoding whole files
-        // on Linux and supports formats like .ogg/.opus/.flac that NAudio cannot read on Windows).
+        // and supports formats like .ogg/.opus/.flac/.mp3 consistently across all platforms).
         if (!IsDirectWaveFormat(path))
         {
             try
@@ -421,7 +422,7 @@ public static class AudioProcessor
 
         var sourceFormat = reader.WaveFormat;
 
-        // SoundTouch requires 32-bit IEEE float input. AudioFileReader always provides it.
+        // SoundTouch requires 32-bit IEEE float input. AudioInput always supplies it.
         ISampleProvider samples = new SoundTouchSampleProvider(reader)
         {
             Tempo = Math.Clamp(settings.Tempo, MinTempo, MaxTempo),

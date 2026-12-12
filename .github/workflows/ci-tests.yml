@@ -16,8 +16,12 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Build & Test (.NET 10)
-    runs-on: ubuntu-latest
+    name: Build & Test (.NET 10, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
@@ -39,6 +43,7 @@ jobs:
             nuget-${{ runner.os }}-
 
       - name: Install FFmpeg
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
@@ -47,6 +52,7 @@ jobs:
         run: dotnet restore SoundChangerBlazorServer.sln
 
       - name: Check vulnerable NuGet packages
+        shell: bash
         run: |
           output=$(dotnet list SoundChangerBlazorServer.sln package --vulnerable --include-transitive)
           echo "$output"
@@ -60,3 +66,34 @@ jobs:
 
       - name: Run tests
         run: dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build --output Detailed
+
+  docker-integration-tests:
+    name: Docker Integration Tests
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@4d6c8fcf3c8f7a60068d26b594648e99df24cee3 # v4.0.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build production Docker image for integration tests
+        run: docker build -t soundchanger-it:ci -f SoundChangerBlazorServer/Dockerfile .
+
+      - name: Run Testcontainers Docker integration suite
+        env:
+          SOUNDCHANGER_TEST_IMAGE: soundchanger-it:ci
+        run: dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj --configuration Release --output Detailed
+
+      - name: Run docker-compose black-box test stack
+        run: docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+
+      - name: Tear down docker-compose test stack
+        if: always()
+        run: docker compose -f docker-compose.test.yml down -v --remove-orphans

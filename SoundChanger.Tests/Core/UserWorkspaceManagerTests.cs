@@ -1,28 +1,23 @@
-using SoundChanger.Core.Models;
-using SoundChanger.Core.Models.YoutubeModels;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.Unit)]
 public class UserWorkspaceManagerTests
 {
     [Fact]
     public void GetOrCreate_IsolatesDifferentKeysAndSharesSameKey()
     {
-        using var temp = new TempDirectory();
-        using var manager = new UserWorkspaceManager(
-            new AudioStorageOptions { RootPath = temp.Path },
-            new StubDownloader());
-
+        using var workspaces = new TestWorkspaceManager();
         var keyA = WorkspaceKey.CreateGuest();
         var keyB = WorkspaceKey.CreateGuest();
 
-        var wsA1 = manager.GetOrCreate(keyA);
-        var wsA2 = manager.GetOrCreate(keyA);
-        var wsB = manager.GetOrCreate(keyB);
+        var wsA1 = workspaces.Manager.GetOrCreate(keyA);
+        var wsA2 = workspaces.Manager.GetOrCreate(keyA);
+        var wsB = workspaces.Manager.GetOrCreate(keyB);
 
         Assert.Same(wsA1, wsA2);
         Assert.Same(wsA1.AudioService, wsA2.AudioService);
@@ -37,62 +32,45 @@ public class UserWorkspaceManagerTests
     [Fact]
     public async Task EvictIdleWorkspacesAsync_SkipsActiveCircuitsAndDeletesIdleDirectories()
     {
-        using var temp = new TempDirectory();
-        var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
-        using var manager = new UserWorkspaceManager(
-            new AudioStorageOptions { RootPath = temp.Path },
-            new StubDownloader(),
-            clock);
+        var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        using var workspaces = new TestWorkspaceManager(clock);
 
-        var idleGuestKey = WorkspaceKey.CreateGuest();
-        var activeGuestKey = WorkspaceKey.CreateGuest();
-
-        var idleWs = manager.GetOrCreate(idleGuestKey);
-        var activeWs = manager.GetOrCreate(activeGuestKey);
+        var idleWs = workspaces.CreateGuestWorkspace(out var idleGuestKey);
+        var activeWs = workspaces.CreateGuestWorkspace(out var activeGuestKey);
         activeWs.EnterCircuit();
 
-        Directory.CreateDirectory(idleWs.RootPath);
-        File.WriteAllText(Path.Combine(idleWs.RootPath, "track.wav"), "idle");
-        Directory.CreateDirectory(activeWs.RootPath);
-        File.WriteAllText(Path.Combine(activeWs.RootPath, "active.wav"), "active");
+        workspaces.SeedTextFile(idleWs, "track.wav", "idle");
+        workspaces.SeedTextFile(activeWs, "active.wav", "active");
 
         clock.Advance(TimeSpan.FromHours(3));
 
-        var evicted = await manager.EvictIdleWorkspacesAsync(
+        var evicted = await workspaces.Manager.EvictIdleWorkspacesAsync(
             TimeSpan.FromHours(2),
             TimeSpan.FromHours(12),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(1, evicted);
-        Assert.False(manager.TryGet(idleGuestKey, out _));
+        Assert.False(workspaces.Manager.TryGet(idleGuestKey, out _));
         Assert.False(Directory.Exists(idleWs.RootPath));
 
-        Assert.True(manager.TryGet(activeGuestKey, out _));
+        Assert.True(workspaces.Manager.TryGet(activeGuestKey, out _));
         Assert.True(Directory.Exists(activeWs.RootPath));
     }
 
     [Fact]
     public async Task AdoptGuestWorkspaceAsync_MovesFilesIntoUserWorkspaceAndDeletesGuestDir()
     {
-        using var temp = new TempDirectory();
-        using var manager = new UserWorkspaceManager(
-            new AudioStorageOptions { RootPath = temp.Path },
-            new StubDownloader());
-
-        var guestKey = WorkspaceKey.CreateGuest();
+        using var workspaces = new TestWorkspaceManager();
+        var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
         var userKey = WorkspaceKey.ForUser("google:alice");
+        workspaces.SeedWaveTrack(guestWs, "song.wav", seconds: 1.0);
 
-        var guestWs = manager.GetOrCreate(guestKey);
-        Directory.CreateDirectory(guestWs.RootPath);
-        var guestFilePath = AudioTestData.CreateWave(guestWs.RootPath, "song.wav", seconds: 1.0);
-        guestWs.AudioService.AddAudio(AudioFile.Init(guestFilePath, guestWs.RootPath));
+        await workspaces.Manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
 
-        await manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
-
-        Assert.False(manager.TryGet(guestKey, out _));
+        Assert.False(workspaces.Manager.TryGet(guestKey, out _));
         Assert.False(Directory.Exists(guestWs.RootPath));
 
-        var userWs = manager.GetOrCreate(userKey);
+        var userWs = workspaces.Manager.GetOrCreate(userKey);
         var adopted = Assert.Single(userWs.AudioService.GetList());
         Assert.Equal("song", adopted.FileName);
         Assert.Equal(userWs.RootPath, adopted.WWWRootPath);
@@ -103,31 +81,18 @@ public class UserWorkspaceManagerTests
     [Fact]
     public async Task AdoptGuestWorkspaceAsync_ResolvesFilenameCollisionsWithoutOverwritingUserTrack()
     {
-        using var temp = new TempDirectory();
-        using var manager = new UserWorkspaceManager(
-            new AudioStorageOptions { RootPath = temp.Path },
-            new StubDownloader());
+        using var workspaces = new TestWorkspaceManager();
+        var userWs = workspaces.CreateUserWorkspace("google:bob", out var userKey);
+        var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
 
-        var guestKey = WorkspaceKey.CreateGuest();
-        var userKey = WorkspaceKey.ForUser("google:bob");
+        var existing = workspaces.SeedTextFile(userWs, "song.mp3", "user-original");
+        workspaces.SeedTextFile(guestWs, "song.mp3", "guest-upload");
 
-        var userWs = manager.GetOrCreate(userKey);
-        Directory.CreateDirectory(userWs.RootPath);
-        var existingPath = Path.Combine(userWs.RootPath, "song.mp3");
-        File.WriteAllText(existingPath, "user-original");
-        userWs.AudioService.AddAudio(AudioFile.Init(existingPath, userWs.RootPath));
-
-        var guestWs = manager.GetOrCreate(guestKey);
-        Directory.CreateDirectory(guestWs.RootPath);
-        var guestPath = Path.Combine(guestWs.RootPath, "song.mp3");
-        File.WriteAllText(guestPath, "guest-upload");
-        guestWs.AudioService.AddAudio(AudioFile.Init(guestPath, guestWs.RootPath));
-
-        await manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        await workspaces.Manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
 
         var files = userWs.AudioService.GetList();
         Assert.Equal(2, files.Count);
-        Assert.Equal("user-original", File.ReadAllText(existingPath));
+        Assert.Equal("user-original", File.ReadAllText(existing.FilePath));
         var renamedPath = Path.Combine(userWs.RootPath, "song_2.mp3");
         Assert.True(File.Exists(renamedPath));
         Assert.Equal("guest-upload", File.ReadAllText(renamedPath));
@@ -137,47 +102,20 @@ public class UserWorkspaceManagerTests
     [Fact]
     public async Task AdoptGuestWorkspaceAsync_MigratesReadSharedStreamingFileWithoutDataLoss()
     {
-        using var temp = new TempDirectory();
-        using var manager = new UserWorkspaceManager(
-            new AudioStorageOptions { RootPath = temp.Path },
-            new StubDownloader());
-
-        var guestKey = WorkspaceKey.CreateGuest();
+        using var workspaces = new TestWorkspaceManager();
+        var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
         var userKey = WorkspaceKey.ForUser("google:streamer");
-
-        var guestWs = manager.GetOrCreate(guestKey);
-        Directory.CreateDirectory(guestWs.RootPath);
-        var guestPath = Path.Combine(guestWs.RootPath, "playing.mp3");
-        File.WriteAllText(guestPath, "streaming-audio");
-        guestWs.AudioService.AddAudio(AudioFile.Init(guestPath, guestWs.RootPath));
+        var guestTrack = workspaces.SeedTextFile(guestWs, "playing.mp3", "streaming-audio");
 
         // Hold an open read-shared handle to simulate active browser playback during sign-in.
-        await using (var playbackStream = new FileStream(guestPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        await using (var _ = new FileStream(guestTrack.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            await manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+            await workspaces.Manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
         }
 
-        var userWs = manager.GetOrCreate(userKey);
+        var userWs = workspaces.Manager.GetOrCreate(userKey);
         var adopted = Assert.Single(userWs.AudioService.GetList());
         Assert.True(File.Exists(adopted.FilePath));
         Assert.Equal("streaming-audio", File.ReadAllText(adopted.FilePath));
-    }
-
-    private sealed class StubDownloader : IYoutubeDownloader
-    {
-        public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
-            Task.FromResult((new YoutubeVideo(), string.Empty));
-
-        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubeVideo { Id = id });
-
-        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
-            string query, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IEnumerable<YoutubeVideo>>([]);
-
-        public Task<YoutubePlaylist> GetPlaylistAsync(
-            string query, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubePlaylist());
     }
 }

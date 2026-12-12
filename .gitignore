@@ -374,11 +374,9 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
-/SoundChangerBlazorServer/wwwroot/yt-dlp.exe
-/SoundChangerBlazorServer/wwwroot/ffmpeg.exe
-/SoundChangerBlazorServer/Tools/yt-dlp.exe
-/SoundChangerBlazorServer/Tools/ffmpeg.exe
-/SoundChangerBlazorServer/Tools/ffprobe.exe
+
+# Local external tool binaries (use PATH or ExternalTools:BinaryFolder instead of committing)
+/SoundChangerBlazorServer/Tools/
 
 # Local config overrides that may contain real credentials
 SoundChangerBlazorServer/appsettings.Development.json

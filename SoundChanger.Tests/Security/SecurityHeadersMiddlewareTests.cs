@@ -1,22 +1,16 @@
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.Configuration;
-using SoundChanger.Tests.TestHelpers;
-using SoundChangerBlazorServer.Security;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Hosting;
 
 namespace SoundChanger.Tests.Security;
 
+[TestCategory(TestCategory.Integration)]
 public class SecurityHeadersMiddlewareTests
 {
     [Fact]
     public async Task HomeResponse_IncludesEnforcedSecurityHeaders()
     {
-        using var temp = new TempDirectory();
-        using var factory = CreateFactory(temp, cspReportOnly: false);
-        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
+        await using var factory = CreateFactory(cspReportOnly: false);
+        using var client = factory.CreateNoRedirectClient();
 
         using var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
 
@@ -43,12 +37,8 @@ public class SecurityHeadersMiddlewareTests
     [Fact]
     public async Task ReportOnlyMode_EmitsContentSecurityPolicyReportOnlyHeader()
     {
-        using var temp = new TempDirectory();
-        using var factory = CreateFactory(temp, cspReportOnly: true);
-        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
+        await using var factory = CreateFactory(cspReportOnly: true);
+        using var client = factory.CreateNoRedirectClient();
 
         using var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
 
@@ -56,19 +46,10 @@ public class SecurityHeadersMiddlewareTests
         Assert.False(response.Headers.Contains("Content-Security-Policy"));
     }
 
-    private static WebApplicationFactory<Program> CreateFactory(TempDirectory temp, bool cspReportOnly) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    private static SoundChangerWebAppFactory CreateFactory(bool cspReportOnly) =>
+        new(options =>
         {
-            builder.ConfigureAppConfiguration((_, config) =>
-            {
-                config.AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["HttpsRedirection:Enabled"] = "false",
-                    ["SecurityHeaders:Enabled"] = "true",
-                    ["SecurityHeaders:CspReportOnly"] = cspReportOnly ? "true" : "false",
-                    ["Storage:DatabasePath"] = temp.File("test.db"),
-                    ["DataProtection:KeysPath"] = temp.File("keys")
-                });
-            });
+            options.Configuration["SecurityHeaders:Enabled"] = "true";
+            options.Configuration["SecurityHeaders:CspReportOnly"] = cspReportOnly ? "true" : "false";
         });
 }

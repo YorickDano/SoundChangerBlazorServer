@@ -1,18 +1,19 @@
-using SoundChanger.Infrastructure.Persistence;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
 
+[TestCategory(TestCategory.Persistence)]
 public class SqliteUserStoreTests
 {
     [Fact]
     public async Task UpsertAndGet_PersistsProfileAndUpdatesLastSeen()
     {
-        using var temp = new TempDirectory();
         var t0 = new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero);
-        var clock = new FakeTimeProvider(t0);
-        using var db = new SqliteDatabase(temp.File("users.db"));
-        var store = new SqliteUserStore(db, clock);
+        var clock = TestOptions.Clock(t0);
+        using var db = new SqliteTestDatabase("users.db");
+        var store = db.CreateUserStore(clock);
         var ct = TestContext.Current.CancellationToken;
 
         Assert.Null(await store.GetAsync("google:missing", ct));

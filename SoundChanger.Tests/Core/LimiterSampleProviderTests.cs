@@ -1,8 +1,11 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.AudioDsp)]
 public class LimiterSampleProviderTests
 {
     [Fact]
@@ -17,8 +20,9 @@ public class LimiterSampleProviderTests
             input[i] = 3.0f * MathF.Sin((float)(2.0 * Math.PI * frequency * i / sampleRate));
         }
 
-        var limited = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, sampleRate, channels: 1)));
-        var hardClipped = ReadAll(new ClampingSampleProvider(new ArraySampleProvider(input, sampleRate, channels: 1)));
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
+        var limited = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+        var hardClipped = ReadAll(new ClampingSampleProvider(new ArraySampleProvider(input, format)));
 
         Assert.Equal(input.Length, limited.Length);
         Assert.All(limited, sample => Assert.InRange(sample, -1.0001f, 1.0001f));
@@ -31,6 +35,56 @@ public class LimiterSampleProviderTests
 
         Assert.True(clippedThd > 0.30, $"Expected severe harmonic distortion from hard clipping, got THD={clippedThd:F4}.");
         Assert.True(limitedThd < clippedThd * 0.15, $"Expected soft-knee limiter THD ({limitedThd:F4}) to be far below hard-clipped THD ({clippedThd:F4}).");
+    }
+
+    [Fact]
+    public void Read_QuietSignalBelowKnee_PassesThroughUnattenuated()
+    {
+        const int sampleRate = 44100;
+        const int totalFrames = 4096;
+        var input = new float[totalFrames];
+        for (var i = 0; i < totalFrames; i++)
+        {
+            input[i] = 0.25f * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
+        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+
+        Assert.Equal(input.Length, output.Length);
+
+        var peakIn = input.Max(MathF.Abs);
+        var peakOut = output.Max(MathF.Abs);
+        Assert.InRange(peakOut, peakIn - 0.001f, peakIn + 0.001f);
+    }
+
+    [Fact]
+    public void Read_StereoSignal_PreservesLeftRightBalanceUnderLimiting()
+    {
+        const int sampleRate = 44100;
+        const int totalFrames = 4096;
+        var input = new float[totalFrames * 2];
+        for (var i = 0; i < totalFrames; i++)
+        {
+            var wave = MathF.Sin(2f * MathF.PI * 300f * i / sampleRate);
+            input[i * 2] = 3.0f * wave;     // Left: 3.0
+            input[i * 2 + 1] = 1.5f * wave; // Right: 1.5 (exact 2:1 ratio)
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
+        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+
+        Assert.Equal(input.Length, output.Length);
+
+        for (var frame = 1000; frame < totalFrames - 200; frame++)
+        {
+            var left = output[frame * 2];
+            var right = output[frame * 2 + 1];
+            if (MathF.Abs(right) > 0.1f)
+            {
+                Assert.InRange(left / right, 1.99f, 2.01f);
+            }
+        }
     }
 
     private static double ComputeSineThd(ReadOnlySpan<float> samples, int sampleRate, double fundamentalHz)
@@ -62,54 +116,6 @@ public class LimiterSampleProviderTests
         return fundamentalPower > 0 ? Math.Sqrt(harmonicPower / fundamentalPower) : double.PositiveInfinity;
     }
 
-    [Fact]
-    public void Read_QuietSignalBelowKnee_PassesThroughUnattenuated()
-    {
-        const int sampleRate = 44100;
-        const int totalFrames = 4096;
-        var input = new float[totalFrames];
-        for (var i = 0; i < totalFrames; i++)
-        {
-            input[i] = 0.25f * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
-        }
-
-        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, sampleRate, channels: 1)));
-
-        Assert.Equal(input.Length, output.Length);
-
-        var peakIn = input.Max(MathF.Abs);
-        var peakOut = output.Max(MathF.Abs);
-        Assert.InRange(peakOut, peakIn - 0.001f, peakIn + 0.001f);
-    }
-
-    [Fact]
-    public void Read_StereoSignal_PreservesLeftRightBalanceUnderLimiting()
-    {
-        const int sampleRate = 44100;
-        const int totalFrames = 4096;
-        var input = new float[totalFrames * 2];
-        for (var i = 0; i < totalFrames; i++)
-        {
-            var wave = MathF.Sin(2f * MathF.PI * 300f * i / sampleRate);
-            input[i * 2] = 3.0f * wave;     // Left: 3.0
-            input[i * 2 + 1] = 1.5f * wave; // Right: 1.5 (exact 2:1 ratio)
-        }
-
-        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, sampleRate, channels: 2)));
-
-        Assert.Equal(input.Length, output.Length);
-
-        for (var frame = 1000; frame < totalFrames - 200; frame++)
-        {
-            var left = output[frame * 2];
-            var right = output[frame * 2 + 1];
-            if (MathF.Abs(right) > 0.1f)
-            {
-                Assert.InRange(left / right, 1.99f, 2.01f);
-            }
-        }
-    }
-
     private static float[] ReadAll(ISampleProvider provider)
     {
         var result = new List<float>();
@@ -124,25 +130,5 @@ public class LimiterSampleProviderTests
         }
 
         return [.. result];
-    }
-
-    private sealed class ArraySampleProvider(float[] samples, int sampleRate, int channels) : ISampleProvider
-    {
-        private int _position;
-
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
-
-        public int Read(Span<float> buffer)
-        {
-            var available = Math.Min(buffer.Length, samples.Length - _position);
-            if (available <= 0)
-            {
-                return 0;
-            }
-
-            samples.AsSpan(_position, available).CopyTo(buffer);
-            _position += available;
-            return available;
-        }
     }
 }

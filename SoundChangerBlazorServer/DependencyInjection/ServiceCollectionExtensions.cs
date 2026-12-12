@@ -26,13 +26,27 @@ using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
+public sealed record DataProtectionDiagnostics(bool KeysUnencrypted);
+
 public static class ServiceCollectionExtensions
 {
+    public static IServiceCollection AddSoundChangerWeb(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
+    {
+        services.AddRazorPages();
+        services.AddServerSideBlazor()
+            .AddCircuitOptions(options =>
+                options.DetailedErrors = configuration.GetValue<bool>("DetailedErrors"));
+
+        return services.AddSoundChanger(configuration, environment);
+    }
+
     public static IServiceCollection AddSoundChanger(
         this IServiceCollection services,
         IConfiguration configuration,
-        IWebHostEnvironment environment,
-        out bool dataProtectionKeysUnencrypted)
+        IWebHostEnvironment environment)
     {
         services.Configure<YoutubeApiSettings>(configuration.GetSection(nameof(YoutubeApiSettings)));
         services.Configure<YoutubeDownloaderSettings>(configuration.GetSection(nameof(YoutubeDownloaderSettings)));
@@ -61,20 +75,23 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(30);
         });
 
-        var audioStoragePath = Path.Combine(environment.ContentRootPath, "App_Data", "Audio");
-        var toolsPath = Path.Combine(environment.ContentRootPath, "Tools");
+        var configuredAudioPath = configuration["Storage:AudioPath"];
+        var audioStoragePath = string.IsNullOrWhiteSpace(configuredAudioPath)
+            ? Path.Combine(environment.ContentRootPath, "App_Data", "Audio")
+            : Path.GetFullPath(configuredAudioPath, environment.ContentRootPath);
         Directory.CreateDirectory(audioStoragePath);
 
-        if (OperatingSystem.IsWindows() && File.Exists(Path.Combine(toolsPath, "ffmpeg.exe")))
-        {
-            AudioProcessor.ConfigureFFmpeg(toolsPath);
-        }
+        var externalTools = (configuration.GetSection(ExternalToolsOptions.SectionName).Get<ExternalToolsOptions>()
+            ?? new ExternalToolsOptions())
+            .Resolve(environment.ContentRootPath);
+
+        AudioProcessor.ConfigureFFmpeg(externalTools.GetFFmpegBinaryFolder());
 
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(externalTools);
         services.AddSingleton(new AudioStorageOptions
         {
-            RootPath = audioStoragePath,
-            ToolsPath = toolsPath
+            RootPath = audioStoragePath
         });
 
         // Persistence (SQLite v4)
@@ -218,7 +235,7 @@ public static class ServiceCollectionExtensions
 
         var certPath = configuration["DataProtection:CertificatePath"];
         var certPassword = configuration["DataProtection:CertificatePassword"];
-        dataProtectionKeysUnencrypted = false;
+        var dataProtectionKeysUnencrypted = false;
 
         if (!string.IsNullOrWhiteSpace(certPath))
         {
@@ -226,14 +243,12 @@ public static class ServiceCollectionExtensions
             var certificate = X509CertificateLoader.LoadPkcs12FromFile(resolvedCertPath, certPassword);
             dpBuilder.ProtectKeysWithCertificate(certificate);
         }
-        else if (OperatingSystem.IsWindows())
-        {
-            dpBuilder.ProtectKeysWithDpapi();
-        }
         else
         {
             dataProtectionKeysUnencrypted = true;
         }
+
+        services.AddSingleton(new DataProtectionDiagnostics(dataProtectionKeysUnencrypted));
 
         return services;
     }

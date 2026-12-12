@@ -1,0 +1,121 @@
+using System.Net;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using SoundChanger.Core.Tenancy;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fixtures;
+using SoundChanger.Tests.Testing.Harnesses;
+using SoundChangerBlazorServer.Security;
+
+namespace SoundChanger.Tests.Security;
+
+[TestCategory(TestCategory.Unit)]
+public class WorkspaceIdentityMiddlewareTests
+{
+    [Fact]
+    public async Task InvokeAsync_GuestWithoutCookie_MintsWorkspaceCookieAndAttachesUnauthenticatedClaims()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        using var container = CreateContainer(workspaces);
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.12");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(context.User.Identity?.IsAuthenticated == true);
+        var key = context.User.FindFirstValue(WorkspaceClaims.WorkspaceKey);
+        Assert.True(WorkspaceKey.IsGuest(key));
+        Assert.Equal("198.51.100.12", context.User.FindFirstValue(WorkspaceClaims.ClientIp));
+        Assert.Contains($"{WorkspaceClaims.WorkspaceCookieName}=", context.Response.Headers.SetCookie.ToString());
+    }
+
+    [Fact]
+    public async Task InvokeAsync_BlazorRequestWithoutCookie_FlagsCookiesUnavailable()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        using var container = CreateContainer(workspaces);
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/_blazor/negotiate";
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal("true", context.User.FindFirstValue(WorkspaceClaims.CookiesUnavailable));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_AuthenticatedUser_AttachesUserWorkspaceKeyAndTouchesExistingWorkspace()
+    {
+        var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero));
+        using var workspaces = new TestWorkspaceManager(clock);
+        var existingWs = workspaces.CreateUserWorkspace("google:alice", out var expectedKey);
+
+        clock.Advance(TimeSpan.FromMinutes(15));
+        using var container = CreateContainer(workspaces);
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext
+        {
+            User = ClaimsPrincipalBuilder.Authenticated("google:alice", "alice@example.com")
+        };
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(expectedKey, context.User.FindFirstValue(WorkspaceClaims.WorkspaceKey));
+        Assert.Equal(clock.GetUtcNow(), existingWs.LastAccessedUtc);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_UnconfiguredProxyWithForwardedHeader_LogsWarningOnce()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        var logger = Substitute.For<ILogger<WorkspaceIdentityMiddleware>>();
+        using var container = CreateContainer(workspaces, logger: logger, reverseProxyEnabled: false);
+        var middleware = CreateMiddleware(container);
+
+        for (var i = 0; i < 2; i++)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+            context.Connection.RemoteIpAddress = IPAddress.Parse("10.0.0.1");
+            await middleware.InvokeAsync(context);
+        }
+
+        logger.Received(1).Log(
+            LogLevel.Warning,
+            Arg.Any<EventId>(),
+            Arg.Any<object>(),
+            Arg.Any<Exception?>(),
+            Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    private static TestServiceContainer CreateContainer(
+        TestWorkspaceManager workspaces,
+        ILogger<WorkspaceIdentityMiddleware>? logger = null,
+        bool reverseProxyEnabled = false)
+    {
+        var container = new TestServiceContainer()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<IUserWorkspaceManager>(workspaces.Manager);
+                services.AddSingleton(Options.Create(new ReverseProxyOptions { Enabled = reverseProxyEnabled }));
+            });
+
+        if (logger is not null)
+        {
+            container.Replace(logger);
+        }
+
+        return container;
+    }
+
+    private static WorkspaceIdentityMiddleware CreateMiddleware(TestServiceContainer container) =>
+        ActivatorUtilities.CreateInstance<WorkspaceIdentityMiddleware>(
+            container.Services,
+            (RequestDelegate)(_ => Task.CompletedTask));
+}

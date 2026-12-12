@@ -9,9 +9,7 @@ namespace SoundChanger.Core.Tenancy;
 
 public sealed class UserWorkspace : IUserWorkspace
 {
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
+    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
 
     private readonly TimeProvider _timeProvider;
     private readonly Lock _reservationLock = new();

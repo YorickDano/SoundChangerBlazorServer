@@ -1,20 +1,17 @@
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Models.YoutubeModels;
-using SoundChanger.Core.Services.Interfaces;
-using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.TestHelpers;
-using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.ViewModels;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Harnesses;
 
 namespace SoundChanger.Tests.ViewModels;
 
+[TestCategory(TestCategory.Unit)]
 public class CutterViewModelTests
 {
     [Fact]
     public async Task InitializeAsync_WithNoLoadedTrack_SetsLoadError()
     {
-        using var temp = new TempDirectory();
-        var vm = CreateViewModel(temp, out _, out _);
+        using var harness = new CutterTestHarness();
+        var vm = harness.ViewModel;
 
         await vm.InitializeAsync(TestContext.Current.CancellationToken);
 
@@ -26,18 +23,18 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_WithInvalidRange_SetsActionErrorAndKeepsCutterReady()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "song.wav", seconds: 2.0);
-        var vm = CreateViewModel(temp, out var audioService, out _);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("song.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync(ct);
         Assert.True(vm.IsReady);
 
         var notifications = 0;
         vm.StateChanged += () => notifications++;
 
-        await vm.CutAsync(startSeconds: 5, endSeconds: 2, TestContext.Current.CancellationToken);
+        await vm.CutAsync(startSeconds: 5, endSeconds: 2, ct);
 
         Assert.True(vm.IsReady);
         Assert.Null(vm.LoadError);
@@ -51,17 +48,17 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_KeepSelection_CreatesCutAndPrependsToList()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "track.wav", seconds: 3.0);
-        var vm = CreateViewModel(temp, out var audioService, out _);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("track.wav", seconds: 3.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync(ct);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         vm.SetFadeIn(0.1);
         vm.SetFadeOut(0.1);
 
-        await vm.CutAsync(0.5, 2.0, TestContext.Current.CancellationToken);
+        await vm.CutAsync(0.5, 2.0, ct);
 
         Assert.Null(vm.ActionError);
         Assert.NotNull(vm.StatusMessage);
@@ -74,17 +71,17 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_RemoveSelection_WithCrossfade_StitchesAudio()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "track.wav", seconds: 3.0);
-        var vm = CreateViewModel(temp, out var audioService, out _);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("track.wav", seconds: 3.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync(ct);
         vm.SetMode(AudioCutMode.RemoveSelection);
         vm.SetCrossfade(0.2);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
 
-        await vm.CutAsync(1.0, 2.0, TestContext.Current.CancellationToken);
+        await vm.CutAsync(1.0, 2.0, ct);
 
         Assert.Null(vm.ActionError);
         Assert.Single(vm.Cutters);
@@ -95,15 +92,15 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_RemoveSelection_EntireTrack_SetsActionError()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "track.wav", seconds: 2.0);
-        var vm = CreateViewModel(temp, out var audioService, out _);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("track.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync(ct);
         vm.SetMode(AudioCutMode.RemoveSelection);
 
-        await vm.CutAsync(0.0, 2.0, TestContext.Current.CancellationToken);
+        await vm.CutAsync(0.0, 2.0, ct);
 
         Assert.NotNull(vm.ActionError);
         Assert.Empty(vm.Cutters);
@@ -112,31 +109,30 @@ public class CutterViewModelTests
     [Fact]
     public async Task LoadCutAsSourceAndDelete_ProtectsActiveSourceAndAllowsDeletingOthers()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 3.0);
-        var vm = CreateViewModel(temp, out var audioService, out var nav);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
-        var originalId = audioService.GetCurrentFile().Id;
+        using var harness = new CutterTestHarness();
+        var original = harness.Workspace.AddWaveTrack("source.wav", seconds: 3.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync(ct);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
-        await vm.CutAsync(0.5, 2.0, TestContext.Current.CancellationToken);
+        await vm.CutAsync(0.5, 2.0, ct);
 
         var cutFile = vm.Cutters[0];
-        var loaded = await vm.LoadCutAsSourceAsync(cutFile.FileName, TestContext.Current.CancellationToken);
+        var loaded = await vm.LoadCutAsSourceAsync(cutFile.FileName, ct);
 
         Assert.True(loaded);
         Assert.Equal(cutFile.FilePath, vm.CurrentFile!.FilePath);
 
         // Deleting the active source is blocked.
-        await vm.DeleteCutAsync(cutFile.FileName, TestContext.Current.CancellationToken);
+        await vm.DeleteCutAsync(cutFile.FileName, ct);
         Assert.NotNull(vm.ActionError);
         Assert.True(File.Exists(cutFile.FilePath));
 
         // Switching back to original allows deleting the cut.
-        var switched = await vm.SelectTrackAsync(originalId, TestContext.Current.CancellationToken);
+        var switched = await vm.SelectTrackAsync(original.Id, ct);
         Assert.True(switched);
-        await vm.DeleteCutAsync(cutFile.FileName, TestContext.Current.CancellationToken);
+        await vm.DeleteCutAsync(cutFile.FileName, ct);
         Assert.Null(vm.ActionError);
         Assert.Empty(vm.Cutters);
         Assert.False(File.Exists(cutFile.FilePath));
@@ -144,62 +140,27 @@ public class CutterViewModelTests
         // Edit does not navigate when the cut is missing.
         vm.Edit("nonexistent");
         Assert.NotNull(vm.ActionError);
-        Assert.Null(nav.LastNavigatedUri);
+        Assert.Null(harness.Navigation.LastNavigatedUri);
     }
 
     [Fact]
     public async Task Edit_OpensCutInStudioWithoutDuplicatingLibraryEntry()
     {
-        using var temp = new TempDirectory();
-        var wavePath = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 2.0);
-        var vm = CreateViewModel(temp, out var audioService, out var nav);
-        audioService.AddAudio(AudioFile.Init(wavePath, temp.Path));
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync(ct);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
-        await vm.CutAsync(0.2, 1.2, TestContext.Current.CancellationToken);
+        await vm.CutAsync(0.2, 1.2, ct);
 
         var cutName = vm.Cutters[0].FileName;
         vm.Edit(cutName);
         vm.Edit(cutName);
 
-        Assert.Equal("/", nav.LastNavigatedUri);
-        Assert.False(nav.LastForceLoad);
-        Assert.Equal(2, audioService.GetList().Count);
-    }
-
-    private static CutterViewModel CreateViewModel(
-        TempDirectory temp,
-        out IAudioService audioService,
-        out FakeNavigationManager navigationManager)
-    {
-        var workspace = new UserWorkspace(WorkspaceKey.CreateGuest(), temp.Path, new StubDownloader());
-        audioService = workspace.AudioService;
-        navigationManager = new FakeNavigationManager();
-        var cutterService = new CutterService(workspace);
-        return new CutterViewModel(
-            cutterService,
-            audioService,
-            navigationManager,
-            TestRateLimiters.Disabled(),
-            FakeUserContext.Guest(workspace.WorkspaceKey));
-    }
-
-    private sealed class StubDownloader : IYoutubeDownloader
-    {
-        public Task<(YoutubeVideo Video, string Path)> Download(
-            string videoId, string outputDirectory, CancellationToken cancellationToken = default) =>
-            Task.FromResult((new YoutubeVideo(), string.Empty));
-
-        public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubeVideo { Id = id });
-
-        public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
-            string query, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IEnumerable<YoutubeVideo>>([]);
-
-        public Task<YoutubePlaylist> GetPlaylistAsync(
-            string query, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new YoutubePlaylist());
+        Assert.Equal("/", harness.Navigation.LastNavigatedUri);
+        Assert.False(harness.Navigation.LastForceLoad);
+        Assert.Equal(2, harness.Workspace.AudioService.GetList().Count);
     }
 }

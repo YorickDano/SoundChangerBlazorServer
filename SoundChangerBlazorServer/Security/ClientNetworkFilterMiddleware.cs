@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.Options;
 
 namespace SoundChangerBlazorServer.Security;
 
@@ -10,14 +11,14 @@ public sealed class ClientNetworkFilterMiddleware
 
     public ClientNetworkFilterMiddleware(
         RequestDelegate next,
-        IEnumerable<string> allowedNetworks,
+        IOptions<AccessOptions> accessOptions,
         ILogger<ClientNetworkFilterMiddleware> logger)
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
-        ArgumentNullException.ThrowIfNull(allowedNetworks);
+        ArgumentNullException.ThrowIfNull(accessOptions);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-        _allowedNetworks = allowedNetworks
+        _allowedNetworks = accessOptions.Value.AllowedNetworks
             .Where(entry => !string.IsNullOrWhiteSpace(entry))
             .Select(entry => IPNetwork.Parse(entry.Trim()))
             .ToArray();
