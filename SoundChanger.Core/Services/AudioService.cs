@@ -663,9 +663,18 @@ public sealed class AudioService : IAudioService, IDisposable
 
                 if (!string.IsNullOrEmpty(downloaded.Path))
                 {
-                    reservedDownloadPath = downloaded.Path;
-                    _workspace?.ReservePaths(reservedDownloadPath);
-                    EnsureWithinQuotaOrDelete(downloaded.Path);
+                    _workspace?.ReservePaths(downloaded.Path);
+                    try
+                    {
+                        EnsureWithinQuotaOrDelete(downloaded.Path);
+                    }
+                    catch
+                    {
+                        ReleaseReservedPath(downloaded.Path);
+                        throw;
+                    }
+
+                    Volatile.Write(ref reservedDownloadPath, downloaded.Path);
                 }
 
                 return downloaded;
@@ -708,9 +717,10 @@ public sealed class AudioService : IAudioService, IDisposable
         }
         finally
         {
-            if (!string.IsNullOrEmpty(reservedDownloadPath))
+            var pathToRelease = Interlocked.Exchange(ref reservedDownloadPath, null);
+            if (!string.IsNullOrEmpty(pathToRelease))
             {
-                ReleaseReservedPath(reservedDownloadPath);
+                ReleaseReservedPath(pathToRelease);
             }
         }
     }
@@ -944,7 +954,7 @@ public sealed class AudioService : IAudioService, IDisposable
             file.SampleRate = info.SampleRate;
             file.Channels = info.Channels;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             throw;
         }

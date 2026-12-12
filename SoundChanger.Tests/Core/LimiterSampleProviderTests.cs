@@ -96,6 +96,62 @@ public class LimiterSampleProviderTests
         Assert.Throws<ArgumentException>(() => limiter.Read(new float[15].AsSpan()));
     }
 
+    [Fact]
+    public void Read_PartialAndUnalignedSourceChunks_ProducesBitExactSameOutputAsFullReads()
+    {
+        const int sampleRate = 44100;
+        const int totalFrames = 2048;
+        var input = new float[totalFrames * 2];
+        for (var i = 0; i < totalFrames; i++)
+        {
+            var wave = MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
+            input[i * 2] = 2.5f * wave;
+            input[i * 2 + 1] = 1.8f * wave;
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
+        var baseline = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+
+        // Feed odd 3-sample chunks (1.5 stereo frames at a time) and pull small 14-sample (7-frame) reads.
+        var chunkedLimiter = new LimiterSampleProvider(new ChunkedSampleProvider(input, format, maxSamplesPerRead: 3));
+        var chunkedOutput = new List<float>();
+        var smallBuf = new float[14];
+        int read;
+        while ((read = chunkedLimiter.Read(smallBuf.AsSpan())) > 0)
+        {
+            for (var i = 0; i < read; i++)
+            {
+                chunkedOutput.Add(smallBuf[i]);
+            }
+        }
+
+        Assert.Equal(baseline.Length, chunkedOutput.Count);
+        for (var i = 0; i < baseline.Length; i++)
+        {
+            Assert.Equal(baseline[i], chunkedOutput[i]);
+        }
+    }
+
+    private sealed class ChunkedSampleProvider(float[] samples, WaveFormat format, int maxSamplesPerRead) : ISampleProvider
+    {
+        private int _position;
+
+        public WaveFormat WaveFormat => format;
+
+        public int Read(Span<float> buffer)
+        {
+            var available = Math.Min(Math.Min(buffer.Length, maxSamplesPerRead), samples.Length - _position);
+            if (available <= 0)
+            {
+                return 0;
+            }
+
+            samples.AsSpan(_position, available).CopyTo(buffer);
+            _position += available;
+            return available;
+        }
+    }
+
     private static double ComputeSineThd(ReadOnlySpan<float> samples, int sampleRate, double fundamentalHz)
     {
         var n = samples.Length;

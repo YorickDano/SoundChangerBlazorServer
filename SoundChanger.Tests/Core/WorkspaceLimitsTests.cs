@@ -411,5 +411,6 @@ public class WorkspaceLimitsTests
 
         Assert.Empty(testWs.Files);
         Assert.Empty(testWs.AudioService.GetList());
+        Assert.Empty(testWs.Workspace.GetReservedPaths());
     }
 }

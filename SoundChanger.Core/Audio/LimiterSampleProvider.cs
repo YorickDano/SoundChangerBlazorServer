@@ -28,12 +28,14 @@ public sealed class LimiterSampleProvider : ISampleProvider
     private readonly float _releaseCoeff;
     private readonly float[] _delayLine;
     private readonly int _delayFrames;
+    private int _delayReadFrame;
     private int _delayWriteFrame;
     private int _bufferedFrames;
     private bool _sourceExhausted;
     private float _envelope;
     private float _gain = 1.0f;
     private float[] _readBuffer = [];
+    private int _carryoverSamples;
 
     public LimiterSampleProvider(
         ISampleProvider source,
@@ -86,22 +88,34 @@ public sealed class LimiterSampleProvider : ISampleProvider
         {
             if (!_sourceExhausted)
             {
-                var remainingSamples = alignedCount - written;
-                var toPull = remainingSamples + (_delayFrames - _bufferedFrames) * _channels;
-                if (_readBuffer.Length < toPull)
+                var remainingFrames = (alignedCount - written) / _channels;
+                var delayShortfall = _delayFrames - _bufferedFrames;
+                var framesToPull = remainingFrames + delayShortfall;
+                var samplesNeeded = framesToPull * _channels;
+
+                if (_readBuffer.Length < samplesNeeded)
                 {
-                    _readBuffer = new float[toPull];
+                    Array.Resize(ref _readBuffer, samplesNeeded);
                 }
 
-                var read = _source.Read(_readBuffer.AsSpan(0, toPull));
-                var readFrames = read / _channels;
-                if (readFrames == 0)
+                var toRead = samplesNeeded - _carryoverSamples;
+                var read = toRead > 0
+                    ? _source.Read(_readBuffer.AsSpan(_carryoverSamples, toRead))
+                    : 0;
+
+                if (read == 0)
                 {
                     _sourceExhausted = true;
+                    _carryoverSamples = 0;
                     continue;
                 }
 
-                for (var frame = 0; frame < readFrames; frame++)
+                var totalSamples = _carryoverSamples + read;
+                var availableFrames = totalSamples / _channels;
+                var consumedSamples = availableFrames * _channels;
+                var remainder = totalSamples - consumedSamples;
+
+                for (var frame = 0; frame < availableFrames; frame++)
                 {
                     var srcIdx = frame * _channels;
                     var peak = 0f;
@@ -116,39 +130,21 @@ public sealed class LimiterSampleProvider : ISampleProvider
 
                     UpdateEnvelopeAndGain(peak);
 
-                    var delayIdx = _delayWriteFrame * _channels;
-
                     if (_bufferedFrames == _delayFrames)
                     {
-                        var frameGain = ComputeSafeFrameGain(delayIdx);
-                        for (var c = 0; c < _channels; c++)
-                        {
-                            buffer[written++] = _delayLine[delayIdx + c] * frameGain;
-                        }
-                    }
-                    else
-                    {
-                        _bufferedFrames++;
+                        PopDelayedFrame(buffer.Slice(written, _channels));
+                        written += _channels;
                     }
 
-                    for (var c = 0; c < _channels; c++)
-                    {
-                        _delayLine[delayIdx + c] = _readBuffer[srcIdx + c];
-                    }
-
-                    _delayWriteFrame++;
-                    if (_delayWriteFrame == _delayFrames)
-                    {
-                        _delayWriteFrame = 0;
-                    }
-
-                    if (written >= alignedCount)
-                    {
-                        // Store any remaining pulled frames? We pulled at most remainingSamples + delay shortfall,
-                        // so written reaches alignedCount exactly at the final frame.
-                        break;
-                    }
+                    PushDelayedFrame(_readBuffer.AsSpan(srcIdx, _channels));
                 }
+
+                if (remainder > 0)
+                {
+                    _readBuffer.AsSpan(consumedSamples, remainder).CopyTo(_readBuffer);
+                }
+
+                _carryoverSamples = remainder;
             }
             else
             {
@@ -157,22 +153,34 @@ public sealed class LimiterSampleProvider : ISampleProvider
                     break;
                 }
 
-                // Flush remaining lookahead frames using the oldest slot in the ring buffer.
-                var readFrame = (_delayWriteFrame - _bufferedFrames + _delayFrames) % _delayFrames;
-                var delayIdx = readFrame * _channels;
-
                 UpdateEnvelopeAndGain(0f);
-                var frameGain = ComputeSafeFrameGain(delayIdx);
-                for (var c = 0; c < _channels; c++)
-                {
-                    buffer[written++] = _delayLine[delayIdx + c] * frameGain;
-                }
-
-                _bufferedFrames--;
+                PopDelayedFrame(buffer.Slice(written, _channels));
+                written += _channels;
             }
         }
 
         return written;
+    }
+
+    private void PushDelayedFrame(ReadOnlySpan<float> frame)
+    {
+        var delayIdx = _delayWriteFrame * _channels;
+        frame.CopyTo(_delayLine.AsSpan(delayIdx, _channels));
+        _delayWriteFrame = (_delayWriteFrame + 1) % _delayFrames;
+        _bufferedFrames++;
+    }
+
+    private void PopDelayedFrame(Span<float> destination)
+    {
+        var delayIdx = _delayReadFrame * _channels;
+        var frameGain = ComputeSafeFrameGain(delayIdx);
+        for (var c = 0; c < _channels; c++)
+        {
+            destination[c] = _delayLine[delayIdx + c] * frameGain;
+        }
+
+        _delayReadFrame = (_delayReadFrame + 1) % _delayFrames;
+        _bufferedFrames--;
     }
 
     private void UpdateEnvelopeAndGain(float peak)
