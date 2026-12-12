@@ -20,6 +20,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly AudioJobScheduler? _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lock> _keyLocks = new(StringComparer.Ordinal);
+    private readonly Lock _globalEvictionLock = new();
 
     public UserWorkspaceManager(
         AudioStorageOptions storageOptions,
@@ -332,7 +333,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         long cachedTotal = 0;
         foreach (var workspace in _workspaces.Values)
         {
-            cachedTotal += workspace.CachedUsedBytes;
+            cachedTotal += Math.Max(0, workspace.CachedUsedBytes);
         }
 
         if (cachedTotal + incoming <= maxGlobalBytes)
@@ -341,29 +342,33 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
 
         // Only verify from disk and reclaim unreferenced files when approaching the global cap.
-        var totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
-        if (totalUsed + incoming <= maxGlobalBytes)
+        // Called strictly outside any workspace _quotaLock, so _globalEvictionLock cannot deadlock.
+        lock (_globalEvictionLock)
         {
-            return;
-        }
-
-        var needed = totalUsed + incoming - maxGlobalBytes;
-        long reclaimed = 0;
-        foreach (var workspace in _workspaces.Values)
-        {
-            if (reclaimed >= needed)
+            var totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
+            if (totalUsed + incoming <= maxGlobalBytes)
             {
-                break;
+                return;
             }
 
-            var swept = workspace.EvictUnreferencedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
-            reclaimed += swept.BytesFreed;
-        }
+            var needed = totalUsed + incoming - maxGlobalBytes;
+            long reclaimed = 0;
+            foreach (var workspace in _workspaces.Values)
+            {
+                if (reclaimed >= needed)
+                {
+                    break;
+                }
 
-        totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
-        if (totalUsed + incoming > maxGlobalBytes)
-        {
-            throw AudioLimitExceededException.GlobalStorageFull();
+                var swept = workspace.EvictUnreferencedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
+                reclaimed += swept.BytesFreed;
+            }
+
+            totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
+            if (totalUsed + incoming > maxGlobalBytes)
+            {
+                throw AudioLimitExceededException.GlobalStorageFull();
+            }
         }
     }
 

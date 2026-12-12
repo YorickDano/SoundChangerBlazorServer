@@ -87,6 +87,15 @@ public class LimiterSampleProviderTests
         }
     }
 
+    [Fact]
+    public void Read_MisalignedBufferForStereo_ThrowsArgumentException()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(44100, channels: 2);
+        var limiter = new LimiterSampleProvider(new ArraySampleProvider(new float[128], format));
+
+        Assert.Throws<ArgumentException>(() => limiter.Read(new float[15].AsSpan()));
+    }
+
     private static double ComputeSineThd(ReadOnlySpan<float> samples, int sampleRate, double fundamentalHz)
     {
         var n = samples.Length;

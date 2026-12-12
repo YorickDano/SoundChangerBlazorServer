@@ -65,12 +65,16 @@ public sealed class LimiterSampleProvider : ISampleProvider
 
     public WaveFormat WaveFormat => _source.WaveFormat;
 
-    public int Read(float[] buffer, int offset, int count) =>
-        Read(buffer.AsSpan(offset, count));
-
     public int Read(Span<float> buffer)
     {
-        var alignedCount = (buffer.Length / _channels) * _channels;
+        if (buffer.Length % _channels != 0)
+        {
+            throw new ArgumentException(
+                $"Buffer length ({buffer.Length}) must be a multiple of the channel count ({_channels}).",
+                nameof(buffer));
+        }
+
+        var alignedCount = buffer.Length;
         if (alignedCount == 0)
         {
             return 0;
