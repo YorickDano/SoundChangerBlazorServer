@@ -1,16 +1,18 @@
 using Microsoft.AspNetCore.DataProtection;
 using SoundChanger.Core.OAuth;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
 
 namespace SoundChanger.Tests.Infrastructure;
 
+[TestCategory(TestCategory.Unit)]
 public class OAuthFlowProtectorTests
 {
     [Fact]
     public void ProtectAndUnprotect_RoundTripsTicket()
     {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         var protector = new OAuthFlowProtector(new EphemeralDataProtectionProvider(), clock);
         var ticket = new OAuthFlowTicket(
             "state-token",
@@ -28,7 +30,7 @@ public class OAuthFlowProtectorTests
     [Fact]
     public void TryUnprotect_RejectsExpiredTicket()
     {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         var protector = new OAuthFlowProtector(new EphemeralDataProtectionProvider(), clock);
         var ticket = new OAuthFlowTicket(
             "state-token",
@@ -46,7 +48,7 @@ public class OAuthFlowProtectorTests
     [Fact]
     public void TryUnprotect_RejectsTamperedOrWrongKeyPayload()
     {
-        var clock = new FakeTimeProvider();
+        var clock = TestOptions.Clock();
         var protectorA = new OAuthFlowProtector(new EphemeralDataProtectionProvider(), clock);
         var protectorB = new OAuthFlowProtector(new EphemeralDataProtectionProvider(), clock);
 

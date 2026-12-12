@@ -31,7 +31,8 @@ SoundChangerBlazorServer.sln
 ├── SoundChanger.Core/            Pure domain, tenancy & DSP (NO ASP.NET Core / Microsoft.Extensions deps)
 ├── SoundChanger.Infrastructure/  YouTube API, yt-dlp, Google OAuth HTTP/PKCE/DataProtection, SQLite v4
 ├── SoundChangerBlazorServer/     Blazor Server host, security middleware, Minimal API endpoints, thin Razor pages, ViewModels, JS interop, CSS
-└── SoundChanger.Tests/           xUnit v3 unit & WebApplicationFactory integration tests
+├── SoundChanger.Tests/           xUnit v3 unit, component & in-process integration tests (`Testing/` infra, NSubstitute, TimeProvider.Testing)
+└── SoundChanger.IntegrationTests/ Real Docker black-box integration tests (Testcontainers + WireMock + `docker-compose.test.yml`)
 ```
 
 ### Layering rules
@@ -39,7 +40,7 @@ SoundChangerBlazorServer.sln
 2. **Program to Core interfaces:** ViewModels and web services depend on Core interfaces (`IAudioService`, `IUserContext`, `IUserWorkspace`, `IYoutubeMusicService`, `IYoutubeDownloader`, etc.), never concrete Infrastructure types.
 3. **Zero `IHttpContextAccessor` in Blazor components/ViewModels:** Identity flows through `ClaimsPrincipal` (`UseAuthentication` + `WorkspaceIdentityMiddleware`) -> `ServerAuthenticationStateProvider` -> scoped `CircuitUserContext`. HTTP endpoints read `HttpContext.User` via `UserContextClaimsReader`.
 4. **Thin `.razor` components:** Pages and shared components own only markup, bindings, and minimal Blazor lifecycle hooks for JS interop. All state, validation, and orchestration live in `ViewModels/` and `Services/`.
-5. **Centralized DI:** All service, HttpClient, Authentication/Authorization, DataProtection, and options registrations live in `SoundChangerBlazorServer/DependencyInjection/ServiceCollectionExtensions.cs` (called from `Program.cs`).
+5. **Centralized DI & pipeline:** All service, HttpClient, Authentication/Authorization, DataProtection, and options registrations live in `SoundChangerBlazorServer/DependencyInjection/ServiceCollectionExtensions.cs`, and startup initialization, middleware pipeline, and endpoint mapping live in `SoundChangerBlazorServer/DependencyInjection/WebApplicationExtensions.cs` (keeping `Program.cs` declarative and minimal).
 
 ---
 
@@ -65,9 +66,9 @@ SoundChangerBlazorServer.sln
 ## 4. How Core Workflows Work (Key Files & Invariants)
 
 ### A. Multi-user Identity, Tenancy & Media Serving
-- **Files:** `SoundChanger.Core/Tenancy/*`, `SoundChangerBlazorServer/Security/*`, `SoundChangerBlazorServer/Endpoints/MediaEndpoints.cs`, `SoundChangerBlazorServer/Endpoints/AuthEndpoints.cs`, `SoundChangerBlazorServer/Services/WorkspaceIdleCleanupService.cs`, `SoundChangerBlazorServer/Program.cs`.
+- **Files:** `SoundChanger.Core/Tenancy/*`, `SoundChangerBlazorServer/Security/*`, `SoundChangerBlazorServer/Endpoints/MediaEndpoints.cs`, `SoundChangerBlazorServer/Endpoints/AuthEndpoints.cs`, `SoundChangerBlazorServer/Endpoints/HealthEndpoints.cs`, `SoundChangerBlazorServer/Services/WorkspaceIdleCleanupService.cs`, `SoundChangerBlazorServer/DependencyInjection/WebApplicationExtensions.cs`, `SoundChangerBlazorServer/Program.cs`.
 - **Invariants:**
-  - `Program.cs` middleware order: `UseForwardedHeaders` (only when `ReverseProxy:Enabled` + explicit `KnownProxies`/`KnownNetworks`) -> `ClientNetworkFilterMiddleware` (when `Access:AllowedNetworks` non-empty) -> exception/HSTS/HTTPS -> `UseStaticFiles` (`wwwroot/` only) -> `UseRouting` -> `UseAuthentication` -> `WorkspaceIdentityMiddleware` -> `UseAuthorization` -> `UseAntiforgery`.
+  - `WebApplicationExtensions.UseSoundChangerPipeline` middleware order: `UseForwardedHeaders` (only when `ReverseProxy:Enabled` + explicit `KnownProxies`/`KnownNetworks`) -> `ClientNetworkFilterMiddleware` (when `Access:AllowedNetworks` non-empty) -> exception/HSTS/HTTPS -> `UseStaticFiles` (`wwwroot/` only) -> `UseRouting` -> `UseAuthentication` -> `WorkspaceIdentityMiddleware` -> `UseAuthorization` -> `UseAntiforgery`.
   - `App_Data/Audio` is **never** mounted with `UseStaticFiles`. All audio playback/downloads use `/media/{fileName}` (`AudioFile.AudioUrl`), which resolves the workspace strictly from `HttpContext.User` claims, validates filename/extension (`.mp3`/`.wav`), enforces path containment inside `App_Data/Audio/<workspaceKey>/`, sets `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`, and serves with `enableRangeProcessing: true` (`206 Partial Content`).
   - `WorkspaceIdentityMiddleware` attaches guest `sc:workspace_key` via an unauthenticated `ClaimsIdentity` (no `authenticationType`) so `IsAuthenticated` remains `false` for guests and `[Authorize]`/`RequireAuthorization("AppAccess")` works naturally.
   - `WorkspaceCircuitHandler` increments/decrements `IUserWorkspace.ActiveCircuits` on circuit open/close so `WorkspaceIdleCleanupService` never evicts workspaces with active tabs. Directories are created lazily on first write/download.
@@ -113,7 +114,7 @@ SoundChangerBlazorServer.sln
 - **External tools (`ffmpeg`, `ffprobe`, `yt-dlp`):**
   - **Unified `PATH`-first discovery on both Windows and Linux:** `FFMpegCore` and `YoutubeDLSharp` resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from the system `PATH` by default (Windows: `winget install Gyan.FFmpeg yt-dlp.yt-dlp`; Linux/Docker: installed globally in `SoundChangerBlazorServer/Dockerfile`).
   - **Optional config override (`ExternalTools` section):** Set `ExternalTools:BinaryFolder` (or explicit `YtDlpPath` / `FFmpegPath`) to point at a custom directory on either OS without hardcoded `Tools/*.exe` or OS branches.
-  - **Startup probe (`ExternalToolsStartupCheck`):** Non-blocking startup check in `Program.cs` logs a warning with OS install instructions if `ffmpeg`, `ffprobe`, or `yt-dlp` cannot be located via `ExternalTools` or `PATH`.
+  - **Startup probe (`ExternalToolsStartupCheck`):** Non-blocking startup check in `WebApplicationExtensions.InitializeSoundChangerAsync` logs a warning with OS install instructions if `ffmpeg`, `ffprobe`, or `yt-dlp` cannot be located via `ExternalTools` or `PATH`.
 - **Audio decoding (`AudioInput`):** Uncompressed PCM/IEEE float `.wav` and `.aiff` are read directly in-process via `NAudio.Core` (`WaveFileReader`/`AiffFileReader` + `SampleChannel`); all compressed formats (`.mp3`, `.ogg`, `.flac`, `.m4a`, ADPCM `.wav`, etc.) are decoded via FFmpeg to a temporary 32-bit IEEE float WAV (`pcm_f32le`) identically on Windows and Linux.
 - **Filesystem path semantics (`FileSystemPathComparison`):** Host path case-sensitivity (used by `WorkspacePathGuard` and path reservation sets) is centralized in `SoundChanger.Core/Utils/FileSystemPathComparison.cs`.
 - **Configuration (`appsettings.json` committed with safe defaults and empty secrets; use `dotnet user-secrets`, gitignored `appsettings.Development.json`, or env vars):**
@@ -125,8 +126,10 @@ SoundChangerBlazorServer.sln
   - `YoutubeDownloaderSettings:BaseVideoUrl`, `BasePlaylistUrl`
   - `Google:ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `TokenUrl`, `AuthUrl` (add both `/signin-google` and `/oauthcallback` to Google Cloud Console Authorized Redirect URIs)
   - `YoutubeCache:DatabasePath` / `Storage:DatabasePath` (default `App_Data/youtube-cache.db`)
+  - `Storage:AudioPath` (default `App_Data/Audio`; overridden to temp directories by integration test hosts)
   - `ExternalTools:BinaryFolder`, `YtDlpPath`, `FFmpegPath` (optional; leave empty to use `PATH` on Windows & Linux)
   - `DataProtection:KeysPath` (default `DataProtectionKeys`), `CertificatePath`, `CertificatePassword` (unified cross-platform `.pfx` encryption)
+  - `GET /health` anonymous liveness endpoint (used by Docker `HEALTHCHECK` and integration readiness probes even when `Access:RequireSignIn=true`)
   - `HttpsRedirection:Enabled` (default `true`; `false` in `docker-compose.override.yml`)
   - `AudioLimits:*` (quotas, durations, upload size, job concurrency/queue, playlist cap) and `RateLimits:*` (`Enabled`, `Search`/`Download`/`Upload`/`Process` with `PermitLimit` + `WindowSeconds`)
 
@@ -149,8 +152,18 @@ SoundChangerBlazorServer.sln
 dotnet build SoundChangerBlazorServer.sln
 dotnet build SoundChangerBlazorServer.sln -c Release
 
-# Run all unit & integration tests (via Microsoft.Testing.Platform)
+# Run all fast unit, component & in-process integration tests (no Docker required)
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
+
+# Run only a specific test category (Unit / Integration / Persistence / AudioDsp)
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-trait Category=Unit
+
+# Run real Docker integration tests via Testcontainers (auto-builds Dockerfile + WireMock)
+dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
+
+# Run real Docker black-box stack via docker-compose (SUT + WireMock + test-runner)
+docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+docker compose -f docker-compose.test.yml down -v --remove-orphans
 
 # Run locally (HTTPS: https://localhost:7242)
 dotnet run --project SoundChangerBlazorServer
@@ -164,7 +177,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 ## 8. CI & Automation
 
-- **Build & Test (`.github/workflows/ci-tests.yml`):** Runs on `push`/`pull_request` to `master` (and manual `workflow_dispatch`) across both `ubuntu-latest` and `windows-latest` with .NET 10, NuGet caching, Release build of `SoundChangerBlazorServer.sln`, and `dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build`.
+- **Build & Test (`.github/workflows/ci-tests.yml`):** Runs on `push`/`pull_request` to `master` (and manual `workflow_dispatch`) across both `ubuntu-latest` and `windows-latest` with .NET 10, NuGet caching, Release build of `SoundChangerBlazorServer.sln`, `SoundChanger.Tests`, and a follow-up `docker-integration-tests` job on `ubuntu-latest` executing both `SoundChanger.IntegrationTests` (Testcontainers) and `docker-compose.test.yml`.
+- **Test infrastructure conventions (`SoundChanger.Tests/Testing/`):**
+  - Use DI-backed harnesses (`TestServiceContainer`, `StudioTestHarness`, `CutterTestHarness`, `YoutubeMusicTestHarness`, `AudioPlayerTestHarness`, `LayoutTestHarness`, `OAuthTestHarness`, `GoogleSignInTestHarness`) rather than manually calling multi-dependency constructors in tests.
+  - Reuse stateful fakes from `Testing/Fakes/` (`FakeYoutubeDownloader`, `FakeTokenStorageService`, `FakeYoutubeTracksStore`, `FakeYoutubeMusicService`, `FakeUserContext`, `ObservableFakeTimeProvider`) and use `NSubstitute` for lightweight interaction verification or new interfaces.
+  - Use `TestWorkspace`, `TestWorkspaceManager`, `SqliteTestDatabase`, `AudioTestFiles` (in-memory cached WAV/AIFF), and `SoundChangerWebAppFactory` (`DefaultWebAppFixture` / `RequireSignInWebAppFixture`) for isolated, leak-free tests; never touch `SoundChangerBlazorServer/App_Data/Audio` from tests.
 - **AI PR Code Review (`.github/workflows/ai-pr-review.yml`, `.github/scripts/ai_pr_review.py`):** Runs on pull requests (and via manual `workflow_dispatch`) using the **Google AI Studio Gemini API** free tier (`GEMINI_API_KEY` repository secret). Defaults to `gemini-3.8-flash` (override via repo variable `AI_REVIEW_MODEL`, falls back to `gemini-3.6-flash` / `gemini-3.5-flash-lite` / `gemini-4-hydrogen`), loads conventions from `AGENTS.md`, and maintains a single sticky review comment per PR in English.
 
 ---

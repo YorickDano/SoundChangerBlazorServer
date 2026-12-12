@@ -2,10 +2,12 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.Unit)]
 public class AudioJobSchedulerTests
 {
     private static AudioLimitsOptions Limits(int concurrent, int queued) => new()
@@ -20,18 +22,18 @@ public class AudioJobSchedulerTests
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 4, queued: 4));
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var workspaceKey = WorkspaceKey.CreateGuest();
+        var ct = TestContext.Current.CancellationToken;
 
-        var first = scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => gate.Task);
+        var first = scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
 
         var ex = await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
-            scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true)));
+            scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
         Assert.Equal(AudioJobRejectedException.WorkspaceBusyMessage, ex.Message);
 
         gate.SetResult(true);
         Assert.True(await first);
 
-        // The workspace slot is released once the first job finishes.
-        Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true)));
+        Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 
     [Fact]
@@ -46,13 +48,13 @@ public class AudioJobSchedulerTests
         var processingGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var downloadGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var workspaceKey = WorkspaceKey.CreateGuest();
+        var ct = TestContext.Current.CancellationToken;
 
-        var processing = scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => processingGate.Task);
-        var download = scheduler.RunAsync(workspaceKey, AudioJobKind.Download, _ => downloadGate.Task);
+        var processing = scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => processingGate.Task, cancellationToken: ct);
+        var download = scheduler.RunAsync(workspaceKey, AudioJobKind.Download, _ => downloadGate.Task, cancellationToken: ct);
 
-        // Second job in the same lane is still rejected.
         await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
-            scheduler.RunAsync(workspaceKey, AudioJobKind.Download, _ => Task.FromResult(true)));
+            scheduler.RunAsync(workspaceKey, AudioJobKind.Download, _ => Task.FromResult(true), cancellationToken: ct));
 
         processingGate.SetResult(true);
         downloadGate.SetResult(true);
@@ -67,8 +69,9 @@ public class AudioJobSchedulerTests
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 1, queued: 5));
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var states = new List<AudioJobState>();
+        var ct = TestContext.Current.CancellationToken;
 
-        var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task);
+        var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
         var second = scheduler.RunAsync(
             WorkspaceKey.CreateGuest(),
             AudioJobKind.Processing,
@@ -79,7 +82,8 @@ public class AudioJobSchedulerTests
                 {
                     states.Add(state);
                 }
-            });
+            },
+            ct);
 
         Assert.False(second.IsCompleted);
         Assert.Equal(2, scheduler.GetPendingCount(AudioJobKind.Processing));
@@ -89,7 +93,7 @@ public class AudioJobSchedulerTests
         await first;
         Assert.Equal(42, await second);
 
-        Assert.Equal(new[] { AudioJobState.Queued, AudioJobState.Running, AudioJobState.Idle }, states);
+        Assert.Equal([AudioJobState.Queued, AudioJobState.Running, AudioJobState.Idle], states);
         Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
         Assert.Equal(0, scheduler.GetQueuedCount(AudioJobKind.Processing));
     }
@@ -102,8 +106,9 @@ public class AudioJobSchedulerTests
         using var cts = new CancellationTokenSource();
         var secondWorkspace = WorkspaceKey.CreateGuest();
         var states = new List<AudioJobState>();
+        var ct = TestContext.Current.CancellationToken;
 
-        var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task);
+        var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
         var second = scheduler.RunAsync(
             secondWorkspace,
             AudioJobKind.Processing,
@@ -123,13 +128,13 @@ public class AudioJobSchedulerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
 
         Assert.Equal(1, scheduler.GetPendingCount(AudioJobKind.Processing));
-        Assert.Equal(new[] { AudioJobState.Queued, AudioJobState.Idle }, states);
+        Assert.Equal([AudioJobState.Queued, AudioJobState.Idle], states);
 
         gate.SetResult(true);
         await first;
 
         Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
-        Assert.True(await scheduler.RunAsync(secondWorkspace, AudioJobKind.Processing, _ => Task.FromResult(true)));
+        Assert.True(await scheduler.RunAsync(secondWorkspace, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 
     [Fact]
@@ -137,16 +142,18 @@ public class AudioJobSchedulerTests
     {
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 1, queued: 1));
         var workspaceKey = WorkspaceKey.CreateGuest();
+        var ct = TestContext.Current.CancellationToken;
 
         var result = await scheduler.RunAsync(
             workspaceKey,
             AudioJobKind.Processing,
             _ => Task.FromResult("ok"),
-            _ => throw new InvalidOperationException("broken UI subscriber"));
+            _ => throw new InvalidOperationException("broken UI subscriber"),
+            ct);
 
         Assert.Equal("ok", result);
         Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
-        Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true)));
+        Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 
     [Fact]
@@ -154,11 +161,12 @@ public class AudioJobSchedulerTests
     {
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 1, queued: 0));
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
 
-        var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task);
+        var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
 
         var ex = await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
-            scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => Task.FromResult(true)));
+            scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
         Assert.Equal(AudioJobRejectedException.ServerBusyMessage, ex.Message);
 
         gate.SetResult(true);
@@ -176,13 +184,15 @@ public class AudioJobSchedulerTests
             MaxQueuedJobs = 0
         });
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
 
-        var processing = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task);
+        var processing = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
 
         Assert.True(await scheduler.RunAsync(
             WorkspaceKey.CreateGuest(),
             AudioJobKind.Download,
-            _ => Task.FromResult(true)));
+            _ => Task.FromResult(true),
+            cancellationToken: ct));
 
         gate.SetResult(true);
         await processing;
@@ -193,54 +203,53 @@ public class AudioJobSchedulerTests
     {
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 1, queued: 0));
         var workspaceKey = WorkspaceKey.CreateGuest();
+        var ct = TestContext.Current.CancellationToken;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            scheduler.RunAsync<bool>(workspaceKey, AudioJobKind.Processing, _ => throw new InvalidOperationException("boom")));
+            scheduler.RunAsync<bool>(
+                workspaceKey,
+                AudioJobKind.Processing,
+                _ => throw new InvalidOperationException("boom"),
+                cancellationToken: ct));
 
         Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
-        Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true)));
+        Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 
     [Fact]
     public async Task UserWorkspace_RunJobAsync_RaisesJobStateChangedAndEndsIdle()
     {
-        using var temp = new TempDirectory();
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 1, queued: 1));
-        using var workspace = new UserWorkspace(
-            WorkspaceKey.CreateGuest(),
-            temp.Path,
-            new NullYoutubeDownloader(),
-            jobScheduler: scheduler);
+        using var testWs = new TestWorkspace(jobScheduler: scheduler);
         var observed = new List<AudioJobState>();
-        workspace.JobStateChanged += () => observed.Add(workspace.JobState);
+        testWs.Workspace.JobStateChanged += () => observed.Add(testWs.Workspace.JobState);
 
-        var result = await workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult("done"));
+        var result = await testWs.Workspace.RunJobAsync(
+            AudioJobKind.Processing,
+            _ => Task.FromResult("done"),
+            TestContext.Current.CancellationToken);
 
         Assert.Equal("done", result);
-        Assert.Equal(new[] { AudioJobState.Running, AudioJobState.Idle }, observed);
-        Assert.Equal(AudioJobState.Idle, workspace.JobState);
+        Assert.Equal([AudioJobState.Running, AudioJobState.Idle], observed);
+        Assert.Equal(AudioJobState.Idle, testWs.Workspace.JobState);
     }
 
     [Fact]
     public async Task UserWorkspace_FallbackWithoutScheduler_RejectsConcurrentSameKindJob()
     {
-        using var temp = new TempDirectory();
-        using var workspace = new UserWorkspace(
-            WorkspaceKey.CreateGuest(),
-            temp.Path,
-            new NullYoutubeDownloader());
+        using var testWs = new TestWorkspace();
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
 
-        var first = workspace.RunJobAsync(AudioJobKind.Processing, _ => gate.Task);
+        var first = testWs.Workspace.RunJobAsync(AudioJobKind.Processing, _ => gate.Task, ct);
 
         await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
-            workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true)));
+            testWs.Workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct));
 
-        // A Download job can still run concurrently in the same workspace.
-        Assert.True(await workspace.RunJobAsync(AudioJobKind.Download, _ => Task.FromResult(true)));
+        Assert.True(await testWs.Workspace.RunJobAsync(AudioJobKind.Download, _ => Task.FromResult(true), ct));
 
         gate.SetResult(true);
         Assert.True(await first);
-        Assert.Equal(AudioJobState.Idle, workspace.JobState);
+        Assert.Equal(AudioJobState.Idle, testWs.Workspace.JobState);
     }
 }

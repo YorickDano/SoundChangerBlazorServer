@@ -1,0 +1,86 @@
+using Microsoft.Extensions.Options;
+using SoundChanger.Core.Options;
+using SoundChangerBlazorServer.Endpoints;
+using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Services.Interfaces;
+
+namespace SoundChangerBlazorServer.DependencyInjection;
+
+public static class WebApplicationExtensions
+{
+    public static async Task InitializeSoundChangerAsync(this WebApplication app)
+    {
+        var clearService = app.Services.GetRequiredService<IClearService>();
+        await clearService.ClearFiles();
+
+        var dpDiagnostics = app.Services.GetRequiredService<DataProtectionDiagnostics>();
+        if (dpDiagnostics.KeysUnencrypted && app.Environment.IsProduction())
+        {
+            app.Logger.LogWarning(
+                "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for production multi-user deployments.");
+        }
+
+        ExternalToolsStartupCheck.LogMissingTools(
+            app.Services.GetRequiredService<ExternalToolsOptions>(),
+            app.Logger);
+    }
+
+    public static WebApplication UseSoundChangerPipeline(this WebApplication app)
+    {
+        var reverseProxyOptions = app.Services.GetRequiredService<IOptions<ReverseProxyOptions>>().Value;
+        var forwardedHeadersOptions = reverseProxyOptions.BuildForwardedHeadersOptions();
+        if (forwardedHeadersOptions is not null)
+        {
+            app.UseForwardedHeaders(forwardedHeadersOptions);
+        }
+
+        var accessOptions = app.Services.GetRequiredService<IOptions<AccessOptions>>().Value;
+        if (accessOptions.HasNetworkAllowlist)
+        {
+            app.UseMiddleware<ClientNetworkFilterMiddleware>();
+        }
+
+        if (!app.Environment.IsDevelopment())
+        {
+            app.UseExceptionHandler("/Error");
+            app.UseHsts();
+        }
+
+        if (app.Configuration.GetValue("HttpsRedirection:Enabled", true))
+        {
+            app.UseHttpsRedirection();
+        }
+
+        app.UseStaticFiles();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseMiddleware<WorkspaceIdentityMiddleware>();
+        app.UseAuthorization();
+        app.UseAntiforgery();
+
+        return app;
+    }
+
+    public static WebApplication MapSoundChangerEndpoints(this WebApplication app)
+    {
+        var accessOptions = app.Services.GetRequiredService<IOptions<AccessOptions>>().Value;
+
+        app.MapHealthEndpoints();
+        app.MapAuthEndpoints();
+        app.MapYoutubeOAuthEndpoints(accessOptions.RequireSignIn);
+        app.MapMediaEndpoints(accessOptions.RequireSignIn);
+        app.MapRazorPages();
+
+        var blazorHub = app.MapBlazorHub();
+        var fallback = app.MapFallbackToPage("/_Host");
+
+        if (accessOptions.RequireSignIn)
+        {
+            blazorHub.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
+            fallback.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
+        }
+
+        return app;
+    }
+}

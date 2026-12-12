@@ -1,6 +1,6 @@
 using SoundChanger.Core.Tenancy;
 
-namespace SoundChanger.Tests.TestHelpers;
+namespace SoundChanger.Tests.Testing.Fakes;
 
 internal sealed class FakeUserContext : IUserContext
 {
@@ -14,21 +14,30 @@ internal sealed class FakeUserContext : IUserContext
     public static FakeUserContext Authenticated(
         string userId = "google:user-1",
         string? email = "user1@example.com",
-        string? displayName = "User One") =>
+        string? displayName = "User One",
+        string? avatarUrl = null,
+        string? clientIp = null) =>
         new(new UserContextSnapshot(
             WorkspaceKey.ForUser(userId),
             userId,
             IsAuthenticated: true,
             email,
             displayName,
-            AvatarUrl: null));
+            avatarUrl,
+            CookiesUnavailable: false,
+            ClientIp: clientIp));
 
-    public static FakeUserContext Guest(string? workspaceKey = null) =>
+    public static FakeUserContext Guest(
+        string? workspaceKey = null,
+        string? clientIp = null,
+        bool cookiesUnavailable = false) =>
         new(new UserContextSnapshot(
             workspaceKey ?? WorkspaceKey.CreateGuest(),
             UserId: null,
             IsAuthenticated: false,
             Email: null,
             DisplayName: null,
-            AvatarUrl: null));
+            AvatarUrl: null,
+            CookiesUnavailable: cookiesUnavailable,
+            ClientIp: clientIp));
 }

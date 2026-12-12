@@ -1,17 +1,23 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services.Interfaces;
 
-namespace SoundChanger.Tests.TestHelpers;
+namespace SoundChanger.Tests.Testing.Fakes;
 
 internal sealed class FakeGoogleTokenService : IGoogleTokenService
 {
-    public int ExchangeCalls { get; private set; }
-    public int RefreshCalls { get; private set; }
-    public int RevokeCalls { get; private set; }
+    private int _exchangeCalls;
+    private int _refreshCalls;
+    private int _revokeCalls;
+
+    public int ExchangeCalls => Volatile.Read(ref _exchangeCalls);
+    public int RefreshCalls => Volatile.Read(ref _refreshCalls);
+    public int RevokeCalls => Volatile.Read(ref _revokeCalls);
+
     public string? LastCode { get; private set; }
     public string? LastCodeVerifier { get; private set; }
     public string? LastRefreshToken { get; private set; }
     public string? LastRevokedToken { get; private set; }
+
     public GoogleTokenResponse? ExchangeResult { get; set; }
     public GoogleTokenResponse? RefreshResult { get; set; }
     public Func<string, CancellationToken, Task<GoogleTokenResponse>>? OnRefresh { get; set; }
@@ -22,7 +28,7 @@ internal sealed class FakeGoogleTokenService : IGoogleTokenService
         string codeVerifier,
         CancellationToken cancellationToken = default)
     {
-        ExchangeCalls++;
+        Interlocked.Increment(ref _exchangeCalls);
         LastCode = code;
         LastCodeVerifier = codeVerifier;
         return Task.FromResult(ExchangeResult ?? new GoogleTokenResponse
@@ -37,7 +43,7 @@ internal sealed class FakeGoogleTokenService : IGoogleTokenService
         string refreshToken,
         CancellationToken cancellationToken = default)
     {
-        RefreshCalls++;
+        Interlocked.Increment(ref _refreshCalls);
         LastRefreshToken = refreshToken;
 
         if (OnRefresh is not null)
@@ -57,14 +63,11 @@ internal sealed class FakeGoogleTokenService : IGoogleTokenService
         string token,
         CancellationToken cancellationToken = default)
     {
-        RevokeCalls++;
+        Interlocked.Increment(ref _revokeCalls);
         LastRevokedToken = token;
 
-        if (OnRevoke is not null)
-        {
-            return OnRevoke(token, cancellationToken);
-        }
-
-        return Task.CompletedTask;
+        return OnRevoke is not null
+            ? OnRevoke(token, cancellationToken)
+            : Task.CompletedTask;
     }
 }

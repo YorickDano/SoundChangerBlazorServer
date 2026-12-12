@@ -1,9 +1,11 @@
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.YouTube;
+using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Infrastructure;
 
+[TestCategory(TestCategory.Unit)]
 public class YoutubeDownloadPolicyTests
 {
     private static readonly AudioLimitsOptions Limits = new() { MaxTrackDurationMinutes = 30 };

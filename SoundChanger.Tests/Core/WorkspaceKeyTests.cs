@@ -1,7 +1,9 @@
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.Unit)]
 public class WorkspaceKeyTests
 {
     [Fact]

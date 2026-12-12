@@ -1,7 +1,9 @@
 using SoundChanger.Infrastructure.YouTube;
+using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Infrastructure;
 
+[TestCategory(TestCategory.Unit)]
 public class YoutubeSearchCacheTests
 {
     [Theory]
@@ -73,18 +75,19 @@ public class YoutubeSearchCacheTests
         using var cache = new YoutubeSearchCache();
         var attempts = 0;
 
+        var ct = TestContext.Current.CancellationToken;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             cache.GetOrCreateAsync<string>("yt:search:video:flaky", () =>
             {
                 attempts++;
                 return Task.FromException<string>(new InvalidOperationException("transient"));
-            }));
+            }, ct));
 
         var value = await cache.GetOrCreateAsync("yt:search:video:flaky", () =>
         {
             attempts++;
             return Task.FromResult("recovered");
-        });
+        }, ct);
 
         Assert.Equal("recovered", value);
         Assert.Equal(2, attempts);

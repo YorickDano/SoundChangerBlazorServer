@@ -5,37 +5,44 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
-using SoundChanger.Tests.TestHelpers;
+using Microsoft.Extensions.Hosting;
+using NSubstitute;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.DependencyInjection;
 
 namespace SoundChanger.Tests.Security;
 
+[TestCategory(TestCategory.Unit)]
 public class DataProtectionConfigurationTests
 {
     [Fact]
     public void AddSoundChanger_WithoutCertificate_MarksKeysUnencryptedConsistentlyAcrossPlatforms()
     {
-        using var temp = new TempDirectory();
-        var keysPath = Path.Combine(temp.Path, "keys");
+        using var dir = new TestDirectory();
         var config = BuildConfig(new Dictionary<string, string?>
         {
-            ["DataProtection:KeysPath"] = keysPath,
-            ["YoutubeCache:DatabasePath"] = Path.Combine(temp.Path, "cache.db")
+            ["Storage:AudioPath"] = dir.SubDirectory("audio"),
+            ["DataProtection:KeysPath"] = dir.File("keys"),
+            ["YoutubeCache:DatabasePath"] = dir.File("cache.db")
         });
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSoundChanger(config, new FakeWebHostEnvironment(temp.Path), out var unencrypted);
+        services.AddSoundChanger(config, CreateHostEnvironment(dir.Path));
 
-        Assert.True(unencrypted);
+        using var provider = services.BuildServiceProvider();
+        var diagnostics = provider.GetRequiredService<DataProtectionDiagnostics>();
+
+        Assert.True(diagnostics.KeysUnencrypted);
     }
 
     [Fact]
     public void AddSoundChanger_WithPfxCertificate_EncryptsKeysOnDiskAcrossPlatforms()
     {
-        using var temp = new TempDirectory();
-        var keysPath = Path.Combine(temp.Path, "keys");
-        var pfxPath = Path.Combine(temp.Path, "dp-cert.pfx");
+        using var dir = new TestDirectory();
+        var keysPath = dir.File("keys");
+        var pfxPath = dir.File("dp-cert.pfx");
         const string password = "test-cert-password-123";
 
         using (var rsa = RSA.Create(2048))
@@ -52,19 +59,21 @@ public class DataProtectionConfigurationTests
 
         var config = BuildConfig(new Dictionary<string, string?>
         {
+            ["Storage:AudioPath"] = dir.SubDirectory("audio"),
             ["DataProtection:KeysPath"] = keysPath,
             ["DataProtection:CertificatePath"] = pfxPath,
             ["DataProtection:CertificatePassword"] = password,
-            ["YoutubeCache:DatabasePath"] = Path.Combine(temp.Path, "cache.db")
+            ["YoutubeCache:DatabasePath"] = dir.File("cache.db")
         });
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSoundChanger(config, new FakeWebHostEnvironment(temp.Path), out var unencrypted);
-
-        Assert.False(unencrypted);
+        services.AddSoundChanger(config, CreateHostEnvironment(dir.Path));
 
         using var provider = services.BuildServiceProvider();
+        var diagnostics = provider.GetRequiredService<DataProtectionDiagnostics>();
+        Assert.False(diagnostics.KeysUnencrypted);
+
         var protector = provider.GetRequiredService<IDataProtectionProvider>()
             .CreateProtector("SoundChanger.Test");
 
@@ -80,13 +89,15 @@ public class DataProtectionConfigurationTests
     private static IConfiguration BuildConfig(Dictionary<string, string?> values) =>
         new ConfigurationBuilder().AddInMemoryCollection(values).Build();
 
-    private sealed class FakeWebHostEnvironment(string contentRootPath) : IWebHostEnvironment
+    private static IWebHostEnvironment CreateHostEnvironment(string contentRootPath)
     {
-        public string ApplicationName { get; set; } = "SoundChangerBlazorServer";
-        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
-        public string WebRootPath { get; set; } = Path.Combine(contentRootPath, "wwwroot");
-        public string EnvironmentName { get; set; } = "Production";
-        public string ContentRootPath { get; set; } = contentRootPath;
-        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+        var env = Substitute.For<IWebHostEnvironment>();
+        env.ApplicationName.Returns("SoundChangerBlazorServer");
+        env.EnvironmentName.Returns(Environments.Production);
+        env.ContentRootPath.Returns(contentRootPath);
+        env.WebRootPath.Returns(Path.Combine(contentRootPath, "wwwroot"));
+        env.ContentRootFileProvider.Returns(new NullFileProvider());
+        env.WebRootFileProvider.Returns(new NullFileProvider());
+        return env;
     }
 }

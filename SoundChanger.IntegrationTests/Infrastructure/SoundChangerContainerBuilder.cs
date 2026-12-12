@@ -1,0 +1,149 @@
+using System.Net;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Networks;
+
+namespace SoundChanger.IntegrationTests.Infrastructure;
+
+/// <summary>
+/// Clean fluent builder for launching the real SoundChanger Docker container with
+/// production-equivalent settings and explicit health readiness waiting.
+/// </summary>
+public sealed class SoundChangerContainerBuilder
+{
+    public const int ContainerHttpPort = 8080;
+
+    private readonly string _imageName;
+    private readonly Dictionary<string, string> _environment = new(StringComparer.Ordinal)
+    {
+        ["ASPNETCORE_ENVIRONMENT"] = "Production",
+        ["ASPNETCORE_HTTP_PORTS"] = ContainerHttpPort.ToString(),
+        ["HttpsRedirection__Enabled"] = "false",
+        ["AllowedHosts"] = "*"
+    };
+    private readonly List<(string HostPath, string ContainerPath)> _bindMounts = [];
+    private INetwork? _network;
+    private string? _networkAlias;
+    private HttpStatusCode _expectedHealthStatus = HttpStatusCode.OK;
+
+    public SoundChangerContainerBuilder(string imageName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(imageName);
+        _imageName = imageName;
+    }
+
+    public SoundChangerContainerBuilder WithEnvironment(string key, string value)
+    {
+        _environment[key] = value;
+        return this;
+    }
+
+    public SoundChangerContainerBuilder WithNetwork(INetwork network, string alias = "soundchanger-sut")
+    {
+        _network = network;
+        _networkAlias = alias;
+        return this;
+    }
+
+    public SoundChangerContainerBuilder WithBindMount(string hostPath, string containerPath)
+    {
+        Directory.CreateDirectory(hostPath);
+        _bindMounts.Add((hostPath, containerPath));
+        return this;
+    }
+
+    public SoundChangerContainerBuilder WithVolumes(ContainerVolumePair volumes)
+    {
+        ArgumentNullException.ThrowIfNull(volumes);
+        return WithBindMount(volumes.DataProtectionKeysDir, "/app/DataProtectionKeys")
+            .WithBindMount(volumes.AppDataDir, "/app/App_Data");
+    }
+
+    public SoundChangerContainerBuilder WithGoogleOAuth(
+        string clientId,
+        string clientSecret,
+        string authUrl,
+        string tokenUrl,
+        string redirectUri = "http://localhost:8080/oauthcallback")
+    {
+        _environment["Google__ClientId"] = clientId;
+        _environment["Google__ClientSecret"] = clientSecret;
+        _environment["Google__AuthUrl"] = authUrl;
+        _environment["Google__TokenUrl"] = tokenUrl;
+        _environment["Google__RedirectUri"] = redirectUri;
+        _environment["Google__Scope"] = "https://www.googleapis.com/auth/youtube.readonly";
+        return this;
+    }
+
+    public SoundChangerContainerBuilder WithRequireSignIn(params string[] allowedEmails)
+    {
+        _environment["Access__RequireSignIn"] = "true";
+        for (var i = 0; i < allowedEmails.Length; i++)
+        {
+            _environment[$"Access__AllowedEmails__{i}"] = allowedEmails[i];
+        }
+
+        return this;
+    }
+
+    public SoundChangerContainerBuilder WithAllowedNetworks(params string[] cidrs)
+    {
+        for (var i = 0; i < cidrs.Length; i++)
+        {
+            _environment[$"Access__AllowedNetworks__{i}"] = cidrs[i];
+        }
+
+        return this;
+    }
+
+    public SoundChangerContainerBuilder WithReverseProxy(params string[] knownNetworks)
+    {
+        _environment["ReverseProxy__Enabled"] = "true";
+        for (var i = 0; i < knownNetworks.Length; i++)
+        {
+            _environment[$"ReverseProxy__KnownNetworks__{i}"] = knownNetworks[i];
+        }
+
+        return this;
+    }
+
+    public SoundChangerContainerBuilder ExpectHealthStatus(HttpStatusCode statusCode)
+    {
+        _expectedHealthStatus = statusCode;
+        return this;
+    }
+
+    public IContainer Build()
+    {
+        var builder = new ContainerBuilder(_imageName)
+            .WithPortBinding(ContainerHttpPort, assignRandomHostPort: true);
+
+        foreach (var (key, value) in _environment)
+        {
+            builder = builder.WithEnvironment(key, value);
+        }
+
+        if (_network is not null)
+        {
+            builder = builder.WithNetwork(_network);
+            if (!string.IsNullOrWhiteSpace(_networkAlias))
+            {
+                builder = builder.WithNetworkAliases(_networkAlias);
+            }
+        }
+
+        foreach (var (hostPath, containerPath) in _bindMounts)
+        {
+            builder = builder.WithBindMount(hostPath, containerPath);
+        }
+
+        builder = builder.WithWaitStrategy(
+            Wait.ForUnixContainer()
+                .UntilHttpRequestIsSucceeded(r => r
+                    .ForPort(ContainerHttpPort)
+                    .ForPath("/health")
+                    .ForStatusCode(_expectedHealthStatus)));
+
+        return builder.Build();
+    }
+}

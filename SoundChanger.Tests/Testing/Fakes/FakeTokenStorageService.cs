@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using SoundChanger.Core.Services.Interfaces;
 
-namespace SoundChanger.Tests.TestHelpers;
+namespace SoundChanger.Tests.Testing.Fakes;
 
 internal sealed class FakeTokenStorageService : ITokenStorageService
 {
@@ -14,9 +14,14 @@ internal sealed class FakeTokenStorageService : ITokenStorageService
     public int StoreCalls => Volatile.Read(ref _storeCalls);
     public int ClearCalls => Volatile.Read(ref _clearCalls);
 
-    public void Seed(string userId, string? accessToken, string? refreshToken = null, DateTime? expiresAt = null)
+    public FakeTokenStorageService Seed(
+        string userId,
+        string? accessToken,
+        string? refreshToken = null,
+        DateTime? expiresAt = null)
     {
         _tokens[userId] = new StoredToken(accessToken, refreshToken, expiresAt ?? DateTime.MinValue);
+        return this;
     }
 
     public Task StoreTokensAsync(

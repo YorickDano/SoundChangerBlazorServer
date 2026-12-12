@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.WebUtilities;
 using SoundChanger.Core.OAuth;
 using SoundChanger.Core.Options;
+using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.Unit)]
 public class GoogleAuthorizationUrlBuilderTests
 {
     [Fact]

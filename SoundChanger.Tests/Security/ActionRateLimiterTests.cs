@@ -1,31 +1,27 @@
 using System.Net;
-using Microsoft.Extensions.Options;
-using SoundChanger.Core.Tenancy;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Security;
 
+[TestCategory(TestCategory.Unit)]
 public class ActionRateLimiterTests
 {
     private static ActionRateLimiter CreateLimiter(int permitLimit, bool enabled = true) =>
-        new(Options.Create(new RateLimitOptions
+        TestRateLimiters.Configure(o =>
         {
-            Enabled = enabled,
-            Search = new RateLimitRule { PermitLimit = permitLimit, WindowSeconds = 600 }
-        }));
-
-    private static UserContextSnapshot Guest(string? clientIp) =>
-        new(WorkspaceKey.CreateGuest(), null, false, null, null, null, ClientIp: clientIp);
-
-    private static UserContextSnapshot User(string userId, string? clientIp = "203.0.113.7") =>
-        new(WorkspaceKey.ForUser(userId), userId, true, null, null, null, ClientIp: clientIp);
+            o.Enabled = enabled;
+            o.Search = new RateLimitRule { PermitLimit = permitLimit, WindowSeconds = 600 };
+        });
 
     [Fact]
     public void EnsureAllowed_ThrowsWithRetryAfterOncePermitsAreUsed()
     {
         using var limiter = CreateLimiter(permitLimit: 2);
-        var caller = Guest("198.51.100.1");
+        var caller = ClaimsPrincipalBuilder.GuestSnapshot("198.51.100.1");
 
         limiter.EnsureAllowed(RateLimitedAction.Search, caller);
         limiter.EnsureAllowed(RateLimitedAction.Search, caller);
@@ -41,12 +37,11 @@ public class ActionRateLimiterTests
     {
         using var limiter = CreateLimiter(permitLimit: 1);
 
-        // A fresh guest cookie does not reset the limit for the same address.
-        limiter.EnsureAllowed(RateLimitedAction.Search, Guest("198.51.100.1"));
+        limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.GuestSnapshot("198.51.100.1"));
         Assert.Throws<RateLimitExceededException>(() =>
-            limiter.EnsureAllowed(RateLimitedAction.Search, Guest("198.51.100.1")));
+            limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.GuestSnapshot("198.51.100.1")));
 
-        limiter.EnsureAllowed(RateLimitedAction.Search, Guest("198.51.100.2"));
+        limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.GuestSnapshot("198.51.100.2"));
     }
 
     [Fact]
@@ -54,18 +49,18 @@ public class ActionRateLimiterTests
     {
         using var limiter = CreateLimiter(permitLimit: 1);
 
-        limiter.EnsureAllowed(RateLimitedAction.Search, User("google:a"));
-        limiter.EnsureAllowed(RateLimitedAction.Search, User("google:b"));
+        limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.UserSnapshot("google:a"));
+        limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.UserSnapshot("google:b"));
 
         Assert.Throws<RateLimitExceededException>(() =>
-            limiter.EnsureAllowed(RateLimitedAction.Search, User("google:a", clientIp: "192.0.2.50")));
+            limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.UserSnapshot("google:a", clientIp: "192.0.2.50")));
     }
 
     [Fact]
     public void EnsureAllowed_ActionsHaveIndependentBudgets()
     {
         using var limiter = CreateLimiter(permitLimit: 1);
-        var caller = Guest("198.51.100.1");
+        var caller = ClaimsPrincipalBuilder.GuestSnapshot("198.51.100.1");
 
         limiter.EnsureAllowed(RateLimitedAction.Search, caller);
         limiter.EnsureAllowed(RateLimitedAction.Upload, caller);
@@ -75,7 +70,7 @@ public class ActionRateLimiterTests
     public void EnsureAllowed_DisabledNeverThrows()
     {
         using var limiter = CreateLimiter(permitLimit: 1, enabled: false);
-        var caller = Guest("198.51.100.1");
+        var caller = ClaimsPrincipalBuilder.GuestSnapshot("198.51.100.1");
 
         for (var i = 0; i < 5; i++)
         {
@@ -86,7 +81,7 @@ public class ActionRateLimiterTests
     [Fact]
     public void GetPartitionKey_FallsBackToWorkspaceWithoutClientIp()
     {
-        var guest = Guest(clientIp: null);
+        var guest = ClaimsPrincipalBuilder.GuestSnapshot(clientIp: null);
 
         Assert.Equal("ws:" + guest.WorkspaceKey, ActionRateLimiter.GetPartitionKey(guest));
     }
@@ -118,7 +113,7 @@ public class ActionRateLimiterTests
 
         for (var i = 0; i < 100; i++)
         {
-            limiter.EnsureAllowed(RateLimitedAction.Search, Guest($"198.51.100.{i}"));
+            limiter.EnsureAllowed(RateLimitedAction.Search, ClaimsPrincipalBuilder.GuestSnapshot($"198.51.100.{i}"));
         }
     }
 }

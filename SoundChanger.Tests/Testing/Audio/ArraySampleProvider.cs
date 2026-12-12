@@ -1,6 +1,6 @@
 using NAudio.Wave;
 
-namespace SoundChanger.Tests.TestHelpers;
+namespace SoundChanger.Tests.Testing.Audio;
 
 internal sealed class ArraySampleProvider : ISampleProvider
 {

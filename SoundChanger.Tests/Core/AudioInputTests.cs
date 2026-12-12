@@ -1,18 +1,21 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Options;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.AudioDsp)]
 public class AudioInputTests
 {
     [Fact]
     public void Open_ReadsPcm16WaveDirectlyAsIeeeFloat()
     {
-        using var temp = new TempDirectory();
-        var path = WriteStereoPcm16Wave(temp.File("pcm16.wav"), new WaveFormat(44100, 16, 2));
+        using var dir = new TestDirectory();
+        var path = WriteStereoPcm16Wave(dir.File("pcm16.wav"), new WaveFormat(44100, 16, 2));
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -31,8 +34,8 @@ public class AudioInputTests
     [Fact]
     public void Open_ReadsIeeeFloatWaveDirectly()
     {
-        using var temp = new TempDirectory();
-        var path = AudioTestData.CreateWave(temp.Path, "float32.wav", seconds: 0.5);
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.Path, "float32.wav", seconds: 0.5);
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -45,8 +48,8 @@ public class AudioInputTests
     [Fact]
     public void Open_ReadsExtensiblePcmWaveDirectly()
     {
-        using var temp = new TempDirectory();
-        var path = WriteStereoPcm16Wave(temp.File("extensible-pcm16.wav"), new WaveFormatExtensible(44100, 16, 2));
+        using var dir = new TestDirectory();
+        var path = WriteStereoPcm16Wave(dir.File("extensible-pcm16.wav"), new WaveFormatExtensible(44100, 16, 2));
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -59,8 +62,8 @@ public class AudioInputTests
     [Fact]
     public void Open_ReadsAiffDirectly()
     {
-        using var temp = new TempDirectory();
-        var path = AudioTestData.CreateAiff(temp.Path, "sample.aiff", seconds: 0.75);
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteAiff(dir.Path, "sample.aiff", seconds: 0.75);
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -73,8 +76,8 @@ public class AudioInputTests
     [Fact]
     public void Open_CancelledToken_ThrowsOperationCanceledException()
     {
-        using var temp = new TempDirectory();
-        var path = AudioTestData.CreateWave(temp.Path);
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.Path);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
@@ -84,10 +87,10 @@ public class AudioInputTests
     [Fact]
     public void Open_MissingFile_ThrowsFileNotFoundException()
     {
-        using var temp = new TempDirectory();
+        using var dir = new TestDirectory();
 
         Assert.Throws<FileNotFoundException>(() =>
-            AudioInput.Open(temp.File("does-not-exist.wav"), TestContext.Current.CancellationToken));
+            AudioInput.Open(dir.File("does-not-exist.wav"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -98,13 +101,13 @@ public class AudioInputTests
             Assert.Skip("ffmpeg is not available on PATH in this environment.");
         }
 
-        using var temp = new TempDirectory();
+        using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
-        var sourceWav = WriteStereoPcm16Wave(temp.File("source.wav"), new WaveFormat(44100, 16, 2));
-        var mp3Path = temp.File("encoded.mp3");
+        var sourceWav = WriteStereoPcm16Wave(dir.File("source.wav"), new WaveFormat(44100, 16, 2));
+        var mp3Path = dir.File("encoded.mp3");
         await AudioProcessor.ConvertToMp3Async(sourceWav, mp3Path, bitrate: 128, cancellationToken: ct);
 
-        var renamedWavPath = temp.File("actually-mp3.wav");
+        var renamedWavPath = dir.File("actually-mp3.wav");
         File.Copy(mp3Path, renamedWavPath);
 
         foreach (var path in new[] { mp3Path, renamedWavPath })
