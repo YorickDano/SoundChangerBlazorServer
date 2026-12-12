@@ -26,13 +26,27 @@ using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
+public sealed record DataProtectionDiagnostics(bool KeysUnencrypted);
+
 public static class ServiceCollectionExtensions
 {
+    public static IServiceCollection AddSoundChangerWeb(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
+    {
+        services.AddRazorPages();
+        services.AddServerSideBlazor()
+            .AddCircuitOptions(options =>
+                options.DetailedErrors = configuration.GetValue<bool>("DetailedErrors"));
+
+        return services.AddSoundChanger(configuration, environment);
+    }
+
     public static IServiceCollection AddSoundChanger(
         this IServiceCollection services,
         IConfiguration configuration,
-        IWebHostEnvironment environment,
-        out bool dataProtectionKeysUnencrypted)
+        IWebHostEnvironment environment)
     {
         services.Configure<YoutubeApiSettings>(configuration.GetSection(nameof(YoutubeApiSettings)));
         services.Configure<YoutubeDownloaderSettings>(configuration.GetSection(nameof(YoutubeDownloaderSettings)));
@@ -60,7 +74,10 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(30);
         });
 
-        var audioStoragePath = Path.Combine(environment.ContentRootPath, "App_Data", "Audio");
+        var configuredAudioPath = configuration["Storage:AudioPath"];
+        var audioStoragePath = string.IsNullOrWhiteSpace(configuredAudioPath)
+            ? Path.Combine(environment.ContentRootPath, "App_Data", "Audio")
+            : Path.GetFullPath(configuredAudioPath, environment.ContentRootPath);
         var toolsPath = Path.Combine(environment.ContentRootPath, "Tools");
         Directory.CreateDirectory(audioStoragePath);
 
@@ -215,7 +232,7 @@ public static class ServiceCollectionExtensions
 
         var certPath = configuration["DataProtection:CertificatePath"];
         var certPassword = configuration["DataProtection:CertificatePassword"];
-        dataProtectionKeysUnencrypted = false;
+        var dataProtectionKeysUnencrypted = false;
 
         if (!string.IsNullOrWhiteSpace(certPath))
         {
@@ -231,6 +248,8 @@ public static class ServiceCollectionExtensions
         {
             dataProtectionKeysUnencrypted = true;
         }
+
+        services.AddSingleton(new DataProtectionDiagnostics(dataProtectionKeysUnencrypted));
 
         return services;
     }

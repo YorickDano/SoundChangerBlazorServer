@@ -1,30 +1,26 @@
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.AudioDsp)]
 public class AudioProcessorTests
 {
     [Fact]
     public async Task ProcessAsync_WritesWavWithEffects()
     {
-        using var temp = new TempDirectory();
-        var input = AudioTestData.CreateWave(temp.Path);
-        var output = temp.File("processed.wav");
-        var settings = new AudioFileChangeSettings
-        {
-            Tempo = 1.1,
-            Pitch = 0.9,
-            Volume = 0.8,
-            Quality = 1.0,
-            OutputFormat = AudioOutputFormat.Wav
-        };
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.Path);
+        var output = dir.File("processed.wav");
 
         await AudioProcessor.ProcessAsync(
             input,
             output,
-            settings,
+            AudioFileBuilder.WavChange(tempo: 1.1, pitch: 0.9, volume: 0.8),
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(File.Exists(output));
@@ -35,8 +31,8 @@ public class AudioProcessorTests
     [Fact]
     public void GetDuration_ReadsWaveMetadata()
     {
-        using var temp = new TempDirectory();
-        var input = AudioTestData.CreateWave(temp.Path, seconds: 2.0);
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.Path, seconds: 2.0);
 
         var duration = AudioProcessor.GetDuration(input);
 
@@ -44,15 +40,28 @@ public class AudioProcessorTests
     }
 
     [Fact]
+    public void GetAudioInfo_ReadsAiffAtCustomSampleRate()
+    {
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteAiff(dir.Path, "custom48k.aiff", seconds: 1.0, sampleRate: 48_000);
+
+        var info = AudioProcessor.GetAudioInfo(input);
+
+        Assert.Equal(48_000, info.SampleRate);
+        Assert.Equal(1, info.Channels);
+        Assert.InRange(info.Duration.TotalSeconds, 0.95, 1.05);
+    }
+
+    [Fact]
     public async Task ProcessAsync_RejectsUnsupportedOutput()
     {
-        using var temp = new TempDirectory();
-        var input = AudioTestData.CreateWave(temp.Path);
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.Path);
 
         await Assert.ThrowsAsync<NotSupportedException>(() =>
             AudioProcessor.ProcessAsync(
                 input,
-                temp.File("output.ogg"),
+                dir.File("output.ogg"),
                 new AudioFileChangeSettings(),
                 cancellationToken: TestContext.Current.CancellationToken));
     }
@@ -60,12 +69,12 @@ public class AudioProcessorTests
     [Fact]
     public async Task CutAsync_RejectsInvalidRange()
     {
-        using var temp = new TempDirectory();
+        using var dir = new TestDirectory();
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             AudioProcessor.CutAsync(
-                temp.File("missing.wav"),
-                temp.File("out.wav"),
+                dir.File("missing.wav"),
+                dir.File("out.wav"),
                 startSeconds: 5,
                 endSeconds: 5,
                 cancellationToken: TestContext.Current.CancellationToken));
@@ -74,22 +83,14 @@ public class AudioProcessorTests
     [Fact]
     public async Task CutAsync_KeepSelection_WritesSubSecondTrimmedWav()
     {
-        using var temp = new TempDirectory();
-        var input = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 3.0);
-        var output = temp.File("trimmed.wav");
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.Path, "source.wav", seconds: 3.0);
+        var output = dir.File("trimmed.wav");
 
         await AudioProcessor.CutAsync(
             input,
             output,
-            new AudioCutSettings
-            {
-                StartSeconds = 0.5,
-                EndSeconds = 1.75,
-                FadeInSeconds = 0.1,
-                FadeOutSeconds = 0.1,
-                Mode = AudioCutMode.KeepSelection,
-                OutputFormat = AudioOutputFormat.Wav
-            },
+            AudioFileBuilder.WavCut(0.5, 1.75, AudioCutMode.KeepSelection, fadeInSeconds: 0.1, fadeOutSeconds: 0.1),
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(File.Exists(output));
@@ -99,21 +100,14 @@ public class AudioProcessorTests
     [Fact]
     public async Task CutAsync_RemoveSelection_WithCrossfade_WritesStitchedWav()
     {
-        using var temp = new TempDirectory();
-        var input = AudioTestData.CreateWave(temp.Path, "source.wav", seconds: 3.0);
-        var output = temp.File("stitched.wav");
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.Path, "source.wav", seconds: 3.0);
+        var output = dir.File("stitched.wav");
 
         await AudioProcessor.CutAsync(
             input,
             output,
-            new AudioCutSettings
-            {
-                StartSeconds = 1.0,
-                EndSeconds = 2.0,
-                CrossfadeSeconds = 0.25,
-                Mode = AudioCutMode.RemoveSelection,
-                OutputFormat = AudioOutputFormat.Wav
-            },
+            AudioFileBuilder.WavCut(1.0, 2.0, AudioCutMode.RemoveSelection, crossfadeSeconds: 0.25),
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(File.Exists(output));
@@ -123,13 +117,13 @@ public class AudioProcessorTests
     [Fact]
     public async Task CutAsync_RejectsUnsupportedOutput()
     {
-        using var temp = new TempDirectory();
-        var input = AudioTestData.CreateWave(temp.Path, seconds: 2.0);
+        using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.Path, seconds: 2.0);
 
         await Assert.ThrowsAsync<NotSupportedException>(() =>
             AudioProcessor.CutAsync(
                 input,
-                temp.File("out.ogg"),
+                dir.File("out.ogg"),
                 new AudioCutSettings { StartSeconds = 0.2, EndSeconds = 1.0 },
                 cancellationToken: TestContext.Current.CancellationToken));
     }

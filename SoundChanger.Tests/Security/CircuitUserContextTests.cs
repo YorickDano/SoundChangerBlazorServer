@@ -1,17 +1,20 @@
-using System.Security.Claims;
 using Microsoft.AspNetCore.Components.Authorization;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
+[TestCategory(TestCategory.Unit)]
 public class CircuitUserContextTests
 {
     [Fact]
     public void Current_ReadsAlreadyCompletedAuthenticationStateWithoutBlocking()
     {
-        var principal = CreateAuthenticatedPrincipal("google:fast", "fast@example.com");
-        var provider = new StubAuthStateProvider(Task.FromResult(new AuthenticationState(principal)));
+        var principal = ClaimsPrincipalBuilder.Authenticated("google:fast", "fast@example.com");
+        var provider = FakeAuthStateProvider.ForPrincipal(principal);
         var context = new CircuitUserContext(provider);
 
         var snapshot = context.Current;
@@ -25,28 +28,17 @@ public class CircuitUserContextTests
     public async Task Current_ThrowsInsteadOfBlockingWhenAuthTaskIsPending_ThenWorksAfterEnsureInitializedAsync()
     {
         var tcs = new TaskCompletionSource<AuthenticationState>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var provider = new StubAuthStateProvider(tcs.Task);
+        var provider = new FakeAuthStateProvider(tcs.Task);
         var context = new CircuitUserContext(provider);
 
         Assert.Throws<InvalidOperationException>(() => _ = context.Current);
 
         var initTask = context.EnsureInitializedAsync();
-        tcs.SetResult(new AuthenticationState(CreateAuthenticatedPrincipal("google:async", "async@example.com")));
+        var principal = ClaimsPrincipalBuilder.Authenticated("google:async", "async@example.com");
+        tcs.SetResult(new AuthenticationState(principal));
 
         var snapshot = await initTask;
         Assert.Equal("google:async", snapshot.UserId);
         Assert.Same(snapshot, context.Current);
-    }
-
-    private static ClaimsPrincipal CreateAuthenticatedPrincipal(string userId, string email) =>
-        new(new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, userId),
-            new Claim(ClaimTypes.Email, email)
-        ], "Google"));
-
-    private sealed class StubAuthStateProvider(Task<AuthenticationState> task) : AuthenticationStateProvider
-    {
-        public override Task<AuthenticationState> GetAuthenticationStateAsync() => task;
     }
 }

@@ -1,10 +1,14 @@
 using System.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
+[TestCategory(TestCategory.Unit)]
 public class ClientNetworkFilterMiddlewareTests
 {
     [Theory]
@@ -14,17 +18,8 @@ public class ClientNetworkFilterMiddlewareTests
     public async Task InvokeAsync_AllowsMatchingLoopbackAndLanAddresses(string ipText)
     {
         var called = false;
-        var middleware = new ClientNetworkFilterMiddleware(
-            _ =>
-            {
-                called = true;
-                return Task.CompletedTask;
-            },
-            ["127.0.0.0/8", "::1/128", "192.168.1.0/24"],
-            NullLogger<ClientNetworkFilterMiddleware>.Instance);
-
-        var context = new DefaultHttpContext();
-        context.Connection.RemoteIpAddress = IPAddress.Parse(ipText);
+        var middleware = CreateMiddleware(["127.0.0.0/8", "::1/128", "192.168.1.0/24"], () => called = true);
+        var context = CreateContext(IPAddress.Parse(ipText));
 
         await middleware.InvokeAsync(context);
 
@@ -36,17 +31,8 @@ public class ClientNetworkFilterMiddlewareTests
     public async Task InvokeAsync_HandlesIpv4MappedIpv6Addresses()
     {
         var called = false;
-        var middleware = new ClientNetworkFilterMiddleware(
-            _ =>
-            {
-                called = true;
-                return Task.CompletedTask;
-            },
-            ["10.0.0.0/8"],
-            NullLogger<ClientNetworkFilterMiddleware>.Instance);
-
-        var context = new DefaultHttpContext();
-        context.Connection.RemoteIpAddress = IPAddress.Parse("10.1.2.3").MapToIPv6();
+        var middleware = CreateMiddleware(["10.0.0.0/8"], () => called = true);
+        var context = CreateContext(IPAddress.Parse("10.1.2.3").MapToIPv6());
 
         await middleware.InvokeAsync(context);
 
@@ -57,17 +43,8 @@ public class ClientNetworkFilterMiddlewareTests
     public async Task InvokeAsync_RejectsNonMatchingIpWith403()
     {
         var called = false;
-        var middleware = new ClientNetworkFilterMiddleware(
-            _ =>
-            {
-                called = true;
-                return Task.CompletedTask;
-            },
-            ["127.0.0.0/8", "::1/128"],
-            NullLogger<ClientNetworkFilterMiddleware>.Instance);
-
-        var context = new DefaultHttpContext();
-        context.Connection.RemoteIpAddress = IPAddress.Parse("203.0.113.55");
+        var middleware = CreateMiddleware(["127.0.0.0/8", "::1/128"], () => called = true);
+        var context = CreateContext(IPAddress.Parse("203.0.113.55"));
 
         await middleware.InvokeAsync(context);
 
@@ -79,20 +56,28 @@ public class ClientNetworkFilterMiddlewareTests
     public async Task InvokeAsync_EmptyAllowlistBypassesFilter()
     {
         var called = false;
-        var middleware = new ClientNetworkFilterMiddleware(
-            _ =>
-            {
-                called = true;
-                return Task.CompletedTask;
-            },
-            [],
-            NullLogger<ClientNetworkFilterMiddleware>.Instance);
-
-        var context = new DefaultHttpContext();
-        context.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.10");
+        var middleware = CreateMiddleware([], () => called = true);
+        var context = CreateContext(IPAddress.Parse("198.51.100.10"));
 
         await middleware.InvokeAsync(context);
 
         Assert.True(called);
+    }
+
+    private static ClientNetworkFilterMiddleware CreateMiddleware(string[] allowedNetworks, Action onNext) =>
+        new(
+            _ =>
+            {
+                onNext();
+                return Task.CompletedTask;
+            },
+            Options.Create(TestOptions.Access(o => o.AllowedNetworks = allowedNetworks)),
+            NullLogger<ClientNetworkFilterMiddleware>.Instance);
+
+    private static DefaultHttpContext CreateContext(IPAddress remoteIp)
+    {
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = remoteIp;
+        return context;
     }
 }

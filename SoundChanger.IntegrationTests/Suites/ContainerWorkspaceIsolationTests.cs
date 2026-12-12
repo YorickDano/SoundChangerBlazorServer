@@ -1,0 +1,48 @@
+using System.Net;
+using SoundChanger.IntegrationTests.Infrastructure;
+
+namespace SoundChanger.IntegrationTests.Suites;
+
+[Collection(DockerCollections.Default)]
+public sealed class ContainerWorkspaceIsolationTests(SoundChangerDockerFixture env)
+{
+    [Fact]
+    public Task SeparateClients_ReceiveDistinctGuestWorkspaceCookiesAndReuseOwnCookie() =>
+        env.RunWithFailureLogsAsync(async () =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            using var clientA = env.CreateClient();
+            using var clientB = env.CreateClient();
+
+            using var firstA = await clientA.GetAsync("/", ct);
+            using var firstB = await clientB.GetAsync("/", ct);
+
+            var cookieA = DockerTestAssertions.ExtractCookieValue(firstA, DockerTestAssertions.WorkspaceCookieName);
+            var cookieB = DockerTestAssertions.ExtractCookieValue(firstB, DockerTestAssertions.WorkspaceCookieName);
+
+            Assert.False(string.IsNullOrWhiteSpace(cookieA));
+            Assert.NotEqual(cookieA, cookieB);
+
+            using var secondA = await clientA.GetAsync("/", ct);
+            Assert.Equal(HttpStatusCode.OK, secondA.StatusCode);
+            Assert.False(DockerTestAssertions.HasSetCookie(secondA, DockerTestAssertions.WorkspaceCookieName));
+        }, TestContext.Current.CancellationToken);
+
+    [Theory]
+    [InlineData("/media/nonexistent.mp3")]
+    [InlineData("/media/nonexistent.wav")]
+    [InlineData("/media/appsettings.json")]
+    [InlineData("/media/..%2fappsettings.json")]
+    [InlineData("/media/..%2f..%2fetc%2fpasswd")]
+    public Task MediaEndpoint_RejectsMissingUnsupportedAndTraversalPathsWith404(string path) =>
+        env.RunWithFailureLogsAsync(async () =>
+        {
+            using var client = env.CreateClient();
+            var ct = TestContext.Current.CancellationToken;
+
+            using var _ = await client.GetAsync("/", ct);
+            using var response = await client.GetAsync(path, ct);
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }, TestContext.Current.CancellationToken);
+}

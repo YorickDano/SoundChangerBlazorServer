@@ -1,10 +1,12 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.TestHelpers;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
+[TestCategory(TestCategory.AudioDsp)]
 public class AudioCutSampleProviderTests
 {
     private static readonly WaveFormat Mono1000Hz = WaveFormat.CreateIeeeFloatWaveFormat(1000, 1);
