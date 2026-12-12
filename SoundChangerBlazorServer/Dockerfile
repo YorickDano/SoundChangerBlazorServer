@@ -12,7 +12,7 @@ WORKDIR "/src/SoundChangerBlazorServer"
 RUN dotnet publish "SoundChangerBlazorServer.csproj" -c Release -o /app/publish /p:UseAppHost=false
 
 # Stage 2: Run
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 
 # Install ffmpeg and a current yt-dlp release on PATH (the same PATH-based lookup used on Windows).
 RUN apt-get update \
