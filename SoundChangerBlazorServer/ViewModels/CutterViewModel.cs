@@ -7,6 +7,7 @@ using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -14,7 +15,7 @@ namespace SoundChangerBlazorServer.ViewModels;
 /// State and commands for the waveform cutter page. The component only forwards
 /// UI / JavaScript callbacks and renders this state.
 /// </summary>
-public sealed class CutterViewModel
+public sealed class CutterViewModel : IDisposable
 {
     public const double MinSelectionSeconds = 0.1;
 
@@ -27,6 +28,7 @@ public sealed class CutterViewModel
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
     private readonly List<AudioFile> _cutters = [];
+    private readonly ViewModelCancellation _lifetime = new();
 
     public CutterViewModel(
         CutterService cutterService,
@@ -118,7 +120,13 @@ public sealed class CutterViewModel
         ActionError = null;
         StatusMessage = null;
 
-        var state = await _cutterService.LoadAsync(cancellationToken);
+        var state = await _lifetime.RunLinkedAsync(
+            ct => _cutterService.LoadAsync(ct),
+            cancellationToken);
+        if (state is null)
+        {
+            return;
+        }
 
         CurrentFile = state.CurrentFile;
         if (state.CurrentFile is null)
@@ -152,7 +160,13 @@ public sealed class CutterViewModel
         }
 
         _audioService.ReturnTo(trackId);
-        var snapshot = await _cutterService.LoadSnapshotAsync(target, cancellationToken);
+        var snapshot = await _lifetime.RunLinkedAsync(
+            ct => _cutterService.LoadSnapshotAsync(target, ct),
+            cancellationToken);
+        if (_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
         if (snapshot is null)
         {
             ActionError = "Could not load the selected track into the cutter.";
@@ -283,6 +297,8 @@ public sealed class CutterViewModel
         StatusMessage = null;
         StateChanged?.Invoke();
 
+        using var linkedCts = _lifetime.CreateLinked(cancellationToken);
+
         try
         {
             var settings = new AudioCutSettings
@@ -299,7 +315,7 @@ public sealed class CutterViewModel
 
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 
-            var cutter = await _cutterService.CutAsync(CurrentFile, settings, cancellationToken);
+            var cutter = await _cutterService.CutAsync(CurrentFile, settings, linkedCts.Token);
             _cutters.Insert(0, cutter);
             NewestCutFileName = cutter.FileName;
             StatusMessage = $"Saved \"{cutter.Title}\".";
@@ -308,14 +324,20 @@ public sealed class CutterViewModel
         {
             throw;
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (UserFacingException ex)
         {
-            ActionError = ex.Message;
+            ActionError = ex.UserMessage;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not cut audio file '{FilePath}'.", CurrentFile.FilePath);
-            ActionError = "Could not cut the audio file.";
+            ActionError = UiErrorFormatting.WithCorrelationId(
+                "Could not cut the audio file.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not cut audio file '{FilePath}' (ref: {CorrelationId}).", CurrentFile.FilePath, correlationId);
         }
         finally
         {
@@ -355,7 +377,13 @@ public sealed class CutterViewModel
         }
 
         var selected = EnsureInLibraryAndSelect(file);
-        var snapshot = await _cutterService.LoadSnapshotAsync(selected, cancellationToken);
+        var snapshot = await _lifetime.RunLinkedAsync(
+            ct => _cutterService.LoadSnapshotAsync(selected, ct),
+            cancellationToken);
+        if (_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
         if (snapshot is null)
         {
             ActionError = "Could not load the selected cut into the cutter.";
@@ -391,9 +419,11 @@ public sealed class CutterViewModel
             return;
         }
 
+        using var linkedCts = _lifetime.CreateLinked(cancellationToken);
+
         try
         {
-            if (!await _cutterService.DeleteCutAsync(file, cancellationToken))
+            if (!await _cutterService.DeleteCutAsync(file, linkedCts.Token))
             {
                 ActionError = "Could not delete the selected cut.";
                 StateChanged?.Invoke();
@@ -413,10 +443,16 @@ public sealed class CutterViewModel
         {
             throw;
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not delete cut file '{FilePath}'.", file.FilePath);
-            ActionError = "Could not delete the selected cut.";
+            ActionError = UiErrorFormatting.WithCorrelationId(
+                "Could not delete the selected cut.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not delete cut file '{FilePath}' (ref: {CorrelationId}).", file.FilePath, correlationId);
             StateChanged?.Invoke();
         }
     }
@@ -438,6 +474,8 @@ public sealed class CutterViewModel
         ActionError = "Could not initialize the audio cutter controls.";
         StateChanged?.Invoke();
     }
+
+    public void Dispose() => _lifetime.Dispose();
 
     private AudioFile EnsureInLibraryAndSelect(AudioFile cut)
     {

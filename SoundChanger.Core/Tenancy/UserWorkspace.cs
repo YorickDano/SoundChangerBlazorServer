@@ -14,9 +14,10 @@ public sealed class UserWorkspace : IUserWorkspace
     private readonly TimeProvider _timeProvider;
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
-    private readonly HashSet<string> _reservedPaths = new(PathComparer);
+    private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
     private readonly AudioService _audioService;
     private readonly AudioJobScheduler? _jobScheduler;
+    private readonly Action<long>? _ensureGlobalCapacity;
     private long _lastAccessedUtcTicks;
     private long _cachedUsedBytes = -1;
     private long _reservedBytes;
@@ -30,7 +31,8 @@ public sealed class UserWorkspace : IUserWorkspace
         IYoutubeDownloader youtubeDownloader,
         TimeProvider? timeProvider = null,
         AudioLimitsOptions? limits = null,
-        AudioJobScheduler? jobScheduler = null)
+        AudioJobScheduler? jobScheduler = null,
+        Action<long>? ensureGlobalCapacity = null)
     {
         if (!Tenancy.WorkspaceKey.IsValid(workspaceKey))
         {
@@ -48,6 +50,7 @@ public sealed class UserWorkspace : IUserWorkspace
         Limits = limits ?? new AudioLimitsOptions();
         QuotaBytes = Limits.GetQuotaBytes(IsGuest);
         _jobScheduler = jobScheduler;
+        _ensureGlobalCapacity = ensureGlobalCapacity;
         _audioService = new AudioService(RootPath, youtubeDownloader, this);
         _audioService.LibraryChanged += NotifyStorageChanged;
     }
@@ -153,21 +156,59 @@ public sealed class UserWorkspace : IUserWorkspace
 
             while (extensions.Any(extension =>
                    {
-                       var path = Path.Combine(RootPath, candidate + extension);
+                       var path = Path.GetFullPath(Path.Combine(RootPath, candidate + extension));
                        return File.Exists(path)
-                              || _reservedPaths.Contains(path)
+                              || _reservedPaths.ContainsKey(path)
                               || (isPathInUse?.Invoke(path) ?? false);
                    }))
             {
                 candidate = $"{baseName}_{++suffix}";
             }
 
+            var fullPaths = new List<string>(extensions.Length);
             foreach (var extension in extensions)
             {
-                _reservedPaths.Add(Path.Combine(RootPath, candidate + extension));
+                fullPaths.Add(Path.GetFullPath(Path.Combine(RootPath, candidate + extension)));
+            }
+
+            foreach (var fullPath in fullPaths)
+            {
+                AddNormalizedReservationLocked(fullPath);
             }
 
             return candidate;
+        }
+    }
+
+    public void ReservePaths(params string[] paths)
+    {
+        if (paths.Length == 0)
+        {
+            return;
+        }
+
+        // Normalize all paths before mutating the ref-counted map so an invalid path
+        // cannot leave earlier entries partially reserved.
+        var normalized = new List<string>(paths.Length);
+        foreach (var path in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                normalized.Add(Path.GetFullPath(path));
+            }
+        }
+
+        if (normalized.Count == 0)
+        {
+            return;
+        }
+
+        lock (_reservationLock)
+        {
+            foreach (var fullPath in normalized)
+            {
+                AddNormalizedReservationLocked(fullPath);
+            }
         }
     }
 
@@ -177,66 +218,181 @@ public sealed class UserWorkspace : IUserWorkspace
         {
             foreach (var path in paths)
             {
-                if (!string.IsNullOrEmpty(path))
+                if (string.IsNullOrWhiteSpace(path))
                 {
-                    _reservedPaths.Remove(path);
+                    continue;
+                }
+
+                var fullPath = Path.GetFullPath(path);
+                if (_reservedPaths.TryGetValue(fullPath, out var count))
+                {
+                    if (count <= 1)
+                    {
+                        _reservedPaths.Remove(fullPath);
+                    }
+                    else
+                    {
+                        _reservedPaths[fullPath] = count - 1;
+                    }
                 }
             }
         }
     }
 
-    public long GetUsedBytes()
+    public IReadOnlyCollection<string> GetReservedPaths()
+    {
+        lock (_reservationLock)
+        {
+            return _reservedPaths.Keys.ToHashSet(PathComparer);
+        }
+    }
+
+    private void AddNormalizedReservationLocked(string fullPath)
+    {
+        _reservedPaths[fullPath] = _reservedPaths.TryGetValue(fullPath, out var count) ? count + 1 : 1;
+    }
+
+    public WorkspaceSweepResult EvictUnreferencedFiles(TimeSpan minAge, long? bytesToFree = null)
+    {
+        var result = EvictUnreferencedFilesCore(minAge, bytesToFree);
+        if (result.FilesRemoved > 0)
+        {
+            NotifyStorageChanged();
+        }
+
+        return result;
+    }
+
+    private WorkspaceSweepResult EvictUnreferencedFilesCore(TimeSpan minAge, long? bytesToFree = null)
     {
         if (!Directory.Exists(RootPath))
         {
-            Interlocked.Exchange(ref _cachedUsedBytes, 0);
-            return 0;
+            return default;
         }
 
-        long total = 0;
+        var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        var cutoffUtc = DirectoryStorageUtils.ComputeCutoffUtc(nowUtc, minAge);
+        var partCutoffUtc = nowUtc - Limits.DownloadTimeout;
 
+        var referenced = _audioService.GetReferencedPaths();
+        var reserved = GetReservedPaths();
+
+        List<FileInfo> candidates;
         try
         {
-            foreach (var file in new DirectoryInfo(RootPath).EnumerateFiles("*", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    total += file.Length;
-                }
-                catch (FileNotFoundException)
-                {
-                    // Deleted between enumeration and stat.
-                }
-            }
+            candidates = new DirectoryInfo(RootPath)
+                .EnumerateFiles("*", SearchOption.AllDirectories)
+                .OrderBy(static f => f.LastWriteTimeUtc)
+                .ToList();
         }
-        catch (DirectoryNotFoundException)
+        catch (Exception ex) when (ex is DirectoryNotFoundException or UnauthorizedAccessException or IOException)
         {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            return default;
         }
 
+        var removed = 0;
+        long freed = 0;
+
+        foreach (var file in candidates)
+        {
+            if (bytesToFree is > 0 && freed >= bytesToFree.Value)
+            {
+                break;
+            }
+
+            var fullPath = Path.GetFullPath(file.FullName);
+
+            if (referenced.Contains(fullPath) || reserved.Contains(fullPath))
+            {
+                continue;
+            }
+
+            // Until Plan 06 adds a per-workspace CutRegistry, cut files live on disk
+            // outside AudioService and are discovered by name on /cutter. Protect generated
+            // cuts during opportunistic quota eviction (minAge == 0), while allowing TTL sweeps.
+            if (minAge <= TimeSpan.Zero && AudioFileName.IsGeneratedCutFileName(file.Name))
+            {
+                continue;
+            }
+
+            var ext = file.Extension;
+            if ((ext.Equals(".part", StringComparison.OrdinalIgnoreCase)
+                 || ext.Equals(".ytdl", StringComparison.OrdinalIgnoreCase))
+                && file.LastWriteTimeUtc > partCutoffUtc)
+            {
+                continue;
+            }
+
+            if (file.LastWriteTimeUtc > cutoffUtc)
+            {
+                continue;
+            }
+
+            if (DirectoryStorageUtils.TryDeleteFileWithSize(file, out var length))
+            {
+                removed++;
+                freed += length;
+            }
+        }
+
+        return new WorkspaceSweepResult(removed, freed);
+    }
+
+    public long GetUsedBytes()
+    {
+        var total = DirectoryStorageUtils.GetDirectorySizeBytes(RootPath);
         Interlocked.Exchange(ref _cachedUsedBytes, total);
         return total;
     }
 
     public long EnsureCapacity(long additionalBytes)
     {
+        var incoming = Math.Max(0, additionalBytes);
+        long remaining;
+        bool evicted;
+
         lock (_quotaLock)
         {
-            return EnsureCapacityLocked(additionalBytes);
+            remaining = EnsureLocalCapacityLocked(incoming, out evicted);
         }
+
+        if (evicted)
+        {
+            NotifyStorageChanged();
+        }
+
+        // Check global capacity strictly outside _quotaLock so cross-workspace eviction
+        // can never invert lock ordering with another workspace's _quotaLock.
+        if (incoming > 0)
+        {
+            _ensureGlobalCapacity?.Invoke(incoming);
+        }
+
+        return remaining;
     }
 
     public WorkspaceCapacityReservation ReserveCapacity(long bytes)
     {
         var reserve = Math.Max(0, bytes);
+
+        // Enforce global cap outside _quotaLock to keep lock ordering strictly one-way.
+        if (reserve > 0)
+        {
+            _ensureGlobalCapacity?.Invoke(reserve);
+        }
+
         long remainingBefore;
+        bool evicted;
 
         lock (_quotaLock)
         {
-            remainingBefore = EnsureCapacityLocked(reserve);
+            remainingBefore = EnsureLocalCapacityLocked(reserve, out evicted);
             _reservedBytes += reserve;
+        }
+
+        if (evicted)
+        {
+            NotifyStorageChanged();
         }
 
         return new WorkspaceCapacityReservation(remainingBefore, () =>
@@ -250,11 +406,26 @@ public sealed class UserWorkspace : IUserWorkspace
         });
     }
 
-    private long EnsureCapacityLocked(long additionalBytes)
+    private long EnsureLocalCapacityLocked(long incoming, out bool evicted)
     {
+        evicted = false;
         var used = GetUsedBytes();
         var committed = used + _reservedBytes;
-        if (committed + Math.Max(0, additionalBytes) > QuotaBytes)
+
+        if (committed + incoming > QuotaBytes)
+        {
+            // Evict oldest unreferenced files first, stopping once enough capacity is freed.
+            var overflow = committed + incoming - QuotaBytes;
+            var swept = EvictUnreferencedFilesCore(minAge: TimeSpan.Zero, bytesToFree: overflow);
+            if (swept.FilesRemoved > 0)
+            {
+                evicted = true;
+                used = GetUsedBytes();
+                committed = used + _reservedBytes;
+            }
+        }
+
+        if (committed + incoming > QuotaBytes)
         {
             throw AudioLimitExceededException.Quota(committed, QuotaBytes);
         }
@@ -276,6 +447,9 @@ public sealed class UserWorkspace : IUserWorkspace
         ArgumentNullException.ThrowIfNull(job);
         Touch();
 
+        Func<CancellationToken, Task<T>> timedJob = ct =>
+            AsyncTimeout.RunJobAsync(kind, Limits, job, ct);
+
         try
         {
             if (_jobScheduler is null)
@@ -292,7 +466,7 @@ public sealed class UserWorkspace : IUserWorkspace
                 RaiseEventSafely(JobStateChanged, nameof(JobStateChanged));
                 try
                 {
-                    return await job(cancellationToken).ConfigureAwait(false);
+                    return await timedJob(cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -301,7 +475,7 @@ public sealed class UserWorkspace : IUserWorkspace
             }
 
             return await _jobScheduler
-                .RunAsync(WorkspaceKey, kind, job, state => SetJobState(kind, state), cancellationToken)
+                .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state), cancellationToken)
                 .ConfigureAwait(false);
         }
         finally

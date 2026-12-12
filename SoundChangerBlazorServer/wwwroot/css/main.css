@@ -1735,6 +1735,13 @@ input[type="range"]::-moz-range-track {
     color: var(--text-faint);
 }
 
+.control-hint {
+    margin: 0.45rem 0 0;
+    font-size: 0.76rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
 .settings-footer {
     display: flex;
     flex-wrap: wrap;

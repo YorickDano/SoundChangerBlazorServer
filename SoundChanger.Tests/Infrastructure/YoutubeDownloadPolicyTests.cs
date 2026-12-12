@@ -48,4 +48,21 @@ public class YoutubeDownloadPolicyTests
             YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(95), "none", Limits));
         Assert.Contains("95 min", ex.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void BuildDownloadOptions_SetsFilesizeDurationNoPlaylistAndSocketTimeout()
+    {
+        var limits = new AudioLimitsOptions
+        {
+            MaxDownloadMegabytes = 150,
+            MaxTrackDurationMinutes = 25
+        };
+
+        var options = YoutubeDownloadPolicy.BuildDownloadOptions(limits);
+
+        Assert.Equal("150M", options.MaxFilesize);
+        Assert.Equal(["duration <=? 1500 & !is_live"], options.MatchFilters.Values);
+        Assert.True(options.NoPlaylist);
+        Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
+    }
 }

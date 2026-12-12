@@ -658,6 +658,7 @@
     {
         _disposed = true;
         ViewModel.StateChanged -= HandleViewModelStateChanged;
+        ViewModel.Dispose();
 
         if (_jsInitialized)
         {

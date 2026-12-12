@@ -180,4 +180,75 @@ public class HomeViewModelTests
         Assert.Null(harness.ViewModel.YoutubeSearchError);
         Assert.True(harness.ViewModel.PendingScrollToEditor);
     }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_DoesNotLeakRawInvalidOperationExceptionMessages()
+    {
+        using var harness = new StudioTestHarness()
+            .WithDownloader(d => d.OnSearch = (_, _) => Task.FromException<IEnumerable<YoutubeVideo>>(
+                new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey.")));
+        var vm = harness.ViewModel;
+
+        vm.YoutubeSearch = "synthwave";
+        await vm.SearchYoutubeAsync();
+
+        Assert.NotNull(vm.YoutubeSearchError);
+        Assert.DoesNotContain("YoutubeApiSettings", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ApiKey", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("(ref:", vm.YoutubeSearchError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dispose_CancelsInFlightSearchWithoutSettingError()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wasCanceled = false;
+
+        using var harness = new StudioTestHarness()
+            .WithDownloader(d => d.OnSearch = async (_, ct) =>
+            {
+                started.TrySetResult();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                    return [];
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    wasCanceled = true;
+                    throw;
+                }
+            });
+        var vm = harness.ViewModel;
+
+        vm.YoutubeSearch = "ambient";
+        var searchTask = vm.SearchYoutubeAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+        vm.Dispose();
+        await searchTask;
+
+        Assert.True(wasCanceled);
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.False(vm.IsLoading);
+    }
+
+    [Fact]
+    public void PreviewClampHints_ShowOnlyWhenLivePreviewEnabledAndBelowMinimum()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+
+        Assert.False(vm.ShowTempoPreviewClampHint);
+        Assert.False(vm.ShowPitchPreviewClampHint);
+
+        vm.SetTempo(0.15);
+        vm.SetPitch(0.20);
+        Assert.True(vm.ShowTempoPreviewClampHint);
+        Assert.True(vm.ShowPitchPreviewClampHint);
+
+        vm.ToggleLivePreview();
+        Assert.False(vm.ShowTempoPreviewClampHint);
+        Assert.False(vm.ShowPitchPreviewClampHint);
+    }
 }

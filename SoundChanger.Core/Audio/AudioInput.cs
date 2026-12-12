@@ -31,6 +31,26 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
     public static AudioInput Open(string path, CancellationToken cancellationToken = default)
     {
+        if (TryOpenDirectPath(path, cancellationToken, out var directInput))
+        {
+            return directInput!;
+        }
+
+        return DecodeWithFFmpeg(path, cancellationToken);
+    }
+
+    public static async Task<AudioInput> OpenAsync(string path, CancellationToken cancellationToken = default)
+    {
+        if (TryOpenDirectPath(path, cancellationToken, out var directInput))
+        {
+            return directInput!;
+        }
+
+        return await DecodeWithFFmpegAsync(path, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool TryOpenDirectPath(string path, CancellationToken cancellationToken, out AudioInput? input)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -43,15 +63,18 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         if (extension == ".wav" && TryOpenDirect(() => new WaveFileReader(path), out var wavInput))
         {
-            return wavInput!;
+            input = wavInput;
+            return true;
         }
 
         if (extension is ".aiff" or ".aif" && TryOpenDirect(() => new AiffFileReader(path), out var aiffInput))
         {
-            return aiffInput!;
+            input = aiffInput;
+            return true;
         }
 
-        return DecodeWithFFmpeg(path, cancellationToken);
+        input = null;
+        return false;
     }
 
     public int Read(Span<float> buffer) => _samples.Read(buffer);
@@ -109,37 +132,13 @@ public sealed class AudioInput : ISampleProvider, IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var temporaryPath = Path.Combine(
-            Path.GetTempPath(),
-            $"soundchanger-input-{Guid.NewGuid():N}.wav");
+        var temporaryPath = CreateTemporaryWavPath();
 
         WaveFileReader? decodedReader = null;
         try
         {
-            // Decode to 32-bit IEEE float WAV so compressed inputs (e.g. MP3) retain
-            // full floating-point headroom into SoundTouch and EQ without premature clipping.
-            var decoded = FFMpegArguments
-                .FromFileInput(path)
-                .OutputToFile(temporaryPath, overwrite: true, options => options
-                    .WithAudioCodec("pcm_f32le")
-                    .WithCustomArgument("-vn"))
-                .CancellableThrough(cancellationToken)
-                .ProcessSynchronously();
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (!decoded.Success)
-            {
-                throw new InvalidOperationException($"FFmpeg could not decode '{path}'.");
-            }
-
-            decodedReader = new WaveFileReader(temporaryPath);
-            if (!TryCreateSampleChannel(decodedReader, out var samples))
-            {
-                throw new InvalidOperationException($"Decoded WAV format for '{path}' is not supported.");
-            }
-
-            return new AudioInput(decodedReader, samples!, temporaryPath);
+            var decoded = BuildDecodeArguments(path, temporaryPath, cancellationToken).ProcessSynchronously();
+            return OpenDecodedTempWave(path, temporaryPath, decoded.Success, cancellationToken, out decodedReader);
         }
         catch
         {
@@ -147,6 +146,68 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             TryDelete(temporaryPath);
             throw;
         }
+    }
+
+    private static async Task<AudioInput> DecodeWithFFmpegAsync(string path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var temporaryPath = CreateTemporaryWavPath();
+
+        WaveFileReader? decodedReader = null;
+        try
+        {
+            var decoded = await BuildDecodeArguments(path, temporaryPath, cancellationToken)
+                .ProcessAsynchronously()
+                .ConfigureAwait(false);
+            return OpenDecodedTempWave(path, temporaryPath, decoded.Success, cancellationToken, out decodedReader);
+        }
+        catch
+        {
+            decodedReader?.Dispose();
+            TryDelete(temporaryPath);
+            throw;
+        }
+    }
+
+    private static string CreateTemporaryWavPath() =>
+        Path.Combine(Path.GetTempPath(), $"soundchanger-input-{Guid.NewGuid():N}.wav");
+
+    private static FFMpegArgumentProcessor BuildDecodeArguments(
+        string inputPath,
+        string outputPath,
+        CancellationToken cancellationToken) =>
+        // Decode to 32-bit IEEE float WAV so compressed inputs (e.g. MP3) retain
+        // full floating-point headroom into SoundTouch and EQ without premature clipping.
+        FFMpegArguments
+            .FromFileInput(inputPath)
+            .OutputToFile(outputPath, overwrite: true, options => options
+                .WithAudioCodec("pcm_f32le")
+                .WithCustomArgument("-vn"))
+            .CancellableThrough(cancellationToken);
+
+    private static AudioInput OpenDecodedTempWave(
+        string sourcePath,
+        string temporaryPath,
+        bool success,
+        CancellationToken cancellationToken,
+        out WaveFileReader? decodedReader)
+    {
+        decodedReader = null;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!success)
+        {
+            throw new InvalidOperationException($"FFmpeg could not decode '{sourcePath}'.");
+        }
+
+        decodedReader = new WaveFileReader(temporaryPath);
+        if (!TryCreateSampleChannel(decodedReader, out var samples))
+        {
+            throw new InvalidOperationException($"Decoded WAV format for '{sourcePath}' is not supported.");
+        }
+
+        return new AudioInput(decodedReader, samples!, temporaryPath);
     }
 
     private static bool TryCreateSampleChannel(WaveStream stream, out SampleChannel? samples)

@@ -85,12 +85,14 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
 
             if (_options.DisableBackgroundCleanup)
             {
-                var cleanupDescriptor = services.FirstOrDefault(
-                    d => d.ServiceType == typeof(IHostedService)
-                         && d.ImplementationType == typeof(WorkspaceIdleCleanupService));
-                if (cleanupDescriptor is not null)
+                var cleanupDescriptors = services
+                    .Where(d => d.ServiceType == typeof(IHostedService)
+                                && (d.ImplementationType == typeof(WorkspaceIdleCleanupService)
+                                    || d.ImplementationType == typeof(StorageJanitor)))
+                    .ToList();
+                foreach (var descriptor in cleanupDescriptors)
                 {
-                    services.Remove(cleanupDescriptor);
+                    services.Remove(descriptor);
                 }
             }
 

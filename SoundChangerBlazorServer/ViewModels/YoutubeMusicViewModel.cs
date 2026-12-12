@@ -10,6 +10,7 @@ using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Models;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -233,9 +234,12 @@ public sealed class YoutubeMusicViewModel : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not load liked tracks from YouTube Music.");
                 NeedsYoutubeConnection = IsAuthorizationError(ex);
-                Error = CombineErrors(Error, "Could not load your liked tracks. Please try again.");
+                var message = UiErrorFormatting.WithCorrelationId(
+                    "Could not load your liked tracks. Please try again.",
+                    out var correlationId);
+                _logger.LogWarning(ex, "Could not load liked tracks from YouTube Music (ref: {CorrelationId}).", correlationId);
+                Error = CombineErrors(Error, message);
             }
 
             var recommendations = await BuildRecommendationShelvesAsync();
@@ -243,8 +247,11 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not initialize YouTube Music explore page.");
-            Error = CombineErrors(Error, "Could not load YouTube Music. Please try again.");
+            var message = UiErrorFormatting.WithCorrelationId(
+                "Could not load YouTube Music. Please try again.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not initialize YouTube Music explore page (ref: {CorrelationId}).", correlationId);
+            Error = CombineErrors(Error, message);
         }
         finally
         {
@@ -299,14 +306,16 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
-            SearchError = ex.Message;
+            SearchError = ex.UserMessage;
         }
         catch (Exception ex)
         {
             if (!cancellation.IsCancellationRequested && ReferenceEquals(_searchCancellation, cancellation))
             {
-                _logger.LogWarning(ex, "YouTube Music search failed for '{Query}'.", query);
-                SearchError = "Search failed. Please try again.";
+                SearchError = UiErrorFormatting.WithCorrelationId(
+                    "Search failed. Please try again.",
+                    out var correlationId);
+                _logger.LogWarning(ex, "YouTube Music search failed for '{Query}' (ref: {CorrelationId}).", query, correlationId);
             }
         }
         finally
@@ -374,14 +383,16 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
-            SearchError = ex.Message;
+            SearchError = ex.UserMessage;
         }
         catch (Exception ex)
         {
             if (!token.IsCancellationRequested && ReferenceEquals(_searchCancellation, cancellation))
             {
-                _logger.LogWarning(ex, "Could not load more search results for '{Query}'.", query);
-                SearchError = "Could not load more results. Please try again.";
+                SearchError = UiErrorFormatting.WithCorrelationId(
+                    "Could not load more results. Please try again.",
+                    out var correlationId);
+                _logger.LogWarning(ex, "Could not load more search results for '{Query}' (ref: {CorrelationId}).", query, correlationId);
             }
         }
         finally
@@ -445,9 +456,11 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not load more liked tracks.");
             NeedsYoutubeConnection = IsAuthorizationError(ex);
-            Error = "Could not load more liked tracks. Please try again.";
+            Error = UiErrorFormatting.WithCorrelationId(
+                "Could not load more liked tracks. Please try again.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not load more liked tracks (ref: {CorrelationId}).", correlationId);
         }
         finally
         {

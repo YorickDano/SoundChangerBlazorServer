@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
@@ -19,7 +20,7 @@ public class WorkspaceLimitsTests
     public void EnsureCapacity_ThrowsWhenWriteWouldExceedGuestQuota()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1));
-        testWs.Directory.WriteBytes("existing.mp3", new byte[600 * 1024]);
+        testWs.AddMp3StubTrack("existing.mp3", sizeBytes: 600 * 1024);
 
         Assert.Equal(600 * 1024, testWs.Workspace.GetUsedBytes());
         testWs.Workspace.EnsureCapacity(300 * 1024);
@@ -92,7 +93,7 @@ public class WorkspaceLimitsTests
     public async Task Upload_RejectsFilesOverRemainingQuota()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.01));
-        testWs.Directory.WriteBytes("existing.mp3", new byte[8 * 1024]);
+        testWs.AddMp3StubTrack("existing.mp3", sizeBytes: 8 * 1024);
         var uploads = new AudioUploadService(testWs.Workspace);
 
         await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
@@ -144,6 +145,140 @@ public class WorkspaceLimitsTests
             new AudioLimitsOptions { MaxConcurrentDownloads = 0 }.Validate());
         Assert.Throws<InvalidOperationException>(() =>
             new AudioLimitsOptions { MaxQueuedJobs = -1 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { MaxDownloadMegabytes = 0 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { MaxGlobalStorageMegabytes = -10 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { DownloadTimeoutSeconds = 0 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { ProcessingTimeoutSeconds = -1 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { UnreferencedFileTtlMinutes = 0 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { JanitorIntervalMinutes = 0 }.Validate());
+
+        var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900 };
+        Assert.Equal(TimeSpan.FromSeconds(1800), custom.TempFileMaxAge);
+    }
+
+    [Fact]
+    public void EnsureCapacity_EvictsOldestUnreferencedFilesAndStopsOnceSpaceFits()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
+        using var testWs = new TestWorkspace(
+            limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1),
+            clock: clock);
+
+        var oldest = testWs.Directory.WriteBytes("oldest-orphan.mp3", new byte[400 * 1024]);
+        var middle = testWs.Directory.WriteBytes("middle-orphan.mp3", new byte[400 * 1024]);
+        var newest = testWs.Directory.WriteBytes("newest-orphan.mp3", new byte[400 * 1024]);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        File.SetLastWriteTimeUtc(oldest, now - TimeSpan.FromMinutes(30));
+        File.SetLastWriteTimeUtc(middle, now - TimeSpan.FromMinutes(20));
+        File.SetLastWriteTimeUtc(newest, now - TimeSpan.FromMinutes(10));
+
+        // 1200 KB used + 350 KB incoming = 1550 KB > 1024 KB -> needs 526 KB freed.
+        // Evicts oldest (400 KB) + middle (400 KB) = 800 KB, and preserves newest (400 KB).
+        testWs.Workspace.EnsureCapacity(350 * 1024);
+
+        Assert.False(File.Exists(oldest));
+        Assert.False(File.Exists(middle));
+        Assert.True(File.Exists(newest));
+    }
+
+    [Fact]
+    public void AudioSizeEstimator_RejectsWavExceedingRiffCeiling()
+    {
+        var oversizedBytes = AudioSizeEstimator.MaxSafeWavBytes + 1;
+
+        Assert.Throws<AudioLimitExceededException>(() =>
+            AudioSizeEstimator.EnsureWavSizeAllowed(oversizedBytes, AudioOutputFormat.Wav));
+
+        // MP3 has no 4 GiB RIFF header limit.
+        AudioSizeEstimator.EnsureWavSizeAllowed(oversizedBytes, AudioOutputFormat.Mp3);
+        AudioSizeEstimator.EnsureWavSizeAllowed(AudioSizeEstimator.MaxSafeWavBytes, AudioOutputFormat.Wav);
+    }
+
+    [Fact]
+    public void EvictUnreferencedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndActiveParts()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 1;
+            o.UnreferencedFileTtlMinutes = 60;
+            o.DownloadTimeoutSeconds = 300;
+        });
+        using var testWs = new TestWorkspace(limits: limits, clock: clock);
+
+        var referencedPath = testWs.AddWaveTrack("referenced.wav", seconds: 0.5).FilePath;
+
+        var reservedName = testWs.Workspace.ReserveUniqueFileName("reserved", null, ".wav");
+        var reservedPath = testWs.Directory.WriteBytes(reservedName + ".wav", new byte[4096]);
+        var staleOrphanPath = testWs.Directory.WriteBytes("stale-orphan.mp3", new byte[8192]);
+        var freshOrphanPath = testWs.Directory.WriteBytes("fresh-orphan.mp3", new byte[8192]);
+        var activePartPath = testWs.Directory.WriteBytes("video.mp3.part", new byte[4096]);
+
+        var oldTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2);
+        var recentTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2);
+        File.SetLastWriteTimeUtc(referencedPath, oldTime);
+        File.SetLastWriteTimeUtc(reservedPath, oldTime);
+        File.SetLastWriteTimeUtc(staleOrphanPath, oldTime);
+        File.SetLastWriteTimeUtc(freshOrphanPath, recentTime);
+        File.SetLastWriteTimeUtc(activePartPath, recentTime);
+
+        var swept = testWs.Workspace.EvictUnreferencedFiles(limits.UnreferencedFileTtl);
+
+        Assert.Equal(1, swept.FilesRemoved);
+        Assert.Equal(8192, swept.BytesFreed);
+        Assert.False(File.Exists(staleOrphanPath));
+        Assert.True(File.Exists(referencedPath));
+        Assert.True(File.Exists(reservedPath));
+        Assert.True(File.Exists(freshOrphanPath));
+        Assert.True(File.Exists(activePartPath));
+
+        testWs.Workspace.ReleaseReservedPaths(reservedPath);
+    }
+
+    [Fact]
+    public void GlobalStorageCap_RejectsWritesWhenCombinedWorkspaceUsageExceedsLimit()
+    {
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 1;
+        });
+        using var manager = new TestWorkspaceManager(limits: limits);
+
+        var wsA = manager.CreateGuestWorkspace(out _);
+        var wsB = manager.CreateGuestWorkspace(out _);
+        Directory.CreateDirectory(wsA.RootPath);
+        var trackA = Path.Combine(wsA.RootPath, "a.mp3");
+        File.WriteAllBytes(trackA, new byte[900 * 1024]);
+        wsA.AudioService.AddAudio(AudioFile.Init(trackA, wsA.RootPath));
+
+        var ex = Assert.Throws<AudioLimitExceededException>(() => wsB.EnsureCapacity(300 * 1024));
+        Assert.Contains("temporary audio storage is full", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RunJobAsync_EnforcesConfiguredTimeout()
+    {
+        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.ProcessingTimeoutSeconds = 1));
+
+        var ex = await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+            testWs.Workspace.RunJobAsync(
+                AudioJobKind.Processing,
+                async ct =>
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    return true;
+                },
+                TestContext.Current.CancellationToken));
+
+        Assert.Contains("timed out", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -261,8 +396,14 @@ public class WorkspaceLimitsTests
     [Fact]
     public async Task LoadAudio_DeletesDownloadedFileWhenActualSizeExceedsQuota()
     {
+        // Quota 12 MB with MaxDownloadMegabytes 10 MB so the pre-check passes, then the
+        // downloader writes a 13 MB file that triggers post-download quota cleanup.
         using var testWs = new TestWorkspace(
-            limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 12),
+            limits: TestOptions.AudioLimits(o =>
+            {
+                o.GuestQuotaMegabytes = 12;
+                o.MaxDownloadMegabytes = 10;
+            }),
             downloader: FakeYoutubeDownloader.WithOversizedDownload(13 * 1024 * 1024));
 
         await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
@@ -270,5 +411,6 @@ public class WorkspaceLimitsTests
 
         Assert.Empty(testWs.Files);
         Assert.Empty(testWs.AudioService.GetList());
+        Assert.Empty(testWs.Workspace.GetReservedPaths());
     }
 }

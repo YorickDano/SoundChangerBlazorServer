@@ -60,6 +60,14 @@ public static class AudioFileName
         return Build(title, suffix);
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="fileName"/> matches the naming marker produced
+    /// by <see cref="ForCut(string?, AudioCutSettings)"/> (used until Plan 06 adds CutRegistry).
+    /// </summary>
+    public static bool IsGeneratedCutFileName(string? fileName) =>
+        !string.IsNullOrWhiteSpace(fileName)
+        && fileName.Contains(" Cutter_", StringComparison.OrdinalIgnoreCase);
+
     public static string Sanitize(string? name, int maxLength = 80)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLength);

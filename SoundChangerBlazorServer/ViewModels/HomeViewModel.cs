@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Models.YoutubeModels;
 using SoundChanger.Core.Services;
@@ -9,6 +10,7 @@ using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -16,7 +18,7 @@ namespace SoundChangerBlazorServer.ViewModels;
 /// State and commands for the main audio page. The page is responsible only
 /// for binding controls to the properties and commands exposed here.
 /// </summary>
-public sealed class HomeViewModel
+public sealed class HomeViewModel : IDisposable
 {
     private readonly IAudioService _audioService;
     private readonly AudioUploadService _audioUploadService;
@@ -25,6 +27,7 @@ public sealed class HomeViewModel
     private readonly ILogger<HomeViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
+    private readonly ViewModelCancellation _lifetime = new();
 
     private string? _youtubeSearch;
 
@@ -97,6 +100,22 @@ public sealed class HomeViewModel
 
     public bool ShowMp3Bitrate => Settings.OutputFormat == AudioOutputFormat.Mp3;
 
+    public double MinTempo => AudioProcessor.MinTempo;
+
+    public double MaxTempo => AudioProcessor.MaxTempo;
+
+    public double MinPitch => AudioProcessor.MinPitch;
+
+    public double MaxPitch => AudioProcessor.MaxPitch;
+
+    public double MinLivePreviewTempo => AudioProcessor.MinLivePreviewTempo;
+
+    public double MinLivePreviewPitch => AudioProcessor.MinLivePreviewPitch;
+
+    public bool ShowTempoPreviewClampHint => IsLivePreviewEnabled && Settings.Tempo < AudioProcessor.MinLivePreviewTempo;
+
+    public bool ShowPitchPreviewClampHint => IsLivePreviewEnabled && Settings.Pitch < AudioProcessor.MinLivePreviewPitch;
+
     public string VideosToggleText => AreVideosHidden ? "Show videos" : "Hide videos";
 
     public bool IsCurrentFile(int id) => CurrentFile.Created && CurrentFile.Id == id;
@@ -133,8 +152,10 @@ public sealed class HomeViewModel
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not switch to existing track '{VideoId}'.", videoId);
-                YoutubeSearchError = "Could not switch to the selected track.";
+                YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
+                    "Could not switch to the selected track.",
+                    out var correlationId);
+                _logger.LogWarning(ex, "Could not switch to existing track '{VideoId}' (ref: {CorrelationId}).", videoId, correlationId);
             }
 
             Refresh();
@@ -162,23 +183,31 @@ public sealed class HomeViewModel
         try
         {
             EnsureAllowed(RateLimitedAction.Upload);
-            var audioFile = await _audioUploadService.ReadAsync(e.File);
+            var audioFile = await _audioUploadService.ReadAsync(e.File, _lifetime.Token);
             _audioService.AddAudio(audioFile);
             PendingScrollToEditor = true;
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (UserFacingException ex)
         {
-            UploadError = ex.Message;
+            UploadError = ex.UserMessage;
         }
         catch (IOException ex)
         {
-            _logger.LogWarning(ex, "Upload failed for '{FileName}'.", e.File.Name);
-            UploadError = "Could not read the selected file. Make sure it is within the size limit and accessible.";
+            UploadError = UiErrorFormatting.WithCorrelationId(
+                "Could not read the selected file. Make sure it is within the size limit and accessible.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Upload failed for '{FileName}' (ref: {CorrelationId}).", e.File.Name, correlationId);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to upload or convert '{FileName}'.", e.File.Name);
-            UploadError = "Could not open the selected file. Please choose a valid audio file.";
+            UploadError = UiErrorFormatting.WithCorrelationId(
+                "Could not open the selected file. Please choose a valid audio file.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Failed to upload or convert '{FileName}' (ref: {CorrelationId}).", e.File.Name, correlationId);
         }
         finally
         {
@@ -208,24 +237,25 @@ public sealed class HomeViewModel
             EnsureAllowed(RateLimitedAction.Search);
             var query = YoutubeSearch.Trim();
             Videos = YoutubeSearchType == "video"
-                ? (await _youtubeDownloader.GetVideosAsync(query)).ToList()
-                : (await _youtubeDownloader.GetPlaylistAsync(query)).Videos.ToList();
+                ? (await _youtubeDownloader.GetVideosAsync(query, _lifetime.Token)).ToList()
+                : (await _youtubeDownloader.GetPlaylistAsync(query, _lifetime.Token)).Videos.ToList();
 
             AreVideosHidden = false;
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (UserFacingException ex)
         {
-            YoutubeSearchError = ex.Message;
-        }
-        catch (InvalidOperationException ex)
-        {
-            _logger.LogWarning(ex, "YouTube search failed for query '{Query}'.", YoutubeSearch);
-            YoutubeSearchError = ex.Message;
+            YoutubeSearchError = ex.UserMessage;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "YouTube search failed for query '{Query}'.", YoutubeSearch);
-            YoutubeSearchError = "YouTube search failed. Please try again.";
+            YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
+                "YouTube search failed. Please try again.",
+                out var correlationId);
+            _logger.LogWarning(ex, "YouTube search failed for query '{Query}' (ref: {CorrelationId}).", YoutubeSearch, correlationId);
         }
         finally
         {
@@ -250,7 +280,7 @@ public sealed class HomeViewModel
                 EnsureAllowed(RateLimitedAction.Download);
             }
 
-            var loaded = await _audioService.LoadAudio(videoId);
+            var loaded = await _audioService.LoadAudio(videoId, _lifetime.Token);
 
             if (loaded)
             {
@@ -261,19 +291,20 @@ public sealed class HomeViewModel
                 YoutubeSearchError = "Could not download this track. It may be unavailable or blocked by YouTube.";
             }
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (UserFacingException ex)
         {
-            YoutubeSearchError = ex.Message;
-        }
-        catch (InvalidOperationException ex)
-        {
-            _logger.LogWarning(ex, "Could not load YouTube track '{VideoId}'.", videoId);
-            YoutubeSearchError = ex.Message;
+            YoutubeSearchError = ex.UserMessage;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not load YouTube track '{VideoId}'.", videoId);
-            YoutubeSearchError = "Could not load this YouTube track.";
+            YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
+                "Could not load this YouTube track.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not load YouTube track '{VideoId}' (ref: {CorrelationId}).", videoId, correlationId);
         }
         finally
         {
@@ -292,8 +323,10 @@ public sealed class HomeViewModel
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not switch to audio id {AudioId}.", id);
-            LibraryError = "Could not switch to the selected version.";
+            LibraryError = UiErrorFormatting.WithCorrelationId(
+                "Could not switch to the selected version.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not switch to audio id {AudioId} (ref: {CorrelationId}).", id, correlationId);
         }
 
         Refresh();
@@ -325,19 +358,25 @@ public sealed class HomeViewModel
 
             EnsureAllowed(RateLimitedAction.Process);
             Settings.Normalize();
-            await _audioService.ChangeSound(CurrentFile.Id, Settings);
+            await _audioService.ChangeSound(CurrentFile.Id, Settings, _lifetime.Token);
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
             Settings.ResetEffects();
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         catch (UserFacingException ex)
         {
-            EffectsError = ex.Message;
+            EffectsError = ex.UserMessage;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Audio processing failed.");
-            EffectsError = "Could not process the audio file. Please try again.";
+            EffectsError = UiErrorFormatting.WithCorrelationId(
+                "Could not process the audio file. Please try again.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Audio processing failed (ref: {CorrelationId}).", correlationId);
         }
         finally
         {
@@ -355,8 +394,10 @@ public sealed class HomeViewModel
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not delete audio id {AudioId}.", id);
-            LibraryError = "Could not delete the selected version.";
+            LibraryError = UiErrorFormatting.WithCorrelationId(
+                "Could not delete the selected version.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not delete audio id {AudioId} (ref: {CorrelationId}).", id, correlationId);
         }
 
         Refresh();
@@ -417,6 +458,8 @@ public sealed class HomeViewModel
     public void ToggleVideos() => AreVideosHidden = !AreVideosHidden;
 
     public void TogglePreviousFiles() => ArePreviousFilesVisible = !ArePreviousFilesVisible;
+
+    public void Dispose() => _lifetime.Dispose();
 
     private void EnsureAllowed(RateLimitedAction action) =>
         _rateLimiter.EnsureAllowed(action, _userContext.Current);

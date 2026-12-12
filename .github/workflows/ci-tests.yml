@@ -27,23 +27,39 @@ jobs:
       DOTNET_NOLOGO: "1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "10.0.x"
 
       - name: Cache NuGet packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
           restore-keys: |
             nuget-${{ runner.os }}-
 
+      - name: Install FFmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Restore dependencies
         run: dotnet restore SoundChangerBlazorServer.sln
+
+      - name: Check vulnerable NuGet packages
+        shell: bash
+        run: |
+          output=$(dotnet list SoundChangerBlazorServer.sln package --vulnerable --include-transitive)
+          echo "$output"
+          if echo "$output" | grep -qE '^\s*>\s+'; then
+            echo "::error::Vulnerable NuGet packages detected."
+            exit 1
+          fi
 
       - name: Build solution
         run: dotnet build SoundChangerBlazorServer.sln --configuration Release --no-restore
@@ -60,10 +76,10 @@ jobs:
       DOTNET_NOLOGO: "1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "10.0.x"
 

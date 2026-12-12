@@ -25,4 +25,14 @@ public interface IUserWorkspaceManager
     Task RemoveWorkspaceAsync(
         string workspaceKey,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sweeps unreferenced files older than <paramref name="minAge"/> across all
+    /// active workspaces and returns total files and bytes freed.
+    /// </summary>
+    Task<WorkspaceSweepResult> SweepUnreferencedFilesAsync(
+        TimeSpan minAge,
+        CancellationToken cancellationToken = default);
 }
+
+public readonly record struct WorkspaceSweepResult(int FilesRemoved, long BytesFreed);

@@ -1,4 +1,5 @@
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Services;
 
 namespace SoundChanger.Core.Audio;
 
@@ -8,6 +9,13 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 public static class AudioSizeEstimator
 {
+    /// <summary>
+    /// Standard RIFF WAV headers use an unsigned 32-bit chunk size (4 GiB ceiling).
+    /// Reject projected WAV outputs above 3.8 GiB so <see cref="NAudio.Wave.WaveFileWriter"/>
+    /// never fails mid-render after writing gigabytes of PCM.
+    /// </summary>
+    public const long MaxSafeWavBytes = 3_800L * 1024 * 1024;
+
     private const int AssumedSampleRate = 48_000;
     private const int AssumedChannels = 2;
     private const int BytesPerSample = 2;
@@ -33,5 +41,13 @@ public static class AudioSizeEstimator
             * Math.Clamp(quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
         var effectiveChannels = channels is > 0 ? channels.Value : AssumedChannels;
         return (long)(seconds * effectiveSampleRate * effectiveChannels * BytesPerSample) + WavHeaderBytes;
+    }
+
+    public static void EnsureWavSizeAllowed(long estimatedBytes, AudioOutputFormat format)
+    {
+        if (format == AudioOutputFormat.Wav && estimatedBytes > MaxSafeWavBytes)
+        {
+            throw AudioLimitExceededException.WavTooLarge(MaxSafeWavBytes);
+        }
     }
 }
