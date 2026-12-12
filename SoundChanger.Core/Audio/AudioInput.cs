@@ -91,9 +91,9 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             input = new AudioInput(stream, samples!, temporaryPath: null);
             return true;
         }
-        catch (Exception ex) when (ex is FormatException or NotSupportedException or InvalidDataException or ArgumentException)
+        catch (Exception ex) when (ex is FormatException or NotSupportedException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
-            // Non-standard or compressed WAV/AIFF (e.g. ADPCM, mu-law, AIFC) falls back to FFmpeg.
+            // Non-standard, renamed, or compressed WAV/AIFF (e.g. ADPCM, mu-law, AIFC, non-RIFF) falls back to FFmpeg.
             stream?.Dispose();
             input = null;
             return false;

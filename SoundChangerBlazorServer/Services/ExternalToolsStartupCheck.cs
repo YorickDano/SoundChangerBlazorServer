@@ -88,6 +88,12 @@ public static class ExternalToolsStartupCheck
             {
                 return true;
             }
+
+            var lowerExt = ext.ToLowerInvariant();
+            if (!string.Equals(lowerExt, ext, StringComparison.Ordinal) && File.Exists(candidatePath + lowerExt))
+            {
+                return true;
+            }
         }
 
         return false;

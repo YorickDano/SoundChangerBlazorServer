@@ -76,23 +76,36 @@ public class ExternalToolsOptionsTests
     public void StartupCheck_FindsToolsInConfiguredFolderOrPath()
     {
         using var temp = new TempDirectory();
-        var binDir = Path.Combine(temp.Path, "bin");
-        Directory.CreateDirectory(binDir);
-        File.WriteAllText(Path.Combine(binDir, "ffmpeg.exe"), string.Empty);
-        File.WriteAllText(Path.Combine(binDir, "ffprobe.exe"), string.Empty);
-        File.WriteAllText(Path.Combine(binDir, "yt-dlp.exe"), string.Empty);
+        var windowsBinDir = Path.Combine(temp.Path, "win-bin");
+        var unixBinDir = Path.Combine(temp.Path, "unix-bin");
+        Directory.CreateDirectory(windowsBinDir);
+        Directory.CreateDirectory(unixBinDir);
+
+        File.WriteAllText(Path.Combine(windowsBinDir, "ffmpeg.exe"), string.Empty);
+        File.WriteAllText(Path.Combine(windowsBinDir, "ffprobe.exe"), string.Empty);
+        File.WriteAllText(Path.Combine(windowsBinDir, "yt-dlp.exe"), string.Empty);
+
+        File.WriteAllText(Path.Combine(unixBinDir, "ffmpeg"), string.Empty);
+        File.WriteAllText(Path.Combine(unixBinDir, "ffprobe"), string.Empty);
+        File.WriteAllText(Path.Combine(unixBinDir, "yt-dlp"), string.Empty);
 
         var missingFromFolder = ExternalToolsStartupCheck.FindMissingTools(
-            new ExternalToolsOptions { BinaryFolder = binDir },
+            new ExternalToolsOptions { BinaryFolder = windowsBinDir },
             pathEnv: string.Empty,
             pathExtEnv: ".EXE");
         Assert.Empty(missingFromFolder);
 
-        var missingFromPath = ExternalToolsStartupCheck.FindMissingTools(
+        var missingFromQuotedPath = ExternalToolsStartupCheck.FindMissingTools(
             new ExternalToolsOptions(),
-            pathEnv: $"\"{binDir}\"",
+            pathEnv: $"\"{windowsBinDir}\"",
             pathExtEnv: ".EXE");
-        Assert.Empty(missingFromPath);
+        Assert.Empty(missingFromQuotedPath);
+
+        var missingUnixTools = ExternalToolsStartupCheck.FindMissingTools(
+            new ExternalToolsOptions(),
+            pathEnv: unixBinDir,
+            pathExtEnv: string.Empty);
+        Assert.Empty(missingUnixTools);
     }
 
     [Fact]
