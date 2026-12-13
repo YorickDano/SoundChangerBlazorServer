@@ -1,6 +1,6 @@
 # SoundChangerBlazorServer
 
-A multi-user web audio processing application built with **.NET 10 Blazor Server**. Visitors can immediately upload audio, search YouTube, preview and apply tempo/pitch/volume/bass changes in real time, and cut tracks in an isolated workspace, or sign in with Google to connect YouTube Music.
+A multi-user web audio processing application built with **.NET 11 Blazor Server**. Visitors can immediately upload audio, search YouTube, preview and apply tempo/pitch/volume/bass changes in real time, and cut tracks in an isolated workspace, or sign in with Google to connect YouTube Music.
 
 ## Multi-user architecture
 
@@ -27,7 +27,7 @@ A multi-user web audio processing application built with **.NET 10 Blazor Server
 
 ## Technology stack
 
-- **Backend:** .NET 10, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
+- **Backend:** .NET 11, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
 - **Audio:** NAudio.Core, SoundTouch.Net, FFMpegCore
 - **YouTube:** Google.Apis.YouTube.v3, YoutubeDLSharp (`yt-dlp`)
 - **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v4)
@@ -35,7 +35,7 @@ A multi-user web audio processing application built with **.NET 10 Blazor Server
 
 ## Prerequisites
 
-- .NET 10 SDK
+- .NET 11 SDK
 - FFmpeg (`ffmpeg` + `ffprobe`) and `yt-dlp` on `PATH` (identical on Windows and Linux):
   - Windows: `winget install Gyan.FFmpeg yt-dlp.yt-dlp` (or configure `ExternalTools:BinaryFolder` in `appsettings.json` to point at an existing folder)
   - Linux/macOS: install via your package manager (`apt`/`brew`) and ensure they are on `PATH`

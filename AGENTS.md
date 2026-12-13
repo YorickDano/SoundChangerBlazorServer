@@ -6,7 +6,7 @@
 
 ## 1. Project Overview
 
-**SoundChangerBlazorServer** is a multi-user web application built with **.NET 10 Blazor Server** for processing and modifying audio tracks.
+**SoundChangerBlazorServer** is a multi-user web application built with **.NET 11 Blazor Server** for processing and modifying audio tracks.
 
 ### What it does
 - **Guest workspaces + optional Google Sign-In:** Visitors can immediately use **Studio** (`/`) and **Cutter** (`/cutter`) in an isolated, server-signed HttpOnly cookie workspace (`sc_ws`). Visitors can optionally **Sign in with Google** (`openid email profile`) for a stable cross-device identity and **YouTube Music** access (`youtube.readonly` via incremental OAuth). Signing in seamlessly adopts the guest's current audio workspace so uploaded/edited tracks are preserved.
@@ -48,7 +48,7 @@ SoundChangerBlazorServer.sln
 
 | Technology | Role | Why it is used |
 | :--- | :--- | :--- |
-| **.NET 10 / Blazor Server** | Web UI & server runtime | Keeps file I/O, FFmpeg, yt-dlp, and NAudio server-side without shipping heavy WASM binaries. |
+| **.NET 11 / Blazor Server** | Web UI & server runtime | Keeps file I/O, FFmpeg, yt-dlp, and NAudio server-side without shipping heavy WASM binaries. |
 | **ASP.NET Core Cookie + Google Auth** | Multi-user identity & access policy | `sc_auth` HttpOnly cookie + Google OpenID/OAuth sign-in (`UsePkce = true`), paired with anonymous guest `sc_ws` workspaces via `WorkspaceIdentityMiddleware`. |
 | **NAudio.Core 3.3.0** | Cross-platform float PCM sample pipeline | Pure managed C# (no Windows-only WASAPI/WinMM/Media Foundation) for WAV/AIFF reading, `SampleChannel`, volume, resampling (`WdlResamplingSampleProvider`), low-shelf EQ (`BiQuadFilter`), clamping, and 16-bit WAV writing. |
 | **SoundTouch.Net 2.3.2** | Offline independent tempo & pitch | Industry-standard WSOLA time-stretching/pitch-shifting via custom `SoundTouchSampleProvider` adapter. |
@@ -179,7 +179,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 ## 8. CI & Automation
 
-- **Build & Test (`.github/workflows/ci-tests.yml`):** Runs on `push`/`pull_request` to `master` (and manual `workflow_dispatch`) across both `ubuntu-latest` and `windows-latest` with SHA-pinned GitHub Actions, .NET 10, NuGet caching, FFmpeg installed on Linux, a vulnerable NuGet package gate (`dotnet list package --vulnerable --include-transitive`), Release build of `SoundChangerBlazorServer.sln`, `SoundChanger.Tests`, and a follow-up `docker-integration-tests` job on `ubuntu-latest` executing both `SoundChanger.IntegrationTests` (Testcontainers) and `docker-compose.test.yml`. Dependabot (`.github/dependabot.yml`) tracks weekly updates for `github-actions`, `nuget`, and `docker`.
+- **Build & Test (`.github/workflows/ci-tests.yml`):** Runs on `push`/`pull_request` to `master` (and manual `workflow_dispatch`) across both `ubuntu-latest` and `windows-latest` with SHA-pinned GitHub Actions, .NET 11, NuGet caching, FFmpeg installed on Linux, a vulnerable NuGet package gate (`dotnet list package --vulnerable --include-transitive`), Release build of `SoundChangerBlazorServer.sln`, `SoundChanger.Tests`, and a follow-up `docker-integration-tests` job on `ubuntu-latest` executing both `SoundChanger.IntegrationTests` (Testcontainers) and `docker-compose.test.yml`. Dependabot (`.github/dependabot.yml`) tracks weekly updates for `github-actions`, `nuget`, and `docker`.
 - **Test infrastructure conventions (`SoundChanger.Tests/Testing/`):**
   - Use DI-backed harnesses (`TestServiceContainer`, `StudioTestHarness`, `CutterTestHarness`, `YoutubeMusicTestHarness`, `AudioPlayerTestHarness`, `LayoutTestHarness`, `OAuthTestHarness`, `GoogleSignInTestHarness`) rather than manually calling multi-dependency constructors in tests.
   - Reuse stateful fakes from `Testing/Fakes/` (`FakeYoutubeDownloader`, `FakeTokenStorageService`, `FakeYoutubeTracksStore`, `FakeYoutubeMusicService`, `FakeUserContext`, `ObservableFakeTimeProvider`) and use `NSubstitute` for lightweight interaction verification or new interfaces.
