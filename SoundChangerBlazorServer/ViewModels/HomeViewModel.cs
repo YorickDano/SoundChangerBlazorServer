@@ -60,7 +60,7 @@ public sealed class HomeViewModel : IDisposable
 
     public bool IsLoading { get; private set; }
 
-    public bool IsLivePreviewEnabled { get; private set; } = true;
+    public bool IsLivePreviewEnabled { get; private set; } = false;
 
     public bool AreVideosHidden { get; private set; } = true;
 
