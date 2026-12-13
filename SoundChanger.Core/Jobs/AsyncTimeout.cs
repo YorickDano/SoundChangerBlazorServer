@@ -40,7 +40,7 @@ public static class AsyncTimeout
     {
         ArgumentNullException.ThrowIfNull(limits);
 
-        var timeout = kind == AudioJobKind.Download ? limits.DownloadTimeout : limits.ProcessingTimeout;
+        var timeout = limits.GetTimeout(kind);
         Func<TimeSpan, Exception> onTimeout = kind == AudioJobKind.Download
             ? AudioLimitExceededException.DownloadTimedOut
             : AudioLimitExceededException.ProcessingTimedOut;

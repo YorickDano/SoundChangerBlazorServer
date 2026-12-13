@@ -41,13 +41,13 @@ public sealed class LayoutViewModel
 
     public bool IsJobQueued => _workspace?.JobState == AudioJobState.Queued;
 
-    public int QueuedJobsInLane => _workspace?.QueuedJobsInLane ?? 0;
+    public int QueuedJobCount => _workspace?.QueuedJobCount ?? 0;
 
     public string QueueBannerText
     {
         get
         {
-            var queued = QueuedJobsInLane;
+            var queued = QueuedJobCount;
             return queued > 1
                 ? string.Create(
                     CultureInfo.InvariantCulture,

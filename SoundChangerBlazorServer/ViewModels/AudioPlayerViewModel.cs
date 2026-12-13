@@ -4,7 +4,7 @@ using Microsoft.JSInterop;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
-using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;

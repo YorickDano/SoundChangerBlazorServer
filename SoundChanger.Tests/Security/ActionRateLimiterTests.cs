@@ -3,7 +3,6 @@ using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
-using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Security;
 
@@ -79,11 +78,11 @@ public class ActionRateLimiterTests
     }
 
     [Fact]
-    public void GetPartitionKey_FallsBackToWorkspaceWithoutClientIp()
+    public void GetCallerKey_FallsBackToWorkspaceWithoutClientIp()
     {
         var guest = ClaimsPrincipalBuilder.GuestSnapshot(clientIp: null);
 
-        Assert.Equal("ws:" + guest.WorkspaceKey, ActionRateLimiter.GetPartitionKey(guest));
+        Assert.Equal("ws:" + guest.WorkspaceKey, ActionRateLimiter.GetCallerKey(guest));
     }
 
     [Theory]
@@ -91,9 +90,9 @@ public class ActionRateLimiterTests
     [InlineData("::ffff:198.51.100.9", "198.51.100.9")]
     [InlineData("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64")]
     [InlineData("2001:db8:1:2::1", "2001:db8:1:2::/64")]
-    public void ToRateLimitPartition_GroupsIpv6ByPrefix(string address, string expected)
+    public void NormalizeClientIp_GroupsIpv6ByPrefix(string address, string expected)
     {
-        Assert.Equal(expected, WorkspaceIdentityMiddleware.ToRateLimitPartition(IPAddress.Parse(address)));
+        Assert.Equal(expected, WorkspaceIdentityMiddleware.NormalizeClientIp(IPAddress.Parse(address)));
     }
 
     [Fact]

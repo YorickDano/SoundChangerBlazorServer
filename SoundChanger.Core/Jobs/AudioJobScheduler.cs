@@ -31,25 +31,26 @@ public sealed class AudioJobScheduler : IDisposable
 {
     private readonly Lane _processing;
     private readonly Lane _download;
-    private readonly ConcurrentDictionary<WorkspaceJobSlot, byte> _busySlots = new(WorkspaceJobSlotComparer.Instance);
+    private readonly ConcurrentDictionary<WorkspaceJobSlot, byte> _busySlots = new();
 
     public AudioJobScheduler(AudioLimitsOptions? limits = null)
     {
         limits ??= new AudioLimitsOptions();
-        _processing = new Lane(limits.EffectiveMaxConcurrentProcessingJobs, limits.EffectiveMaxQueuedJobs);
-        _download = new Lane(limits.EffectiveMaxConcurrentDownloads, limits.EffectiveMaxQueuedJobs);
+        var maxQueued = Math.Max(0, limits.MaxQueuedJobs);
+        _processing = new Lane(limits.EffectiveMaxConcurrentProcessingJobs, maxQueued);
+        _download = new Lane(Math.Max(1, limits.MaxConcurrentDownloads), maxQueued);
     }
 
-    public int GetPendingCount(AudioJobKind kind)
+    public int GetActiveAndQueuedCount(AudioJobKind kind)
     {
         var lane = GetLane(kind);
-        return Volatile.Read(ref lane.Pending);
+        return Volatile.Read(ref lane.ActiveAndQueued);
     }
 
     public int GetQueuedCount(AudioJobKind kind)
     {
         var lane = GetLane(kind);
-        return Math.Max(0, Volatile.Read(ref lane.Pending) - lane.MaxConcurrent);
+        return Math.Max(0, Volatile.Read(ref lane.ActiveAndQueued) - lane.MaxConcurrent);
     }
 
     public async Task<T> RunAsync<T>(
@@ -65,21 +66,21 @@ public sealed class AudioJobScheduler : IDisposable
         var slot = new WorkspaceJobSlot(workspaceKey, kind);
         if (!_busySlots.TryAdd(slot, 0))
         {
-            throw new AudioJobRejectedException(AudioJobRejectedException.WorkspaceBusyMessage);
+            throw AudioJobRejectedException.WorkspaceBusy();
         }
 
         var lane = GetLane(kind);
-        var pendingReserved = false;
+        var capacityReserved = false;
         var stateReported = false;
 
         try
         {
-            if (!TryReservePending(lane))
+            if (!TryReserveCapacity(lane))
             {
-                throw new AudioJobRejectedException(AudioJobRejectedException.ServerBusyMessage);
+                throw AudioJobRejectedException.ServerBusy();
             }
 
-            pendingReserved = true;
+            capacityReserved = true;
 
             var wait = lane.Slots.WaitAsync(cancellationToken);
             if (!wait.IsCompleted)
@@ -103,9 +104,9 @@ public sealed class AudioJobScheduler : IDisposable
         }
         finally
         {
-            if (pendingReserved)
+            if (capacityReserved)
             {
-                Interlocked.Decrement(ref lane.Pending);
+                Interlocked.Decrement(ref lane.ActiveAndQueued);
             }
 
             _busySlots.TryRemove(slot, out _);
@@ -125,17 +126,17 @@ public sealed class AudioJobScheduler : IDisposable
 
     private Lane GetLane(AudioJobKind kind) => kind == AudioJobKind.Download ? _download : _processing;
 
-    private static bool TryReservePending(Lane lane)
+    private static bool TryReserveCapacity(Lane lane)
     {
         while (true)
         {
-            var current = Volatile.Read(ref lane.Pending);
+            var current = Volatile.Read(ref lane.ActiveAndQueued);
             if (current >= lane.Capacity)
             {
                 return false;
             }
 
-            if (Interlocked.CompareExchange(ref lane.Pending, current + 1, current) == current)
+            if (Interlocked.CompareExchange(ref lane.ActiveAndQueued, current + 1, current) == current)
             {
                 return true;
             }
@@ -161,22 +162,11 @@ public sealed class AudioJobScheduler : IDisposable
 
     private readonly record struct WorkspaceJobSlot(string WorkspaceKey, AudioJobKind Kind);
 
-    private sealed class WorkspaceJobSlotComparer : IEqualityComparer<WorkspaceJobSlot>
-    {
-        public static readonly WorkspaceJobSlotComparer Instance = new();
-
-        public bool Equals(WorkspaceJobSlot x, WorkspaceJobSlot y) =>
-            x.Kind == y.Kind && string.Equals(x.WorkspaceKey, y.WorkspaceKey, StringComparison.Ordinal);
-
-        public int GetHashCode(WorkspaceJobSlot obj) =>
-            HashCode.Combine(StringComparer.Ordinal.GetHashCode(obj.WorkspaceKey), obj.Kind);
-    }
-
     private sealed class Lane(int maxConcurrent, int maxQueued)
     {
         public readonly SemaphoreSlim Slots = new(maxConcurrent, maxConcurrent);
         public readonly int MaxConcurrent = maxConcurrent;
         public readonly int Capacity = maxConcurrent + maxQueued;
-        public int Pending;
+        public int ActiveAndQueued;
     }
 }

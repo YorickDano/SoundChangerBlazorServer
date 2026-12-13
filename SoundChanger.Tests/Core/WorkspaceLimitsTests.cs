@@ -158,8 +158,10 @@ public class WorkspaceLimitsTests
         Assert.Throws<InvalidOperationException>(() =>
             new AudioLimitsOptions { StorageCleanupIntervalMinutes = 0 }.Validate());
 
-        var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900 };
+        var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900, DownloadTimeoutSeconds = 120 };
         Assert.Equal(TimeSpan.FromSeconds(1800), custom.TempFileMaxAge);
+        Assert.Equal(TimeSpan.FromSeconds(900), custom.GetTimeout(AudioJobKind.Processing));
+        Assert.Equal(TimeSpan.FromSeconds(120), custom.GetTimeout(AudioJobKind.Download));
     }
 
     [Fact]
@@ -319,7 +321,7 @@ public class WorkspaceLimitsTests
         using var testWs = new TestWorkspace();
         var uploads = new AudioUploadService(testWs.Workspace);
 
-        await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+        await Assert.ThrowsAsync<UserFacingException>(() =>
             uploads.ReadAsync(FakeBrowserFile.FromBytes("corrupt.wav", 128, "audio/wav"), TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);

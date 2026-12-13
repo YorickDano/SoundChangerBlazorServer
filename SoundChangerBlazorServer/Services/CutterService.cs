@@ -201,14 +201,14 @@ public sealed class CutterService
                     throw;
                 }
 
-                cutter.Size = new FileInfo(cutter.FilePath).Length;
-                var cutInfo = await AudioProcessor.GetAudioInfoAsync(cutter.FilePath, ct).ConfigureAwait(false);
-                cutter.Duration = cutInfo.Duration;
-                cutter.SampleRate = cutInfo.SampleRate;
-                cutter.Channels = cutInfo.Channels;
                 return true;
             }, cancellationToken).ConfigureAwait(false);
 
+            cutter.Size = new FileInfo(cutter.FilePath).Length;
+            var cutInfo = await AudioProcessor.GetAudioInfoAsync(cutter.FilePath, cancellationToken).ConfigureAwait(false);
+            cutter.Duration = cutInfo.Duration;
+            cutter.SampleRate = cutInfo.SampleRate;
+            cutter.Channels = cutInfo.Channels;
             cutter.Created = true;
             cutter.IsChanged = true;
 

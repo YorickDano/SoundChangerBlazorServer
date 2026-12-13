@@ -1,7 +1,6 @@
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
-using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.ViewModels;
 

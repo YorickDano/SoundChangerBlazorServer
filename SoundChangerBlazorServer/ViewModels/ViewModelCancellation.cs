@@ -17,9 +17,7 @@ internal sealed class ViewModelCancellation : IDisposable
     public CancellationToken Token => _disposed ? new CancellationToken(canceled: true) : _cts.Token;
 
     public CancellationTokenSource CreateLinked(CancellationToken externalToken) =>
-        _disposed
-            ? new CancellationTokenSource(TimeSpan.Zero)
-            : CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, externalToken);
+        CancellationTokenSource.CreateLinkedTokenSource(Token, externalToken);
 
     /// <summary>
     /// Runs <paramref name="action"/> with a token linked to both this ViewModel's lifetime

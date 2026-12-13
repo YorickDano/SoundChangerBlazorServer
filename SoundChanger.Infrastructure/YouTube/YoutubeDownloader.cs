@@ -83,15 +83,11 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
         var youtubeDl = CreateYoutubeDl(outputDirectory);
         var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
 
-        var result = await RunWithDownloadTimeoutAsync(
-            "download YouTube video",
-            videoId,
-            ct => youtubeDl.RunAudioDownload(
-                _baseVideoUrl + videoId,
-                audioFormat,
-                ct,
-                overrideOptions: overrides),
-            cancellationToken).ConfigureAwait(false);
+        var result = await youtubeDl.RunAudioDownload(
+            _baseVideoUrl + videoId,
+            audioFormat,
+            cancellationToken,
+            overrideOptions: overrides).ConfigureAwait(false);
 
         if (!result.Success || string.IsNullOrWhiteSpace(result.Data) || !File.Exists(result.Data))
         {
@@ -240,7 +236,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
             ct => youtubeDl.RunVideoDataFetch(
                 _basePlaylistUrl + Uri.EscapeDataString(playlistId),
                 ct,
-                overrideOptions: new OptionSet { SocketTimeout = YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds }),
+                overrideOptions: YoutubeDownloadPolicy.BuildPlaylistOptions()),
             cancellationToken).ConfigureAwait(false);
 
         if (!result.Success || result.Data?.Entries is null)
@@ -263,7 +259,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader, IDisposable
             ImgUrl = result.Data.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
             Videos = result.Data.Entries
                 .Where(x => !string.IsNullOrEmpty(x.ID))
-                .Take(_limits.EffectiveMaxPlaylistItems)
+                .Take(Math.Max(1, _limits.MaxPlaylistItems))
                 .Select(x => new YoutubeVideo
                 {
                     Id = x.ID,

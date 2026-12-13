@@ -33,10 +33,10 @@ public interface IUserWorkspace : IDisposable
     AudioJobState JobState { get; }
 
     /// <summary>
-    /// Number of queued jobs in the lane this workspace is currently waiting on,
+    /// Number of queued jobs waiting in the queue this workspace is currently blocked on,
     /// or 0 when not queued.
     /// </summary>
-    int QueuedJobsInLane { get; }
+    int QueuedJobCount { get; }
 
     /// <summary>Raised (on any thread) when <see cref="JobState"/> changes.</summary>
     event Action? JobStateChanged;
