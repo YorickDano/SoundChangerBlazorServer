@@ -119,8 +119,8 @@ Named Docker volumes persist `/app/DataProtectionKeys` and `/app/App_Data` acros
 ## Project structure
 
 - `SoundChanger.Core` – framework-free domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), OAuth URL/PKCE builder, and per-workspace `AudioService`.
-- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token exchange/refresh/revoke, `OAuthFlowProtector`, and SQLite v4 persistence (`SqliteDatabase`, `SqliteUserStore`, `SqliteTokenStorageService`, `YoutubeTracksStore`).
-- `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Minimal API endpoints (`/media`, `/auth/*`, `/oauthcallback`), scoped `CircuitUserContext`/`WorkspaceCircuitHandler`, thin Razor pages, ViewModels, and browser JS interop.
+- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token exchange/refresh/revoke, `OAuthFlowProtector`, and SQLite v4 persistence (`SqliteDatabase`, `SqliteUserStore`, `SqliteOAuthTokenStore`, `SqliteYoutubeTracksStore`).
+- `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Minimal API endpoints (`/media`, `/auth/*`, `/oauthcallback`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit and `WebApplicationFactory` HTTP integration tests.
 
 ## Tests

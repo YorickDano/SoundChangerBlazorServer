@@ -15,10 +15,10 @@ using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.DependencyInjection;
-using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.Interfaces;
+using SoundChangerBlazorServer.Services.OAuth;
 using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.Integration;
@@ -34,7 +34,7 @@ public class DependencyInjectionSmokeTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Storage:AudioPath"] = dir.SubDirectory("audio"),
-                ["Storage:DatabasePath"] = dir.File("di-smoke.db"),
+                ["Storage:DatabasePath"] = dir.GetFilePath("di-smoke.db"),
                 ["DataProtection:KeysPath"] = dir.SubDirectory("dp-keys"),
                 ["Google:ClientId"] = "test-id",
                 ["Google:ClientSecret"] = "test-secret"
@@ -42,7 +42,7 @@ public class DependencyInjectionSmokeTests
             .Build();
 
         var env = Substitute.For<IWebHostEnvironment>();
-        env.ContentRootPath.Returns(dir.Path);
+        env.ContentRootPath.Returns(dir.RootPath);
         env.EnvironmentName.Returns(Environments.Development);
         env.ContentRootFileProvider.Returns(new NullFileProvider());
 
@@ -53,7 +53,7 @@ public class DependencyInjectionSmokeTests
 
         // Provide Blazor circuit services normally registered by AddServerSideBlazor.
         services.Replace(ServiceDescriptor.Scoped<AuthenticationStateProvider>(_ =>
-            FakeAuthStateProvider.ForPrincipal(ClaimsPrincipalBuilder.Guest())));
+            FakeAuthStateProvider.ForPrincipal(TestUsers.Guest())));
         services.Replace(ServiceDescriptor.Scoped<NavigationManager>(_ => new FakeNavigationManager()));
         services.Replace(ServiceDescriptor.Scoped<IJSRuntime>(_ => new FakeJsRuntime()));
 
@@ -71,12 +71,12 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<IAudioService>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeDownloader>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeMusicService>());
-        Assert.NotNull(sp.GetRequiredService<ITokenProvider>());
-        Assert.NotNull(sp.GetRequiredService<ITokenStorageService>());
+        Assert.NotNull(sp.GetRequiredService<IGoogleOAuthClient>());
+        Assert.NotNull(sp.GetRequiredService<IGoogleAccessTokenProvider>());
+        Assert.NotNull(sp.GetRequiredService<IOAuthTokenStore>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeTracksStore>());
         Assert.NotNull(sp.GetRequiredService<IUserStore>());
-        Assert.NotNull(sp.GetRequiredService<IOAuthService>());
-        Assert.NotNull(sp.GetRequiredService<OAuthCallbackHandler>());
+        Assert.NotNull(sp.GetRequiredService<YoutubeOAuthFlowService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<AudioUploadService>());
         Assert.NotNull(sp.GetRequiredService<CutterService>());
@@ -84,9 +84,9 @@ public class DependencyInjectionSmokeTests
 
         // All ViewModels must resolve cleanly.
         Assert.NotNull(sp.GetRequiredService<LayoutViewModel>());
-        Assert.NotNull(sp.GetRequiredService<HomeViewModel>());
+        Assert.NotNull(sp.GetRequiredService<StudioViewModel>());
         Assert.NotNull(sp.GetRequiredService<CutterViewModel>());
-        Assert.NotNull(sp.GetRequiredService<AudioPlayerViewModel>());
+        Assert.NotNull(sp.GetRequiredService<StudioPlayerDockViewModel>());
         using var ytVm = sp.GetRequiredService<YoutubeMusicViewModel>();
         Assert.NotNull(ytVm);
     }

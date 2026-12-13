@@ -1,15 +1,17 @@
 using System.Security.Claims;
 using System.Security.Cryptography.X509Certificates;
+using Google.Apis.Services;
+using Google.Apis.YouTube.v3;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authentication.OAuth;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
-using SoundChanger.Core.Models.YoutubeModels;
 using SoundChanger.Core.OAuth;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
@@ -17,7 +19,6 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.Interfaces;
@@ -48,29 +49,55 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration,
         IWebHostEnvironment environment)
     {
-        services.Configure<YoutubeApiSettings>(configuration.GetSection(nameof(YoutubeApiSettings)));
-        services.Configure<YoutubeDownloaderSettings>(configuration.GetSection(nameof(YoutubeDownloaderSettings)));
-        services.Configure<GoogleOAuthSettings>(configuration.GetSection("Google"));
-        services.Configure<AccessOptions>(configuration.GetSection(AccessOptions.SectionName));
+        AddSoundChangerOptions(services, configuration);
+        AddSoundChangerStorageAndTools(services, configuration, environment);
+        AddSoundChangerPersistence(services, configuration, environment);
+        AddSoundChangerYoutubeAndOAuth(services);
+        AddSoundChangerWorkspacesAndViewModels(services);
+        AddSoundChangerAuth(services, configuration);
+        AddSoundChangerDataProtection(services, configuration, environment);
+
+        return services;
+    }
+
+    private static void AddSoundChangerOptions(IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<YoutubeApiOptions>(configuration.GetSection(YoutubeApiOptions.SectionName));
+        services.Configure<YoutubeDownloaderOptions>(configuration.GetSection(YoutubeDownloaderOptions.SectionName));
+        services.Configure<GoogleOAuthOptions>(configuration.GetSection(GoogleOAuthOptions.SectionName));
         services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
-        services.Configure<ReverseProxyOptions>(configuration.GetSection(ReverseProxyOptions.SectionName));
         services.Configure<SecurityHeadersOptions>(configuration.GetSection(SecurityHeadersOptions.SectionName));
+
+        services.AddSingleton<IValidateOptions<AccessOptions>, AccessOptionsValidator>();
+        services.AddOptions<AccessOptions>()
+            .Bind(configuration.GetSection(AccessOptions.SectionName))
+            .ValidateOnStart();
+
+        services.AddSingleton<IValidateOptions<ReverseProxyOptions>, ReverseProxyOptionsValidator>();
+        services.AddOptions<ReverseProxyOptions>()
+            .Bind(configuration.GetSection(ReverseProxyOptions.SectionName))
+            .ValidateOnStart();
+
         services.AddSingleton<IValidateOptions<RateLimitOptions>, RateLimitOptionsValidator>();
         services.AddOptions<RateLimitOptions>()
             .Bind(configuration.GetSection(RateLimitOptions.SectionName))
             .ValidateOnStart();
 
-        // Resource limits: quotas, durations, and the shared audio job queue.
         var audioLimits = configuration.GetSection(AudioLimitsOptions.SectionName).Get<AudioLimitsOptions>()
             ?? new AudioLimitsOptions();
         audioLimits.Validate();
         services.AddSingleton(audioLimits);
         services.AddSingleton<AudioJobScheduler>();
         services.AddSingleton<ActionRateLimiter>();
+    }
 
+    private static void AddSoundChangerStorageAndTools(
+        IServiceCollection services,
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
+    {
         services.AddMemoryCache();
-        services.AddHttpClient();
-        services.AddHttpClient(GoogleTokenService.HttpClientName, client =>
+        services.AddHttpClient(GoogleOAuthClient.HttpClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
         });
@@ -93,39 +120,57 @@ public static class ServiceCollectionExtensions
         {
             RootPath = audioStoragePath
         });
+    }
 
-        // Persistence (SQLite v4)
-        var configuredCachePath = configuration["Storage:DatabasePath"];
-        if (string.IsNullOrWhiteSpace(configuredCachePath))
+    private static void AddSoundChangerPersistence(
+        IServiceCollection services,
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
+    {
+        var configuredDatabasePath = configuration["Storage:DatabasePath"];
+        if (string.IsNullOrWhiteSpace(configuredDatabasePath))
         {
-            configuredCachePath = configuration["YoutubeCache:DatabasePath"];
+            configuredDatabasePath = configuration["YoutubeCache:DatabasePath"];
         }
 
-        var cacheDatabasePath = string.IsNullOrWhiteSpace(configuredCachePath)
+        var databasePath = string.IsNullOrWhiteSpace(configuredDatabasePath)
             ? Path.Combine(environment.ContentRootPath, "App_Data", "youtube-cache.db")
-            : Path.GetFullPath(configuredCachePath, environment.ContentRootPath);
+            : Path.GetFullPath(configuredDatabasePath, environment.ContentRootPath);
 
         services.AddSingleton(sp =>
             new SqliteDatabase(
-                cacheDatabasePath,
+                databasePath,
                 sp.GetRequiredService<ILogger<SqliteDatabase>>()));
         services.AddSingleton<IUserStore, SqliteUserStore>();
-        services.AddSingleton<ITokenStorageService, SqliteTokenStorageService>();
-        services.AddSingleton<IYoutubeTracksStore, YoutubeTracksStore>();
+        services.AddSingleton<IOAuthTokenStore, SqliteOAuthTokenStore>();
+        services.AddSingleton<IYoutubeTracksStore, SqliteYoutubeTracksStore>();
+    }
 
-        // OAuth & YouTube services
+    private static void AddSoundChangerYoutubeAndOAuth(IServiceCollection services)
+    {
         services.AddSingleton<IOAuthFlowProtector, OAuthFlowProtector>();
         services.AddSingleton<UserRefreshLockRegistry>();
-        services.AddSingleton<IGoogleTokenService, GoogleTokenService>();
-        services.AddSingleton<OAuthCallbackHandler>();
-        services.AddScoped<ITokenProvider, GoogleTokenProvider>();
-        services.AddSingleton<IYoutubeDownloader, YoutubeDownloader>();
-        services.AddScoped<INextPageTokenService, YoutubeNextPageTokenService>();
-        services.AddScoped<YoutubeMusicService>();
-        services.AddScoped<IYoutubeMusicService>(sp => sp.GetRequiredService<YoutubeMusicService>());
-        services.AddScoped<IOAuthService, GoogleOAuthService>();
+        services.AddSingleton<IGoogleOAuthClient, GoogleOAuthClient>();
+        services.AddSingleton<YoutubeOAuthFlowService>();
+        services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
 
-        // Workspace & tenancy
+        // Share one thread-safe YouTubeService and bounded public cache across downloader and music catalogue.
+        services.AddSingleton(sp =>
+        {
+            var apiKey = sp.GetRequiredService<IOptions<YoutubeApiOptions>>().Value.ApiKey;
+            return new YouTubeService(new BaseClientService.Initializer
+            {
+                ApiKey = apiKey,
+                ApplicationName = "SoundChanger"
+            });
+        });
+        services.AddSingleton<YoutubeSearchCache>();
+        services.AddSingleton<IYoutubeDownloader, YoutubeDownloader>();
+        services.AddScoped<IYoutubeMusicService, YoutubeMusicService>();
+    }
+
+    private static void AddSoundChangerWorkspacesAndViewModels(IServiceCollection services)
+    {
         services.AddSingleton<IUserWorkspaceManager, UserWorkspaceManager>();
         services.AddScoped<CircuitUserContext>();
         services.AddScoped<IUserContext>(sp => sp.GetRequiredService<CircuitUserContext>());
@@ -138,23 +183,23 @@ public static class ServiceCollectionExtensions
         services.AddScoped<CircuitAntiforgeryToken>();
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
-        // Per-workspace web services & background cleanup
         services.AddScoped<AudioUploadService>();
         services.AddScoped<CutterService>();
         services.AddSingleton<IAudioCleaner, AudioCleaner>();
         services.AddHostedService<StorageCleanupWorker>();
 
-        // ViewModels
         services.AddTransient<LayoutViewModel>();
-        services.AddTransient<HomeViewModel>();
+        services.AddTransient<StudioViewModel>();
         services.AddTransient<YoutubeMusicViewModel>();
         services.AddTransient<CutterViewModel>();
-        services.AddTransient<AudioPlayerViewModel>();
+        services.AddTransient<StudioPlayerDockViewModel>();
+    }
 
-        // Authentication & Authorization
-        var googleSettings = configuration.GetSection("Google").Get<GoogleOAuthSettings>() ?? new GoogleOAuthSettings();
-        var googleConfigured = !string.IsNullOrWhiteSpace(googleSettings.ClientId)
-            && !string.IsNullOrWhiteSpace(googleSettings.ClientSecret);
+    private static void AddSoundChangerAuth(IServiceCollection services, IConfiguration configuration)
+    {
+        var googleOptions = configuration.GetSection(GoogleOAuthOptions.SectionName).Get<GoogleOAuthOptions>()
+            ?? new GoogleOAuthOptions();
+        var googleConfigured = googleOptions.IsSignInConfigured;
 
         var authBuilder = services.AddAuthentication(options =>
         {
@@ -170,18 +215,23 @@ public static class ServiceCollectionExtensions
             options.Cookie.SameSite = SameSiteMode.Lax;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
             options.Cookie.IsEssential = true;
-            options.ExpireTimeSpan = TimeSpan.FromDays(7);
             options.SlidingExpiration = true;
             options.LoginPath = "/auth/google/login";
             options.AccessDeniedPath = "/auth/denied";
         });
 
+        services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
+            .Configure<IOptions<WorkspaceOptions>>((cookieOptions, workspaceOptions) =>
+            {
+                cookieOptions.ExpireTimeSpan = workspaceOptions.Value.CookieLifetime;
+            });
+
         if (googleConfigured)
         {
             authBuilder.AddGoogle(GoogleDefaults.AuthenticationScheme, options =>
             {
-                options.ClientId = googleSettings.ClientId;
-                options.ClientSecret = googleSettings.ClientSecret;
+                options.ClientId = googleOptions.ClientId;
+                options.ClientSecret = googleOptions.ClientSecret;
                 options.CallbackPath = "/signin-google";
                 options.Scope.Clear();
                 options.Scope.Add("openid");
@@ -200,7 +250,7 @@ public static class ServiceCollectionExtensions
         }
 
         services.AddAuthorization();
-        services.AddOptions<Microsoft.AspNetCore.Authorization.AuthorizationOptions>()
+        services.AddOptions<AuthorizationOptions>()
             .Configure<IOptions<AccessOptions>>((options, accessOptionsAccessor) =>
             {
                 options.AddPolicy(AuthConstants.AppAccessPolicyName, policy =>
@@ -218,8 +268,13 @@ public static class ServiceCollectionExtensions
                     razorOptions.Conventions.AuthorizePage("/_Host", AuthConstants.AppAccessPolicyName);
                 }
             });
+    }
 
-        // Data Protection
+    private static void AddSoundChangerDataProtection(
+        IServiceCollection services,
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
+    {
         var configuredKeysPath = configuration["DataProtection:KeysPath"];
         var keysDirectory = string.IsNullOrWhiteSpace(configuredKeysPath)
             ? Path.Combine(environment.ContentRootPath, "DataProtectionKeys")
@@ -247,7 +302,5 @@ public static class ServiceCollectionExtensions
         }
 
         services.AddSingleton(new DataProtectionDiagnostics(dataProtectionKeysUnencrypted));
-
-        return services;
     }
 }

@@ -38,6 +38,12 @@ public sealed class WorkspaceIdentityMiddleware
     {
         ArgumentNullException.ThrowIfNull(context);
 
+        if (context.Request.Path.Equals("/health", StringComparison.OrdinalIgnoreCase))
+        {
+            await _next(context).ConfigureAwait(false);
+            return;
+        }
+
         WarnIfBehindUnconfiguredProxy(context);
         AttachClientIp(context);
 
@@ -141,7 +147,7 @@ public sealed class WorkspaceIdentityMiddleware
         var clientIp = NormalizeClientIp(context.Connection.RemoteIpAddress);
         if (clientIp is not null)
         {
-            context.User.AddIdentity(new ClaimsIdentity(new[] { new Claim(AuthConstants.ClientIpClaim, clientIp) }));
+            context.User.AddIdentity(new ClaimsIdentity([new Claim(AuthConstants.ClientIpClaim, clientIp)]));
         }
     }
 
@@ -166,8 +172,9 @@ public sealed class WorkspaceIdentityMiddleware
             return address.ToString();
         }
 
-        var bytes = address.GetAddressBytes();
-        Array.Clear(bytes, 8, 8);
+        Span<byte> bytes = stackalloc byte[16];
+        address.TryWriteBytes(bytes, out _);
+        bytes[8..].Clear();
         return new IPAddress(bytes) + "/64";
     }
 

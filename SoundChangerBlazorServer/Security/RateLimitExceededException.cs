@@ -21,8 +21,13 @@ public sealed class RateLimitExceededException : UserFacingException
         }
 
         var seconds = (int)Math.Ceiling(wait.TotalSeconds);
-        return seconds >= 120
-            ? string.Create(CultureInfo.InvariantCulture, $"Too many requests. Please try again in {Math.Ceiling(seconds / 60.0):F0} minutes.")
+        if (seconds >= 120)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"Too many requests. Please try again in {Math.Ceiling(seconds / 60.0):F0} minutes.");
+        }
+
+        return seconds == 1
+            ? "Too many requests. Please try again in 1 second."
             : string.Create(CultureInfo.InvariantCulture, $"Too many requests. Please try again in {seconds} seconds.");
     }
 }

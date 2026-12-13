@@ -20,7 +20,8 @@ internal sealed class FakeJsRuntime : IJSRuntime
         }
     }
 
-    public int DownloadCalls => CountCalls("downloadFileFromFile");
+#pragma warning disable BL0016 // Test double implements IJSRuntime directly; internal calls are not browser interop.
+    public int DownloadCalls => CountCalls("soundChanger.triggerDownload");
 
     public int CountCalls(string identifier)
     {
@@ -32,6 +33,7 @@ internal sealed class FakeJsRuntime : IJSRuntime
 
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) =>
         InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+#pragma warning restore BL0016
 
     public ValueTask<TValue> InvokeAsync<TValue>(
         string identifier,

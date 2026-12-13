@@ -60,7 +60,10 @@ public sealed class AudioLimitsOptions
     private const double MaxSafeMegabytes = 1_000_000_000; // ~1 PB, well below long.MaxValue bytes.
     private const double MaxSafeDurationMinutes = 525_600; // 1 year, well below TimeSpan.MaxValue.
     private const int MaxSafeTimeoutSeconds = 86_400; // 24 hours.
-    private const int MaxSafeCleanupIntervalMinutes = 43_200; // 30 days.
+    private const int MaxSafeMaintenanceMinutes = 43_200; // 30 days.
+    private const int MaxSafeConcurrency = 10_000;
+    private const int MaxSafeQueuedJobs = 100_000;
+    private const int MaxSafePlaylistItems = 10_000;
 
     public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
 
@@ -80,7 +83,7 @@ public sealed class AudioLimitsOptions
 
     public TimeSpan ProcessingTimeout => TimeSpan.FromSeconds(Math.Clamp(ProcessingTimeoutSeconds, 1, MaxSafeTimeoutSeconds));
 
-    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeCleanupIntervalMinutes));
+    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeMaintenanceMinutes));
 
     /// <summary>
     /// Age threshold for deleting orphaned <c>soundchanger-*.wav</c> temp files:
@@ -88,7 +91,7 @@ public sealed class AudioLimitsOptions
     /// </summary>
     public TimeSpan TempFileMaxAge => TimeSpan.FromTicks(ProcessingTimeout.Ticks * 2);
 
-    public TimeSpan StorageCleanupInterval => TimeSpan.FromMinutes(Math.Clamp(StorageCleanupIntervalMinutes, 1, MaxSafeCleanupIntervalMinutes));
+    public TimeSpan StorageCleanupInterval => TimeSpan.FromMinutes(Math.Clamp(StorageCleanupIntervalMinutes, 1, MaxSafeMaintenanceMinutes));
 
     public int EffectiveMaxConcurrentProcessingJobs =>
         MaxConcurrentProcessingJobs > 0
@@ -111,34 +114,14 @@ public sealed class AudioLimitsOptions
         ValidateRange(MaxTrackDurationMinutes, nameof(MaxTrackDurationMinutes), MaxSafeDurationMinutes);
         ValidateRange(MaxOutputDurationMinutes, nameof(MaxOutputDurationMinutes), MaxSafeDurationMinutes);
 
-        if (MaxConcurrentProcessingJobs < 0)
-        {
-            throw new InvalidOperationException(
-                $"{SectionName}:{nameof(MaxConcurrentProcessingJobs)} must be 0 (auto) or positive.");
-        }
-
-        if (MaxConcurrentDownloads < 1)
-        {
-            throw new InvalidOperationException(
-                $"{SectionName}:{nameof(MaxConcurrentDownloads)} must be at least 1.");
-        }
-
-        if (MaxQueuedJobs < 0)
-        {
-            throw new InvalidOperationException(
-                $"{SectionName}:{nameof(MaxQueuedJobs)} must be 0 or greater.");
-        }
-
-        if (MaxPlaylistItems < 1)
-        {
-            throw new InvalidOperationException(
-                $"{SectionName}:{nameof(MaxPlaylistItems)} must be at least 1.");
-        }
-
+        ValidateIntRange(MaxConcurrentProcessingJobs, nameof(MaxConcurrentProcessingJobs), 0, MaxSafeConcurrency);
+        ValidateIntRange(MaxConcurrentDownloads, nameof(MaxConcurrentDownloads), 1, MaxSafeConcurrency);
+        ValidateIntRange(MaxQueuedJobs, nameof(MaxQueuedJobs), 0, MaxSafeQueuedJobs);
+        ValidateIntRange(MaxPlaylistItems, nameof(MaxPlaylistItems), 1, MaxSafePlaylistItems);
         ValidateIntRange(DownloadTimeoutSeconds, nameof(DownloadTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
         ValidateIntRange(ProcessingTimeoutSeconds, nameof(ProcessingTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
-        ValidateIntRange(UnreferencedFileTtlMinutes, nameof(UnreferencedFileTtlMinutes), 1, MaxSafeCleanupIntervalMinutes);
-        ValidateIntRange(StorageCleanupIntervalMinutes, nameof(StorageCleanupIntervalMinutes), 1, MaxSafeCleanupIntervalMinutes);
+        ValidateIntRange(UnreferencedFileTtlMinutes, nameof(UnreferencedFileTtlMinutes), 1, MaxSafeMaintenanceMinutes);
+        ValidateIntRange(StorageCleanupIntervalMinutes, nameof(StorageCleanupIntervalMinutes), 1, MaxSafeMaintenanceMinutes);
     }
 
     private static void ValidateRange(double value, string name, double max)

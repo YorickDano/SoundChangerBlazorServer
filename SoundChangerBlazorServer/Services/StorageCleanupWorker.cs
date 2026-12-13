@@ -86,7 +86,7 @@ public sealed class StorageCleanupWorker : BackgroundService
                 _limits.UnreferencedFileTtl,
                 cancellationToken).ConfigureAwait(false);
 
-            expiredTempFiles = _audioCleaner.DeleteExpiredTempFiles();
+            expiredTempFiles = _audioCleaner.DeleteExpiredTempFiles(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

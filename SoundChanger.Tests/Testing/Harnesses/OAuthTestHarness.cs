@@ -3,7 +3,7 @@ using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
-using SoundChangerBlazorServer.Endpoints;
+using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChanger.Tests.Testing.Harnesses;
 
@@ -14,19 +14,19 @@ internal sealed class OAuthTestHarness : TestServiceContainer
     {
         if (useSqliteTracksStore)
         {
-            SqliteDb = Track(new SqliteTestDatabase("oauth-cache.db"));
-            Replace<IYoutubeTracksStore>(SqliteDb.CreateTracksStore());
+            Database = Track(new TestSqliteDatabase("oauth-cache.db"));
+            Replace<IYoutubeTracksStore>(Database.CreateYoutubeTracksStore());
         }
     }
 
-    public SqliteTestDatabase? SqliteDb { get; }
+    public TestSqliteDatabase? Database { get; }
 
-    public OAuthCallbackHandler CallbackHandler => GetRequiredService<OAuthCallbackHandler>();
+    public YoutubeOAuthFlowService FlowService => GetRequiredService<YoutubeOAuthFlowService>();
 
-    public IYoutubeTracksStore TracksStore => GetRequiredService<IYoutubeTracksStore>();
+    public IYoutubeTracksStore ActiveTracksStore => GetRequiredService<IYoutubeTracksStore>();
 
     public UserRefreshLockRegistry RefreshLocks => GetRequiredService<UserRefreshLockRegistry>();
 
-    public GoogleTokenProvider CreateTokenProvider(FakeUserContext userContext) =>
-        new(userContext, TokenStorage, GoogleTokenService, Clock, RefreshLocks);
+    public GoogleAccessTokenProvider CreateAccessTokenProvider(FakeUserContext userContext) =>
+        new(userContext, OAuthTokenStore, GoogleOAuthClient, Clock, RefreshLocks);
 }

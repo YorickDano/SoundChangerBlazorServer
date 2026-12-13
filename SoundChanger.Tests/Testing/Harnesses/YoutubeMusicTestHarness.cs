@@ -16,16 +16,4 @@ internal sealed class YoutubeMusicTestHarness(FakeTimeProvider? clock = null)
 
     public YoutubeMusicTestHarness AsGuest() =>
         this.WithUser(FakeUserContext.Guest());
-
-    public override void Dispose()
-    {
-        _viewModel?.Dispose();
-        base.Dispose();
-    }
-
-    public override ValueTask DisposeAsync()
-    {
-        _viewModel?.Dispose();
-        return base.DisposeAsync();
-    }
 }

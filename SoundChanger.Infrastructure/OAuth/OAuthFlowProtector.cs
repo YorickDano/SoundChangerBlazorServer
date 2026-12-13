@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
@@ -8,7 +9,7 @@ namespace SoundChanger.Infrastructure.OAuth;
 public sealed class OAuthFlowProtector : IOAuthFlowProtector
 {
     public const string ProtectorPurpose = "SoundChanger.YoutubeOAuthFlow.v1";
-    public static readonly TimeSpan FlowLifetime = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan DefaultFlowLifetime = TimeSpan.FromMinutes(10);
 
     private readonly IDataProtector _protector;
     private readonly TimeProvider _timeProvider;
@@ -22,7 +23,7 @@ public sealed class OAuthFlowProtector : IOAuthFlowProtector
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public TimeSpan DefaultLifetime => FlowLifetime;
+    public TimeSpan DefaultLifetime => DefaultFlowLifetime;
 
     public string Protect(OAuthFlowTicket ticket)
     {
@@ -31,7 +32,7 @@ public sealed class OAuthFlowProtector : IOAuthFlowProtector
         return _protector.Protect(json);
     }
 
-    public bool TryUnprotect(string? protectedValue, out OAuthFlowTicket? ticket)
+    public bool TryUnprotect(string? protectedValue, [NotNullWhen(true)] out OAuthFlowTicket? ticket)
     {
         ticket = null;
         if (string.IsNullOrWhiteSpace(protectedValue))

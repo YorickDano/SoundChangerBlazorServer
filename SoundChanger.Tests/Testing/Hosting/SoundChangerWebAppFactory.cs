@@ -8,9 +8,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Testing.Hosting;
@@ -27,8 +29,8 @@ internal sealed class WebAppFactoryOptions
 /// <summary>
 /// Fully isolated in-process <see cref="WebApplicationFactory{TEntryPoint}"/> for SoundChanger.
 /// Redirects audio storage and SQLite DB to a dedicated <see cref="TestDirectory"/>, replaces
-/// DPAPI with <see cref="EphemeralDataProtectionProvider"/>, suppresses console log noise, and
-/// substitutes external network dependencies with controllable fakes.
+/// the disk key ring with <see cref="EphemeralDataProtectionProvider"/>, suppresses console log
+/// noise, and substitutes external network dependencies with controllable fakes.
 /// </summary>
 internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
 {
@@ -42,12 +44,12 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
         configure?.Invoke(_options);
 
         AudioRootPath = _tempDirectory.SubDirectory("audio");
-        _databasePath = _tempDirectory.File("test-cache.db");
+        _databasePath = _tempDirectory.GetFilePath("test-cache.db");
     }
 
     public string AudioRootPath { get; }
 
-    public FakeGoogleTokenService GoogleTokenService { get; } = new();
+    public FakeGoogleOAuthClient GoogleOAuthClient { get; } = new();
 
     public FakeYoutubeDownloader YoutubeDownloader { get; } = new();
 
@@ -57,6 +59,30 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
             AllowAutoRedirect = false,
             HandleCookies = handleCookies
         });
+
+    public string ReadGuestWorkspaceKey(HttpResponseMessage response)
+    {
+        var dpProvider = Services.GetRequiredService<IDataProtectionProvider>();
+        var protector = dpProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
+        var (_, rawCookie) = HttpClientTestExtensions.ParseSetCookie(
+            response,
+            $"{AuthConstants.GuestWorkspaceCookieName}=");
+        return protector.Unprotect(rawCookie);
+    }
+
+    public async Task<string> SeedWorkspaceFileAsync(
+        string workspaceKey,
+        string fileName,
+        byte[] content,
+        CancellationToken cancellationToken = default)
+    {
+        var storage = Services.GetRequiredService<AudioStorageOptions>();
+        var dir = Path.Combine(storage.RootPath, workspaceKey);
+        Directory.CreateDirectory(dir);
+        var fullPath = Path.Combine(dir, fileName);
+        await File.WriteAllBytesAsync(fullPath, content, cancellationToken);
+        return fullPath;
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -95,7 +121,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
                 }
             }
 
-            services.Replace(ServiceDescriptor.Singleton<IGoogleTokenService>(GoogleTokenService));
+            services.Replace(ServiceDescriptor.Singleton<IGoogleOAuthClient>(GoogleOAuthClient));
             services.Replace(ServiceDescriptor.Singleton<IYoutubeDownloader>(YoutubeDownloader));
 
             if (_options.UseTestHeaderAuth)
@@ -117,7 +143,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();
-        SqliteTestDatabase.ClearPool(_databasePath);
+        TestSqliteDatabase.ClearPool(_databasePath);
         _tempDirectory.Dispose();
     }
 
@@ -126,7 +152,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (disposing)
         {
-            SqliteTestDatabase.ClearPool(_databasePath);
+            TestSqliteDatabase.ClearPool(_databasePath);
             _tempDirectory.Dispose();
         }
     }

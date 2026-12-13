@@ -1,11 +1,10 @@
 // ==========================================================
-// SoundChanger — Single-Bar Interactive Waveform Cutter Interop
+// SoundChanger — Single-Bar Interactive Waveform Cutter Interop (ES Module)
 // ==========================================================
-// Renders a HiDPI waveform timeline with a unified selection bar,
-// draggable in/out handles, draggable region body, integrated playhead,
-// zoom/minimap, live fade preview, and splice-skip auditioning in Remove mode.
+// Lazy-loaded by Cutter.razor. Renders a HiDPI waveform timeline with a unified
+// selection bar, draggable handles, zoom/minimap, live fade preview, and splice-skip.
 
-window.cutterInterop = (() => {
+const cutterModule = (() => {
   const MIN_SELECTION_SEC = 0.1;
   const RULER_HEIGHT = 26;
   const HANDLE_HIT_PX = 14;
@@ -14,13 +13,19 @@ window.cutterInterop = (() => {
 
   let dotNetRef = null;
   let abortController = null;
+  let decodeAbortController = null;
   let resizeObserver = null;
   let rafId = null;
   let decodeToken = 0;
+  let lastCurrentTimeText = '';
+  let lastTotalTimeText = '';
 
   let audio = null;
   let canvas = null;
   let ctx = null;
+  let waveCacheCanvas = null;
+  let waveCacheCtx = null;
+  let waveCacheKey = '';
   let minimapCanvas = null;
   let minimapCtx = null;
   let minimapWrap = null;
@@ -128,6 +133,10 @@ window.cutterInterop = (() => {
   // ---------- Waveform Decoding ----------
 
   async function decodeWaveform(url) {
+    decodeAbortController?.abort();
+    decodeAbortController = new AbortController();
+    const { signal } = decodeAbortController;
+
     const myToken = ++decodeToken;
     state.peaks = null;
     state.isDecoding = true;
@@ -135,10 +144,10 @@ window.cutterInterop = (() => {
     draw();
 
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const arrayBuffer = await response.arrayBuffer();
-      if (myToken !== decodeToken) return;
+      if (myToken !== decodeToken || signal.aborted) return;
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) throw new Error('Web Audio API not supported');
@@ -470,55 +479,80 @@ window.cutterInterop = (() => {
   }
 
   function drawWaveformBars(w, waveTop, waveHeight, midY, startX, endX, isKeep) {
-    const barWidth = 2;
-    const barGap = 1;
-    const step = barWidth + barGap;
-    const maxBarHalf = (waveHeight / 2) - 10;
-    const visDur = getVisibleDuration();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cacheKey = `${w}|${waveHeight}|${dpr}|${state.zoom}|${state.viewStart}|${startX.toFixed(2)}|${endX.toFixed(2)}|${isKeep ? 1 : 0}|${state.peaks ? state.peaks.length : 0}|${state.duration}|${decodeToken}`;
 
-    const activeGrad = ctx.createLinearGradient(0, waveTop, 0, waveTop + waveHeight);
-    if (isKeep) {
-      activeGrad.addColorStop(0, '#f7f5f0');
-      activeGrad.addColorStop(0.5, '#d6d3cc');
-      activeGrad.addColorStop(1, '#9e9b94');
-    } else {
-      activeGrad.addColorStop(0, '#f7f5f0');
-      activeGrad.addColorStop(0.5, '#cfccc4');
-      activeGrad.addColorStop(1, '#f7f5f0');
-    }
-
-    const inactiveColor = isKeep
-      ? 'rgba(244, 241, 235, 0.24)'
-      : 'rgba(214, 40, 40, 0.50)';
-
-    const peaks = state.peaks;
-    const peakLen = peaks ? peaks.length : 0;
-
-    for (let x = 0; x < w; x += step) {
-      const t0 = state.viewStart + (x / w) * visDur;
-      const t1 = state.viewStart + ((x + step) / w) * visDur;
-      let amp = 0.18;
-
-      if (peaks && state.duration > 0) {
-        const idx0 = clamp(Math.floor((t0 / state.duration) * peakLen), 0, peakLen - 1);
-        const idx1 = clamp(Math.ceil((t1 / state.duration) * peakLen), idx0 + 1, peakLen);
-        let maxP = 0;
-        for (let i = idx0; i < idx1; i++) {
-          if (peaks[i] > maxP) maxP = peaks[i];
-        }
-        amp = Math.max(0.04, maxP);
-      } else {
-        amp = 0.22 + 0.12 * Math.sin(t0 * 2.5) * Math.cos(t0 * 0.7);
+    if (waveCacheKey !== cacheKey || !waveCacheCanvas || !waveCacheCtx) {
+      if (!waveCacheCanvas) {
+        waveCacheCanvas = document.createElement('canvas');
+        waveCacheCtx = waveCacheCanvas.getContext('2d');
       }
 
-      const halfH = Math.max(2, amp * maxBarHalf);
-      const insideSelection = x + barWidth >= startX && x <= endX;
-      const isActiveBar = isKeep ? insideSelection : !insideSelection;
+      const pixelW = Math.max(1, Math.round(w * dpr));
+      const pixelH = Math.max(1, Math.round(waveHeight * dpr));
+      if (waveCacheCanvas.width !== pixelW || waveCacheCanvas.height !== pixelH) {
+        waveCacheCanvas.width = pixelW;
+        waveCacheCanvas.height = pixelH;
+      }
 
-      ctx.fillStyle = isActiveBar ? activeGrad : inactiveColor;
-      roundRect(ctx, x, midY - halfH, barWidth, halfH * 2, 1);
-      ctx.fill();
+      waveCacheCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      waveCacheCtx.clearRect(0, 0, w, waveHeight);
+
+      const barWidth = 2;
+      const barGap = 1;
+      const step = barWidth + barGap;
+      const maxBarHalf = (waveHeight / 2) - 10;
+      const localMidY = waveHeight / 2;
+      const visDur = getVisibleDuration();
+
+      const activeGrad = waveCacheCtx.createLinearGradient(0, 0, 0, waveHeight);
+      if (isKeep) {
+        activeGrad.addColorStop(0, '#f7f5f0');
+        activeGrad.addColorStop(0.5, '#d6d3cc');
+        activeGrad.addColorStop(1, '#9e9b94');
+      } else {
+        activeGrad.addColorStop(0, '#f7f5f0');
+        activeGrad.addColorStop(0.5, '#cfccc4');
+        activeGrad.addColorStop(1, '#f7f5f0');
+      }
+
+      const inactiveColor = isKeep
+        ? 'rgba(244, 241, 235, 0.24)'
+        : 'rgba(214, 40, 40, 0.50)';
+
+      const peaks = state.peaks;
+      const peakLen = peaks ? peaks.length : 0;
+
+      for (let x = 0; x < w; x += step) {
+        const t0 = state.viewStart + (x / w) * visDur;
+        const t1 = state.viewStart + ((x + step) / w) * visDur;
+        let amp = 0.18;
+
+        if (peaks && state.duration > 0) {
+          const idx0 = clamp(Math.floor((t0 / state.duration) * peakLen), 0, peakLen - 1);
+          const idx1 = clamp(Math.ceil((t1 / state.duration) * peakLen), idx0 + 1, peakLen);
+          let maxP = 0;
+          for (let i = idx0; i < idx1; i++) {
+            if (peaks[i] > maxP) maxP = peaks[i];
+          }
+          amp = Math.max(0.04, maxP);
+        } else {
+          amp = 0.22 + 0.12 * Math.sin(t0 * 2.5) * Math.cos(t0 * 0.7);
+        }
+
+        const halfH = Math.max(2, amp * maxBarHalf);
+        const insideSelection = x + barWidth >= startX && x <= endX;
+        const isActiveBar = isKeep ? insideSelection : !insideSelection;
+
+        waveCacheCtx.fillStyle = isActiveBar ? activeGrad : inactiveColor;
+        roundRect(waveCacheCtx, x, localMidY - halfH, barWidth, halfH * 2, 1);
+        waveCacheCtx.fill();
+      }
+
+      waveCacheKey = cacheKey;
     }
+
+    ctx.drawImage(waveCacheCanvas, 0, waveTop, w, waveHeight);
   }
 
   function drawDiagonalHatch(x, y, width, height) {
@@ -770,7 +804,7 @@ window.cutterInterop = (() => {
     if (state.drag) {
       if (state.drag.type === 'start' || state.drag.type === 'end') {
         canvas.style.cursor = 'ew-resize';
-      } else if (state.drag.type === 'region' || state.drag.type === 'pan') {
+      } else if (state.drag.type === 'region') {
         canvas.style.cursor = 'grabbing';
       } else {
         canvas.style.cursor = 'col-resize';
@@ -802,7 +836,11 @@ window.cutterInterop = (() => {
     const y = e.clientY - rect.top;
     const t = xToTime(x);
 
-    canvas.setPointerCapture(e.pointerId);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on synthetic or cancelled events.
+    }
 
     if (e.shiftKey && y > RULER_HEIGHT) {
       state.drag = { type: 'create', anchorTime: t, startX: x, moved: false };
@@ -933,7 +971,11 @@ window.cutterInterop = (() => {
 
   function onMinimapPointerDown(e) {
     if (state.zoom <= 1 || state.duration <= 0) return;
-    minimapCanvas.setPointerCapture(e.pointerId);
+    try {
+      minimapCanvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on synthetic or cancelled events.
+    }
     panMinimapToClientX(e.clientX);
     state.drag = { type: 'minimap' };
   }
@@ -1021,8 +1063,18 @@ window.cutterInterop = (() => {
     draw();
   }
 
+  function pauseOtherAudioElements() {
+    for (const el of document.querySelectorAll('audio')) {
+      if (el !== audio && !el.paused) {
+        el.pause();
+      }
+    }
+  }
+
   function startPlayback() {
     if (!audio || state.duration <= 0) return;
+
+    pauseOtherAudioElements();
 
     if (state.mode === 'keep') {
       if (state.playhead < state.start || state.playhead >= state.end - 0.03) {
@@ -1206,7 +1258,7 @@ window.cutterInterop = (() => {
     return state.loop;
   }
 
-  function setInAtPlayhead() {
+  function setStartAtPlayhead() {
     if (state.duration <= 0) return;
     state.start = clamp(state.playhead, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
     updateReadouts();
@@ -1214,7 +1266,7 @@ window.cutterInterop = (() => {
     notifyRangeChanged();
   }
 
-  function setOutAtPlayhead() {
+  function setEndAtPlayhead() {
     if (state.duration <= 0) return;
     state.end = clamp(state.playhead, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
     updateReadouts();
@@ -1272,8 +1324,20 @@ window.cutterInterop = (() => {
   }
 
   function updateTimecodeOnly() {
-    if (elCurrentTime) elCurrentTime.textContent = formatTime(state.playhead);
-    if (elTotalTime) elTotalTime.textContent = formatTime(state.duration);
+    if (elCurrentTime) {
+      const currentText = formatTime(state.playhead);
+      if (currentText !== lastCurrentTimeText) {
+        elCurrentTime.textContent = currentText;
+        lastCurrentTimeText = currentText;
+      }
+    }
+    if (elTotalTime) {
+      const totalText = formatTime(state.duration);
+      if (totalText !== lastTotalTimeText) {
+        elTotalTime.textContent = totalText;
+        lastTotalTimeText = totalText;
+      }
+    }
   }
 
   function computeOutputDuration() {
@@ -1327,12 +1391,12 @@ window.cutterInterop = (() => {
       case 'BracketLeft':
       case 'KeyI':
         e.preventDefault();
-        setInAtPlayhead();
+        setStartAtPlayhead();
         break;
       case 'BracketRight':
       case 'KeyO':
         e.preventDefault();
-        setOutAtPlayhead();
+        setEndAtPlayhead();
         break;
       case 'KeyL':
         e.preventDefault();
@@ -1451,6 +1515,12 @@ window.cutterInterop = (() => {
       }
     }, { signal });
 
+    audio.addEventListener('pause', () => {
+      if (state.isPlaying) {
+        pausePlayback();
+      }
+    }, { signal });
+
     audio.addEventListener('ended', () => {
       if (state.loop) {
         state.playhead = state.mode === 'keep'
@@ -1549,6 +1619,8 @@ window.cutterInterop = (() => {
 
   function dispose() {
     decodeToken++;
+    decodeAbortController?.abort();
+    decodeAbortController = null;
     stopRafLoop();
     if (audio) audio.pause();
     abortController?.abort();
@@ -1559,8 +1631,27 @@ window.cutterInterop = (() => {
     audio = null;
     canvas = null;
     ctx = null;
+    waveCacheCanvas = null;
+    waveCacheCtx = null;
+    waveCacheKey = '';
     minimapCanvas = null;
     minimapCtx = null;
+    minimapWrap = null;
+    loadingOverlay = null;
+    elPlayBtn = null;
+    elPlayIcon = null;
+    elCurrentTime = null;
+    elTotalTime = null;
+    elStartInput = null;
+    elEndInput = null;
+    elSelectionDur = null;
+    elOutputDur = null;
+    elZoomLabel = null;
+    elLoopBtn = null;
+    elMuteBtn = null;
+    elVolSlider = null;
+    lastCurrentTimeText = '';
+    lastTotalTimeText = '';
     state = createDefaultState();
   }
 
@@ -1573,8 +1664,8 @@ window.cutterInterop = (() => {
     playPause,
     previewSelection,
     toggleLoop,
-    setInAtPlayhead,
-    setOutAtPlayhead,
+    setStartAtPlayhead,
+    setEndAtPlayhead,
     nudgeHandle,
     zoomIn,
     zoomOut,
@@ -1585,3 +1676,24 @@ window.cutterInterop = (() => {
     dispose
   };
 })();
+
+export const {
+  init,
+  loadTrack,
+  updateOptions,
+  setRange,
+  getRange,
+  playPause,
+  previewSelection,
+  toggleLoop,
+  setStartAtPlayhead,
+  setEndAtPlayhead,
+  nudgeHandle,
+  zoomIn,
+  zoomOut,
+  zoomToSelection,
+  zoomReset,
+  setVolume,
+  toggleMute,
+  dispose
+} = cutterModule;

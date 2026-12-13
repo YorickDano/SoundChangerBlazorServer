@@ -1,11 +1,10 @@
-using SoundChanger.Core.Models.YoutubeModels;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Services.Interfaces;
 
 namespace SoundChanger.Tests.Testing.Fakes;
 
 /// <summary>
-/// Configurable in-memory test double for <see cref="IYoutubeDownloader"/>,
-/// replacing all ad-hoc stub downloaders across the test suite.
+/// Configurable in-memory test double for <see cref="IYoutubeDownloader"/>.
 /// </summary>
 internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
 {
@@ -21,19 +20,18 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
     public string? LastOutputDirectory { get; private set; }
     public string? LastSearchQuery { get; private set; }
 
-    public (YoutubeVideo Video, string Path) DownloadResult { get; set; } = (new YoutubeVideo(), string.Empty);
+    public (YoutubeVideo Video, string FilePath) DownloadResult { get; set; } = (new YoutubeVideo(), string.Empty);
     public IReadOnlyList<YoutubeVideo> SearchResults { get; set; } = [];
     public YoutubePlaylist PlaylistResult { get; set; } = new();
 
-    public Func<string, string, CancellationToken, Task<(YoutubeVideo Video, string Path)>>? OnDownload { get; set; }
-    public Func<string, CancellationToken, Task<YoutubeVideo>>? OnGetVideo { get; set; }
-    public Func<string, CancellationToken, Task<IEnumerable<YoutubeVideo>>>? OnSearch { get; set; }
+    public Func<string, string, CancellationToken, Task<(YoutubeVideo Video, string FilePath)>>? OnDownload { get; set; }
+    public Func<string, CancellationToken, Task<IReadOnlyList<YoutubeVideo>>>? OnSearch { get; set; }
     public Func<string, CancellationToken, Task<YoutubePlaylist>>? OnGetPlaylist { get; set; }
 
-    public static FakeYoutubeDownloader WithBlockingSearch(Task<IEnumerable<YoutubeVideo>> searchTask) =>
+    public static FakeYoutubeDownloader BlockingSearch(Task<IReadOnlyList<YoutubeVideo>> searchTask) =>
         new() { OnSearch = (_, _) => searchTask };
 
-    public static FakeYoutubeDownloader WithOversizedDownload(int fileSizeBytes, string title = "Big Track") =>
+    public static FakeYoutubeDownloader OversizedDownload(int fileSizeBytes, string title = "Big Track") =>
         new()
         {
             OnDownload = (videoId, outputDirectory, _) =>
@@ -55,7 +53,7 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
         return this;
     }
 
-    public Task<(YoutubeVideo Video, string Path)> Download(
+    public Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
         CancellationToken cancellationToken = default)
@@ -69,12 +67,7 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
             : Task.FromResult(DownloadResult);
     }
 
-    public Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default) =>
-        OnGetVideo is not null
-            ? OnGetVideo(id, cancellationToken)
-            : Task.FromResult(new YoutubeVideo { Id = id });
-
-    public Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
+    public Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(
         string query,
         CancellationToken cancellationToken = default)
     {
@@ -83,7 +76,7 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
 
         return OnSearch is not null
             ? OnSearch(query, cancellationToken)
-            : Task.FromResult<IEnumerable<YoutubeVideo>>(SearchResults);
+            : Task.FromResult(SearchResults);
     }
 
     public Task<YoutubePlaylist> GetPlaylistAsync(

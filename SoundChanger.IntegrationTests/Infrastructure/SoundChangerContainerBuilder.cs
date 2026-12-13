@@ -55,8 +55,8 @@ public sealed class SoundChangerContainerBuilder
     public SoundChangerContainerBuilder WithVolumes(ContainerVolumePair volumes)
     {
         ArgumentNullException.ThrowIfNull(volumes);
-        return WithBindMount(volumes.DataProtectionKeysDir, "/app/DataProtectionKeys")
-            .WithBindMount(volumes.AppDataDir, "/app/App_Data");
+        return WithBindMount(volumes.DataProtectionKeysPath, "/app/DataProtectionKeys")
+            .WithBindMount(volumes.AppDataPath, "/app/App_Data");
     }
 
     public SoundChangerContainerBuilder WithGoogleOAuth(
@@ -107,7 +107,7 @@ public sealed class SoundChangerContainerBuilder
         return this;
     }
 
-    public SoundChangerContainerBuilder ExpectHealthStatus(HttpStatusCode statusCode)
+    public SoundChangerContainerBuilder WithExpectedHealthStatus(HttpStatusCode statusCode)
     {
         _expectedHealthStatus = statusCode;
         return this;

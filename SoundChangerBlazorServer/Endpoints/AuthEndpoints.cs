@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -50,7 +51,7 @@ public static class AuthEndpoints
             HttpContext httpContext,
             IAntiforgery antiforgery) =>
         {
-            if (!await AntiforgeryHelper.ValidateAsync(httpContext, antiforgery).ConfigureAwait(false))
+            if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
             {
                 return Results.BadRequest();
             }
@@ -62,21 +63,45 @@ public static class AuthEndpoints
             return Results.Redirect("/");
         }).AllowAnonymous();
 
-        endpoints.MapGet("/auth/denied", (HttpContext httpContext) =>
-        {
-            httpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
-            return Results.Content(DeniedPageHtml, "text/html; charset=utf-8");
-        }).AllowAnonymous();
+        endpoints.MapGet("/auth/denied", () =>
+            Results.Content(
+                RenderAuthStatusPage(
+                    title: "Access restricted · SoundChanger",
+                    heading: "Access restricted",
+                    message: "This Google account is not on the allowed list for this SoundChanger instance.",
+                    actionHref: "/",
+                    actionText: "Return to SoundChanger"),
+                "text/html; charset=utf-8",
+                statusCode: StatusCodes.Status403Forbidden))
+            .AllowAnonymous();
 
-        endpoints.MapGet("/auth/error", (string? reason, HttpContext httpContext) =>
+        endpoints.MapGet("/auth/error", (string? reason, IHostEnvironment environment) =>
         {
             var isUnconfigured = string.Equals(reason, "unconfigured", StringComparison.OrdinalIgnoreCase);
-            httpContext.Response.StatusCode = isUnconfigured
-                ? StatusCodes.Status503ServiceUnavailable
-                : StatusCodes.Status401Unauthorized;
+            if (isUnconfigured)
+            {
+                var detail = environment.IsDevelopment()
+                    ? "Configure Google:ClientId and Google:ClientSecret on this server (or disable Access:RequireSignIn) to continue."
+                    : "Sign-in is not configured on this server. Please contact the administrator.";
+
+                return Results.Content(
+                    RenderAuthStatusPage(
+                        title: "Sign-in not configured · SoundChanger",
+                        heading: "Google sign-in is not configured",
+                        message: detail),
+                    "text/html; charset=utf-8",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
             return Results.Content(
-                isUnconfigured ? UnconfiguredPageHtml : FailedAuthPageHtml,
-                "text/html; charset=utf-8");
+                RenderAuthStatusPage(
+                    title: "Sign-in failed · SoundChanger",
+                    heading: "Sign-in failed",
+                    message: "Could not complete Google sign-in. Please try again.",
+                    actionHref: "/auth/google/login",
+                    actionText: "Try again"),
+                "text/html; charset=utf-8",
+                statusCode: StatusCodes.Status401Unauthorized);
         }).AllowAnonymous();
 
         return endpoints;
@@ -111,75 +136,50 @@ public static class AuthEndpoints
         HttpContext httpContext,
         IDataProtectionProvider dataProtectionProvider)
     {
-        var snapshot = UserContextClaimsReader.TryFromPrincipal(httpContext.User);
-        if (snapshot is not null && !snapshot.IsAuthenticated && WorkspaceKey.IsGuest(snapshot.WorkspaceKey))
+        var user = CurrentUserClaims.TryRead(httpContext.User);
+        if (user is { IsAuthenticated: true })
         {
-            return snapshot.WorkspaceKey;
+            return null;
+        }
+
+        if (user is not null && WorkspaceKey.IsGuest(user.WorkspaceKey))
+        {
+            return user.WorkspaceKey;
         }
 
         var protector = dataProtectionProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
         return GuestWorkspaceCookie.TryReadKey(httpContext, protector);
     }
 
-    private const string DeniedPageHtml = """
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="utf-8" />
-            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-            <title>Access restricted · SoundChanger</title>
-            <link rel="stylesheet" href="/css/main.css" />
-        </head>
-        <body>
-            <main class="app-main" style="max-width: 560px; margin: 4rem auto; padding: 0 1.5rem;">
-                <section class="panel empty-state">
-                    <h1>Access restricted</h1>
-                    <p>This Google account is not on the allowed list for this SoundChanger instance.</p>
-                    <a class="btn btn-primary" href="/">Return to SoundChanger</a>
-                </section>
-            </main>
-        </body>
-        </html>
-        """;
+    private static string RenderAuthStatusPage(
+        string title,
+        string heading,
+        string message,
+        string? actionHref = null,
+        string? actionText = null)
+    {
+        var actionMarkup = !string.IsNullOrWhiteSpace(actionHref) && !string.IsNullOrWhiteSpace(actionText)
+            ? $"\n                    <a class=\"btn btn-primary\" href=\"{WebUtility.HtmlEncode(actionHref)}\">{WebUtility.HtmlEncode(actionText)}</a>"
+            : string.Empty;
 
-    private const string UnconfiguredPageHtml = """
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="utf-8" />
-            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-            <title>Sign-in not configured · SoundChanger</title>
-            <link rel="stylesheet" href="/css/main.css" />
-        </head>
-        <body>
-            <main class="app-main" style="max-width: 560px; margin: 4rem auto; padding: 0 1.5rem;">
-                <section class="panel empty-state">
-                    <h1>Google sign-in is not configured</h1>
-                    <p>Configure Google:ClientId and Google:ClientSecret on this server (or disable Access:RequireSignIn) to continue.</p>
-                </section>
-            </main>
-        </body>
-        </html>
-        """;
-
-    private const string FailedAuthPageHtml = """
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="utf-8" />
-            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-            <title>Sign-in failed · SoundChanger</title>
-            <link rel="stylesheet" href="/css/main.css" />
-        </head>
-        <body>
-            <main class="app-main" style="max-width: 560px; margin: 4rem auto; padding: 0 1.5rem;">
-                <section class="panel empty-state">
-                    <h1>Sign-in failed</h1>
-                    <p>Could not complete Google sign-in. Please try again.</p>
-                    <a class="btn btn-primary" href="/auth/google/login">Try again</a>
-                </section>
-            </main>
-        </body>
-        </html>
-        """;
+        return $$"""
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="utf-8" />
+                <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                <title>{{WebUtility.HtmlEncode(title)}}</title>
+                <link rel="stylesheet" href="/css/main.css" />
+            </head>
+            <body>
+                <main class="app-main" style="max-width: 560px; margin: 4rem auto; padding: 0 1.5rem;">
+                    <section class="panel empty-state">
+                        <h1>{{WebUtility.HtmlEncode(heading)}}</h1>
+                        <p>{{WebUtility.HtmlEncode(message)}}</p>{{actionMarkup}}
+                    </section>
+                </main>
+            </body>
+            </html>
+            """;
+    }
 }

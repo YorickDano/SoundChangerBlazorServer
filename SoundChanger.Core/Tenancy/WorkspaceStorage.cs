@@ -9,13 +9,13 @@ namespace SoundChanger.Core.Tenancy;
 /// Manages disk storage, path reservations, disk quotas, and unused-file cleanup
 /// for a single workspace directory.
 /// </summary>
-public sealed class WorkspaceStorage
+internal sealed class WorkspaceStorage
 {
     private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
 
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;
-    private readonly Func<IReadOnlyCollection<string>> _getReferencedPaths;
+    private readonly Func<IReadOnlySet<string>> _getReferencedPaths;
     private readonly Action<long>? _ensureGlobalCapacity;
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
@@ -28,7 +28,7 @@ public sealed class WorkspaceStorage
         long quotaBytes,
         AudioLimitsOptions limits,
         TimeProvider timeProvider,
-        Func<IReadOnlyCollection<string>> getReferencedPaths,
+        Func<IReadOnlySet<string>> getReferencedPaths,
         Action<long>? ensureGlobalCapacity = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
@@ -56,6 +56,8 @@ public sealed class WorkspaceStorage
             return cached >= 0 ? cached : GetUsedBytes();
         }
     }
+
+    public long CachedCommittedBytes => CachedUsedBytes + Interlocked.Read(ref _reservedBytes);
 
     public event Action? StorageChanged;
 
@@ -160,7 +162,7 @@ public sealed class WorkspaceStorage
         }
     }
 
-    public IReadOnlyCollection<string> GetReservedPaths()
+    public IReadOnlySet<string> GetReservedPaths()
     {
         lock (_reservationLock)
         {
@@ -186,20 +188,20 @@ public sealed class WorkspaceStorage
         return result;
     }
 
-    public long EnsureSpaceAvailable(long requiredBytes)
+    public void EnsureSpaceAvailable(long requiredBytes)
     {
         var incoming = Math.Max(0, requiredBytes);
-        long remaining;
         bool deleted;
 
         lock (_quotaLock)
         {
-            remaining = EnsureLocalSpaceLocked(incoming, out deleted);
+            _ = EnsureLocalSpaceLocked(incoming, out deleted);
         }
 
         if (deleted)
         {
-            NotifyStorageChanged();
+            // EnsureLocalSpaceLocked already refreshed _cachedUsedBytes after deleting files.
+            RaiseStorageChangedSafely();
         }
 
         // Check global capacity strictly outside _quotaLock so cross-workspace cleanup
@@ -208,8 +210,6 @@ public sealed class WorkspaceStorage
         {
             _ensureGlobalCapacity?.Invoke(incoming);
         }
-
-        return remaining;
     }
 
     public void VerifyWithinQuota() => EnsureSpaceAvailable(0);
@@ -217,36 +217,54 @@ public sealed class WorkspaceStorage
     public SpaceReservation ReserveSpace(long bytes)
     {
         var reserve = Math.Max(0, bytes);
-
-        // Enforce global cap outside _quotaLock to keep lock ordering strictly one-way.
-        if (reserve > 0)
-        {
-            _ensureGlobalCapacity?.Invoke(reserve);
-        }
-
         long remainingBefore;
         bool deleted;
 
         lock (_quotaLock)
         {
             remainingBefore = EnsureLocalSpaceLocked(reserve, out deleted);
-            _reservedBytes += reserve;
+            Interlocked.Add(ref _reservedBytes, reserve);
         }
 
         if (deleted)
         {
-            NotifyStorageChanged();
+            RaiseStorageChangedSafely();
+        }
+
+        // Enforce global cap outside _quotaLock to keep lock ordering strictly one-way,
+        // and roll back the local reservation if the global check rejects the write.
+        if (reserve > 0 && _ensureGlobalCapacity is not null)
+        {
+            try
+            {
+                _ensureGlobalCapacity(reserve);
+            }
+            catch
+            {
+                ReleaseReservedBytes(reserve);
+                throw;
+            }
         }
 
         return new SpaceReservation(remainingBefore, () =>
         {
-            lock (_quotaLock)
-            {
-                _reservedBytes = Math.Max(0, _reservedBytes - reserve);
-            }
-
+            ReleaseReservedBytes(reserve);
             Interlocked.Exchange(ref _cachedUsedBytes, -1);
         });
+    }
+
+    private void ReleaseReservedBytes(long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        lock (_quotaLock)
+        {
+            var remaining = Math.Max(0, Interlocked.Read(ref _reservedBytes) - bytes);
+            Interlocked.Exchange(ref _reservedBytes, remaining);
+        }
     }
 
     public void NotifyStorageChanged()
@@ -297,9 +315,9 @@ public sealed class WorkspaceStorage
         var cutoffUtc = StorageFileHelper.GetAgeCutoffUtc(nowUtc, minAge);
         var partCutoffUtc = nowUtc - _limits.DownloadTimeout;
 
-        var referenced = _getReferencedPaths();
-        var reserved = GetReservedPaths();
-
+        // Snapshot in strict order: disk candidates -> reserved -> referenced.
+        // Because writers reserve before creating a file and add to referenced before releasing
+        // the reservation, this prevents deleting an in-flight or just-completed file.
         List<FileInfo> candidates;
         try
         {
@@ -312,6 +330,9 @@ public sealed class WorkspaceStorage
         {
             return default;
         }
+
+        var reserved = GetReservedPaths();
+        var referenced = _getReferencedPaths();
 
         var removed = 0;
         long freed = 0;

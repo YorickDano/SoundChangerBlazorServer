@@ -1,6 +1,7 @@
 using FFMpegCore;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Audio;
 
@@ -29,27 +30,22 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
     public TimeSpan TotalTime => _stream.TotalTime;
 
+    public static bool IsDirectFormat(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".wav" or ".aiff" or ".aif";
+
     public static AudioInput Open(string path, CancellationToken cancellationToken = default)
     {
-        if (TryOpenDirectPath(path, cancellationToken, out var directInput))
-        {
-            return directInput!;
-        }
-
-        return DecodeWithFFmpeg(path, cancellationToken);
+        var directInput = OpenDirectOrNull(path, cancellationToken);
+        return directInput ?? DecodeWithFFmpeg(path, cancellationToken);
     }
 
     public static async Task<AudioInput> OpenAsync(string path, CancellationToken cancellationToken = default)
     {
-        if (TryOpenDirectPath(path, cancellationToken, out var directInput))
-        {
-            return directInput!;
-        }
-
-        return await DecodeWithFFmpegAsync(path, cancellationToken).ConfigureAwait(false);
+        var directInput = OpenDirectOrNull(path, cancellationToken);
+        return directInput ?? await DecodeWithFFmpegAsync(path, cancellationToken).ConfigureAwait(false);
     }
 
-    private static bool TryOpenDirectPath(string path, CancellationToken cancellationToken, out AudioInput? input)
+    private static AudioInput? OpenDirectOrNull(string path, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
@@ -63,24 +59,18 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         if (extension == ".wav" && TryOpenDirect(() => new WaveFileReader(path), out var wavInput))
         {
-            input = wavInput;
-            return true;
+            return wavInput;
         }
 
         if (extension is ".aiff" or ".aif" && TryOpenDirect(() => new AiffFileReader(path), out var aiffInput))
         {
-            input = aiffInput;
-            return true;
+            return aiffInput;
         }
 
-        input = null;
-        return false;
+        return null;
     }
 
     public int Read(Span<float> buffer) => _samples.Read(buffer);
-
-    public int Read(float[] buffer, int offset, int count) =>
-        _samples.Read(buffer.AsSpan(offset, count));
 
     public void Dispose()
     {
@@ -94,7 +84,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         if (_temporaryPath is not null)
         {
-            TryDelete(_temporaryPath);
+            StorageFileHelper.TryDeleteFile(_temporaryPath);
         }
     }
 
@@ -134,16 +124,14 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         var temporaryPath = CreateTemporaryWavPath();
 
-        WaveFileReader? decodedReader = null;
         try
         {
             var decoded = BuildDecodeArguments(path, temporaryPath, cancellationToken).ProcessSynchronously();
-            return OpenDecodedTempWave(path, temporaryPath, decoded.Success, cancellationToken, out decodedReader);
+            return OpenDecodedTempWav(path, temporaryPath, decoded.Success, cancellationToken);
         }
         catch
         {
-            decodedReader?.Dispose();
-            TryDelete(temporaryPath);
+            StorageFileHelper.TryDeleteFile(temporaryPath);
             throw;
         }
     }
@@ -154,18 +142,16 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         var temporaryPath = CreateTemporaryWavPath();
 
-        WaveFileReader? decodedReader = null;
         try
         {
             var decoded = await BuildDecodeArguments(path, temporaryPath, cancellationToken)
                 .ProcessAsynchronously()
                 .ConfigureAwait(false);
-            return OpenDecodedTempWave(path, temporaryPath, decoded.Success, cancellationToken, out decodedReader);
+            return OpenDecodedTempWav(path, temporaryPath, decoded.Success, cancellationToken);
         }
         catch
         {
-            decodedReader?.Dispose();
-            TryDelete(temporaryPath);
+            StorageFileHelper.TryDeleteFile(temporaryPath);
             throw;
         }
     }
@@ -186,14 +172,12 @@ public sealed class AudioInput : ISampleProvider, IDisposable
                 .WithCustomArgument("-vn"))
             .CancellableThrough(cancellationToken);
 
-    private static AudioInput OpenDecodedTempWave(
+    private static AudioInput OpenDecodedTempWav(
         string sourcePath,
         string temporaryPath,
         bool success,
-        CancellationToken cancellationToken,
-        out WaveFileReader? decodedReader)
+        CancellationToken cancellationToken)
     {
-        decodedReader = null;
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!success)
@@ -201,13 +185,21 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             throw new InvalidOperationException($"FFmpeg could not decode '{sourcePath}'.");
         }
 
-        decodedReader = new WaveFileReader(temporaryPath);
-        if (!TryCreateSampleChannel(decodedReader, out var samples))
+        var decodedReader = new WaveFileReader(temporaryPath);
+        try
         {
-            throw new InvalidOperationException($"Decoded WAV format for '{sourcePath}' is not supported.");
-        }
+            if (!TryCreateSampleChannel(decodedReader, out var samples))
+            {
+                throw new InvalidOperationException($"Decoded WAV format for '{sourcePath}' is not supported.");
+            }
 
-        return new AudioInput(decodedReader, samples!, temporaryPath);
+            return new AudioInput(decodedReader, samples!, temporaryPath);
+        }
+        catch
+        {
+            decodedReader.Dispose();
+            throw;
+        }
     }
 
     private static bool TryCreateSampleChannel(WaveStream stream, out SampleChannel? samples)
@@ -286,21 +278,6 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         subFormat = Guid.Empty;
         return false;
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch
-        {
-            // A leftover temporary file is not worth masking the original error.
-        }
     }
 
     private sealed class StandardWaveFormatProvider(IWaveProvider source, WaveFormat standardFormat) : IWaveProvider

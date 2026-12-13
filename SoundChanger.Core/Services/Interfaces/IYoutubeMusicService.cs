@@ -3,22 +3,12 @@ using SoundChanger.Core.Models;
 namespace SoundChanger.Core.Services.Interfaces;
 
 /// <summary>
-/// Read-only YouTube Music catalogue access. Public endpoints use the API key
-/// (and an OAuth token when one is available); liked tracks require OAuth.
+/// Read-only YouTube Music catalogue access. Public endpoints use the application
+/// API key only (never attaching user OAuth tokens, so shared caches remain tenant-safe);
+/// liked tracks require the caller's OAuth token.
 /// </summary>
 public interface IYoutubeMusicService
 {
-    Task AuthorizeAsync();
-
-    Task<IReadOnlyList<YoutubeTrack>> GetMostPopularTracksAsync(
-        int maxResults = 30,
-        string? regionCode = null,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<YoutubeTrack>> GetNewReleasesAsync(
-        int maxResults = 24,
-        CancellationToken cancellationToken = default);
-
     Task<IReadOnlyList<YoutubeTrack>> GetChannelTracksAsync(
         string channelId,
         int maxResults = 20,
@@ -35,7 +25,7 @@ public interface IYoutubeMusicService
         CancellationToken cancellationToken = default);
 
     Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(
-        string? nextPageToken = null,
         int maxResults = 50,
+        string? pageToken = null,
         CancellationToken cancellationToken = default);
 }

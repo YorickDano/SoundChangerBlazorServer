@@ -11,7 +11,7 @@ using SoundChanger.Tests.Testing.Fakes;
 namespace SoundChanger.Tests.Testing.Fixtures;
 
 /// <summary>
-/// Composite test fixture owning a <see cref="TestDirectory"/>, <see cref="UserWorkspace"/>,
+/// Composite test fixture owning a <see cref="TestDirectory"/>, <see cref="Core.Tenancy.UserWorkspace"/>,
 /// <see cref="FakeYoutubeDownloader"/>, and optional <see cref="AudioJobScheduler"/>, ensuring
 /// deterministic cleanup of all resources.
 /// </summary>
@@ -28,16 +28,16 @@ internal sealed class TestWorkspace : IDisposable
         bool ownsScheduler = false)
     {
         Directory = new TestDirectory();
-        Clock = clock ?? TestOptions.Clock();
+        Clock = clock ?? TestClock.Create();
         Downloader = downloader ?? new FakeYoutubeDownloader();
         if (ownsScheduler)
         {
             _ownedScheduler = jobScheduler;
         }
 
-        Workspace = new UserWorkspace(
+        UserWorkspace = new UserWorkspace(
             workspaceKey ?? SoundChanger.Core.Tenancy.WorkspaceKey.CreateGuest(),
-            Directory.Path,
+            Directory.RootPath,
             Downloader,
             Clock,
             limits,
@@ -50,13 +50,13 @@ internal sealed class TestWorkspace : IDisposable
 
     public FakeYoutubeDownloader Downloader { get; }
 
-    public UserWorkspace Workspace { get; }
+    public UserWorkspace UserWorkspace { get; }
 
-    public IAudioService AudioService => Workspace.AudioService;
+    public IAudioService AudioService => UserWorkspace.AudioService;
 
-    public string WorkspaceKey => Workspace.WorkspaceKey;
+    public string WorkspaceKey => UserWorkspace.WorkspaceKey;
 
-    public string RootPath => Workspace.RootPath;
+    public string RootPath => UserWorkspace.RootPath;
 
     public string[] Files => System.IO.Directory.Exists(RootPath)
         ? System.IO.Directory.GetFiles(RootPath)
@@ -70,7 +70,7 @@ internal sealed class TestWorkspace : IDisposable
         bool populateDuration = false)
     {
         var path = AudioTestFiles.WriteWave(RootPath, name, seconds);
-        var file = AudioFile.Init(path, RootPath);
+        var file = AudioFile.FromFilePath(path, RootPath);
         if (videoId is not null)
         {
             file.VideoId = videoId;
@@ -86,43 +86,43 @@ internal sealed class TestWorkspace : IDisposable
             file.Duration = TimeSpan.FromSeconds(seconds);
         }
 
-        AudioService.AddAudio(file);
+        AudioService.AddTrack(file);
         return file;
     }
 
     public AudioFile AddMp3StubTrack(string name = "ready.mp3", int? sizeBytes = null, string? videoId = null)
     {
         var path = AudioTestFiles.WriteMp3Stub(RootPath, name, sizeBytes);
-        var file = AudioFile.Init(path, RootPath);
+        var file = AudioFile.FromFilePath(path, RootPath);
         if (videoId is not null)
         {
             file.VideoId = videoId;
         }
 
-        AudioService.AddAudio(file);
+        AudioService.AddTrack(file);
         return file;
     }
 
     public AudioFile AddMetadataTrack(
-        string fileName = "song",
+        string fileNameWithoutExtension = "song",
         string extension = ".wav",
-        long size = 0,
-        bool isChanged = false,
+        long sizeBytes = 0,
+        bool isProcessed = false,
         string? videoId = null)
     {
-        var file = AudioFileBuilder.Metadata(
-            fileName: fileName,
+        var file = TestAudioData.Metadata(
+            fileNameWithoutExtension: fileNameWithoutExtension,
             extension: extension,
-            size: size,
-            isChanged: isChanged,
+            sizeBytes: sizeBytes,
+            isProcessed: isProcessed,
             videoId: videoId);
-        AudioService.AddAudio(file);
+        AudioService.AddTrack(file);
         return file;
     }
 
     public void Dispose()
     {
-        Workspace.Dispose();
+        UserWorkspace.Dispose();
         _ownedScheduler?.Dispose();
         Directory.Dispose();
     }

@@ -42,47 +42,39 @@ public class AudioFileNameTests
     }
 
     [Fact]
-    public void ForChange_IncludesSettingsSummary()
+    public void ForEffects_IncludesSettingsSummary()
     {
-        var settings = new AudioFileChangeSettings
+        var settings = new AudioEffectsSettings
         {
             Tempo = 1.25,
             Pitch = 0.9,
             Volume = 2,
             Quality = 0.5,
-            Mp3Bitrate = 128,
+            Mp3BitrateKbps = 128,
             OutputFormat = AudioOutputFormat.Mp3
         };
 
-        var result = AudioFileName.ForChange("My/Song", settings);
+        var result = AudioFileName.ForEffects("My/Song", settings);
 
         Assert.StartsWith("My_Song T-1.25_P-0.9_V-2_Q-0.5_mp3-128k ", result);
     }
 
     [Fact]
-    public void ForChange_IncludesBassWhenNonDefault()
+    public void ForEffects_IncludesBassDecibelsWhenNonDefault()
     {
-        var settings = new AudioFileChangeSettings
+        var settings = new AudioEffectsSettings
         {
             Tempo = 1.0,
             Pitch = 1.0,
             Volume = 1.0,
-            Bass = 1.5,
+            BassGainDb = 5.0,
             Quality = 1.0,
             OutputFormat = AudioOutputFormat.Wav
         };
 
-        var result = AudioFileName.ForChange("Song", settings);
+        var result = AudioFileName.ForEffects("Song", settings);
 
-        Assert.StartsWith("Song T-1_P-1_V-1_B-1.5_Q-1_wav ", result);
-    }
-
-    [Fact]
-    public void ForCut_UsesRangeSuffix()
-    {
-        var result = AudioFileName.ForCut("Song", 5, 10);
-
-        Assert.StartsWith("Song Cutter_5_10 ", result);
+        Assert.StartsWith("Song T-1_P-1_V-1_B-+5dB_Q-1_wav ", result);
     }
 
     [Fact]
@@ -94,7 +86,7 @@ public class AudioFileNameTests
             EndSeconds = 14.75,
             Mode = AudioCutMode.RemoveSelection,
             OutputFormat = AudioOutputFormat.Mp3,
-            Mp3Bitrate = 256
+            Mp3BitrateKbps = 256
         };
 
         var result = AudioFileName.ForCut("My/Song", settings);

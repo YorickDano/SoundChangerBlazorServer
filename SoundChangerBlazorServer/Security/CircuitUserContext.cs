@@ -8,7 +8,7 @@ namespace SoundChangerBlazorServer.Security;
 /// circuit start via <see cref="AuthenticationStateProvider"/> instead of
 /// touching <c>IHttpContextAccessor</c>.
 /// </summary>
-public sealed class CircuitUserContext : IUserContext
+public sealed class CircuitUserContext : IUserContext, IDisposable
 {
     private readonly AuthenticationStateProvider _authenticationStateProvider;
     private readonly Lock _sync = new();
@@ -18,6 +18,7 @@ public sealed class CircuitUserContext : IUserContext
     {
         _authenticationStateProvider = authenticationStateProvider
             ?? throw new ArgumentNullException(nameof(authenticationStateProvider));
+        _authenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
     }
 
     public CurrentUser Current
@@ -42,7 +43,7 @@ public sealed class CircuitUserContext : IUserContext
                     "CircuitUserContext has not been initialized yet. Await EnsureInitializedAsync() before accessing Current.");
             }
 
-            var resolved = UserContextClaimsReader.FromPrincipalOrFallback(
+            var resolved = CurrentUserClaims.ReadOrCreateGuest(
                 authStateTask.GetAwaiter().GetResult().User);
 
             lock (_sync)
@@ -66,12 +67,23 @@ public sealed class CircuitUserContext : IUserContext
         var authState = await _authenticationStateProvider
             .GetAuthenticationStateAsync()
             .ConfigureAwait(false);
-        var resolved = UserContextClaimsReader.FromPrincipalOrFallback(authState.User);
+        var resolved = CurrentUserClaims.ReadOrCreateGuest(authState.User);
 
         lock (_sync)
         {
             _currentUser ??= resolved;
             return _currentUser;
+        }
+    }
+
+    public void Dispose() =>
+        _authenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authStateTask)
+    {
+        lock (_sync)
+        {
+            _currentUser = null;
         }
     }
 }

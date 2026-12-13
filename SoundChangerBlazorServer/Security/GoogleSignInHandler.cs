@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.Extensions.Options;
@@ -33,11 +34,16 @@ public static class GoogleSignInHandler
         var email = identity.FindFirst(ClaimTypes.Email)?.Value;
         var displayName = identity.FindFirst(ClaimTypes.Name)?.Value ?? email;
         string? avatarUrl = null;
-        if (context.User.ValueKind == System.Text.Json.JsonValueKind.Object
+        if (context.User.ValueKind == JsonValueKind.Object
             && context.User.TryGetProperty("picture", out var pictureElement)
-            && pictureElement.ValueKind == System.Text.Json.JsonValueKind.String)
+            && pictureElement.ValueKind == JsonValueKind.String)
         {
-            avatarUrl = pictureElement.GetString();
+            var candidate = pictureElement.GetString();
+            if (Uri.TryCreate(candidate, UriKind.Absolute, out var pictureUri)
+                && string.Equals(pictureUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                avatarUrl = candidate;
+            }
         }
 
         var accessOptions = context.HttpContext.RequestServices

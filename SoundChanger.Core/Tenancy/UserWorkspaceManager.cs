@@ -12,6 +12,7 @@ namespace SoundChanger.Core.Tenancy;
 public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
     private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
+    private const int KeyLockStripeCount = 64;
 
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
@@ -19,8 +20,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly AudioLimitsOptions _limits;
     private readonly AudioJobScheduler? _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lock> _keyLocks = new(StringComparer.Ordinal);
-    private readonly Lock _globalEvictionLock = new();
+    private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
+    private readonly Lock _globalCapacityLock = new();
 
     public UserWorkspaceManager(
         AudioStorageOptions storageOptions,
@@ -41,7 +42,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
     public IUserWorkspace GetOrCreate(string workspaceKey)
     {
-        ValidateWorkspaceKey(workspaceKey);
+        WorkspaceKey.ThrowIfInvalid(workspaceKey);
 
         var keyLock = GetKeyLock(workspaceKey);
         lock (keyLock)
@@ -97,14 +98,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         return Task.Run(() =>
         {
-            // Always acquire per-key locks in canonical order to prevent deadlocks
-            // and keep directory moves/deletions atomic against concurrent GetOrCreate/eviction.
-            var (firstKey, secondKey) = StringComparer.Ordinal.Compare(guestWorkspaceKey, userWorkspaceKey) <= 0
-                ? (guestWorkspaceKey, userWorkspaceKey)
-                : (userWorkspaceKey, guestWorkspaceKey);
-
-            var firstLock = GetKeyLock(firstKey);
-            var secondLock = GetKeyLock(secondKey);
+            // Always acquire lock stripes in canonical index order to prevent deadlocks
+            // and keep directory moves/deletions atomic against concurrent GetOrCreate/cleanup.
+            var guestIndex = GetKeyLockIndex(guestWorkspaceKey);
+            var userIndex = GetKeyLockIndex(userWorkspaceKey);
+            var firstLock = _keyLocks[Math.Min(guestIndex, userIndex)];
+            var secondLock = _keyLocks[Math.Max(guestIndex, userIndex)];
 
             lock (firstLock)
             lock (secondLock)
@@ -115,7 +114,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 var shouldDeleteGuestDirectory = true;
                 try
                 {
-                    var hasGuestFiles = guestWorkspace is not null && guestWorkspace.AudioService.Any();
+                    var hasGuestFiles = guestWorkspace is not null && guestWorkspace.AudioService.HasTracks;
                     if (!hasGuestFiles && !Directory.Exists(guestRootPath))
                     {
                         return;
@@ -156,7 +155,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return Task.Run(() =>
         {
             var now = _timeProvider.GetUtcNow();
-            var evictedCount = 0;
+            var removedCount = 0;
 
             foreach (var key in _workspaces.Keys.ToArray())
             {
@@ -185,12 +184,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     {
                         removed.Dispose();
                         TryDeleteDirectory(removed.RootPath);
-                        evictedCount++;
+                        removedCount++;
                     }
                 }
             }
 
-            return evictedCount;
+            return removedCount;
         }, cancellationToken);
     }
 
@@ -218,7 +217,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     var keyLock = GetKeyLock(name);
                     lock (keyLock)
                     {
-                        if (_workspaces.ContainsKey(name) || !directory.Exists)
+                        if (_workspaces.ContainsKey(name) || !Directory.Exists(directory.FullName))
                         {
                             continue;
                         }
@@ -329,11 +328,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         var incoming = Math.Max(0, additionalBytes);
 
-        // Fast O(workspaces) in-memory check avoids walking the filesystem on the hot path.
+        // Fast O(workspaces) in-memory check avoids walking the filesystem on the hot path
+        // while still accounting for in-flight space reservations across concurrent uploads.
         long cachedTotal = 0;
         foreach (var workspace in _workspaces.Values)
         {
-            cachedTotal += Math.Max(0, workspace.CachedUsedBytes);
+            cachedTotal += Math.Max(0, workspace.CachedCommittedBytes);
         }
 
         if (cachedTotal + incoming <= maxGlobalBytes)
@@ -342,8 +342,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
 
         // Only verify from disk and reclaim unreferenced files when approaching the global cap.
-        // Called strictly outside any workspace _quotaLock, so _globalEvictionLock cannot deadlock.
-        lock (_globalEvictionLock)
+        // Called strictly outside any workspace _quotaLock, so _globalCapacityLock cannot deadlock.
+        lock (_globalCapacityLock)
         {
             var totalUsed = StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
             if (totalUsed + incoming <= maxGlobalBytes)
@@ -373,7 +373,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     }
 
     private Lock GetKeyLock(string workspaceKey) =>
-        _keyLocks.GetOrAdd(workspaceKey, static _ => new Lock());
+        _keyLocks[GetKeyLockIndex(workspaceKey)];
+
+    private static int GetKeyLockIndex(string workspaceKey) =>
+        (int)((uint)StringComparer.Ordinal.GetHashCode(workspaceKey) % KeyLockStripeCount);
 
     private static bool MoveGuestContentsIntoUserWorkspace(
         UserWorkspace? guestWorkspace,
@@ -384,8 +387,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         Directory.CreateDirectory(userWorkspace.RootPath);
 
         var existingUserPaths = userWorkspace.AudioService
-            .GetList()
-            .Select(f => f.FilePath)
+            .GetTracks()
+            .Select(f => f.FullPath)
             .ToHashSet(PathComparer);
 
         var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
@@ -419,7 +422,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     allFilesMigrated = false;
-                    TryDeleteFile(destinationPath);
+                    StorageFileHelper.TryDeleteFile(destinationPath);
                     Debug.WriteLine($"Could not move guest file '{sourcePath}' to '{destinationPath}': {ex.Message}");
                 }
                 finally
@@ -434,40 +437,39 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             return allFilesMigrated;
         }
 
-        var guestFiles = guestWorkspace.AudioService.GetList();
+        var guestFiles = guestWorkspace.AudioService.GetTracks();
         if (guestFiles.Count == 0)
         {
             return allFilesMigrated;
         }
 
-        var guestCurrent = guestWorkspace.AudioService.GetCurrentFile();
+        var guestCurrent = guestWorkspace.AudioService.GetCurrentTrack();
         var imported = new List<AudioFile>(guestFiles.Count);
         AudioFile? importedCurrent = null;
 
         foreach (var sourceFile in guestFiles)
         {
-            var fullSourcePath = string.IsNullOrWhiteSpace(sourceFile.FilePath)
+            var fullSourcePath = string.IsNullOrWhiteSpace(sourceFile.FullPath)
                 ? string.Empty
-                : Path.GetFullPath(sourceFile.FilePath);
+                : Path.GetFullPath(sourceFile.FullPath);
 
-            var copy = new AudioFile();
-            sourceFile.CopyTo(copy);
-            copy.WWWRootPath = userWorkspace.RootPath;
+            var copy = sourceFile.Clone();
+            copy.DirectoryPath = userWorkspace.RootPath;
 
             if (!string.IsNullOrEmpty(fullSourcePath)
                 && movedMap.TryGetValue(fullSourcePath, out var moved))
             {
-                copy.FileName = moved.NewFileName;
+                copy.FileNameWithoutExtension = moved.NewFileName;
             }
 
-            if (!File.Exists(copy.FilePath))
+            if (!File.Exists(copy.FullPath))
             {
                 continue;
             }
 
             imported.Add(copy);
 
-            if (guestCurrent.Created && guestCurrent.Id == sourceFile.Id)
+            if (guestCurrent is not null && guestCurrent.Id == sourceFile.Id)
             {
                 importedCurrent = copy;
             }
@@ -475,7 +477,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         if (imported.Count > 0)
         {
-            userWorkspace.AudioService.ImportFiles(imported, importedCurrent);
+            userWorkspace.AudioService.ImportTracks(imported, importedCurrent);
         }
 
         return allFilesMigrated;
@@ -516,28 +518,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             // If the source is currently open for streaming (read-shared), copy it
             // into the user workspace and attempt best-effort cleanup of the source.
             File.Copy(sourcePath, destinationPath, overwrite: false);
-            TryDeleteFile(sourcePath);
-        }
-    }
-
-    private static void TryDeleteFile(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            return;
-        }
-
-        try
-        {
-            File.Delete(path);
-        }
-        catch (IOException ex)
-        {
-            Debug.WriteLine($"Could not delete file '{path}': {ex.Message}");
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Debug.WriteLine($"Permission denied deleting file '{path}': {ex.Message}");
+            StorageFileHelper.TryDeleteFile(sourcePath);
         }
     }
 
@@ -562,14 +543,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             Debug.WriteLine($"Permission denied deleting workspace directory '{path}': {ex.Message}");
             return false;
-        }
-    }
-
-    private static void ValidateWorkspaceKey(string workspaceKey)
-    {
-        if (!WorkspaceKey.IsValid(workspaceKey))
-        {
-            throw new ArgumentException($"Invalid workspace key '{workspaceKey}'.", nameof(workspaceKey));
         }
     }
 }

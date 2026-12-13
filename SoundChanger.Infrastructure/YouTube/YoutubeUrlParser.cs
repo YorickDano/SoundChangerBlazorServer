@@ -5,21 +5,22 @@ namespace SoundChanger.Infrastructure.YouTube;
 /// </summary>
 public static class YoutubeUrlParser
 {
-    public static string? ExtractPlaylistId(string? query)
+    public static string? ExtractPlaylistId(string? input)
     {
-        if (string.IsNullOrWhiteSpace(query))
+        if (string.IsNullOrWhiteSpace(input))
         {
             return null;
         }
 
-        query = query.Trim();
+        input = input.Trim();
 
-        if (query.StartsWith("list=", StringComparison.OrdinalIgnoreCase))
+        if (input.StartsWith("list=", StringComparison.OrdinalIgnoreCase))
         {
-            return CleanPlaylistId(query["list=".Length..]);
+            return CleanPlaylistId(input["list=".Length..]);
         }
 
-        if (!Uri.TryCreate(query, UriKind.Absolute, out var uri))
+        if (!Uri.TryCreate(input, UriKind.Absolute, out var uri)
+            || !IsYoutubeHttpUri(uri))
         {
             return null;
         }
@@ -37,6 +38,20 @@ public static class YoutubeUrlParser
         }
 
         return null;
+    }
+
+    private static bool IsYoutubeHttpUri(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var host = uri.Host;
+        return host.Equals("youtube.com", StringComparison.OrdinalIgnoreCase)
+               || host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
+               || host.Equals("youtu.be", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? CleanPlaylistId(string value)

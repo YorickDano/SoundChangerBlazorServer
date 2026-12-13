@@ -23,13 +23,13 @@ public class DataProtectionConfigurationTests
         var config = BuildConfig(new Dictionary<string, string?>
         {
             ["Storage:AudioPath"] = dir.SubDirectory("audio"),
-            ["DataProtection:KeysPath"] = dir.File("keys"),
-            ["YoutubeCache:DatabasePath"] = dir.File("cache.db")
+            ["DataProtection:KeysPath"] = dir.GetFilePath("keys"),
+            ["YoutubeCache:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSoundChanger(config, CreateHostEnvironment(dir.Path));
+        services.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath));
 
         using var provider = services.BuildServiceProvider();
         var diagnostics = provider.GetRequiredService<DataProtectionDiagnostics>();
@@ -41,8 +41,8 @@ public class DataProtectionConfigurationTests
     public void AddSoundChanger_WithPfxCertificate_EncryptsKeysOnDiskAcrossPlatforms()
     {
         using var dir = new TestDirectory();
-        var keysPath = dir.File("keys");
-        var pfxPath = dir.File("dp-cert.pfx");
+        var keysPath = dir.GetFilePath("keys");
+        var pfxPath = dir.GetFilePath("dp-cert.pfx");
         const string password = "test-cert-password-123";
 
         using (var rsa = RSA.Create(2048))
@@ -63,12 +63,12 @@ public class DataProtectionConfigurationTests
             ["DataProtection:KeysPath"] = keysPath,
             ["DataProtection:CertificatePath"] = pfxPath,
             ["DataProtection:CertificatePassword"] = password,
-            ["YoutubeCache:DatabasePath"] = dir.File("cache.db")
+            ["YoutubeCache:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSoundChanger(config, CreateHostEnvironment(dir.Path));
+        services.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath));
 
         using var provider = services.BuildServiceProvider();
         var diagnostics = provider.GetRequiredService<DataProtectionDiagnostics>();

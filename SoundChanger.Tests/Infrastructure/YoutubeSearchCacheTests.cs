@@ -16,16 +16,16 @@ public class YoutubeSearchCacheTests
     }
 
     [Fact]
-    public void BuildPlaylistCacheKey_UsesCaseSensitiveExtractedIdForDifferentUrlFormats()
+    public void ResolvePlaylistCacheKey_UsesCaseSensitiveExtractedIdForDifferentUrlFormats()
     {
         const string playlistId = "PLaBcDeFgHiJkLmNoPqRsTuVwXyZ1234";
 
-        var (fromFullUrl, id1) = YoutubeSearchCache.BuildPlaylistCacheKey(
+        var (fromFullUrl, id1) = YoutubeSearchCache.ResolvePlaylistCacheKey(
             $"https://www.youtube.com/playlist?list={playlistId}");
-        var (fromWatchUrl, id2) = YoutubeSearchCache.BuildPlaylistCacheKey(
+        var (fromWatchUrl, id2) = YoutubeSearchCache.ResolvePlaylistCacheKey(
             $"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list={playlistId}");
-        var (fromListFragment, id3) = YoutubeSearchCache.BuildPlaylistCacheKey($"list={playlistId}");
-        var (differentCase, id4) = YoutubeSearchCache.BuildPlaylistCacheKey($"list={playlistId.ToLowerInvariant()}");
+        var (fromListFragment, id3) = YoutubeSearchCache.ResolvePlaylistCacheKey($"list={playlistId}");
+        var (differentCase, id4) = YoutubeSearchCache.ResolvePlaylistCacheKey($"list={playlistId.ToLowerInvariant()}");
 
         Assert.Equal(playlistId, id1);
         Assert.Equal(playlistId, id2);
@@ -37,10 +37,10 @@ public class YoutubeSearchCacheTests
     }
 
     [Fact]
-    public void BuildPlaylistCacheKey_NormalizesFreeTextPlaylistQueries()
+    public void ResolvePlaylistCacheKey_NormalizesFreeTextPlaylistQueries()
     {
-        var (k1, id1) = YoutubeSearchCache.BuildPlaylistCacheKey("  Chill   Synthwave ");
-        var (k2, id2) = YoutubeSearchCache.BuildPlaylistCacheKey("chill synthwave");
+        var (k1, id1) = YoutubeSearchCache.ResolvePlaylistCacheKey("  Chill   Synthwave ");
+        var (k2, id2) = YoutubeSearchCache.ResolvePlaylistCacheKey("chill synthwave");
 
         Assert.Null(id1);
         Assert.Null(id2);

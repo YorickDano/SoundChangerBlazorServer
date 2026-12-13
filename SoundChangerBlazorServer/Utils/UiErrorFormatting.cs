@@ -10,10 +10,14 @@ public static class UiErrorFormatting
 {
     public static string WithCorrelationId(string genericMessage, out string correlationId)
     {
-        var traceId = Activity.Current?.TraceId.ToString();
-        correlationId = !string.IsNullOrEmpty(traceId) && traceId.Length >= 8
-            ? traceId[..8]
-            : Guid.NewGuid().ToString("N")[..8];
+        if (Activity.Current is { TraceId: var traceId } && traceId != default)
+        {
+            correlationId = traceId.ToString()[..8];
+        }
+        else
+        {
+            correlationId = Guid.NewGuid().ToString("N")[..8];
+        }
 
         return $"{genericMessage} (ref: {correlationId})";
     }

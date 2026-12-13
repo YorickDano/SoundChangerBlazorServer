@@ -15,7 +15,7 @@ public class AudioInputTests
     public void Open_ReadsPcm16WaveDirectlyAsIeeeFloat()
     {
         using var dir = new TestDirectory();
-        var path = WriteStereoPcm16Wave(dir.File("pcm16.wav"), new WaveFormat(44100, 16, 2));
+        var path = WriteStereoPcm16Wave(dir.GetFilePath("pcm16.wav"), new WaveFormat(44100, 16, 2));
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -35,7 +35,7 @@ public class AudioInputTests
     public void Open_ReadsIeeeFloatWaveDirectly()
     {
         using var dir = new TestDirectory();
-        var path = AudioTestFiles.WriteWave(dir.Path, "float32.wav", seconds: 0.5);
+        var path = AudioTestFiles.WriteWave(dir.RootPath, "float32.wav", seconds: 0.5);
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -49,7 +49,7 @@ public class AudioInputTests
     public void Open_ReadsExtensiblePcmWaveDirectly()
     {
         using var dir = new TestDirectory();
-        var path = WriteStereoPcm16Wave(dir.File("extensible-pcm16.wav"), new WaveFormatExtensible(44100, 16, 2));
+        var path = WriteStereoPcm16Wave(dir.GetFilePath("extensible-pcm16.wav"), new WaveFormatExtensible(44100, 16, 2));
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -63,7 +63,7 @@ public class AudioInputTests
     public void Open_ReadsAiffDirectly()
     {
         using var dir = new TestDirectory();
-        var path = AudioTestFiles.WriteAiff(dir.Path, "sample.aiff", seconds: 0.75);
+        var path = AudioTestFiles.WriteAiff(dir.RootPath, "sample.aiff", seconds: 0.75);
 
         using var input = AudioInput.Open(path, TestContext.Current.CancellationToken);
 
@@ -77,7 +77,7 @@ public class AudioInputTests
     public void Open_CancelledToken_ThrowsOperationCanceledException()
     {
         using var dir = new TestDirectory();
-        var path = AudioTestFiles.WriteWave(dir.Path);
+        var path = AudioTestFiles.WriteWave(dir.RootPath);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
@@ -90,7 +90,7 @@ public class AudioInputTests
         using var dir = new TestDirectory();
 
         Assert.Throws<FileNotFoundException>(() =>
-            AudioInput.Open(dir.File("does-not-exist.wav"), TestContext.Current.CancellationToken));
+            AudioInput.Open(dir.GetFilePath("does-not-exist.wav"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -103,11 +103,11 @@ public class AudioInputTests
 
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
-        var sourceWav = WriteStereoPcm16Wave(dir.File("source.wav"), new WaveFormat(44100, 16, 2));
-        var mp3Path = dir.File("encoded.mp3");
-        await AudioProcessor.ConvertToMp3Async(sourceWav, mp3Path, bitrate: 128, cancellationToken: ct);
+        var sourceWav = WriteStereoPcm16Wave(dir.GetFilePath("source.wav"), new WaveFormat(44100, 16, 2));
+        var mp3Path = dir.GetFilePath("encoded.mp3");
+        await AudioProcessor.ConvertToMp3Async(sourceWav, mp3Path, bitrateKbps: 128, cancellationToken: ct);
 
-        var renamedWavPath = dir.File("actually-mp3.wav");
+        var renamedWavPath = dir.GetFilePath("actually-mp3.wav");
         File.Copy(mp3Path, renamedWavPath);
 
         foreach (var path in new[] { mp3Path, renamedWavPath })

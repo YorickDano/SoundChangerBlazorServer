@@ -17,7 +17,7 @@ public class GoogleSignInHandlerTests
         var ct = TestContext.Current.CancellationToken;
 
         var guestWs = harness.WorkspaceManager.CreateGuestWorkspace(out var guestKey);
-        harness.WorkspaceManager.SeedTextFile(guestWs, "track.mp3", "guest-audio");
+        harness.WorkspaceManager.AddTextFile(guestWs, "track.mp3", "guest-audio");
 
         var httpContext = harness.CreateHttpContext();
         var identity = new ClaimsIdentity(
@@ -45,8 +45,8 @@ public class GoogleSignInHandlerTests
         Assert.NotNull(profile);
         Assert.Equal("alice@example.com", profile.Email);
 
-        var userWs = harness.WorkspaceManager.Manager.GetOrCreate(WorkspaceKey.ForUser("google:123456"));
-        Assert.Single(userWs.AudioService.GetList());
+        var userWs = harness.WorkspaceManager.Instance.GetOrCreate(WorkspaceKey.ForUser("google:123456"));
+        Assert.Single(userWs.AudioService.GetTracks());
         Assert.False(Directory.Exists(guestWs.RootPath));
         Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
     }

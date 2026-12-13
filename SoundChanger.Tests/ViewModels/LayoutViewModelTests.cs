@@ -12,24 +12,24 @@ namespace SoundChanger.Tests.ViewModels;
 public class LayoutViewModelTests
 {
     [Fact]
-    public void TotalSizeText_FormatsUsedAndQuotaInMegabytes_WhenWorkspacePresent()
+    public void WorkspaceStorageText_FormatsUsedAndQuotaInMegabytes_WhenWorkspacePresent()
     {
         using var harness = new LayoutTestHarness(TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 10));
         harness.Workspace.Directory.WriteBytes("sample.mp3", new byte[2 * 1024 * 1024]);
-        _ = harness.Workspace.Workspace.GetUsedBytes();
+        _ = harness.Workspace.UserWorkspace.GetUsedBytes();
 
-        Assert.Equal("2.0 / 10 MB", harness.ViewModel.TotalSizeText);
+        Assert.Equal("2.0 / 10 MB", harness.ViewModel.WorkspaceStorageText);
     }
 
     [Fact]
-    public void TotalSizeText_FallsBackToAudioServiceTotal_WhenWorkspaceIsNull()
+    public void WorkspaceStorageText_FallsBackToAudioServiceTotal_WhenWorkspaceIsNull()
     {
         using var harness = new LayoutTestHarness().WithoutWorkspace();
-        harness.Workspace.AddMetadataTrack("track", size: 2L * 1024 * 1024);
+        harness.Workspace.AddMetadataTrack("track", sizeBytes: 2L * 1024 * 1024);
 
         var vm = harness.ViewModel;
 
-        Assert.Equal("2.00 MB", vm.TotalSizeText);
+        Assert.Equal("2.00 MB", vm.WorkspaceStorageText);
         Assert.False(vm.IsJobQueued);
         Assert.Equal(0, vm.QueuedJobCount);
     }
@@ -105,16 +105,16 @@ public class LayoutViewModelTests
             using var ws1 = new TestWorkspace(jobScheduler: scheduler);
             using var ws2 = new TestWorkspace(jobScheduler: scheduler);
             using var harness = new LayoutTestHarness();
-            harness.Replace<IUserWorkspace>(ws1.Workspace);
+            harness.Replace<IUserWorkspace>(ws1.UserWorkspace);
 
-            var queuedJob1 = ws1.Workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct);
+            var queuedJob1 = ws1.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct);
 
             Assert.True(harness.ViewModel.IsJobQueued);
             Assert.Equal(1, harness.ViewModel.QueuedJobCount);
             Assert.Contains("waiting in the queue", harness.ViewModel.QueueBannerText);
             Assert.DoesNotContain("jobs queued", harness.ViewModel.QueueBannerText);
 
-            var queuedJob2 = ws2.Workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct);
+            var queuedJob2 = ws2.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct);
 
             Assert.Equal(2, harness.ViewModel.QueuedJobCount);
             Assert.Contains("(2 jobs queued)", harness.ViewModel.QueueBannerText);

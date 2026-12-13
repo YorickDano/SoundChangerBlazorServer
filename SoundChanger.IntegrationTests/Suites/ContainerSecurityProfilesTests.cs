@@ -25,7 +25,7 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
         await container.StartAsync(ct);
         await container.RunWithFailureLogsAsync(async () =>
         {
-            using var client = ContainerClientFactory.CreateForContainer(container, handleCookies: false);
+            using var client = ContainerClientFactory.Create(container, handleCookies: false);
 
             await DockerTestAssertions.AssertHealthOkAsync(client, ct);
 
@@ -56,13 +56,13 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
 
         await using var container = new SoundChangerContainerBuilder(imageName)
             .WithAllowedNetworks("203.0.113.0/24")
-            .ExpectHealthStatus(HttpStatusCode.Forbidden)
+            .WithExpectedHealthStatus(HttpStatusCode.Forbidden)
             .Build();
 
         await container.StartAsync(ct);
         await container.RunWithFailureLogsAsync(async () =>
         {
-            using var client = ContainerClientFactory.CreateForContainer(container, handleCookies: false);
+            using var client = ContainerClientFactory.Create(container, handleCookies: false);
             using var response = await client.GetAsync("/health", ct);
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }, ct);
@@ -81,13 +81,13 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
         await using var container = new SoundChangerContainerBuilder(imageName)
             .WithReverseProxy("0.0.0.0/0", "::/0")
             .WithAllowedNetworks("198.51.100.0/24")
-            .ExpectHealthStatus(HttpStatusCode.Forbidden)
+            .WithExpectedHealthStatus(HttpStatusCode.Forbidden)
             .Build();
 
         await container.StartAsync(ct);
         await container.RunWithFailureLogsAsync(async () =>
         {
-            using var client = ContainerClientFactory.CreateForContainer(container, handleCookies: false);
+            using var client = ContainerClientFactory.Create(container, handleCookies: false);
 
             using var direct = await client.GetAsync("/health", ct);
             Assert.Equal(HttpStatusCode.Forbidden, direct.StatusCode);

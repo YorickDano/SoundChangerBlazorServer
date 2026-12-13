@@ -1,5 +1,5 @@
 using SoundChanger.Tests.Testing.Attributes;
-using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
@@ -11,8 +11,8 @@ public class SqliteUserStoreTests
     public async Task UpsertAndGet_PersistsProfileAndUpdatesLastSeen()
     {
         var t0 = new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero);
-        var clock = TestOptions.Clock(t0);
-        using var db = new SqliteTestDatabase("users.db");
+        var clock = TestClock.Create(t0);
+        using var db = new TestSqliteDatabase("users.db");
         var store = db.CreateUserStore(clock);
         var ct = TestContext.Current.CancellationToken;
 

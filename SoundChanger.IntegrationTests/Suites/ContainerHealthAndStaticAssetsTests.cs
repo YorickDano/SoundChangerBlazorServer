@@ -28,7 +28,7 @@ public sealed class ContainerHealthAndStaticAssetsTests(SoundChangerDockerFixtur
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
-            DockerTestAssertions.AssertHttpOnlyCookie(response, DockerTestAssertions.WorkspaceCookieName);
+            HttpCookieAssertions.AssertHttpOnlyCookie(response, HttpCookieAssertions.WorkspaceCookieName);
 
             var html = await response.Content.ReadAsStringAsync(ct);
             Assert.Contains("blazor.server.js", html, StringComparison.OrdinalIgnoreCase);

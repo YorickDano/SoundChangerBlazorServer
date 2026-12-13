@@ -6,6 +6,12 @@ namespace SoundChanger.Core.Utils;
 /// </summary>
 public static class StorageFileHelper
 {
+    private static readonly EnumerationOptions RecursiveEnumerationOptions = new()
+    {
+        RecurseSubdirectories = true,
+        IgnoreInaccessible = true
+    };
+
     public static long GetDirectorySizeBytes(string rootPath)
     {
         if (string.IsNullOrWhiteSpace(rootPath) || !Directory.Exists(rootPath))
@@ -16,7 +22,7 @@ public static class StorageFileHelper
         long total = 0;
         try
         {
-            foreach (var file in new DirectoryInfo(rootPath).EnumerateFiles("*", SearchOption.AllDirectories))
+            foreach (var file in new DirectoryInfo(rootPath).EnumerateFiles("*", RecursiveEnumerationOptions))
             {
                 try
                 {
@@ -40,6 +46,8 @@ public static class StorageFileHelper
 
     public static bool TryDeleteFile(FileInfo file, out long freedBytes)
     {
+        ArgumentNullException.ThrowIfNull(file);
+
         try
         {
             var length = file.Length;
@@ -50,6 +58,24 @@ public static class StorageFileHelper
         catch (Exception ex) when (ex is FileNotFoundException or IOException or UnauthorizedAccessException)
         {
             freedBytes = 0;
+            return false;
+        }
+    }
+
+    public static bool TryDeleteFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or IOException or UnauthorizedAccessException)
+        {
             return false;
         }
     }

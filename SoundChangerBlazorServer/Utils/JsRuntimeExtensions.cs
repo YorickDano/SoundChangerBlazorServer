@@ -1,0 +1,105 @@
+using Microsoft.JSInterop;
+
+namespace SoundChangerBlazorServer.Utils;
+
+/// <summary>
+/// Safe JS interop wrappers that swallow circuit-teardown exceptions
+/// (<see cref="JSDisconnectedException"/>, <see cref="TaskCanceledException"/>,
+/// <see cref="ObjectDisposedException"/>) consistently across Blazor components.
+/// </summary>
+public static class JsRuntimeExtensions
+{
+    public static async ValueTask<IJSObjectReference?> TryImportModuleAsync(
+        this IJSRuntime jsRuntime,
+        string modulePath)
+    {
+        try
+        {
+            return await jsRuntime.InvokeAsync<IJSObjectReference>("import", modulePath);
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return null;
+        }
+    }
+
+    public static async ValueTask<bool> TryInvokeVoidAsync(
+        this IJSRuntime jsRuntime,
+        string identifier,
+        params object?[] args)
+    {
+        try
+        {
+            await jsRuntime.InvokeVoidAsync(identifier, args);
+            return true;
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return false;
+        }
+    }
+
+    public static async ValueTask<bool> TryInvokeVoidAsync(
+        this IJSObjectReference? module,
+        string identifier,
+        params object?[] args)
+    {
+        if (module is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            await module.InvokeVoidAsync(identifier, args);
+            return true;
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return false;
+        }
+    }
+
+    public static async ValueTask<T> TryInvokeAsync<T>(
+        this IJSObjectReference? module,
+        string identifier,
+        T fallback,
+        params object?[] args)
+    {
+        if (module is null)
+        {
+            return fallback;
+        }
+
+        try
+        {
+            return await module.InvokeAsync<T>(identifier, args);
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return fallback;
+        }
+    }
+
+    public static async ValueTask TryDisposeAsync(this IJSObjectReference? module)
+    {
+        if (module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+        }
+    }
+
+    private static bool IsCircuitTeardownException(Exception ex) =>
+        ex is JSDisconnectedException
+            or TaskCanceledException
+            or ObjectDisposedException
+            or InvalidOperationException;
+}

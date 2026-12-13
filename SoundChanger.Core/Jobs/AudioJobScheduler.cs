@@ -99,7 +99,14 @@ public sealed class AudioJobScheduler : IDisposable
             }
             finally
             {
-                lane.Slots.Release();
+                try
+                {
+                    lane.Slots.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Scheduler was disposed while an in-flight job was unwinding.
+                }
             }
         }
         finally
@@ -109,11 +116,18 @@ public sealed class AudioJobScheduler : IDisposable
                 Interlocked.Decrement(ref lane.ActiveAndQueued);
             }
 
-            _busySlots.TryRemove(slot, out _);
-
-            if (stateReported)
+            try
             {
-                NotifyStateChanged(onStateChanged, AudioJobState.Idle);
+                // Report Idle before releasing the per-workspace slot so a back-to-back job
+                // cannot race ahead and have its Queued/Running state overwritten by Idle.
+                if (stateReported)
+                {
+                    NotifyStateChanged(onStateChanged, AudioJobState.Idle);
+                }
+            }
+            finally
+            {
+                _busySlots.TryRemove(slot, out _);
             }
         }
     }
@@ -166,7 +180,7 @@ public sealed class AudioJobScheduler : IDisposable
     {
         public readonly SemaphoreSlim Slots = new(maxConcurrent, maxConcurrent);
         public readonly int MaxConcurrent = maxConcurrent;
-        public readonly int Capacity = maxConcurrent + maxQueued;
+        public readonly int Capacity = (int)Math.Min(int.MaxValue, (long)maxConcurrent + maxQueued);
         public int ActiveAndQueued;
     }
 }

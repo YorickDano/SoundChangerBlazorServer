@@ -3,7 +3,6 @@ using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Audio;
-using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 
 namespace SoundChanger.Tests.Testing.Fixtures;
@@ -16,10 +15,10 @@ internal sealed class TestWorkspaceManager : IDisposable
         AudioLimitsOptions? limits = null)
     {
         Directory = new TestDirectory();
-        Clock = clock ?? TestOptions.Clock();
+        Clock = clock ?? TestClock.Create();
         Downloader = downloader ?? new FakeYoutubeDownloader();
-        Manager = new UserWorkspaceManager(
-            new AudioStorageOptions { RootPath = Directory.Path },
+        Instance = new UserWorkspaceManager(
+            new AudioStorageOptions { RootPath = Directory.RootPath },
             Downloader,
             Clock,
             limits);
@@ -31,41 +30,41 @@ internal sealed class TestWorkspaceManager : IDisposable
 
     public FakeYoutubeDownloader Downloader { get; }
 
-    public UserWorkspaceManager Manager { get; }
+    public UserWorkspaceManager Instance { get; }
 
     public IUserWorkspace CreateGuestWorkspace(out string workspaceKey)
     {
         workspaceKey = WorkspaceKey.CreateGuest();
-        return Manager.GetOrCreate(workspaceKey);
+        return Instance.GetOrCreate(workspaceKey);
     }
 
     public IUserWorkspace CreateUserWorkspace(string userId, out string workspaceKey)
     {
         workspaceKey = WorkspaceKey.ForUser(userId);
-        return Manager.GetOrCreate(workspaceKey);
+        return Instance.GetOrCreate(workspaceKey);
     }
 
-    public AudioFile SeedWaveTrack(IUserWorkspace workspace, string name = "song.wav", double seconds = 2.0)
+    public AudioFile AddWaveTrack(IUserWorkspace workspace, string name = "song.wav", double seconds = 2.0)
     {
         var path = AudioTestFiles.WriteWave(workspace.RootPath, name, seconds);
-        var file = AudioFile.Init(path, workspace.RootPath);
-        workspace.AudioService.AddAudio(file);
+        var file = AudioFile.FromFilePath(path, workspace.RootPath);
+        workspace.AudioService.AddTrack(file);
         return file;
     }
 
-    public AudioFile SeedTextFile(IUserWorkspace workspace, string name, string content)
+    public AudioFile AddTextFile(IUserWorkspace workspace, string name, string content)
     {
         System.IO.Directory.CreateDirectory(workspace.RootPath);
         var path = Path.Combine(workspace.RootPath, name);
         File.WriteAllText(path, content);
-        var file = AudioFile.Init(path, workspace.RootPath);
-        workspace.AudioService.AddAudio(file);
+        var file = AudioFile.FromFilePath(path, workspace.RootPath);
+        workspace.AudioService.AddTrack(file);
         return file;
     }
 
     public void Dispose()
     {
-        Manager.Dispose();
+        Instance.Dispose();
         Directory.Dispose();
     }
 }

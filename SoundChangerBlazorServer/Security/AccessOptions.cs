@@ -1,3 +1,6 @@
+using System.Net;
+using Microsoft.Extensions.Options;
+
 namespace SoundChangerBlazorServer.Security;
 
 public sealed class AccessOptions
@@ -11,26 +14,64 @@ public sealed class AccessOptions
     public string[] AllowedNetworks { get; set; } = [];
 
     public bool HasEmailAllowlist =>
-        AllowedEmails.Any(email => !string.IsNullOrWhiteSpace(email));
+        AllowedEmails is not null && AllowedEmails.Any(email => !string.IsNullOrWhiteSpace(email));
 
     public bool HasNetworkAllowlist =>
-        AllowedNetworks.Any(network => !string.IsNullOrWhiteSpace(network));
+        AllowedNetworks is not null && AllowedNetworks.Any(network => !string.IsNullOrWhiteSpace(network));
 
     public bool IsEmailAllowed(string? email)
     {
-        if (!HasEmailAllowlist)
+        var allowedEmails = AllowedEmails;
+        if (allowedEmails is null || allowedEmails.Length == 0)
         {
             return true;
         }
 
-        if (string.IsNullOrWhiteSpace(email))
+        var trimmedEmail = email?.Trim();
+        var hasAllowlist = false;
+
+        foreach (var allowed in allowedEmails)
         {
-            return false;
+            if (string.IsNullOrWhiteSpace(allowed))
+            {
+                continue;
+            }
+
+            hasAllowlist = true;
+            if (!string.IsNullOrEmpty(trimmedEmail)
+                && string.Equals(allowed.Trim(), trimmedEmail, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
-        var trimmed = email.Trim();
-        return AllowedEmails.Any(allowed =>
-            !string.IsNullOrWhiteSpace(allowed)
-            && string.Equals(allowed.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+        return !hasAllowlist;
+    }
+}
+
+public sealed class AccessOptionsValidator : IValidateOptions<AccessOptions>
+{
+    public ValidateOptionsResult Validate(string? name, AccessOptions options)
+    {
+        if (options.AllowedNetworks is null)
+        {
+            return ValidateOptionsResult.Success;
+        }
+
+        foreach (var entry in options.AllowedNetworks)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+            {
+                continue;
+            }
+
+            if (!IPNetwork.TryParse(entry.Trim(), out _))
+            {
+                return ValidateOptionsResult.Fail(
+                    $"{AccessOptions.SectionName}:{nameof(AccessOptions.AllowedNetworks)} contains invalid CIDR '{entry}'.");
+            }
+        }
+
+        return ValidateOptionsResult.Success;
     }
 }

@@ -3,15 +3,14 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Services;
 
-public sealed record CutterPageState(
+public sealed record CutterWorkspaceState(
     AudioFile? CurrentFile,
-    IReadOnlyList<AudioFile> Cutters,
+    IReadOnlyList<AudioFile> SavedCuts,
     string? Error);
 
 /// <summary>
@@ -34,22 +33,22 @@ public sealed class CutterService
         _logger = logger ?? NullLogger<CutterService>.Instance;
     }
 
-    public async Task<CutterPageState> LoadAsync(CancellationToken cancellationToken = default)
+    public async Task<CutterWorkspaceState> LoadAsync(CancellationToken cancellationToken = default)
     {
-        var currentFile = _workspace.AudioService.GetCurrentFile();
+        var currentTrack = _workspace.AudioService.GetCurrentTrack();
 
-        if (!currentFile.Created || string.IsNullOrEmpty(currentFile.FilePath) || !File.Exists(currentFile.FilePath))
+        if (currentTrack is null || string.IsNullOrEmpty(currentTrack.FullPath) || !File.Exists(currentTrack.FullPath))
         {
-            return new CutterPageState(
+            return new CutterWorkspaceState(
                 null,
                 [],
-                "Open an audio file on the main page before using the cutter.");
+                "Open an audio file in Studio before using the cutter.");
         }
 
-        var snapshot = await CreateSnapshotAsync(currentFile, cancellationToken).ConfigureAwait(false);
+        var snapshot = await CreateSnapshotAsync(currentTrack, cancellationToken).ConfigureAwait(false);
         if (snapshot is null)
         {
-            return new CutterPageState(
+            return new CutterWorkspaceState(
                 null,
                 [],
                 "Could not read the current audio file.");
@@ -57,24 +56,8 @@ public sealed class CutterService
 
         try
         {
-            var cutters = await Task.Run(async () =>
-            {
-                if (!Directory.Exists(_workspace.RootPath))
-                {
-                    return [];
-                }
-
-                var files = await FileUtils.GetAllFilesContains(_workspace.RootPath, "Cutter")
-                    .ConfigureAwait(false);
-
-                return files
-                    .Where(path => SupportedAudioExtensions.Contains(Path.GetExtension(path)))
-                    .OrderByDescending(File.GetLastWriteTimeUtc)
-                    .Select(CreateCutAudioFile)
-                    .ToList();
-            }, cancellationToken).ConfigureAwait(false);
-
-            return new CutterPageState(snapshot, cutters, null);
+            var savedCuts = await LoadSavedCutsAsync(cancellationToken).ConfigureAwait(false);
+            return new CutterWorkspaceState(snapshot, savedCuts, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -83,7 +66,7 @@ public sealed class CutterService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not load existing cut files from '{RootPath}'.", _workspace.RootPath);
-            return new CutterPageState(
+            return new CutterWorkspaceState(
                 snapshot,
                 [],
                 "Could not load the previously created cuts.");
@@ -94,32 +77,12 @@ public sealed class CutterService
     {
         ArgumentNullException.ThrowIfNull(source);
 
-        if (!source.Created || string.IsNullOrEmpty(source.FilePath) || !File.Exists(source.FilePath))
+        if (string.IsNullOrEmpty(source.FullPath) || !File.Exists(source.FullPath))
         {
             return null;
         }
 
         return await CreateSnapshotAsync(source, cancellationToken).ConfigureAwait(false);
-    }
-
-    public Task<AudioFile> CutAsync(
-        AudioFile source,
-        double startSeconds,
-        double endSeconds,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-
-        var settings = new AudioCutSettings
-        {
-            StartSeconds = startSeconds,
-            EndSeconds = endSeconds,
-            Mode = AudioCutMode.KeepSelection,
-            OutputFormat = source.IsMp3 ? AudioOutputFormat.Mp3 : AudioOutputFormat.Wav,
-            Mp3Bitrate = AudioProcessor.DefaultMp3Bitrate
-        };
-
-        return CutAsync(source, settings, cancellationToken);
     }
 
     public async Task<AudioFile> CutAsync(
@@ -135,37 +98,35 @@ public sealed class CutterService
             StartSeconds = Math.Round(Math.Max(0, settings.StartSeconds), 3),
             EndSeconds = Math.Round(Math.Max(0, settings.EndSeconds), 3),
             Mode = settings.Mode,
-            FadeInSeconds = Math.Round(Math.Clamp(settings.FadeInSeconds, 0, AudioCutSampleProvider.MaxFadeSeconds), 2),
-            FadeOutSeconds = Math.Round(Math.Clamp(settings.FadeOutSeconds, 0, AudioCutSampleProvider.MaxFadeSeconds), 2),
+            FadeInSeconds = Math.Round(settings.FadeInSeconds, 2),
+            FadeOutSeconds = Math.Round(settings.FadeOutSeconds, 2),
             CrossfadeSeconds = settings.Mode == AudioCutMode.RemoveSelection
-                ? Math.Round(Math.Clamp(settings.CrossfadeSeconds, 0, AudioCutSampleProvider.MaxCrossfadeSeconds), 2)
+                ? Math.Round(settings.CrossfadeSeconds, 2)
                 : 0,
             OutputFormat = settings.OutputFormat,
-            Mp3Bitrate = Math.Clamp(settings.Mp3Bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate)
+            Mp3BitrateKbps = settings.Mp3BitrateKbps
         };
+        normalized.Normalize();
 
         Directory.CreateDirectory(_workspace.RootPath);
 
-        var cutter = new AudioFile();
-        source.CopyTo(cutter);
-
+        var cutFile = source.Clone();
         var modeLabel = normalized.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
-        cutter.Title = $"{source.Title} ({modeLabel})";
-        cutter.Extension = normalized.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
-        cutter.WWWRootPath = _workspace.RootPath;
-        cutter.FileName = _workspace.ReserveUniqueFileName(
+        cutFile.Title = $"{source.Title} ({modeLabel})";
+        cutFile.Extension = normalized.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
+        cutFile.DirectoryPath = _workspace.RootPath;
+        cutFile.FileNameWithoutExtension = _workspace.ReserveUniqueFileName(
             AudioFileName.ForCut(source.Title, normalized),
             isPathInUse: null,
-            cutter.Extension);
-        _workspace.ReservePaths(source.FilePath);
+            cutFile.Extension);
+        _workspace.ReservePaths(source.FullPath);
 
         try
         {
-            var info = await AudioProcessor.EnsureAudioInfoAsync(
-                source.FilePath,
-                source.Duration,
-                source.SampleRate,
-                source.Channels,
+            var cachedSourceInfo = new AudioMediaInfo(source.Duration, source.SampleRateHz, source.Channels);
+            var info = await AudioMetadataProber.GetOrProbeAsync(
+                source.FullPath,
+                cachedSourceInfo,
                 normalized.OutputFormat,
                 cancellationToken).ConfigureAwait(false);
 
@@ -173,12 +134,12 @@ public sealed class CutterService
             var estimatedBytes = AudioSizeEstimator.EstimateBytes(
                 expectedDuration,
                 normalized.OutputFormat,
-                normalized.Mp3Bitrate,
-                sampleRate: info.SampleRate,
+                normalized.Mp3BitrateKbps,
+                sampleRateHz: info.SampleRateHz,
                 channels: info.Channels);
 
             // Fail fast before waiting in queue, then re-verify inside the slot.
-            AudioSizeEstimator.EnsureWavSizeAllowed(estimatedBytes, normalized.OutputFormat);
+            AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, normalized.OutputFormat);
             _workspace.EnsureSpaceAvailable(estimatedBytes);
 
             await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
@@ -186,39 +147,35 @@ public sealed class CutterService
                 _workspace.EnsureSpaceAvailable(estimatedBytes);
 
                 await AudioProcessor.CutAsync(
-                    source.FilePath,
-                    cutter.FilePath,
+                    source.FullPath,
+                    cutFile.FullPath,
                     normalized,
                     ct).ConfigureAwait(false);
 
-                try
-                {
-                    _workspace.VerifyWithinQuota();
-                }
-                catch
-                {
-                    TryDeleteFile(cutter.FilePath);
-                    throw;
-                }
-
+                _workspace.VerifyWithinQuota();
                 return true;
             }, cancellationToken).ConfigureAwait(false);
 
-            cutter.Size = new FileInfo(cutter.FilePath).Length;
-            var cutInfo = await AudioProcessor.GetAudioInfoAsync(cutter.FilePath, cancellationToken).ConfigureAwait(false);
-            cutter.Duration = cutInfo.Duration;
-            cutter.SampleRate = cutInfo.SampleRate;
-            cutter.Channels = cutInfo.Channels;
-            cutter.Created = true;
-            cutter.IsChanged = true;
+            cutFile.SizeBytes = new FileInfo(cutFile.FullPath).Length;
+            var cutInfo = await AudioMetadataProber.GetAudioInfoAsync(cutFile.FullPath, cancellationToken)
+                .ConfigureAwait(false);
+            cutFile.Duration = cutInfo.Duration;
+            cutFile.SampleRateHz = cutInfo.SampleRateHz;
+            cutFile.Channels = cutInfo.Channels;
+            cutFile.IsProcessed = true;
 
             _workspace.MarkActive();
             _workspace.NotifyStorageChanged();
-            return cutter;
+            return cutFile;
+        }
+        catch
+        {
+            StorageFileHelper.TryDeleteFile(cutFile.FullPath);
+            throw;
         }
         finally
         {
-            _workspace.ReleaseReservedPaths(source.FilePath, cutter.FilePath);
+            _workspace.ReleaseReservedPaths(source.FullPath, cutFile.FullPath);
         }
     }
 
@@ -226,28 +183,84 @@ public sealed class CutterService
     {
         ArgumentNullException.ThrowIfNull(cut);
 
-        if (string.IsNullOrWhiteSpace(cut.FilePath))
+        if (string.IsNullOrWhiteSpace(cut.FullPath))
         {
             return false;
         }
 
-        var fullTarget = Path.GetFullPath(cut.FilePath);
+        var fullTarget = Path.GetFullPath(cut.FullPath);
         if (!WorkspacePathGuard.IsWithinRoot(_workspace.RootPath, fullTarget))
         {
             _logger.LogWarning("Refused to delete file outside workspace audio root: '{FilePath}'.", fullTarget);
             return false;
         }
 
-        await Task.Run(() =>
+        var deleted = await Task.Run(() =>
         {
-            if (File.Exists(fullTarget))
+            if (!File.Exists(fullTarget))
             {
-                File.Delete(fullTarget);
+                return false;
             }
+
+            File.Delete(fullTarget);
+            return true;
         }, cancellationToken).ConfigureAwait(false);
 
-        _workspace.NotifyStorageChanged();
-        return true;
+        if (deleted)
+        {
+            _workspace.NotifyStorageChanged();
+        }
+
+        return deleted;
+    }
+
+    private async Task<List<AudioFile>> LoadSavedCutsAsync(CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(_workspace.RootPath))
+        {
+            return [];
+        }
+
+        var entries = new DirectoryInfo(_workspace.RootPath)
+            .EnumerateFiles()
+            .Where(info => info.Name.Contains(AudioFileName.CutMarker, StringComparison.OrdinalIgnoreCase)
+                           && SupportedAudioExtensions.Contains(info.Extension))
+            .OrderByDescending(info => info.LastWriteTimeUtc)
+            .ToList();
+
+        var cuts = new List<AudioFile>(entries.Count);
+        foreach (var entry in entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            cuts.Add(await CreateCutAudioFileAsync(entry, cancellationToken).ConfigureAwait(false));
+        }
+
+        return cuts;
+    }
+
+    private async Task<AudioFile> CreateCutAudioFileAsync(FileInfo fileInfo, CancellationToken cancellationToken)
+    {
+        var file = AudioFile.FromFilePath(fileInfo.FullName, _workspace.RootPath);
+        file.SizeBytes = fileInfo.Length;
+
+        try
+        {
+            var info = await AudioMetadataProber.GetAudioInfoAsync(fileInfo.FullName, cancellationToken)
+                .ConfigureAwait(false);
+            file.Duration = info.Duration;
+            file.SampleRateHz = info.SampleRateHz;
+            file.Channels = info.Channels;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read duration for cut file '{FilePath}'.", fileInfo.FullName);
+        }
+
+        return file;
     }
 
     private static TimeSpan EstimateCutDuration(TimeSpan sourceDuration, AudioCutSettings settings)
@@ -266,22 +279,23 @@ public sealed class CutterService
     private async Task<AudioFile?> CreateSnapshotAsync(AudioFile source, CancellationToken cancellationToken)
     {
         // Work with a snapshot so probing duration never mutates shared library state.
-        var snapshot = new AudioFile();
-        source.CopyTo(snapshot);
+        var snapshot = source.Clone();
         snapshot.Id = source.Id;
 
-        if (snapshot.Size <= 0 && File.Exists(snapshot.FilePath))
+        if (snapshot.SizeBytes <= 0 && File.Exists(snapshot.FullPath))
         {
-            snapshot.Size = new FileInfo(snapshot.FilePath).Length;
+            snapshot.SizeBytes = new FileInfo(snapshot.FullPath).Length;
         }
 
         if (snapshot.Duration <= TimeSpan.Zero)
         {
             try
             {
-                var info = await AudioProcessor.GetAudioInfoAsync(snapshot.FilePath, cancellationToken)
+                var info = await AudioMetadataProber.GetAudioInfoAsync(snapshot.FullPath, cancellationToken)
                     .ConfigureAwait(false);
                 snapshot.Duration = info.Duration;
+                snapshot.SampleRateHz = info.SampleRateHz;
+                snapshot.Channels = info.Channels;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -289,43 +303,11 @@ public sealed class CutterService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not read duration of '{FilePath}' for cutter.", snapshot.FilePath);
+                _logger.LogWarning(ex, "Could not read duration of '{FilePath}' for cutter.", snapshot.FullPath);
                 return null;
             }
         }
 
         return snapshot;
-    }
-
-    private void TryDeleteFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogDebug(ex, "Could not remove cut file '{FilePath}'.", path);
-        }
-    }
-
-    private AudioFile CreateCutAudioFile(string path)
-    {
-        var file = AudioFile.Init(path, _workspace.RootPath);
-        file.Size = new FileInfo(path).Length;
-
-        try
-        {
-            file.Duration = AudioProcessor.GetDuration(path);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not read duration for cut file '{FilePath}'.", path);
-        }
-
-        return file;
     }
 }

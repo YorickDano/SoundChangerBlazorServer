@@ -18,23 +18,22 @@ public sealed class LayoutViewModel
     public LayoutViewModel(
         IAudioService audioService,
         IUserContext userContext,
-        IOptions<GoogleOAuthSettings> googleSettings,
+        IOptions<GoogleOAuthOptions> googleOptions,
         CircuitAntiforgeryToken antiforgeryToken,
         IUserWorkspace? workspace = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
-        ArgumentNullException.ThrowIfNull(googleSettings);
+        ArgumentNullException.ThrowIfNull(googleOptions);
         _antiforgeryToken = antiforgeryToken ?? throw new ArgumentNullException(nameof(antiforgeryToken));
         _workspace = workspace;
 
-        IsGoogleAuthConfigured = !string.IsNullOrWhiteSpace(googleSettings.Value.ClientId)
-            && !string.IsNullOrWhiteSpace(googleSettings.Value.ClientSecret);
+        IsGoogleAuthConfigured = googleOptions.Value.IsSignInConfigured;
     }
 
-    public string TotalSizeText =>
+    public string WorkspaceStorageText =>
         _workspace is null
-            ? $"{_audioService.GetAllSize().ToString("F2", CultureInfo.InvariantCulture)} MB"
+            ? $"{ToMegabytes(_audioService.GetTotalSizeBytes()).ToString("F2", CultureInfo.InvariantCulture)} MB"
             : string.Create(
                 CultureInfo.InvariantCulture,
                 $"{ToMegabytes(_workspace.CachedUsedBytes):F1} / {ToMegabytes(_workspace.QuotaBytes):F0} MB");
@@ -70,8 +69,6 @@ public sealed class LayoutViewModel
 
     public string? AntiforgeryRequestToken => _antiforgeryToken.RequestToken;
 
-    private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
-
     public string UserInitials
     {
         get
@@ -91,4 +88,6 @@ public sealed class LayoutViewModel
             return char.ToUpperInvariant(source.Trim()[0]).ToString();
         }
     }
+
+    private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
 }

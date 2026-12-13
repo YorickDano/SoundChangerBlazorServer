@@ -27,10 +27,7 @@ public sealed class UserWorkspace : IUserWorkspace
         AudioJobScheduler? jobScheduler = null,
         Action<long>? ensureGlobalCapacity = null)
     {
-        if (!Tenancy.WorkspaceKey.IsValid(workspaceKey))
-        {
-            throw new ArgumentException($"Invalid workspace key '{workspaceKey}'.", nameof(workspaceKey));
-        }
+        Tenancy.WorkspaceKey.ThrowIfInvalid(workspaceKey);
 
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         ArgumentNullException.ThrowIfNull(youtubeDownloader);
@@ -74,6 +71,8 @@ public sealed class UserWorkspace : IUserWorkspace
     public long QuotaBytes => _storage.QuotaBytes;
 
     public long CachedUsedBytes => _storage.CachedUsedBytes;
+
+    internal long CachedCommittedBytes => _storage.CachedCommittedBytes;
 
     public AudioJobState JobState => ComputeCombinedJobState();
 
@@ -141,14 +140,14 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public void ReleaseReservedPaths(params string[] paths) => _storage.ReleaseReservedPaths(paths);
 
-    public IReadOnlyCollection<string> GetReservedPaths() => _storage.GetReservedPaths();
+    public IReadOnlySet<string> GetReservedPaths() => _storage.GetReservedPaths();
 
     public long GetUsedBytes() => _storage.GetUsedBytes();
 
     public FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null) =>
         _storage.DeleteUnusedFiles(minAge, bytesToFree);
 
-    public long EnsureSpaceAvailable(long requiredBytes) => _storage.EnsureSpaceAvailable(requiredBytes);
+    public void EnsureSpaceAvailable(long requiredBytes) => _storage.EnsureSpaceAvailable(requiredBytes);
 
     public void VerifyWithinQuota() => _storage.VerifyWithinQuota();
 
@@ -182,7 +181,6 @@ public sealed class UserWorkspace : IUserWorkspace
     public void Dispose()
     {
         _audioService.LibraryChanged -= _storage.NotifyStorageChanged;
-        _audioService.Dispose();
         if (_ownsJobScheduler)
         {
             _jobScheduler.Dispose();

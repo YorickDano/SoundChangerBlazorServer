@@ -6,5 +6,5 @@ public interface IAudioCleaner
 {
     Task CleanOnStartupAsync(CancellationToken cancellationToken = default);
 
-    FileCleanupResult DeleteExpiredTempFiles();
+    FileCleanupResult DeleteExpiredTempFiles(CancellationToken cancellationToken = default);
 }

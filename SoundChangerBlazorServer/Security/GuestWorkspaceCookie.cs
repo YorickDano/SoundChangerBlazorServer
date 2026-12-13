@@ -42,6 +42,7 @@ public static class GuestWorkspaceCookie
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         ArgumentNullException.ThrowIfNull(protector);
+        ArgumentException.ThrowIfNullOrWhiteSpace(guestKey);
 
         var protectedKey = protector.Protect(guestKey);
         httpContext.Response.Cookies.Append(

@@ -22,7 +22,7 @@ public class GoogleAuthorizationUrlBuilderTests
     [Fact]
     public void Build_IncludesEncodedOAuthAndPkceParameters()
     {
-        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthSettings
+        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthOptions
         {
             AuthUrl = "https://accounts.example.com/auth?",
             ClientId = "client id",
@@ -54,7 +54,7 @@ public class GoogleAuthorizationUrlBuilderTests
     [Fact]
     public void Build_OmitsPromptAndLoginHintWhenNull()
     {
-        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthSettings
+        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthOptions
         {
             AuthUrl = "https://accounts.example.com/auth",
             ClientId = "client",
@@ -73,7 +73,7 @@ public class GoogleAuthorizationUrlBuilderTests
     [Fact]
     public void Build_UsesAmpersandWhenAuthUrlAlreadyHasQuery()
     {
-        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthSettings
+        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthOptions
         {
             AuthUrl = "https://accounts.example.com/auth?tenant=test",
             ClientId = "client",
@@ -89,7 +89,7 @@ public class GoogleAuthorizationUrlBuilderTests
     [Fact]
     public void Build_RejectsMissingConfiguration()
     {
-        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthSettings
+        var builder = new GoogleAuthorizationUrlBuilder(new GoogleOAuthOptions
         {
             AuthUrl = "https://accounts.example.com/auth",
             ClientId = "client",

@@ -19,9 +19,9 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
 
         // Pre-seed a sentinel DB file in /app/App_Data and an ephemeral audio file in /app/App_Data/Audio
         // to verify container restart preserves account storage while AudioCleaner cleans Audio/.
-        var persistedDbPath = Path.Combine(volumes.AppDataDir, "youtube-cache.db");
+        var persistedDbPath = Path.Combine(volumes.AppDataPath, "youtube-cache.db");
         await File.WriteAllTextAsync(persistedDbPath, "persisted-db-sentinel", ct);
-        var ephemeralAudioDir = Path.Combine(volumes.AppDataDir, "Audio", "g_staleworkspace123456");
+        var ephemeralAudioDir = Path.Combine(volumes.AppDataPath, "Audio", "g_staleworkspace123456");
         Directory.CreateDirectory(ephemeralAudioDir);
         var ephemeralTrackPath = Path.Combine(ephemeralAudioDir, "stale.wav");
         await File.WriteAllTextAsync(ephemeralTrackPath, "stale-audio", ct);
@@ -36,15 +36,15 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
             await firstContainer.StartAsync(ct);
             await firstContainer.RunWithFailureLogsAsync(async () =>
             {
-                using var client1 = ContainerClientFactory.CreateForContainer(firstContainer);
+                using var client1 = ContainerClientFactory.Create(firstContainer);
                 using var home1 = await client1.GetAsync("/", ct);
                 Assert.Equal(HttpStatusCode.OK, home1.StatusCode);
-                var cookieValue = DockerTestAssertions.ExtractCookieValue(home1, DockerTestAssertions.WorkspaceCookieName);
-                rawCookiePair = $"{DockerTestAssertions.WorkspaceCookieName}={cookieValue}";
+                var cookieValue = HttpCookieAssertions.ExtractCookieValue(home1, HttpCookieAssertions.WorkspaceCookieName);
+                rawCookiePair = $"{HttpCookieAssertions.WorkspaceCookieName}={cookieValue}";
             }, ct);
         }
 
-        Assert.NotEmpty(Directory.GetFiles(volumes.DataProtectionKeysDir, "key-*.xml"));
+        Assert.NotEmpty(Directory.GetFiles(volumes.DataProtectionKeysPath, "key-*.xml"));
         Assert.True(File.Exists(persistedDbPath));
         Assert.False(File.Exists(ephemeralTrackPath));
 
@@ -56,14 +56,14 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
             await secondContainer.StartAsync(ct);
             await secondContainer.RunWithFailureLogsAsync(async () =>
             {
-                using var client2 = ContainerClientFactory.CreateForContainer(secondContainer, handleCookies: false);
+                using var client2 = ContainerClientFactory.Create(secondContainer, handleCookies: false);
                 using var request = new HttpRequestMessage(HttpMethod.Get, "/");
                 request.Headers.Add("Cookie", rawCookiePair);
                 using var home2 = await client2.SendAsync(request, ct);
 
                 Assert.Equal(HttpStatusCode.OK, home2.StatusCode);
                 Assert.False(
-                    DockerTestAssertions.HasSetCookie(home2, DockerTestAssertions.WorkspaceCookieName),
+                    HttpCookieAssertions.HasSetCookie(home2, HttpCookieAssertions.WorkspaceCookieName),
                     "Container #2 re-minted sc_ws cookie — DataProtection keys did not persist across restart.");
                 Assert.Equal("persisted-db-sentinel", await File.ReadAllTextAsync(persistedDbPath, ct));
             }, ct);

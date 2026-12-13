@@ -25,6 +25,8 @@ public class YoutubeUrlParserTests
     [InlineData("not a url")]
     [InlineData("https://www.youtube.com/watch?v=abc")]
     [InlineData("https://www.youtube.com/watch?v=abc&list=")]
+    [InlineData("https://example.com/playlist?list=PL123")]
+    [InlineData("javascript:alert(1)?list=PL123")]
     public void ExtractPlaylistId_ReturnsNullWhenNoPlaylistExists(string? query)
     {
         Assert.Null(YoutubeUrlParser.ExtractPlaylistId(query));
