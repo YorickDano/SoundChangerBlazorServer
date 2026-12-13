@@ -12,7 +12,7 @@ public sealed class CircuitUserContext : IUserContext
 {
     private readonly AuthenticationStateProvider _authenticationStateProvider;
     private readonly Lock _sync = new();
-    private UserContextSnapshot? _snapshot;
+    private CurrentUser? _currentUser;
 
     public CircuitUserContext(AuthenticationStateProvider authenticationStateProvider)
     {
@@ -20,15 +20,15 @@ public sealed class CircuitUserContext : IUserContext
             ?? throw new ArgumentNullException(nameof(authenticationStateProvider));
     }
 
-    public UserContextSnapshot Current
+    public CurrentUser Current
     {
         get
         {
             lock (_sync)
             {
-                if (_snapshot is not null)
+                if (_currentUser is not null)
                 {
-                    return _snapshot;
+                    return _currentUser;
                 }
             }
 
@@ -47,19 +47,19 @@ public sealed class CircuitUserContext : IUserContext
 
             lock (_sync)
             {
-                _snapshot ??= resolved;
-                return _snapshot;
+                _currentUser ??= resolved;
+                return _currentUser;
             }
         }
     }
 
-    public async Task<UserContextSnapshot> EnsureInitializedAsync()
+    public async Task<CurrentUser> EnsureInitializedAsync()
     {
         lock (_sync)
         {
-            if (_snapshot is not null)
+            if (_currentUser is not null)
             {
-                return _snapshot;
+                return _currentUser;
             }
         }
 
@@ -70,8 +70,8 @@ public sealed class CircuitUserContext : IUserContext
 
         lock (_sync)
         {
-            _snapshot ??= resolved;
-            return _snapshot;
+            _currentUser ??= resolved;
+            return _currentUser;
         }
     }
 }

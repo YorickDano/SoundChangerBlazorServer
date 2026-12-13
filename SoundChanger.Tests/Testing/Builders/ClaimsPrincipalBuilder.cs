@@ -28,17 +28,17 @@ internal static class ClaimsPrincipalBuilder
 
         if (!string.IsNullOrWhiteSpace(avatarUrl))
         {
-            claims.Add(new Claim(WorkspaceClaims.AvatarUrl, avatarUrl));
+            claims.Add(new Claim(AuthConstants.AvatarUrlClaim, avatarUrl));
         }
 
         if (!string.IsNullOrWhiteSpace(workspaceKey))
         {
-            claims.Add(new Claim(WorkspaceClaims.WorkspaceKey, workspaceKey));
+            claims.Add(new Claim(AuthConstants.WorkspaceKeyClaim, workspaceKey));
         }
 
         if (!string.IsNullOrWhiteSpace(clientIp))
         {
-            claims.Add(new Claim(WorkspaceClaims.ClientIp, clientIp));
+            claims.Add(new Claim(AuthConstants.ClientIpClaim, clientIp));
         }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, authenticationType));
@@ -51,23 +51,23 @@ internal static class ClaimsPrincipalBuilder
     {
         var claims = new List<Claim>
         {
-            new(WorkspaceClaims.WorkspaceKey, workspaceKey ?? WorkspaceKey.CreateGuest())
+            new(AuthConstants.WorkspaceKeyClaim, workspaceKey ?? WorkspaceKey.CreateGuest())
         };
 
         if (!string.IsNullOrWhiteSpace(clientIp))
         {
-            claims.Add(new Claim(WorkspaceClaims.ClientIp, clientIp));
+            claims.Add(new Claim(AuthConstants.ClientIpClaim, clientIp));
         }
 
         if (cookiesUnavailable)
         {
-            claims.Add(new Claim(WorkspaceClaims.CookiesUnavailable, "true"));
+            claims.Add(new Claim(AuthConstants.CookiesUnavailableClaim, "true"));
         }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims));
     }
 
-    public static UserContextSnapshot GuestSnapshot(string? clientIp = null, string? workspaceKey = null) =>
+    public static CurrentUser GuestSnapshot(string? clientIp = null, string? workspaceKey = null) =>
         new(
             workspaceKey ?? WorkspaceKey.CreateGuest(),
             UserId: null,
@@ -78,7 +78,7 @@ internal static class ClaimsPrincipalBuilder
             CookiesUnavailable: false,
             ClientIp: clientIp);
 
-    public static UserContextSnapshot UserSnapshot(
+    public static CurrentUser UserSnapshot(
         string userId,
         string? clientIp = "203.0.113.7",
         string? email = null) =>

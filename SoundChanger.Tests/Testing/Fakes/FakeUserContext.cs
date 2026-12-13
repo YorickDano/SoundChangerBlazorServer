@@ -4,12 +4,12 @@ namespace SoundChanger.Tests.Testing.Fakes;
 
 internal sealed class FakeUserContext : IUserContext
 {
-    public FakeUserContext(UserContextSnapshot snapshot)
+    public FakeUserContext(CurrentUser user)
     {
-        Current = snapshot;
+        Current = user;
     }
 
-    public UserContextSnapshot Current { get; set; }
+    public CurrentUser Current { get; set; }
 
     public static FakeUserContext Authenticated(
         string userId = "google:user-1",
@@ -17,7 +17,7 @@ internal sealed class FakeUserContext : IUserContext
         string? displayName = "User One",
         string? avatarUrl = null,
         string? clientIp = null) =>
-        new(new UserContextSnapshot(
+        new(new CurrentUser(
             WorkspaceKey.ForUser(userId),
             userId,
             IsAuthenticated: true,
@@ -31,7 +31,7 @@ internal sealed class FakeUserContext : IUserContext
         string? workspaceKey = null,
         string? clientIp = null,
         bool cookiesUnavailable = false) =>
-        new(new UserContextSnapshot(
+        new(new CurrentUser(
             workspaceKey ?? WorkspaceKey.CreateGuest(),
             UserId: null,
             IsAuthenticated: false,

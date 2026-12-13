@@ -57,11 +57,11 @@ public static class GoogleSignInHandler
         var userWorkspaceKey = WorkspaceKey.ForUser(userId);
 
         ReplaceClaim(identity, ClaimTypes.NameIdentifier, userId);
-        ReplaceClaim(identity, WorkspaceClaims.WorkspaceKey, userWorkspaceKey);
+        ReplaceClaim(identity, AuthConstants.WorkspaceKeyClaim, userWorkspaceKey);
 
         if (!string.IsNullOrWhiteSpace(avatarUrl))
         {
-            ReplaceClaim(identity, WorkspaceClaims.AvatarUrl, avatarUrl);
+            ReplaceClaim(identity, AuthConstants.AvatarUrlClaim, avatarUrl);
         }
 
         var cancellationToken = context.HttpContext.RequestAborted;
@@ -76,7 +76,7 @@ public static class GoogleSignInHandler
             var workspaceManager = context.HttpContext.RequestServices
                 .GetRequiredService<IUserWorkspaceManager>();
 
-            await workspaceManager.AdoptGuestWorkspaceAsync(
+            await workspaceManager.MoveGuestWorkspaceToUserAsync(
                 guestWorkspaceKey!,
                 userWorkspaceKey,
                 cancellationToken).ConfigureAwait(false);
@@ -84,7 +84,7 @@ public static class GoogleSignInHandler
 
         // Always delete sc_ws on sign-in so the browser cleanly switches to sc_auth
         // even if the Google challenge did not originate via /auth/google/login.
-        WorkspaceCookieHelper.DeleteGuestCookie(context.HttpContext);
+        GuestWorkspaceCookie.Delete(context.HttpContext);
     }
 
     public static Task HandleRemoteFailureAsync(RemoteFailureContext context)

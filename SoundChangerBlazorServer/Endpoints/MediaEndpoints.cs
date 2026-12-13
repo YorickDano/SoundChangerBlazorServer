@@ -53,7 +53,7 @@ public static class MediaEndpoints
 
             if (workspaceManager.TryGet(snapshot.WorkspaceKey, out var workspace))
             {
-                workspace?.Touch();
+                workspace?.MarkActive();
             }
 
             httpContext.Response.Headers.CacheControl = "private, no-store";
@@ -64,7 +64,7 @@ public static class MediaEndpoints
 
         if (requireSignIn)
         {
-            route.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
+            route.RequireAuthorization(AuthConstants.AppAccessPolicyName);
         }
 
         return endpoints;

@@ -43,7 +43,7 @@ public sealed class AudioUploadService
         ArgumentNullException.ThrowIfNull(file);
 
         // The browser-declared size is checked up front for a friendly error;
-        // ReserveCapacity prevents concurrent uploads from racing past the quota,
+        // ReserveSpace prevents concurrent uploads from racing past the quota,
         // and OpenReadStream(maxAllowedSize) enforces the real byte count.
         var maxUploadBytes = _workspace.Limits.MaxUploadBytes;
         if (file.Size > maxUploadBytes)
@@ -51,7 +51,7 @@ public sealed class AudioUploadService
             throw AudioLimitExceededException.UploadTooLarge(maxUploadBytes);
         }
 
-        using var reservation = _workspace.ReserveCapacity(file.Size);
+        using var reservation = _workspace.ReserveSpace(file.Size);
         var maxAllowedBytes = Math.Min(maxUploadBytes, reservation.RemainingBytes);
 
         Directory.CreateDirectory(_workspace.RootPath);
@@ -80,11 +80,11 @@ public sealed class AudioUploadService
             try
             {
                 await SaveUploadedFileAsync(file, audioFile.FilePath, maxAllowedBytes, cancellationToken).ConfigureAwait(false);
-                // Release the in-flight reservation before EnsureCapacity(0) counts the written file on disk.
+                // Release the in-flight reservation before VerifyWithinQuota counts the written file on disk.
                 reservation.Dispose();
 
                 await ValidateStoredFileAsync(audioFile, cancellationToken).ConfigureAwait(false);
-                _workspace.Touch();
+                _workspace.MarkActive();
                 _workspace.NotifyStorageChanged();
                 return audioFile;
             }
@@ -126,11 +126,11 @@ public sealed class AudioUploadService
             var sourceBytes = new FileInfo(sourcePath).Length;
             var estimatedMp3Bytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
             var netAdditionalBytes = Math.Max(0, estimatedMp3Bytes - sourceBytes);
-            _workspace.EnsureCapacity(netAdditionalBytes);
+            _workspace.EnsureSpaceAvailable(netAdditionalBytes);
 
             await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                _workspace.EnsureCapacity(netAdditionalBytes);
+                _workspace.EnsureSpaceAvailable(netAdditionalBytes);
                 await AudioProcessor.ConvertToMp3Async(
                     sourcePath,
                     audioFile.FilePath,
@@ -161,7 +161,7 @@ public sealed class AudioUploadService
             _workspace.ReleaseReservedPaths(sourcePath, audioFile.FilePath);
         }
 
-        _workspace.Touch();
+        _workspace.MarkActive();
         _workspace.NotifyStorageChanged();
         return audioFile;
     }
@@ -175,7 +175,7 @@ public sealed class AudioUploadService
         try
         {
             audioFile.Size = new FileInfo(audioFile.FilePath).Length;
-            _workspace.EnsureCapacity(0);
+            _workspace.VerifyWithinQuota();
 
             var info = await AudioProcessor.ProbeAudioInfoOrThrowAsync(audioFile.FilePath, cancellationToken).ConfigureAwait(false);
             if (info.Duration > _workspace.Limits.MaxTrackDuration)

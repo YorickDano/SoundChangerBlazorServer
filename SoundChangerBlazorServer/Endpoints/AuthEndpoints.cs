@@ -50,7 +50,7 @@ public static class AuthEndpoints
             HttpContext httpContext,
             IAntiforgery antiforgery) =>
         {
-            if (!await WorkspaceCookieHelper.ValidateAntiforgeryAsync(httpContext, antiforgery).ConfigureAwait(false))
+            if (!await AntiforgeryHelper.ValidateAsync(httpContext, antiforgery).ConfigureAwait(false))
             {
                 return Results.BadRequest();
             }
@@ -58,7 +58,7 @@ public static class AuthEndpoints
             await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
                 .ConfigureAwait(false);
 
-            WorkspaceCookieHelper.DeleteGuestCookie(httpContext);
+            GuestWorkspaceCookie.Delete(httpContext);
             return Results.Redirect("/");
         }).AllowAnonymous();
 
@@ -117,8 +117,8 @@ public static class AuthEndpoints
             return snapshot.WorkspaceKey;
         }
 
-        var protector = dataProtectionProvider.CreateProtector(WorkspaceClaims.WorkspaceCookieProtectorPurpose);
-        return WorkspaceCookieHelper.TryReadGuestKey(httpContext, protector);
+        var protector = dataProtectionProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
+        return GuestWorkspaceCookie.TryReadKey(httpContext, protector);
     }
 
     private const string DeniedPageHtml = """

@@ -54,13 +54,13 @@ public sealed class AudioLimitsOptions
     /// <summary>How long an unreferenced file inside an active workspace may stay before cleanup, in minutes.</summary>
     public int UnreferencedFileTtlMinutes { get; set; } = 360;
 
-    /// <summary>Interval between periodic StorageJanitor sweeps, in minutes.</summary>
-    public int JanitorIntervalMinutes { get; set; } = 15;
+    /// <summary>Interval between periodic storage cleanup passes, in minutes.</summary>
+    public int StorageCleanupIntervalMinutes { get; set; } = 15;
 
     private const double MaxSafeMegabytes = 1_000_000_000; // ~1 PB, well below long.MaxValue bytes.
     private const double MaxSafeDurationMinutes = 525_600; // 1 year, well below TimeSpan.MaxValue.
     private const int MaxSafeTimeoutSeconds = 86_400; // 24 hours.
-    private const int MaxSafeJanitorMinutes = 43_200; // 30 days.
+    private const int MaxSafeCleanupIntervalMinutes = 43_200; // 30 days.
 
     public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
 
@@ -80,15 +80,15 @@ public sealed class AudioLimitsOptions
 
     public TimeSpan ProcessingTimeout => TimeSpan.FromSeconds(Math.Clamp(ProcessingTimeoutSeconds, 1, MaxSafeTimeoutSeconds));
 
-    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeJanitorMinutes));
+    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeCleanupIntervalMinutes));
 
     /// <summary>
-    /// Age threshold for sweeping orphaned <c>soundchanger-*.wav</c> temp files:
+    /// Age threshold for deleting orphaned <c>soundchanger-*.wav</c> temp files:
     /// <c>ProcessingTimeout * 2</c>, so an active processing job's temp WAV can never be deleted mid-run.
     /// </summary>
     public TimeSpan TempFileMaxAge => TimeSpan.FromTicks(ProcessingTimeout.Ticks * 2);
 
-    public TimeSpan JanitorInterval => TimeSpan.FromMinutes(Math.Clamp(JanitorIntervalMinutes, 1, MaxSafeJanitorMinutes));
+    public TimeSpan StorageCleanupInterval => TimeSpan.FromMinutes(Math.Clamp(StorageCleanupIntervalMinutes, 1, MaxSafeCleanupIntervalMinutes));
 
     public int EffectiveMaxConcurrentProcessingJobs =>
         MaxConcurrentProcessingJobs > 0
@@ -143,8 +143,8 @@ public sealed class AudioLimitsOptions
 
         ValidateIntRange(DownloadTimeoutSeconds, nameof(DownloadTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
         ValidateIntRange(ProcessingTimeoutSeconds, nameof(ProcessingTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
-        ValidateIntRange(UnreferencedFileTtlMinutes, nameof(UnreferencedFileTtlMinutes), 1, MaxSafeJanitorMinutes);
-        ValidateIntRange(JanitorIntervalMinutes, nameof(JanitorIntervalMinutes), 1, MaxSafeJanitorMinutes);
+        ValidateIntRange(UnreferencedFileTtlMinutes, nameof(UnreferencedFileTtlMinutes), 1, MaxSafeCleanupIntervalMinutes);
+        ValidateIntRange(StorageCleanupIntervalMinutes, nameof(StorageCleanupIntervalMinutes), 1, MaxSafeCleanupIntervalMinutes);
     }
 
     private static void ValidateRange(double value, string name, double max)

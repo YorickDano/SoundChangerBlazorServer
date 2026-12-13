@@ -397,11 +397,11 @@ public sealed class AudioService : IAudioService, IDisposable
                 info.Channels);
 
             AudioSizeEstimator.EnsureWavSizeAllowed(estimatedBytes, settings.OutputFormat);
-            _workspace?.EnsureCapacity(estimatedBytes);
+            _workspace?.EnsureSpaceAvailable(estimatedBytes);
 
             await RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                _workspace?.EnsureCapacity(estimatedBytes);
+                _workspace?.EnsureSpaceAvailable(estimatedBytes);
                 Directory.CreateDirectory(_workspaceRootPath);
 
                 await AudioProcessor.ProcessAsync(
@@ -587,11 +587,11 @@ public sealed class AudioService : IAudioService, IDisposable
             var estimatedBytes = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Mp3);
 
             // Fail fast before waiting in queue, then re-verify once a slot is acquired.
-            _workspace?.EnsureCapacity(estimatedBytes);
+            _workspace?.EnsureSpaceAvailable(estimatedBytes);
 
             await RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                _workspace?.EnsureCapacity(estimatedBytes);
+                _workspace?.EnsureSpaceAvailable(estimatedBytes);
                 Directory.CreateDirectory(_workspaceRootPath);
 
                 await AudioProcessor.ConvertToMp3Async(
@@ -647,14 +647,14 @@ public sealed class AudioService : IAudioService, IDisposable
         // Fail fast before waiting in the download queue using MaxDownloadBytes as the estimate,
         // then re-verify inside the slot and protect the downloaded file from eviction until registered.
         var reserveEstimate = _limits.MaxDownloadBytes;
-        _workspace?.EnsureCapacity(reserveEstimate);
+        _workspace?.EnsureSpaceAvailable(reserveEstimate);
 
         string? reservedDownloadPath = null;
         try
         {
             var fileInfo = await RunJobAsync<(YoutubeVideo Video, string Path)>(AudioJobKind.Download, async ct =>
             {
-                _workspace?.EnsureCapacity(reserveEstimate);
+                _workspace?.EnsureSpaceAvailable(reserveEstimate);
                 Directory.CreateDirectory(_workspaceRootPath);
 
                 var downloaded = await _youtubeDownloader
@@ -746,7 +746,7 @@ public sealed class AudioService : IAudioService, IDisposable
 
         try
         {
-            _workspace.EnsureCapacity(0);
+            _workspace.VerifyWithinQuota();
         }
         catch (AudioLimitExceededException)
         {
@@ -995,7 +995,7 @@ public sealed class AudioService : IAudioService, IDisposable
         }
         catch (IOException ex)
         {
-            // On Windows a streamed or in-use file may be locked briefly; StorageJanitor sweeps it later.
+            // On Windows a streamed or in-use file may be locked briefly; StorageCleanupWorker cleans it later.
             Trace.TraceInformation($"Deferred deletion of locked audio file '{path}': {ex.Message}");
         }
         catch (UnauthorizedAccessException ex)

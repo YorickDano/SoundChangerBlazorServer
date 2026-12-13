@@ -17,15 +17,15 @@ namespace SoundChanger.Tests.Core;
 public class WorkspaceLimitsTests
 {
     [Fact]
-    public void EnsureCapacity_ThrowsWhenWriteWouldExceedGuestQuota()
+    public void EnsureSpaceAvailable_ThrowsWhenWriteWouldExceedGuestQuota()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1));
         testWs.AddMp3StubTrack("existing.mp3", sizeBytes: 600 * 1024);
 
         Assert.Equal(600 * 1024, testWs.Workspace.GetUsedBytes());
-        testWs.Workspace.EnsureCapacity(300 * 1024);
+        testWs.Workspace.EnsureSpaceAvailable(300 * 1024);
 
-        var ex = Assert.Throws<AudioLimitExceededException>(() => testWs.Workspace.EnsureCapacity(500 * 1024));
+        var ex = Assert.Throws<AudioLimitExceededException>(() => testWs.Workspace.EnsureSpaceAvailable(500 * 1024));
         Assert.Contains("storage limit", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -156,14 +156,14 @@ public class WorkspaceLimitsTests
         Assert.Throws<InvalidOperationException>(() =>
             new AudioLimitsOptions { UnreferencedFileTtlMinutes = 0 }.Validate());
         Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { JanitorIntervalMinutes = 0 }.Validate());
+            new AudioLimitsOptions { StorageCleanupIntervalMinutes = 0 }.Validate());
 
         var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900 };
         Assert.Equal(TimeSpan.FromSeconds(1800), custom.TempFileMaxAge);
     }
 
     [Fact]
-    public void EnsureCapacity_EvictsOldestUnreferencedFilesAndStopsOnceSpaceFits()
+    public void EnsureSpaceAvailable_DeletesOldestUnusedFilesAndStopsOnceSpaceFits()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
         using var testWs = new TestWorkspace(
@@ -180,8 +180,8 @@ public class WorkspaceLimitsTests
         File.SetLastWriteTimeUtc(newest, now - TimeSpan.FromMinutes(10));
 
         // 1200 KB used + 350 KB incoming = 1550 KB > 1024 KB -> needs 526 KB freed.
-        // Evicts oldest (400 KB) + middle (400 KB) = 800 KB, and preserves newest (400 KB).
-        testWs.Workspace.EnsureCapacity(350 * 1024);
+        // Deletes oldest (400 KB) + middle (400 KB) = 800 KB, and preserves newest (400 KB).
+        testWs.Workspace.EnsureSpaceAvailable(350 * 1024);
 
         Assert.False(File.Exists(oldest));
         Assert.False(File.Exists(middle));
@@ -202,7 +202,7 @@ public class WorkspaceLimitsTests
     }
 
     [Fact]
-    public void EvictUnreferencedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndActiveParts()
+    public void DeleteUnusedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndActiveParts()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
         var limits = TestOptions.AudioLimits(o =>
@@ -229,10 +229,10 @@ public class WorkspaceLimitsTests
         File.SetLastWriteTimeUtc(freshOrphanPath, recentTime);
         File.SetLastWriteTimeUtc(activePartPath, recentTime);
 
-        var swept = testWs.Workspace.EvictUnreferencedFiles(limits.UnreferencedFileTtl);
+        var cleaned = testWs.Workspace.DeleteUnusedFiles(limits.UnreferencedFileTtl);
 
-        Assert.Equal(1, swept.FilesRemoved);
-        Assert.Equal(8192, swept.BytesFreed);
+        Assert.Equal(1, cleaned.FilesRemoved);
+        Assert.Equal(8192, cleaned.BytesFreed);
         Assert.False(File.Exists(staleOrphanPath));
         Assert.True(File.Exists(referencedPath));
         Assert.True(File.Exists(reservedPath));
@@ -259,7 +259,7 @@ public class WorkspaceLimitsTests
         File.WriteAllBytes(trackA, new byte[900 * 1024]);
         wsA.AudioService.AddAudio(AudioFile.Init(trackA, wsA.RootPath));
 
-        var ex = Assert.Throws<AudioLimitExceededException>(() => wsB.EnsureCapacity(300 * 1024));
+        var ex = Assert.Throws<AudioLimitExceededException>(() => wsB.EnsureSpaceAvailable(300 * 1024));
         Assert.Contains("temporary audio storage is full", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -298,18 +298,18 @@ public class WorkspaceLimitsTests
     }
 
     [Fact]
-    public void ReserveCapacity_PreventsConcurrentWritesFromExceedingQuota()
+    public void ReserveSpace_PreventsConcurrentWritesFromExceedingQuota()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1));
 
-        using var first = testWs.Workspace.ReserveCapacity(700 * 1024);
+        using var first = testWs.Workspace.ReserveSpace(700 * 1024);
         Assert.Equal(1024 * 1024, first.RemainingBytes);
 
-        Assert.Throws<AudioLimitExceededException>(() => testWs.Workspace.ReserveCapacity(400 * 1024));
+        Assert.Throws<AudioLimitExceededException>(() => testWs.Workspace.ReserveSpace(400 * 1024));
 
         first.Dispose();
 
-        using var second = testWs.Workspace.ReserveCapacity(400 * 1024);
+        using var second = testWs.Workspace.ReserveSpace(400 * 1024);
         Assert.Equal(1024 * 1024, second.RemainingBytes);
     }
 

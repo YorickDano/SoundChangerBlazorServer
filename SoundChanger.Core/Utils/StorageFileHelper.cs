@@ -2,9 +2,9 @@ namespace SoundChanger.Core.Utils;
 
 /// <summary>
 /// Shared filesystem measurement and cleanup helpers used by workspace storage
-/// accounting and background file sweepers.
+/// accounting and background file cleanup.
 /// </summary>
-public static class DirectoryStorageUtils
+public static class StorageFileHelper
 {
     public static long GetDirectorySizeBytes(string rootPath)
     {
@@ -35,10 +35,10 @@ public static class DirectoryStorageUtils
         return total;
     }
 
-    public static DateTime ComputeCutoffUtc(DateTime nowUtc, TimeSpan minAge) =>
+    public static DateTime GetAgeCutoffUtc(DateTime nowUtc, TimeSpan minAge) =>
         minAge > TimeSpan.Zero ? nowUtc - minAge : DateTime.MaxValue;
 
-    public static bool TryDeleteFileWithSize(FileInfo file, out long freedBytes)
+    public static bool TryDeleteFile(FileInfo file, out long freedBytes)
     {
         try
         {

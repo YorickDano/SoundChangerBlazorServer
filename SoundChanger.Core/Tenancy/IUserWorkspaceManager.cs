@@ -8,17 +8,17 @@ public interface IUserWorkspaceManager
 
     IReadOnlyCollection<string> GetActiveWorkspaceKeys();
 
-    Task AdoptGuestWorkspaceAsync(
+    Task MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,
         CancellationToken cancellationToken = default);
 
-    Task<int> EvictIdleWorkspacesAsync(
+    Task<int> RemoveInactiveWorkspacesAsync(
         TimeSpan guestIdleTimeout,
         TimeSpan userIdleTimeout,
         CancellationToken cancellationToken = default);
 
-    Task<int> SweepOrphanedDirectoriesAsync(
+    Task<int> DeleteOrphanedDirectoriesAsync(
         TimeSpan orphanIdleTimeout,
         CancellationToken cancellationToken = default);
 
@@ -27,12 +27,10 @@ public interface IUserWorkspaceManager
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Sweeps unreferenced files older than <paramref name="minAge"/> across all
+    /// Deletes unused files older than <paramref name="minAge"/> across all
     /// active workspaces and returns total files and bytes freed.
     /// </summary>
-    Task<WorkspaceSweepResult> SweepUnreferencedFilesAsync(
+    Task<FileCleanupResult> DeleteUnusedFilesAsync(
         TimeSpan minAge,
         CancellationToken cancellationToken = default);
 }
-
-public readonly record struct WorkspaceSweepResult(int FilesRemoved, long BytesFreed);

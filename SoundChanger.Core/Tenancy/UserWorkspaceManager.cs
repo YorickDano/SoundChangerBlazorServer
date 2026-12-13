@@ -48,7 +48,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             if (_workspaces.TryGetValue(workspaceKey, out var existing))
             {
-                existing.Touch();
+                existing.MarkActive();
                 return existing;
             }
 
@@ -80,7 +80,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     public IReadOnlyCollection<string> GetActiveWorkspaceKeys() =>
         _workspaces.Keys.ToArray();
 
-    public Task AdoptGuestWorkspaceAsync(
+    public Task MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,
         CancellationToken cancellationToken = default)
@@ -128,7 +128,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         _workspaces[userWorkspaceKey] = userWorkspace;
                     }
 
-                    userWorkspace.Touch();
+                    userWorkspace.MarkActive();
                     shouldDeleteGuestDirectory = MoveGuestContentsIntoUserWorkspace(
                         guestWorkspace,
                         guestRootPath,
@@ -148,7 +148,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }, cancellationToken);
     }
 
-    public Task<int> EvictIdleWorkspacesAsync(
+    public Task<int> RemoveInactiveWorkspacesAsync(
         TimeSpan guestIdleTimeout,
         TimeSpan userIdleTimeout,
         CancellationToken cancellationToken = default)
@@ -170,7 +170,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
-                    if (workspace.ActiveCircuits > 0)
+                    if (workspace.ActiveTabs > 0)
                     {
                         continue;
                     }
@@ -194,7 +194,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }, cancellationToken);
     }
 
-    public Task<int> SweepOrphanedDirectoriesAsync(
+    public Task<int> DeleteOrphanedDirectoriesAsync(
         TimeSpan orphanIdleTimeout,
         CancellationToken cancellationToken = default)
     {
@@ -267,7 +267,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }, cancellationToken);
     }
 
-    public Task<WorkspaceSweepResult> SweepUnreferencedFilesAsync(
+    public Task<FileCleanupResult> DeleteUnusedFilesAsync(
         TimeSpan minAge,
         CancellationToken cancellationToken = default)
     {
@@ -285,12 +285,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     continue;
                 }
 
-                var swept = workspace.EvictUnreferencedFiles(minAge);
-                totalRemoved += swept.FilesRemoved;
-                totalFreed += swept.BytesFreed;
+                var cleaned = workspace.DeleteUnusedFiles(minAge);
+                totalRemoved += cleaned.FilesRemoved;
+                totalFreed += cleaned.BytesFreed;
             }
 
-            return new WorkspaceSweepResult(totalRemoved, totalFreed);
+            return new FileCleanupResult(totalRemoved, totalFreed);
         }, cancellationToken);
     }
 
@@ -345,7 +345,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         // Called strictly outside any workspace _quotaLock, so _globalEvictionLock cannot deadlock.
         lock (_globalEvictionLock)
         {
-            var totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
+            var totalUsed = StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
             if (totalUsed + incoming <= maxGlobalBytes)
             {
                 return;
@@ -360,11 +360,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     break;
                 }
 
-                var swept = workspace.EvictUnreferencedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
-                reclaimed += swept.BytesFreed;
+                var cleaned = workspace.DeleteUnusedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
+                reclaimed += cleaned.BytesFreed;
             }
 
-            totalUsed = DirectoryStorageUtils.GetDirectorySizeBytes(_baseRootPath);
+            totalUsed = StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
             if (totalUsed + incoming > maxGlobalBytes)
             {
                 throw AudioLimitExceededException.GlobalStorageFull();

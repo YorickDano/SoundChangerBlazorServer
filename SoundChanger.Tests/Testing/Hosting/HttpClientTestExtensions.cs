@@ -24,8 +24,8 @@ internal static class HttpClientTestExtensions
         HttpResponseMessage response)
     {
         var dpProvider = factory.Services.GetRequiredService<IDataProtectionProvider>();
-        var protector = dpProvider.CreateProtector(WorkspaceClaims.WorkspaceCookieProtectorPurpose);
-        var (_, rawCookie) = ParseSetCookie(response, $"{WorkspaceClaims.WorkspaceCookieName}=");
+        var protector = dpProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
+        var (_, rawCookie) = ParseSetCookie(response, $"{AuthConstants.GuestWorkspaceCookieName}=");
         return protector.Unprotect(rawCookie);
     }
 

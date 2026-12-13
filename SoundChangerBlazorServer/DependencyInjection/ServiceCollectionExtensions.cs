@@ -136,15 +136,13 @@ public static class ServiceCollectionExtensions
         });
         services.AddScoped<IAudioService>(sp => sp.GetRequiredService<IUserWorkspace>().AudioService);
         services.AddScoped<CircuitAntiforgeryToken>();
-        services.AddScoped<CircuitHandler, WorkspaceCircuitHandler>();
+        services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
         // Per-workspace web services & background cleanup
         services.AddScoped<AudioUploadService>();
         services.AddScoped<CutterService>();
-        services.AddSingleton<TempAudioFileSweeper>();
-        services.AddSingleton<IClearService, ClearService>();
-        services.AddHostedService<WorkspaceIdleCleanupService>();
-        services.AddHostedService<StorageJanitor>();
+        services.AddSingleton<IAudioCleaner, AudioCleaner>();
+        services.AddHostedService<StorageCleanupWorker>();
 
         // ViewModels
         services.AddTransient<LayoutViewModel>();
@@ -167,7 +165,7 @@ public static class ServiceCollectionExtensions
         })
         .AddCookie(CookieAuthenticationDefaults.AuthenticationScheme, options =>
         {
-            options.Cookie.Name = WorkspaceClaims.AuthCookieName;
+            options.Cookie.Name = AuthConstants.AuthCookieName;
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Lax;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
@@ -205,7 +203,7 @@ public static class ServiceCollectionExtensions
         services.AddOptions<Microsoft.AspNetCore.Authorization.AuthorizationOptions>()
             .Configure<IOptions<AccessOptions>>((options, accessOptionsAccessor) =>
             {
-                options.AddPolicy(WorkspaceClaims.AppAccessPolicyName, policy =>
+                options.AddPolicy(AuthConstants.AppAccessPolicyName, policy =>
                 {
                     policy.RequireAuthenticatedUser();
                     policy.RequireAssertion(context =>
@@ -217,7 +215,7 @@ public static class ServiceCollectionExtensions
             {
                 if (accessOptionsAccessor.Value.RequireSignIn)
                 {
-                    razorOptions.Conventions.AuthorizePage("/_Host", WorkspaceClaims.AppAccessPolicyName);
+                    razorOptions.Conventions.AuthorizePage("/_Host", AuthConstants.AppAccessPolicyName);
                 }
             });
 

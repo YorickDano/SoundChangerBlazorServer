@@ -17,6 +17,7 @@ using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Services.Interfaces;
 using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.Integration;
@@ -78,6 +79,7 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<AudioUploadService>());
         Assert.NotNull(sp.GetRequiredService<CutterService>());
+        Assert.NotNull(sp.GetRequiredService<IAudioCleaner>());
 
         // All ViewModels must resolve cleanly.
         Assert.NotNull(sp.GetRequiredService<LayoutViewModel>());

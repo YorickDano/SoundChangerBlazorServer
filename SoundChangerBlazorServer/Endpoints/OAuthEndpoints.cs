@@ -37,7 +37,7 @@ public static class OAuthEndpoints
             }
 
             httpContext.Response.Cookies.Append(
-                WorkspaceClaims.YoutubeOAuthCookieName,
+                AuthConstants.YoutubeOAuthCookieName,
                 challenge.ProtectedTicket,
                 new CookieOptions
                 {
@@ -61,12 +61,12 @@ public static class OAuthEndpoints
             CancellationToken cancellationToken) =>
         {
             httpContext.Request.Cookies.TryGetValue(
-                WorkspaceClaims.YoutubeOAuthCookieName,
+                AuthConstants.YoutubeOAuthCookieName,
                 out var protectedCookie);
 
             // Always delete the one-time flow cookie immediately to prevent replay.
             httpContext.Response.Cookies.Delete(
-                WorkspaceClaims.YoutubeOAuthCookieName,
+                AuthConstants.YoutubeOAuthCookieName,
                 new CookieOptions
                 {
                     HttpOnly = true,
@@ -91,7 +91,7 @@ public static class OAuthEndpoints
             OAuthCallbackHandler handler,
             CancellationToken cancellationToken) =>
         {
-            if (!await WorkspaceCookieHelper.ValidateAntiforgeryAsync(httpContext, antiforgery).ConfigureAwait(false))
+            if (!await AntiforgeryHelper.ValidateAsync(httpContext, antiforgery).ConfigureAwait(false))
             {
                 return Results.BadRequest();
             }
@@ -104,12 +104,12 @@ public static class OAuthEndpoints
 
             await handler.DisconnectAsync(user.UserId, cancellationToken).ConfigureAwait(false);
             return Results.Redirect(OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusDisconnected));
-        }).RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
+        }).RequireAuthorization(AuthConstants.AppAccessPolicyName);
 
         if (requireSignIn)
         {
-            connectRoute.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
-            callbackRoute.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
+            connectRoute.RequireAuthorization(AuthConstants.AppAccessPolicyName);
+            callbackRoute.RequireAuthorization(AuthConstants.AppAccessPolicyName);
         }
 
         return endpoints;
