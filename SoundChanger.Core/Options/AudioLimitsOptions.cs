@@ -1,5 +1,3 @@
-using SoundChanger.Core.Jobs;
-
 namespace SoundChanger.Core.Options;
 
 /// <summary>
@@ -98,9 +96,6 @@ public sealed class AudioLimitsOptions
             : Math.Max(1, Environment.ProcessorCount / 2);
 
     public long GetQuotaBytes(bool isGuest) => isGuest ? GuestQuotaBytes : UserQuotaBytes;
-
-    public TimeSpan GetTimeout(AudioJobKind kind) =>
-        kind == AudioJobKind.Download ? DownloadTimeout : ProcessingTimeout;
 
     /// <summary>
     /// Validates configuration values at startup so typos or negative limits fail fast

@@ -26,7 +26,7 @@ internal sealed class ViewModelCancellation : IDisposable
     {
         if (IsDisposed)
         {
-            return CancellationTokenSource.CreateLinkedTokenSource(new CancellationToken(canceled: true), externalToken);
+            return CreateCanceledTokenSource();
         }
 
         try
@@ -35,7 +35,7 @@ internal sealed class ViewModelCancellation : IDisposable
         }
         catch (ObjectDisposedException)
         {
-            return CancellationTokenSource.CreateLinkedTokenSource(new CancellationToken(canceled: true), externalToken);
+            return CreateCanceledTokenSource();
         }
     }
 
@@ -76,5 +76,12 @@ internal sealed class ViewModelCancellation : IDisposable
         }
 
         _cts.Dispose();
+    }
+
+    private static CancellationTokenSource CreateCanceledTokenSource()
+    {
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+        return cts;
     }
 }

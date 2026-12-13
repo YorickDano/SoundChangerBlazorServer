@@ -158,10 +158,8 @@ public class WorkspaceLimitsTests
         Assert.Throws<InvalidOperationException>(() =>
             new AudioLimitsOptions { StorageCleanupIntervalMinutes = 0 }.Validate());
 
-        var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900, DownloadTimeoutSeconds = 120 };
+        var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900 };
         Assert.Equal(TimeSpan.FromSeconds(1800), custom.TempFileMaxAge);
-        Assert.Equal(TimeSpan.FromSeconds(900), custom.GetTimeout(AudioJobKind.Processing));
-        Assert.Equal(TimeSpan.FromSeconds(120), custom.GetTimeout(AudioJobKind.Download));
     }
 
     [Fact]

@@ -110,25 +110,6 @@ public sealed class YoutubeSearchCache : IDisposable
             return cached;
         }
 
-        var load = GetOrCreateInFlight(key, factory, shouldCache);
-        if (load.IsValueCreated && load.Value.IsCompleted && !load.Value.IsCompletedSuccessfully)
-        {
-            _inFlight.TryRemove(KeyValuePair.Create(key, load));
-            load = GetOrCreateInFlight(key, factory, shouldCache);
-        }
-
-        var result = await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return (T)result;
-    }
-
-    public void Dispose() => _cache.Dispose();
-
-    private Lazy<Task<object>> GetOrCreateInFlight<T>(
-        string key,
-        Func<Task<T>> factory,
-        Func<T, bool>? shouldCache)
-        where T : class
-    {
         Lazy<Task<object>>? created = null;
         created = new Lazy<Task<object>>(() =>
         {
@@ -137,8 +118,12 @@ public sealed class YoutubeSearchCache : IDisposable
             return task;
         });
 
-        return _inFlight.GetOrAdd(key, created);
+        var load = _inFlight.GetOrAdd(key, created);
+        var result = await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return (T)result;
     }
+
+    public void Dispose() => _cache.Dispose();
 
     private async Task<object> LoadAndCacheAsync<T>(
         string key,
