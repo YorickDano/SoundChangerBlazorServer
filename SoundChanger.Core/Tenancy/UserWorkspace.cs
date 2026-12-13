@@ -11,7 +11,8 @@ public sealed class UserWorkspace : IUserWorkspace
     private readonly TimeProvider _timeProvider;
     private readonly AudioService _audioService;
     private readonly WorkspaceStorage _storage;
-    private readonly AudioJobScheduler? _jobScheduler;
+    private readonly AudioJobScheduler _jobScheduler;
+    private readonly bool _ownsJobScheduler;
     private long _lastAccessedUtcTicks;
     private int _activeTabs;
     private int _processingJobState;
@@ -39,7 +40,8 @@ public sealed class UserWorkspace : IUserWorkspace
         _timeProvider = timeProvider ?? TimeProvider.System;
         _lastAccessedUtcTicks = _timeProvider.GetUtcNow().UtcTicks;
         Limits = limits ?? new AudioLimitsOptions();
-        _jobScheduler = jobScheduler;
+        _ownsJobScheduler = jobScheduler is null;
+        _jobScheduler = jobScheduler ?? new AudioJobScheduler(Limits);
 
         var fullRootPath = Path.GetFullPath(rootPath);
         _audioService = new AudioService(fullRootPath, youtubeDownloader, this);
@@ -75,15 +77,10 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public AudioJobState JobState => ComputeCombinedJobState();
 
-    public int QueuedJobsInLane
+    public int QueuedJobCount
     {
         get
         {
-            if (_jobScheduler is null)
-            {
-                return 0;
-            }
-
             if ((AudioJobState)Volatile.Read(ref _processingJobState) == AudioJobState.Queued)
             {
                 return _jobScheduler.GetQueuedCount(AudioJobKind.Processing);
@@ -172,28 +169,6 @@ public sealed class UserWorkspace : IUserWorkspace
 
         try
         {
-            if (_jobScheduler is null)
-            {
-                ref var slot = ref GetJobStateSlot(kind);
-                if (Interlocked.CompareExchange(
-                        ref slot,
-                        (int)AudioJobState.Running,
-                        (int)AudioJobState.Idle) != (int)AudioJobState.Idle)
-                {
-                    throw new AudioJobRejectedException(AudioJobRejectedException.WorkspaceBusyMessage);
-                }
-
-                RaiseJobStateChangedSafely();
-                try
-                {
-                    return await timedJob(cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    SetJobState(kind, AudioJobState.Idle);
-                }
-            }
-
             return await _jobScheduler
                 .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state), cancellationToken)
                 .ConfigureAwait(false);
@@ -208,6 +183,10 @@ public sealed class UserWorkspace : IUserWorkspace
     {
         _audioService.LibraryChanged -= _storage.NotifyStorageChanged;
         _audioService.Dispose();
+        if (_ownsJobScheduler)
+        {
+            _jobScheduler.Dispose();
+        }
     }
 
     private ref int GetJobStateSlot(AudioJobKind kind) =>

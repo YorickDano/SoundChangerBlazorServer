@@ -86,7 +86,7 @@ public class AudioJobSchedulerTests
             ct);
 
         Assert.False(second.IsCompleted);
-        Assert.Equal(2, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(2, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
         Assert.Equal(1, scheduler.GetQueuedCount(AudioJobKind.Processing));
 
         gate.SetResult(true);
@@ -94,7 +94,7 @@ public class AudioJobSchedulerTests
         Assert.Equal(42, await second);
 
         Assert.Equal([AudioJobState.Queued, AudioJobState.Running, AudioJobState.Idle], states);
-        Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
         Assert.Equal(0, scheduler.GetQueuedCount(AudioJobKind.Processing));
     }
 
@@ -122,18 +122,18 @@ public class AudioJobSchedulerTests
             },
             cts.Token);
 
-        Assert.Equal(2, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(2, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
 
         await cts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
 
-        Assert.Equal(1, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(1, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
         Assert.Equal([AudioJobState.Queued, AudioJobState.Idle], states);
 
         gate.SetResult(true);
         await first;
 
-        Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
         Assert.True(await scheduler.RunAsync(secondWorkspace, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 
@@ -152,7 +152,7 @@ public class AudioJobSchedulerTests
             ct);
 
         Assert.Equal("ok", result);
-        Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
         Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 
@@ -171,7 +171,7 @@ public class AudioJobSchedulerTests
 
         gate.SetResult(true);
         await first;
-        Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
     }
 
     [Fact]
@@ -212,7 +212,7 @@ public class AudioJobSchedulerTests
                 _ => throw new InvalidOperationException("boom"),
                 cancellationToken: ct));
 
-        Assert.Equal(0, scheduler.GetPendingCount(AudioJobKind.Processing));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
         Assert.True(await scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
     }
 

@@ -138,10 +138,10 @@ public sealed class WorkspaceIdentityMiddleware
             return;
         }
 
-        var partition = ToRateLimitPartition(context.Connection.RemoteIpAddress);
-        if (partition is not null)
+        var clientIp = NormalizeClientIp(context.Connection.RemoteIpAddress);
+        if (clientIp is not null)
         {
-            context.User.AddIdentity(new ClaimsIdentity(new[] { new Claim(AuthConstants.ClientIpClaim, partition) }));
+            context.User.AddIdentity(new ClaimsIdentity(new[] { new Claim(AuthConstants.ClientIpClaim, clientIp) }));
         }
     }
 
@@ -149,7 +149,7 @@ public sealed class WorkspaceIdentityMiddleware
     /// IPv4 addresses are used as-is; IPv6 addresses are reduced to their /64
     /// prefix, since a single subscriber usually controls a whole /64.
     /// </summary>
-    public static string? ToRateLimitPartition(IPAddress? address)
+    public static string? NormalizeClientIp(IPAddress? address)
     {
         if (address is null)
         {

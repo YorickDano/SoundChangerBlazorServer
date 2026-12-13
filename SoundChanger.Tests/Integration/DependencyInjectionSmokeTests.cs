@@ -16,6 +16,7 @@ using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Endpoints;
+using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.Interfaces;
 using SoundChangerBlazorServer.ViewModels;

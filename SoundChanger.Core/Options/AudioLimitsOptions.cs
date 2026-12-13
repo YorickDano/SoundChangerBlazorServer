@@ -95,12 +95,6 @@ public sealed class AudioLimitsOptions
             ? MaxConcurrentProcessingJobs
             : Math.Max(1, Environment.ProcessorCount / 2);
 
-    public int EffectiveMaxConcurrentDownloads => Math.Max(1, MaxConcurrentDownloads);
-
-    public int EffectiveMaxQueuedJobs => Math.Max(0, MaxQueuedJobs);
-
-    public int EffectiveMaxPlaylistItems => Math.Max(1, MaxPlaylistItems);
-
     public long GetQuotaBytes(bool isGuest) => isGuest ? GuestQuotaBytes : UserQuotaBytes;
 
     /// <summary>

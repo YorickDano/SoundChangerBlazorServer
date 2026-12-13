@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Options;
 using SoundChangerBlazorServer.Security;
-using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Testing.Fakes;
 

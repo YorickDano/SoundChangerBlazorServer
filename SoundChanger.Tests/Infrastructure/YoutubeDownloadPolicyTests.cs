@@ -65,4 +65,12 @@ public class YoutubeDownloadPolicyTests
         Assert.True(options.NoPlaylist);
         Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
     }
+
+    [Fact]
+    public void BuildPlaylistOptions_SetsSocketTimeout()
+    {
+        var options = YoutubeDownloadPolicy.BuildPlaylistOptions();
+
+        Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
+    }
 }

@@ -8,18 +8,36 @@ namespace SoundChangerBlazorServer.ViewModels;
 internal sealed class ViewModelCancellation : IDisposable
 {
     private readonly CancellationTokenSource _cts = new();
-    private volatile bool _disposed;
+    private readonly CancellationToken _token;
+    private int _disposed;
 
-    public bool IsDisposed => _disposed;
+    public ViewModelCancellation()
+    {
+        _token = _cts.Token;
+    }
 
-    public bool IsCancellationRequested => _disposed || _cts.IsCancellationRequested;
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    public CancellationToken Token => _disposed ? new CancellationToken(canceled: true) : _cts.Token;
+    public bool IsCancellationRequested => IsDisposed || _token.IsCancellationRequested;
 
-    public CancellationTokenSource CreateLinked(CancellationToken externalToken) =>
-        _disposed
-            ? new CancellationTokenSource(TimeSpan.Zero)
-            : CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, externalToken);
+    public CancellationToken Token => IsDisposed ? new CancellationToken(canceled: true) : _token;
+
+    public CancellationTokenSource CreateLinked(CancellationToken externalToken)
+    {
+        if (IsDisposed)
+        {
+            return CreateCanceledTokenSource();
+        }
+
+        try
+        {
+            return CancellationTokenSource.CreateLinkedTokenSource(_token, externalToken);
+        }
+        catch (ObjectDisposedException)
+        {
+            return CreateCanceledTokenSource();
+        }
+    }
 
     /// <summary>
     /// Runs <paramref name="action"/> with a token linked to both this ViewModel's lifetime
@@ -44,12 +62,11 @@ internal sealed class ViewModelCancellation : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         try
         {
             _cts.Cancel();
@@ -59,5 +76,12 @@ internal sealed class ViewModelCancellation : IDisposable
         }
 
         _cts.Dispose();
+    }
+
+    private static CancellationTokenSource CreateCanceledTokenSource()
+    {
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+        return cts;
     }
 }

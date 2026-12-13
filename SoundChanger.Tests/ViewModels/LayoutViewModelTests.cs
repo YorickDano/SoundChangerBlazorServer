@@ -31,7 +31,7 @@ public class LayoutViewModelTests
 
         Assert.Equal("2.00 MB", vm.TotalSizeText);
         Assert.False(vm.IsJobQueued);
-        Assert.Equal(0, vm.QueuedJobsInLane);
+        Assert.Equal(0, vm.QueuedJobCount);
     }
 
     [Fact]
@@ -110,13 +110,13 @@ public class LayoutViewModelTests
             var queuedJob1 = ws1.Workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct);
 
             Assert.True(harness.ViewModel.IsJobQueued);
-            Assert.Equal(1, harness.ViewModel.QueuedJobsInLane);
+            Assert.Equal(1, harness.ViewModel.QueuedJobCount);
             Assert.Contains("waiting in the queue", harness.ViewModel.QueueBannerText);
             Assert.DoesNotContain("jobs queued", harness.ViewModel.QueueBannerText);
 
             var queuedJob2 = ws2.Workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct);
 
-            Assert.Equal(2, harness.ViewModel.QueuedJobsInLane);
+            Assert.Equal(2, harness.ViewModel.QueuedJobCount);
             Assert.Contains("(2 jobs queued)", harness.ViewModel.QueueBannerText);
 
             gate.SetResult(true);

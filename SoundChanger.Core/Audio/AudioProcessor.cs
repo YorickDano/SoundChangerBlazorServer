@@ -363,7 +363,7 @@ public static class AudioProcessor
 
     /// <summary>
     /// Probes audio metadata asynchronously and throws
-    /// <see cref="AudioLimitExceededException.UnreadableAudio"/> when the file
+    /// <see cref="UserFacingException.UnreadableAudio"/> when the file
     /// cannot be decoded or has zero duration (fail-closed).
     /// </summary>
     public static async Task<AudioMediaInfo> ProbeAudioInfoOrThrowAsync(
@@ -387,7 +387,7 @@ public static class AudioProcessor
 
         if (info.Duration <= TimeSpan.Zero)
         {
-            throw AudioLimitExceededException.UnreadableAudio();
+            throw UserFacingException.UnreadableAudio();
         }
 
         return info;

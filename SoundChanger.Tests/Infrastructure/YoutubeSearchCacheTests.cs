@@ -113,16 +113,16 @@ public class YoutubeSearchCacheTests
     {
         using var cache = new YoutubeSearchCache();
         var ct = TestContext.Current.CancellationToken;
-        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource<string>();
         using var callerCts = new CancellationTokenSource();
 
         var abandoned = cache.GetOrCreateAsync("yt:search:video:cancel", () => gate.Task, callerCts.Token);
         await callerCts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
 
-        // Underlying load faults after the lone waiter has already left.
+        // Underlying load faults after the lone waiter has already left; synchronous
+        // continuation ensures LoadAndCacheAsync's finally cleanup completes before retry.
         gate.SetException(new InvalidOperationException("upstream error"));
-        await Task.Yield();
 
         // A subsequent caller retries cleanly instead of observing the stale faulted task.
         var recovered = await cache.GetOrCreateAsync("yt:search:video:cancel", () => Task.FromResult("ok"), ct);

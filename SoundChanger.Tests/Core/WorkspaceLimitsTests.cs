@@ -319,7 +319,7 @@ public class WorkspaceLimitsTests
         using var testWs = new TestWorkspace();
         var uploads = new AudioUploadService(testWs.Workspace);
 
-        await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+        await Assert.ThrowsAsync<UserFacingException>(() =>
             uploads.ReadAsync(FakeBrowserFile.FromBytes("corrupt.wav", 128, "audio/wav"), TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);

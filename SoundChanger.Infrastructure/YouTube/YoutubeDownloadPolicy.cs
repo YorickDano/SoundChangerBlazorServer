@@ -35,6 +35,15 @@ public static class YoutubeDownloadPolicy
     }
 
     /// <summary>
+    /// Builds yt-dlp <see cref="OptionSet"/> overrides for playlist metadata fetches.
+    /// </summary>
+    public static OptionSet BuildPlaylistOptions() =>
+        new()
+        {
+            SocketTimeout = DefaultSocketTimeoutSeconds
+        };
+
+    /// <summary>
     /// Parses an ISO 8601 duration such as <c>PT4M13S</c>; returns
     /// <see cref="TimeSpan.Zero"/> for missing or malformed values.
     /// </summary>
