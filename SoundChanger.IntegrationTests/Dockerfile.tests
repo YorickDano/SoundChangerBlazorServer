@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS test-runner
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS test-runner
 WORKDIR /src
 
 COPY ["SoundChanger.IntegrationTests.csproj", "."]
@@ -10,4 +10,4 @@ RUN dotnet build "SoundChanger.IntegrationTests.csproj" -c Release --no-restore
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1
 
-ENTRYPOINT ["dotnet", "bin/Release/net10.0/SoundChanger.IntegrationTests.dll", "-result-trx", "/results/docker-integration-results.trx"]
+ENTRYPOINT ["dotnet", "bin/Release/net11.0/SoundChanger.IntegrationTests.dll", "-result-trx", "/results/docker-integration-results.trx"]
