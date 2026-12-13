@@ -30,26 +30,26 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task EvictIdleWorkspacesAsync_SkipsActiveCircuitsAndDeletesIdleDirectories()
+    public async Task RemoveInactiveWorkspacesAsync_SkipsActiveTabsAndDeletesIdleDirectories()
     {
         var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         using var workspaces = new TestWorkspaceManager(clock);
 
         var idleWs = workspaces.CreateGuestWorkspace(out var idleGuestKey);
         var activeWs = workspaces.CreateGuestWorkspace(out var activeGuestKey);
-        activeWs.EnterCircuit();
+        activeWs.OnTabOpened();
 
         workspaces.SeedTextFile(idleWs, "track.wav", "idle");
         workspaces.SeedTextFile(activeWs, "active.wav", "active");
 
         clock.Advance(TimeSpan.FromHours(3));
 
-        var evicted = await workspaces.Manager.EvictIdleWorkspacesAsync(
+        var removed = await workspaces.Manager.RemoveInactiveWorkspacesAsync(
             TimeSpan.FromHours(2),
             TimeSpan.FromHours(12),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(1, evicted);
+        Assert.Equal(1, removed);
         Assert.False(workspaces.Manager.TryGet(idleGuestKey, out _));
         Assert.False(Directory.Exists(idleWs.RootPath));
 
@@ -58,14 +58,14 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task AdoptGuestWorkspaceAsync_MovesFilesIntoUserWorkspaceAndDeletesGuestDir()
+    public async Task MoveGuestWorkspaceToUserAsync_MovesFilesIntoUserWorkspaceAndDeletesGuestDir()
     {
         using var workspaces = new TestWorkspaceManager();
         var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
         var userKey = WorkspaceKey.ForUser("google:alice");
         workspaces.SeedWaveTrack(guestWs, "song.wav", seconds: 1.0);
 
-        await workspaces.Manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        await workspaces.Manager.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
 
         Assert.False(workspaces.Manager.TryGet(guestKey, out _));
         Assert.False(Directory.Exists(guestWs.RootPath));
@@ -79,7 +79,7 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task AdoptGuestWorkspaceAsync_ResolvesFilenameCollisionsWithoutOverwritingUserTrack()
+    public async Task MoveGuestWorkspaceToUserAsync_ResolvesFilenameCollisionsWithoutOverwritingUserTrack()
     {
         using var workspaces = new TestWorkspaceManager();
         var userWs = workspaces.CreateUserWorkspace("google:bob", out var userKey);
@@ -88,7 +88,7 @@ public class UserWorkspaceManagerTests
         var existing = workspaces.SeedTextFile(userWs, "song.mp3", "user-original");
         workspaces.SeedTextFile(guestWs, "song.mp3", "guest-upload");
 
-        await workspaces.Manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        await workspaces.Manager.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
 
         var files = userWs.AudioService.GetList();
         Assert.Equal(2, files.Count);
@@ -100,7 +100,7 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task AdoptGuestWorkspaceAsync_MigratesReadSharedStreamingFileWithoutDataLoss()
+    public async Task MoveGuestWorkspaceToUserAsync_MigratesReadSharedStreamingFileWithoutDataLoss()
     {
         using var workspaces = new TestWorkspaceManager();
         var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
@@ -110,7 +110,7 @@ public class UserWorkspaceManagerTests
         // Hold an open read-shared handle to simulate active browser playback during sign-in.
         await using (var _ = new FileStream(guestTrack.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            await workspaces.Manager.AdoptGuestWorkspaceAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+            await workspaces.Manager.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
         }
 
         var userWs = workspaces.Manager.GetOrCreate(userKey);

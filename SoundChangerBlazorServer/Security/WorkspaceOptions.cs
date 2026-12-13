@@ -8,8 +8,6 @@ public sealed class WorkspaceOptions
 
     public int UserIdleTimeoutMinutes { get; set; } = 720;
 
-    public int CleanupIntervalMinutes { get; set; } = 15;
-
     public int CookieLifetimeDays { get; set; } = 7;
 
     public TimeSpan GuestIdleTimeout =>
@@ -17,9 +15,6 @@ public sealed class WorkspaceOptions
 
     public TimeSpan UserIdleTimeout =>
         TimeSpan.FromMinutes(Math.Max(1, UserIdleTimeoutMinutes));
-
-    public TimeSpan CleanupInterval =>
-        TimeSpan.FromMinutes(Math.Max(1, CleanupIntervalMinutes));
 
     public TimeSpan CookieLifetime =>
         TimeSpan.FromDays(Math.Max(1, CookieLifetimeDays));

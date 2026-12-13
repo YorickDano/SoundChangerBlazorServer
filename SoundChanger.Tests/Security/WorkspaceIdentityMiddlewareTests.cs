@@ -29,10 +29,10 @@ public class WorkspaceIdentityMiddlewareTests
         await middleware.InvokeAsync(context);
 
         Assert.False(context.User.Identity?.IsAuthenticated == true);
-        var key = context.User.FindFirstValue(WorkspaceClaims.WorkspaceKey);
+        var key = context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim);
         Assert.True(WorkspaceKey.IsGuest(key));
-        Assert.Equal("198.51.100.12", context.User.FindFirstValue(WorkspaceClaims.ClientIp));
-        Assert.Contains($"{WorkspaceClaims.WorkspaceCookieName}=", context.Response.Headers.SetCookie.ToString());
+        Assert.Equal("198.51.100.12", context.User.FindFirstValue(AuthConstants.ClientIpClaim));
+        Assert.Contains($"{AuthConstants.GuestWorkspaceCookieName}=", context.Response.Headers.SetCookie.ToString());
     }
 
     [Fact]
@@ -46,7 +46,7 @@ public class WorkspaceIdentityMiddlewareTests
 
         await middleware.InvokeAsync(context);
 
-        Assert.Equal("true", context.User.FindFirstValue(WorkspaceClaims.CookiesUnavailable));
+        Assert.Equal("true", context.User.FindFirstValue(AuthConstants.CookiesUnavailableClaim));
     }
 
     [Fact]
@@ -66,7 +66,7 @@ public class WorkspaceIdentityMiddlewareTests
 
         await middleware.InvokeAsync(context);
 
-        Assert.Equal(expectedKey, context.User.FindFirstValue(WorkspaceClaims.WorkspaceKey));
+        Assert.Equal(expectedKey, context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim));
         Assert.Equal(clock.GetUtcNow(), existingWs.LastAccessedUtc);
     }
 

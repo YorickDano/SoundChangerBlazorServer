@@ -5,7 +5,7 @@ namespace SoundChangerBlazorServer.Security;
 
 public static class UserContextClaimsReader
 {
-    public static UserContextSnapshot? TryFromPrincipal(ClaimsPrincipal? principal)
+    public static CurrentUser? TryFromPrincipal(ClaimsPrincipal? principal)
     {
         if (principal is null)
         {
@@ -17,7 +17,7 @@ public static class UserContextClaimsReader
             ? principal.FindFirstValue(ClaimTypes.NameIdentifier)
             : null;
 
-        var workspaceKey = principal.FindFirstValue(WorkspaceClaims.WorkspaceKey);
+        var workspaceKey = principal.FindFirstValue(AuthConstants.WorkspaceKeyClaim);
         if (string.IsNullOrWhiteSpace(workspaceKey) && !string.IsNullOrWhiteSpace(userId))
         {
             workspaceKey = WorkspaceKey.ForUser(userId);
@@ -33,15 +33,15 @@ public static class UserContextClaimsReader
             ? principal.FindFirstValue(ClaimTypes.Name) ?? email
             : null;
         var avatarUrl = isAuthenticated
-            ? principal.FindFirstValue(WorkspaceClaims.AvatarUrl)
+            ? principal.FindFirstValue(AuthConstants.AvatarUrlClaim)
             : null;
-        var clientIp = principal.FindFirstValue(WorkspaceClaims.ClientIp);
+        var clientIp = principal.FindFirstValue(AuthConstants.ClientIpClaim);
         var cookiesUnavailable = string.Equals(
-            principal.FindFirstValue(WorkspaceClaims.CookiesUnavailable),
+            principal.FindFirstValue(AuthConstants.CookiesUnavailableClaim),
             "true",
             StringComparison.OrdinalIgnoreCase);
 
-        return new UserContextSnapshot(
+        return new CurrentUser(
             workspaceKey!,
             userId,
             isAuthenticated,
@@ -52,7 +52,7 @@ public static class UserContextClaimsReader
             string.IsNullOrWhiteSpace(clientIp) ? null : clientIp);
     }
 
-    public static UserContextSnapshot FromPrincipalOrFallback(ClaimsPrincipal? principal)
+    public static CurrentUser FromPrincipalOrFallback(ClaimsPrincipal? principal)
     {
         var existing = TryFromPrincipal(principal);
         if (existing is not null)
@@ -60,7 +60,7 @@ public static class UserContextClaimsReader
             return existing;
         }
 
-        return new UserContextSnapshot(
+        return new CurrentUser(
             WorkspaceKey.CreateGuest(),
             UserId: null,
             IsAuthenticated: false,

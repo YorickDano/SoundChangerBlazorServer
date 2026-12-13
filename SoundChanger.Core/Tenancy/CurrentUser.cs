@@ -1,6 +1,6 @@
 namespace SoundChanger.Core.Tenancy;
 
-public sealed record UserContextSnapshot(
+public sealed record CurrentUser(
     string WorkspaceKey,
     string? UserId,
     bool IsAuthenticated,

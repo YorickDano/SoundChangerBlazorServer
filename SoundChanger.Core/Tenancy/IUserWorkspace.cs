@@ -16,7 +16,7 @@ public interface IUserWorkspace : IDisposable
 
     DateTimeOffset LastAccessedUtc { get; }
 
-    int ActiveCircuits { get; }
+    int ActiveTabs { get; }
 
     AudioLimitsOptions Limits { get; }
 
@@ -44,11 +44,11 @@ public interface IUserWorkspace : IDisposable
     /// <summary>Raised (on any thread) when files in this workspace change on disk.</summary>
     event Action? StorageChanged;
 
-    void Touch();
+    void MarkActive();
 
-    void EnterCircuit();
+    void OnTabOpened();
 
-    void ExitCircuit();
+    void OnTabClosed();
 
     string ReserveUniqueFileName(
         string baseName,
@@ -66,26 +66,31 @@ public interface IUserWorkspace : IDisposable
     long GetUsedBytes();
 
     /// <summary>
-    /// Deletes unreferenced, unreserved files older than <paramref name="minAge"/>
+    /// Deletes unused, unreserved files older than <paramref name="minAge"/>
     /// inside this workspace (oldest first). When <paramref name="bytesToFree"/> is set,
     /// stops as soon as at least that many bytes have been reclaimed.
     /// </summary>
-    WorkspaceSweepResult EvictUnreferencedFiles(TimeSpan minAge, long? bytesToFree = null);
+    FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null);
 
     /// <summary>
     /// Throws <see cref="Services.AudioLimitExceededException"/> when writing
-    /// <paramref name="additionalBytes"/> more would exceed the quota, and returns
-    /// remaining available bytes before the write. Call with zero after a write to
-    /// verify the workspace is still within its quota.
+    /// <paramref name="requiredBytes"/> more would exceed the quota, and returns
+    /// remaining available bytes before the write.
     /// </summary>
-    long EnsureCapacity(long additionalBytes);
+    long EnsureSpaceAvailable(long requiredBytes);
+
+    /// <summary>
+    /// Verifies the workspace is still within its disk quota after writing a file.
+    /// Throws <see cref="Services.AudioLimitExceededException"/> if exceeded.
+    /// </summary>
+    void VerifyWithinQuota();
 
     /// <summary>
     /// Atomically checks quota and reserves <paramref name="bytes"/> for an
     /// in-flight write (such as concurrent direct uploads), preventing TOCTOU races.
     /// Dispose the returned reservation once the write completes or fails.
     /// </summary>
-    WorkspaceCapacityReservation ReserveCapacity(long bytes);
+    SpaceReservation ReserveSpace(long bytes);
 
     /// <summary>Invalidates cached disk usage and notifies UI listeners.</summary>
     void NotifyStorageChanged();
@@ -100,11 +105,11 @@ public interface IUserWorkspace : IDisposable
         CancellationToken cancellationToken = default);
 }
 
-public sealed class WorkspaceCapacityReservation : IDisposable
+public sealed class SpaceReservation : IDisposable
 {
     private Action? _release;
 
-    internal WorkspaceCapacityReservation(long remainingBytesBeforeReservation, Action release)
+    internal SpaceReservation(long remainingBytesBeforeReservation, Action release)
     {
         RemainingBytes = remainingBytesBeforeReservation;
         _release = release;

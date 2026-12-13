@@ -2,7 +2,7 @@ namespace SoundChanger.Core.Tenancy;
 
 public interface IUserContext
 {
-    UserContextSnapshot Current { get; }
+    CurrentUser Current { get; }
 
     string WorkspaceKey => Current.WorkspaceKey;
 

@@ -179,11 +179,11 @@ public sealed class CutterService
 
             // Fail fast before waiting in queue, then re-verify inside the slot.
             AudioSizeEstimator.EnsureWavSizeAllowed(estimatedBytes, normalized.OutputFormat);
-            _workspace.EnsureCapacity(estimatedBytes);
+            _workspace.EnsureSpaceAvailable(estimatedBytes);
 
             await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
             {
-                _workspace.EnsureCapacity(estimatedBytes);
+                _workspace.EnsureSpaceAvailable(estimatedBytes);
 
                 await AudioProcessor.CutAsync(
                     source.FilePath,
@@ -193,7 +193,7 @@ public sealed class CutterService
 
                 try
                 {
-                    _workspace.EnsureCapacity(0);
+                    _workspace.VerifyWithinQuota();
                 }
                 catch
                 {
@@ -212,7 +212,7 @@ public sealed class CutterService
             cutter.Created = true;
             cutter.IsChanged = true;
 
-            _workspace.Touch();
+            _workspace.MarkActive();
             _workspace.NotifyStorageChanged();
             return cutter;
         }

@@ -11,8 +11,8 @@ public static class WebApplicationExtensions
 {
     public static async Task InitializeSoundChangerAsync(this WebApplication app)
     {
-        var clearService = app.Services.GetRequiredService<IClearService>();
-        await clearService.ClearFiles();
+        var audioCleaner = app.Services.GetRequiredService<IAudioCleaner>();
+        await audioCleaner.CleanOnStartupAsync();
 
         var dpDiagnostics = app.Services.GetRequiredService<DataProtectionDiagnostics>();
         if (dpDiagnostics.KeysUnencrypted && app.Environment.IsProduction())
@@ -78,8 +78,8 @@ public static class WebApplicationExtensions
 
         if (accessOptions.RequireSignIn)
         {
-            blazorHub.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
-            fallback.RequireAuthorization(WorkspaceClaims.AppAccessPolicyName);
+            blazorHub.RequireAuthorization(AuthConstants.AppAccessPolicyName);
+            fallback.RequireAuthorization(AuthConstants.AppAccessPolicyName);
         }
 
         return app;

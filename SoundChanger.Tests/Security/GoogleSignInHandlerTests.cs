@@ -39,7 +39,7 @@ public class GoogleSignInHandlerTests
 
         Assert.Null(context.Result);
         Assert.Equal("google:123456", identity.FindFirst(ClaimTypes.NameIdentifier)?.Value);
-        Assert.Equal("https://img.example/alice.png", identity.FindFirst(WorkspaceClaims.AvatarUrl)?.Value);
+        Assert.Equal("https://img.example/alice.png", identity.FindFirst(AuthConstants.AvatarUrlClaim)?.Value);
 
         var profile = await harness.UserStore.GetAsync("google:123456", ct);
         Assert.NotNull(profile);

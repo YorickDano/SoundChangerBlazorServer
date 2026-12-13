@@ -4,17 +4,17 @@ using SoundChanger.Core.Tenancy;
 namespace SoundChangerBlazorServer.Security;
 
 /// <summary>
-/// Tracks open Blazor Server circuits against their <see cref="IUserWorkspace"/>
-/// so background idle eviction never removes a workspace with an active tab.
+/// Tracks open Blazor Server tabs against their <see cref="IUserWorkspace"/>
+/// so background cleanup never removes a workspace with an active tab.
 /// </summary>
-public sealed class WorkspaceCircuitHandler : CircuitHandler, IDisposable
+public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
 {
     private readonly CircuitUserContext _userContext;
     private readonly IUserWorkspaceManager _workspaceManager;
-    private IUserWorkspace? _leasedWorkspace;
+    private IUserWorkspace? _workspace;
     private int _released;
 
-    public WorkspaceCircuitHandler(
+    public WorkspaceTabTracker(
         CircuitUserContext userContext,
         IUserWorkspaceManager workspaceManager)
     {
@@ -24,26 +24,26 @@ public sealed class WorkspaceCircuitHandler : CircuitHandler, IDisposable
 
     public override async Task OnCircuitOpenedAsync(Circuit circuit, CancellationToken cancellationToken)
     {
-        var snapshot = await _userContext.EnsureInitializedAsync().ConfigureAwait(false);
-        var workspace = _workspaceManager.GetOrCreate(snapshot.WorkspaceKey);
-        workspace.EnterCircuit();
-        _leasedWorkspace = workspace;
+        var user = await _userContext.EnsureInitializedAsync().ConfigureAwait(false);
+        var workspace = _workspaceManager.GetOrCreate(user.WorkspaceKey);
+        workspace.OnTabOpened();
+        _workspace = workspace;
     }
 
     public override Task OnCircuitClosedAsync(Circuit circuit, CancellationToken cancellationToken)
     {
-        ReleaseLease();
+        ReleaseTab();
         return Task.CompletedTask;
     }
 
-    public void Dispose() => ReleaseLease();
+    public void Dispose() => ReleaseTab();
 
-    private void ReleaseLease()
+    private void ReleaseTab()
     {
         if (Interlocked.Exchange(ref _released, 1) == 0)
         {
-            _leasedWorkspace?.ExitCircuit();
-            _leasedWorkspace = null;
+            _workspace?.OnTabClosed();
+            _workspace = null;
         }
     }
 }

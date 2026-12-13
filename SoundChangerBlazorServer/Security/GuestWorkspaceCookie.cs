@@ -1,13 +1,12 @@
 using System.Security.Cryptography;
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.DataProtection;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;
 
-public static class WorkspaceCookieHelper
+public static class GuestWorkspaceCookie
 {
-    public static string? TryReadGuestKey(
+    public static string? TryReadKey(
         HttpContext httpContext,
         IDataProtector protector,
         ILogger? logger = null)
@@ -15,7 +14,7 @@ public static class WorkspaceCookieHelper
         ArgumentNullException.ThrowIfNull(httpContext);
         ArgumentNullException.ThrowIfNull(protector);
 
-        if (!httpContext.Request.Cookies.TryGetValue(WorkspaceClaims.WorkspaceCookieName, out var rawCookie)
+        if (!httpContext.Request.Cookies.TryGetValue(AuthConstants.GuestWorkspaceCookieName, out var rawCookie)
             || string.IsNullOrWhiteSpace(rawCookie))
         {
             return null;
@@ -35,7 +34,7 @@ public static class WorkspaceCookieHelper
         }
     }
 
-    public static void AppendGuestCookie(
+    public static void SetKey(
         HttpContext httpContext,
         IDataProtector protector,
         string guestKey,
@@ -46,7 +45,7 @@ public static class WorkspaceCookieHelper
 
         var protectedKey = protector.Protect(guestKey);
         httpContext.Response.Cookies.Append(
-            WorkspaceClaims.WorkspaceCookieName,
+            AuthConstants.GuestWorkspaceCookieName,
             protectedKey,
             new CookieOptions
             {
@@ -59,12 +58,12 @@ public static class WorkspaceCookieHelper
             });
     }
 
-    public static void DeleteGuestCookie(HttpContext httpContext)
+    public static void Delete(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
 
         httpContext.Response.Cookies.Delete(
-            WorkspaceClaims.WorkspaceCookieName,
+            AuthConstants.GuestWorkspaceCookieName,
             new CookieOptions
             {
                 HttpOnly = true,
@@ -72,20 +71,5 @@ public static class WorkspaceCookieHelper
                 Secure = httpContext.Request.IsHttps,
                 Path = "/"
             });
-    }
-
-    public static async Task<bool> ValidateAntiforgeryAsync(
-        HttpContext httpContext,
-        IAntiforgery antiforgery)
-    {
-        try
-        {
-            await antiforgery.ValidateRequestAsync(httpContext).ConfigureAwait(false);
-            return true;
-        }
-        catch (AntiforgeryValidationException)
-        {
-            return false;
-        }
     }
 }

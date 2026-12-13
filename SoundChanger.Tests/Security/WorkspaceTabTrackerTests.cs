@@ -7,10 +7,10 @@ using SoundChangerBlazorServer.Security;
 namespace SoundChanger.Tests.Security;
 
 [TestCategory(TestCategory.Unit)]
-public class WorkspaceCircuitHandlerTests
+public class WorkspaceTabTrackerTests
 {
     [Fact]
-    public async Task OpenCloseAndDispose_LeasesCircuitAndReleasesExactlyOnce()
+    public async Task OpenCloseAndDispose_TracksActiveTabAndReleasesExactlyOnce()
     {
         using var workspaces = new TestWorkspaceManager();
         var workspace = workspaces.CreateGuestWorkspace(out var guestKey);
@@ -18,16 +18,16 @@ public class WorkspaceCircuitHandlerTests
         var userContext = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(principal));
         var ct = TestContext.Current.CancellationToken;
 
-        using var handler = new WorkspaceCircuitHandler(userContext, workspaces.Manager);
+        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Manager);
 
-        await handler.OnCircuitOpenedAsync(null!, ct);
-        Assert.Equal(1, workspace.ActiveCircuits);
+        await tracker.OnCircuitOpenedAsync(null!, ct);
+        Assert.Equal(1, workspace.ActiveTabs);
 
-        await handler.OnCircuitClosedAsync(null!, ct);
-        Assert.Equal(0, workspace.ActiveCircuits);
+        await tracker.OnCircuitClosedAsync(null!, ct);
+        Assert.Equal(0, workspace.ActiveTabs);
 
         // Repeated close or Dispose must remain idempotent and never decrement below 0.
-        handler.Dispose();
-        Assert.Equal(0, workspace.ActiveCircuits);
+        tracker.Dispose();
+        Assert.Equal(0, workspace.ActiveTabs);
     }
 }

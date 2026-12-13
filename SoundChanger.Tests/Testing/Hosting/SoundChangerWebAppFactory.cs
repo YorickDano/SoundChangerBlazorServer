@@ -87,8 +87,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
             {
                 var cleanupDescriptors = services
                     .Where(d => d.ServiceType == typeof(IHostedService)
-                                && (d.ImplementationType == typeof(WorkspaceIdleCleanupService)
-                                    || d.ImplementationType == typeof(StorageJanitor)))
+                                && d.ImplementationType == typeof(StorageCleanupWorker))
                     .ToList();
                 foreach (var descriptor in cleanupDescriptors)
                 {

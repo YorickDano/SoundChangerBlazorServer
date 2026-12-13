@@ -27,7 +27,7 @@ public sealed class WorkspaceIdentityMiddleware
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
-        _protector = dataProtectionProvider.CreateProtector(WorkspaceClaims.WorkspaceCookieProtectorPurpose);
+        _protector = dataProtectionProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
         _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
         _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -48,12 +48,12 @@ public sealed class WorkspaceIdentityMiddleware
             {
                 var workspaceKey = WorkspaceKey.ForUser(userId);
                 AttachWorkspaceIdentity(context, workspaceKey, cookiesUnavailable: false);
-                TouchIfPresent(workspaceKey);
+                MarkActiveIfPresent(workspaceKey);
             }
         }
         else
         {
-            var guestKey = WorkspaceCookieHelper.TryReadGuestKey(context, _protector, _logger);
+            var guestKey = GuestWorkspaceCookie.TryReadKey(context, _protector, _logger);
             var cookiesUnavailable = false;
 
             if (guestKey is null)
@@ -67,7 +67,7 @@ public sealed class WorkspaceIdentityMiddleware
 
                 if (!context.Response.HasStarted && !context.WebSockets.IsWebSocketRequest)
                 {
-                    WorkspaceCookieHelper.AppendGuestCookie(
+                    GuestWorkspaceCookie.SetKey(
                         context,
                         _protector,
                         guestKey,
@@ -76,7 +76,7 @@ public sealed class WorkspaceIdentityMiddleware
             }
 
             AttachWorkspaceIdentity(context, guestKey, cookiesUnavailable);
-            TouchIfPresent(guestKey);
+            MarkActiveIfPresent(guestKey);
         }
 
         await _next(context).ConfigureAwait(false);
@@ -87,19 +87,19 @@ public sealed class WorkspaceIdentityMiddleware
         string workspaceKey,
         bool cookiesUnavailable)
     {
-        if (context.User.HasClaim(c => c.Type == WorkspaceClaims.WorkspaceKey))
+        if (context.User.HasClaim(c => c.Type == AuthConstants.WorkspaceKeyClaim))
         {
             return;
         }
 
         var claims = new List<Claim>(2)
         {
-            new(WorkspaceClaims.WorkspaceKey, workspaceKey)
+            new(AuthConstants.WorkspaceKeyClaim, workspaceKey)
         };
 
         if (cookiesUnavailable)
         {
-            claims.Add(new Claim(WorkspaceClaims.CookiesUnavailable, "true"));
+            claims.Add(new Claim(AuthConstants.CookiesUnavailableClaim, "true"));
         }
 
         // Passing no authenticationType keeps IsAuthenticated == false for guests
@@ -133,7 +133,7 @@ public sealed class WorkspaceIdentityMiddleware
     /// </summary>
     private static void AttachClientIp(HttpContext context)
     {
-        if (context.User.HasClaim(c => c.Type == WorkspaceClaims.ClientIp))
+        if (context.User.HasClaim(c => c.Type == AuthConstants.ClientIpClaim))
         {
             return;
         }
@@ -141,7 +141,7 @@ public sealed class WorkspaceIdentityMiddleware
         var partition = ToRateLimitPartition(context.Connection.RemoteIpAddress);
         if (partition is not null)
         {
-            context.User.AddIdentity(new ClaimsIdentity(new[] { new Claim(WorkspaceClaims.ClientIp, partition) }));
+            context.User.AddIdentity(new ClaimsIdentity(new[] { new Claim(AuthConstants.ClientIpClaim, partition) }));
         }
     }
 
@@ -171,11 +171,11 @@ public sealed class WorkspaceIdentityMiddleware
         return new IPAddress(bytes) + "/64";
     }
 
-    private void TouchIfPresent(string workspaceKey)
+    private void MarkActiveIfPresent(string workspaceKey)
     {
         if (_workspaceManager.TryGet(workspaceKey, out var workspace))
         {
-            workspace?.Touch();
+            workspace?.MarkActive();
         }
     }
 }

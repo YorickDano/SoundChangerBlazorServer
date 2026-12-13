@@ -79,7 +79,7 @@ public sealed class ActionRateLimiter : IDisposable
     /// Consumes one permit for <paramref name="action"/> or throws
     /// <see cref="RateLimitExceededException"/> when the caller is over the limit.
     /// </summary>
-    public void EnsureAllowed(RateLimitedAction action, UserContextSnapshot caller)
+    public void EnsureAllowed(RateLimitedAction action, CurrentUser caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
 
@@ -113,7 +113,7 @@ public sealed class ActionRateLimiter : IDisposable
         }
     }
 
-    public static string GetPartitionKey(UserContextSnapshot caller)
+    public static string GetPartitionKey(CurrentUser caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
 

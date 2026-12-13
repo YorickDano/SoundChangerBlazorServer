@@ -18,7 +18,7 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
         using var volumes = new ContainerVolumePair();
 
         // Pre-seed a sentinel DB file in /app/App_Data and an ephemeral audio file in /app/App_Data/Audio
-        // to verify container restart preserves account storage while ClearService cleans Audio/.
+        // to verify container restart preserves account storage while AudioCleaner cleans Audio/.
         var persistedDbPath = Path.Combine(volumes.AppDataDir, "youtube-cache.db");
         await File.WriteAllTextAsync(persistedDbPath, "persisted-db-sentinel", ct);
         var ephemeralAudioDir = Path.Combine(volumes.AppDataDir, "Audio", "g_staleworkspace123456");
