@@ -110,31 +110,35 @@ public sealed class YoutubeSearchCache : IDisposable
             return cached;
         }
 
-        while (true)
+        var load = GetOrCreateInFlight(key, factory, shouldCache);
+        if (load.IsValueCreated && load.Value.IsCompleted && !load.Value.IsCompletedSuccessfully)
         {
-            Lazy<Task<object>>? created = null;
-            created = new Lazy<Task<object>>(() =>
-            {
-                var task = LoadAndCacheAsync(key, created!, factory, shouldCache);
-                ObserveFault(task);
-                return task;
-            });
-
-            var load = _inFlight.GetOrAdd(key, created);
-            var loadTask = load.Value;
-
-            if (!ReferenceEquals(load, created) && loadTask.IsCompleted && !loadTask.IsCompletedSuccessfully)
-            {
-                _inFlight.TryRemove(KeyValuePair.Create(key, load));
-                continue;
-            }
-
-            var result = await loadTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return (T)result;
+            _inFlight.TryRemove(KeyValuePair.Create(key, load));
+            load = GetOrCreateInFlight(key, factory, shouldCache);
         }
+
+        var result = await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return (T)result;
     }
 
     public void Dispose() => _cache.Dispose();
+
+    private Lazy<Task<object>> GetOrCreateInFlight<T>(
+        string key,
+        Func<Task<T>> factory,
+        Func<T, bool>? shouldCache)
+        where T : class
+    {
+        Lazy<Task<object>>? created = null;
+        created = new Lazy<Task<object>>(() =>
+        {
+            var task = LoadAndCacheAsync(key, created!, factory, shouldCache);
+            ObserveFault(task);
+            return task;
+        });
+
+        return _inFlight.GetOrAdd(key, created);
+    }
 
     private async Task<object> LoadAndCacheAsync<T>(
         string key,
