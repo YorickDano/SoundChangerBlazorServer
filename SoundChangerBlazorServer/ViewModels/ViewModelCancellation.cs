@@ -18,7 +18,7 @@ internal sealed class ViewModelCancellation : IDisposable
 
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    public bool IsCancellationRequested => IsDisposed || _token.IsCancellationRequested;
+    public bool IsCancellationRequested => IsDisposed;
 
     public CancellationToken Token => IsDisposed ? new CancellationToken(canceled: true) : _token;
 
@@ -49,6 +49,8 @@ internal sealed class ViewModelCancellation : IDisposable
         CancellationToken externalToken,
         T? onLifetimeCanceled = default)
     {
+        ArgumentNullException.ThrowIfNull(action);
+
         using var linkedCts = CreateLinked(externalToken);
         try
         {
@@ -67,14 +69,7 @@ internal sealed class ViewModelCancellation : IDisposable
             return;
         }
 
-        try
-        {
-            _cts.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-
+        _cts.Cancel();
         _cts.Dispose();
     }
 

@@ -17,15 +17,15 @@ public sealed class ContainerWorkspaceIsolationTests(SoundChangerDockerFixture e
             using var firstA = await clientA.GetAsync("/", ct);
             using var firstB = await clientB.GetAsync("/", ct);
 
-            var cookieA = DockerTestAssertions.ExtractCookieValue(firstA, DockerTestAssertions.WorkspaceCookieName);
-            var cookieB = DockerTestAssertions.ExtractCookieValue(firstB, DockerTestAssertions.WorkspaceCookieName);
+            var cookieA = HttpCookieAssertions.ExtractCookieValue(firstA, HttpCookieAssertions.WorkspaceCookieName);
+            var cookieB = HttpCookieAssertions.ExtractCookieValue(firstB, HttpCookieAssertions.WorkspaceCookieName);
 
             Assert.False(string.IsNullOrWhiteSpace(cookieA));
             Assert.NotEqual(cookieA, cookieB);
 
             using var secondA = await clientA.GetAsync("/", ct);
             Assert.Equal(HttpStatusCode.OK, secondA.StatusCode);
-            Assert.False(DockerTestAssertions.HasSetCookie(secondA, DockerTestAssertions.WorkspaceCookieName));
+            Assert.False(HttpCookieAssertions.HasSetCookie(secondA, HttpCookieAssertions.WorkspaceCookieName));
         }, TestContext.Current.CancellationToken);
 
     [Theory]

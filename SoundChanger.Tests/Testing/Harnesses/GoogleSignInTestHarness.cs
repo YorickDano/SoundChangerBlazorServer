@@ -19,18 +19,18 @@ internal sealed class GoogleSignInTestHarness : IDisposable
 
     public GoogleSignInTestHarness(Action<AccessOptions>? configureAccess = null)
     {
-        Database = Track(new SqliteTestDatabase("users.db"));
+        Database = Track(new TestSqliteDatabase("users.db"));
         UserStore = Database.CreateUserStore();
         WorkspaceManager = Track(new TestWorkspaceManager());
 
         _services = Track(new ServiceCollection()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
             .AddSingleton<IUserStore>(UserStore)
-            .AddSingleton<IUserWorkspaceManager>(WorkspaceManager.Manager)
+            .AddSingleton<IUserWorkspaceManager>(WorkspaceManager.Instance)
             .BuildServiceProvider());
     }
 
-    public SqliteTestDatabase Database { get; }
+    public TestSqliteDatabase Database { get; }
 
     public SqliteUserStore UserStore { get; }
 

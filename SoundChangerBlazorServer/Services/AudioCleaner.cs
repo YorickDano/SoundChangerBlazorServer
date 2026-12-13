@@ -12,7 +12,7 @@ namespace SoundChangerBlazorServer.Services;
 /// </summary>
 public sealed class AudioCleaner : IAudioCleaner
 {
-    public const string TempWaveSearchPattern = "soundchanger-*.wav";
+    public const string TempWavSearchPattern = "soundchanger-*.wav";
 
     private readonly AudioStorageOptions _storageOptions;
     private readonly AudioLimitsOptions _limits;
@@ -78,7 +78,7 @@ public sealed class AudioCleaner : IAudioCleaner
                 }
             }
 
-            var cleanedTemp = DeleteExpiredTempFiles();
+            var cleanedTemp = DeleteExpiredTempFiles(cancellationToken);
             if (cleanedTemp.FilesRemoved > 0)
             {
                 _logger.LogInformation(
@@ -89,7 +89,7 @@ public sealed class AudioCleaner : IAudioCleaner
         }, cancellationToken);
     }
 
-    public FileCleanupResult DeleteExpiredTempFiles()
+    public FileCleanupResult DeleteExpiredTempFiles(CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(_tempDirectory) || !Directory.Exists(_tempDirectory))
         {
@@ -105,8 +105,10 @@ public sealed class AudioCleaner : IAudioCleaner
 
         try
         {
-            foreach (var file in new DirectoryInfo(_tempDirectory).EnumerateFiles(TempWaveSearchPattern))
+            foreach (var file in new DirectoryInfo(_tempDirectory).EnumerateFiles(TempWavSearchPattern))
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (file.LastWriteTimeUtc > cutoffUtc)
                 {
                     continue;
@@ -119,8 +121,16 @@ public sealed class AudioCleaner : IAudioCleaner
                 }
             }
         }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or UnauthorizedAccessException or IOException)
+        catch (DirectoryNotFoundException)
         {
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogWarning(ex, "Permission denied while scanning temp directory '{TempDirectory}'.", _tempDirectory);
+        }
+        catch (IOException ex)
+        {
+            _logger.LogDebug(ex, "I/O error while scanning temp directory '{TempDirectory}'.", _tempDirectory);
         }
 
         return new FileCleanupResult(removed, freed);

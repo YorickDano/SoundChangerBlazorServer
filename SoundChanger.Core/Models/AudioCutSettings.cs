@@ -14,5 +14,19 @@ public sealed class AudioCutSettings
     public double FadeOutSeconds { get; set; }
     public double CrossfadeSeconds { get; set; }
     public AudioOutputFormat OutputFormat { get; set; } = AudioOutputFormat.Mp3;
-    public int Mp3Bitrate { get; set; } = AudioProcessor.DefaultMp3Bitrate;
+    public int Mp3BitrateKbps { get; set; } = AudioProcessor.DefaultMp3BitrateKbps;
+
+    public void Normalize()
+    {
+        FadeInSeconds = double.IsFinite(FadeInSeconds)
+            ? Math.Clamp(FadeInSeconds, 0, AudioCutSampleProvider.MaxFadeSeconds)
+            : 0;
+        FadeOutSeconds = double.IsFinite(FadeOutSeconds)
+            ? Math.Clamp(FadeOutSeconds, 0, AudioCutSampleProvider.MaxFadeSeconds)
+            : 0;
+        CrossfadeSeconds = double.IsFinite(CrossfadeSeconds)
+            ? Math.Clamp(CrossfadeSeconds, 0, AudioCutSampleProvider.MaxCrossfadeSeconds)
+            : 0;
+        Mp3BitrateKbps = Math.Clamp(Mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
+    }
 }

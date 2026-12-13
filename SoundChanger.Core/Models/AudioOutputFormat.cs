@@ -1,8 +1,7 @@
-namespace SoundChanger.Core.Models
+namespace SoundChanger.Core.Models;
+
+public enum AudioOutputFormat
 {
-    public enum AudioOutputFormat
-    {
-        Mp3,
-        Wav
-    }
+    Mp3,
+    Wav
 }

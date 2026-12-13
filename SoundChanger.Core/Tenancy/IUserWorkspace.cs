@@ -60,7 +60,7 @@ public interface IUserWorkspace : IDisposable
     void ReleaseReservedPaths(params string[] paths);
 
     /// <summary>Returns normalized full file paths currently reserved by in-flight writes.</summary>
-    IReadOnlyCollection<string> GetReservedPaths();
+    IReadOnlySet<string> GetReservedPaths();
 
     /// <summary>Authoritative bytes currently stored on disk under <see cref="RootPath"/>.</summary>
     long GetUsedBytes();
@@ -74,10 +74,9 @@ public interface IUserWorkspace : IDisposable
 
     /// <summary>
     /// Throws <see cref="Services.AudioLimitExceededException"/> when writing
-    /// <paramref name="requiredBytes"/> more would exceed the quota, and returns
-    /// remaining available bytes before the write.
+    /// <paramref name="requiredBytes"/> more would exceed the quota.
     /// </summary>
-    long EnsureSpaceAvailable(long requiredBytes);
+    void EnsureSpaceAvailable(long requiredBytes);
 
     /// <summary>
     /// Verifies the workspace is still within its disk quota after writing a file.
@@ -103,23 +102,4 @@ public interface IUserWorkspace : IDisposable
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
         CancellationToken cancellationToken = default);
-}
-
-public sealed class SpaceReservation : IDisposable
-{
-    private Action? _release;
-
-    internal SpaceReservation(long remainingBytesBeforeReservation, Action release)
-    {
-        RemainingBytes = remainingBytesBeforeReservation;
-        _release = release;
-    }
-
-    /// <summary>Bytes available before this reservation was applied.</summary>
-    public long RemainingBytes { get; }
-
-    public void Dispose()
-    {
-        Interlocked.Exchange(ref _release, null)?.Invoke();
-    }
 }

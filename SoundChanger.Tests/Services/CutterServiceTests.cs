@@ -1,0 +1,78 @@
+using SoundChanger.Core.Services;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fixtures;
+using SoundChangerBlazorServer.Services;
+
+namespace SoundChanger.Tests.Services;
+
+[TestCategory(TestCategory.Unit)]
+public class CutterServiceTests
+{
+    [Fact]
+    public async Task LoadAndDelete_IsolatesCutsStrictlyPerWorkspace()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        var ct = TestContext.Current.CancellationToken;
+
+        var wsA = workspaces.CreateGuestWorkspace(out _);
+        var wsB = workspaces.CreateGuestWorkspace(out _);
+        workspaces.AddWaveTrack(wsA, "songA.wav", seconds: 2.0);
+        workspaces.AddWaveTrack(wsB, "songB.wav", seconds: 2.0);
+
+        var cutterA = new CutterService(wsA);
+        var cutterB = new CutterService(wsB);
+
+        var cutB = await cutterB.CutAsync(
+            wsB.AudioService.GetCurrentTrack()!,
+            TestAudioData.WavCut(0.2, 1.0),
+            ct);
+
+        var stateA = await cutterA.LoadAsync(ct);
+        var stateB = await cutterB.LoadAsync(ct);
+
+        Assert.Empty(stateA.SavedCuts);
+        Assert.Single(stateB.SavedCuts);
+
+        // User A cannot delete a cut file belonging to User B's workspace.
+        var deleted = await cutterA.DeleteCutAsync(cutB, ct);
+        Assert.False(deleted);
+        Assert.True(File.Exists(cutB.FullPath));
+    }
+
+    [Fact]
+    public async Task CutAsync_AllowsShortClipOfLongerTrackWithinQuotaAndFiresStorageChanged()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.7));
+        var storageNotifications = 0;
+        testWs.UserWorkspace.StorageChanged += () => Interlocked.Increment(ref storageNotifications);
+
+        var source = testWs.AddWaveTrack("source.wav", seconds: 3.0, populateDuration: true);
+        var cutter = new CutterService(testWs.UserWorkspace);
+
+        var cut = await cutter.CutAsync(source, TestAudioData.WavCut(0.5, 1.0), ct);
+
+        Assert.True(File.Exists(cut.FullPath));
+        Assert.InRange(cut.Duration.TotalSeconds, 0.4, 0.6);
+        Assert.True(storageNotifications >= 1);
+
+        var beforeDelete = storageNotifications;
+        Assert.True(await cutter.DeleteCutAsync(cut, ct));
+        Assert.True(storageNotifications > beforeDelete);
+    }
+
+    [Fact]
+    public async Task CutAsync_RejectsCutExceedingQuotaWithoutLeavingFileBehind()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.30));
+        var source = testWs.AddWaveTrack("source.wav", seconds: 1.5, populateDuration: true);
+        var cutter = new CutterService(testWs.UserWorkspace);
+
+        await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+            cutter.CutAsync(source, TestAudioData.WavCut(0.0, 1.0), ct));
+
+        Assert.Single(testWs.Files);
+    }
+}

@@ -57,7 +57,7 @@ public static class ExternalToolsStartupCheck
 
     private static bool IsToolAvailable(string target, string[] searchDirs, string[] extensions)
     {
-        if (ExternalToolsOptions.HasPathSegment(target))
+        if (ExternalToolsOptions.IsExplicitPath(target))
         {
             return ExistsAtPath(target, extensions);
         }
@@ -120,6 +120,6 @@ public static class ExternalToolsStartupCheck
             return pathExtEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
-        return Path.DirectorySeparatorChar == '\\' ? WindowsFallbackExtensions : [];
+        return OperatingSystem.IsWindows() ? WindowsFallbackExtensions : [];
     }
 }

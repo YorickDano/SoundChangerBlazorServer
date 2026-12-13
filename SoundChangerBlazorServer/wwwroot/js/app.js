@@ -1,14 +1,13 @@
 ﻿// =============
 // SoundChanger - Browser JavaScript Utilities
 // =============
-// Provides drag-and-drop support for file inputs and audio playback utilities.
-// All functions are exposed to the Blazor runtime via window.* for JS interop.
+// Lightweight global utilities always needed across pages: drag-and-drop for
+// Blazor InputFile and small DOM/download helpers under window.soundChanger.
 
 (() => {
   let dragAndDropInitialized = false;
 
-  // Initialize drag-and-drop support for Blazor InputFile components
-  window.initDragAndDrop = () => {
+  function initDragAndDrop() {
     if (dragAndDropInitialized) {
       return;
     }
@@ -31,7 +30,6 @@
         return;
       }
 
-      // Ignore transitions between child elements inside the same dropzone.
       if (event.relatedTarget && label.contains(event.relatedTarget)) {
         return;
       }
@@ -60,38 +58,33 @@
     document.addEventListener('dragover', dragOver);
     document.addEventListener('dragleave', dragLeave);
     document.addEventListener('drop', drop);
-  };
+  }
 
-  // Set the volume of an audio HTML element
-  window.setAudioVolume = (elementId, volume) => {
-    const element = document.getElementById(elementId);
-    if (element && typeof volume === 'number' && Number.isFinite(volume)) {
-      element.volume = Math.max(0, Math.min(1, volume));
+  window.soundChanger = {
+    triggerDownload(fileName, url) {
+      if (!url) {
+        return;
+      }
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', fileName || 'download');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    },
+
+    scrollToElement(elementId) {
+      const element = document.getElementById(elementId);
+      if (element) {
+        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
   };
 
-  // Trigger a file download from a given URL
-  window.downloadFileFromFile = (fileName, url) => {
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', fileName || 'download');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // Smoothly scroll a target section into view
-  window.scrollToElement = (elementId) => {
-    const element = document.getElementById(elementId);
-    if (element) {
-      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
-  // Initialize when the DOM is ready
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', window.initDragAndDrop, { once: true });
+    document.addEventListener('DOMContentLoaded', initDragAndDrop, { once: true });
   } else {
-    window.initDragAndDrop();
+    initDragAndDrop();
   }
 })();

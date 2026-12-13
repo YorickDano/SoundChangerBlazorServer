@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using SoundChanger.Core.Options;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
 
@@ -7,7 +6,7 @@ namespace SoundChanger.Tests.Testing.Harnesses;
 
 /// <summary>
 /// Generic fluent configuration extensions for <see cref="TestServiceContainer"/> and its
-/// typed harness subclasses, avoiding repetitive <c>new</c> method hiding in each harness.
+/// typed harness subclasses.
 /// </summary>
 internal static class TestServiceContainerExtensions
 {
@@ -29,13 +28,6 @@ internal static class TestServiceContainerExtensions
         where T : TestServiceContainer
     {
         container.ApplyRateLimit(configure);
-        return container;
-    }
-
-    public static T WithGoogleOAuth<T>(this T container, Action<GoogleOAuthSettings> configure)
-        where T : TestServiceContainer
-    {
-        container.ApplyGoogleOAuth(configure);
         return container;
     }
 

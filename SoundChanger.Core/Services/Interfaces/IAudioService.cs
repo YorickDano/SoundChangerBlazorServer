@@ -1,5 +1,4 @@
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Services.Enums;
 
 namespace SoundChanger.Core.Services.Interfaces;
 
@@ -13,42 +12,38 @@ public interface IAudioService
 
     string WorkspaceRootPath { get; }
 
-    bool Any();
+    bool HasTracks { get; }
 
-    AudioFile GetCurrentFile();
+    AudioFile? GetCurrentTrack();
 
     AudioFile? TryGetById(int id);
 
-    IReadOnlyList<AudioFile> GetList();
+    IReadOnlyList<AudioFile> GetTracks();
 
-    bool CanReturnToPrevious();
+    bool CanSelectPreviousTrack();
 
-    void ReturnTo(int id);
+    void SelectTrack(int id);
 
-    void ReturnToPrevious();
+    void SelectPreviousTrack();
 
-    void UpdateCurrentToLast();
+    void DeleteTrack(int id);
 
-    void Delete(int id);
+    long GetTotalSizeBytes();
 
-    double GetAllSize(SizeType type = SizeType.Megabyte);
+    AudioFile AddTrack(AudioFile track);
 
-    void AddAudio(AudioFile audio);
+    void ImportTracks(IEnumerable<AudioFile> tracks, AudioFile? preferredCurrent = null);
 
-    void ImportFiles(IEnumerable<AudioFile> files, AudioFile? preferredCurrent = null);
+    Task<bool> LoadYoutubeVideoAsync(string videoId, CancellationToken cancellationToken = default);
 
-    Task<bool> LoadAudio(string videoId, CancellationToken cancellationToken = default);
+    Task ApplyEffectsAsync(int sourceId, AudioEffectsSettings settings, CancellationToken cancellationToken = default);
 
-    Task ChangeSound(AudioFileChangeSettings settings, CancellationToken cancellationToken = default);
+    Task<AudioFile> ConvertCurrentToMp3Async(CancellationToken cancellationToken = default);
 
-    Task ChangeSound(int sourceId, AudioFileChangeSettings settings, CancellationToken cancellationToken = default);
-
-    Task<AudioFile> ConvertCurrentToMp3(CancellationToken cancellationToken = default);
-
-    Task<AudioFile> ConvertToMp3(int sourceId, CancellationToken cancellationToken = default);
+    Task<AudioFile> ConvertToMp3Async(int sourceId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns true when the original (unmodified) track for <paramref name="videoId"/>
+    /// Returns true when the original (unprocessed) track for <paramref name="videoId"/>
     /// is already loaded and present on disk in this workspace.
     /// </summary>
     bool HasLoadedVideo(string videoId);
@@ -63,5 +58,5 @@ public interface IAudioService
     /// Returns normalized full file paths currently referenced by the workspace
     /// library or converted MP3 cache, so storage cleanup never deletes them.
     /// </summary>
-    IReadOnlyCollection<string> GetReferencedPaths();
+    IReadOnlySet<string> GetReferencedPaths();
 }

@@ -12,11 +12,9 @@ using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
-using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.OAuth;
@@ -27,7 +25,7 @@ namespace SoundChanger.Tests.Testing.Harnesses;
 /// <summary>
 /// Lightweight DI-backed test container pre-populated with safe, deterministic test defaults.
 /// Resolving services and ViewModels through DI prevents constructor changes from cascading
-/// across dozens of unit tests and guarantees deterministic disposal of all owned resources.
+/// across unit tests and guarantees deterministic disposal of all owned resources.
 /// </summary>
 internal class TestServiceContainer : IDisposable, IAsyncDisposable
 {
@@ -39,26 +37,21 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
     public TestServiceContainer(
         FakeTimeProvider? clock = null,
         AudioLimitsOptions? audioLimits = null,
-        FakeYoutubeDownloader? downloader = null,
-        string? workspaceKey = null)
+        FakeYoutubeDownloader? downloader = null)
     {
-        Clock = clock ?? TestOptions.Clock();
+        Clock = clock ?? TestClock.Create();
         Downloader = downloader ?? new FakeYoutubeDownloader();
         Workspace = Track(new TestWorkspace(
-            workspaceKey: workspaceKey,
             limits: audioLimits,
             downloader: Downloader,
             clock: Clock));
-        UserContext = workspaceKey is not null && !WorkspaceKey.IsGuest(workspaceKey)
-            ? FakeUserContext.Authenticated()
-            : FakeUserContext.Guest(Workspace.WorkspaceKey);
+        UserContext = FakeUserContext.Guest(Workspace.WorkspaceKey);
         Navigation = new FakeNavigationManager();
         JsRuntime = new FakeJsRuntime();
         YoutubeMusicService = new FakeYoutubeMusicService();
         YoutubeTracksStore = new FakeYoutubeTracksStore();
-        GoogleTokenService = new FakeGoogleTokenService();
-        TokenStorage = new FakeTokenStorageService();
-        NextPageTokens = new YoutubeNextPageTokenService();
+        GoogleOAuthClient = new FakeGoogleOAuthClient();
+        OAuthTokenStore = new FakeOAuthTokenStore();
         AntiforgeryToken = new CircuitAntiforgeryToken();
         DataProtection = new EphemeralDataProtectionProvider();
 
@@ -73,9 +66,8 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
     public FakeJsRuntime JsRuntime { get; }
     public FakeYoutubeMusicService YoutubeMusicService { get; }
     public FakeYoutubeTracksStore YoutubeTracksStore { get; }
-    public FakeGoogleTokenService GoogleTokenService { get; }
-    public FakeTokenStorageService TokenStorage { get; }
-    public YoutubeNextPageTokenService NextPageTokens { get; }
+    public FakeGoogleOAuthClient GoogleOAuthClient { get; }
+    public FakeOAuthTokenStore OAuthTokenStore { get; }
     public CircuitAntiforgeryToken AntiforgeryToken { get; }
     public IDataProtectionProvider DataProtection { get; }
 
@@ -86,43 +78,10 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
     public T GetRequiredService<T>() where T : notnull =>
         Services.GetRequiredService<T>();
 
-    public void ApplyConfigureServices(Action<IServiceCollection> configure)
-    {
-        ThrowIfBuilt();
-        configure(_services);
-    }
-
     public void Replace<TService>(TService instance) where TService : class
     {
         ThrowIfBuilt();
         _services.Replace(ServiceDescriptor.Singleton(instance));
-    }
-
-    public void ApplyUser(FakeUserContext userContext)
-    {
-        ThrowIfBuilt();
-        UserContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
-        _services.Replace(ServiceDescriptor.Singleton<IUserContext>(userContext));
-    }
-
-    public void ApplyRateLimit(Action<RateLimitOptions> configure)
-    {
-        ThrowIfBuilt();
-        var options = TestOptions.RateLimits(configure);
-        _services.Replace(ServiceDescriptor.Singleton(Options.Create(options)));
-    }
-
-    public void ApplyGoogleOAuth(Action<GoogleOAuthSettings> configure)
-    {
-        ThrowIfBuilt();
-        var settings = TestOptions.GoogleOAuth(configure);
-        _services.Replace(ServiceDescriptor.Singleton(Options.Create(settings)));
-    }
-
-    public void ApplyUnconfiguredGoogleOAuth()
-    {
-        ThrowIfBuilt();
-        _services.Replace(ServiceDescriptor.Singleton(Options.Create(new GoogleOAuthSettings())));
     }
 
     public void ExhaustRateLimit(RateLimitedAction action, int permits = 1)
@@ -132,6 +91,32 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         {
             limiter.EnsureAllowed(action, UserContext.Current);
         }
+    }
+
+    internal void ApplyConfigureServices(Action<IServiceCollection> configure)
+    {
+        ThrowIfBuilt();
+        configure(_services);
+    }
+
+    internal void ApplyUser(FakeUserContext userContext)
+    {
+        ThrowIfBuilt();
+        UserContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
+        _services.Replace(ServiceDescriptor.Singleton<IUserContext>(userContext));
+    }
+
+    internal void ApplyRateLimit(Action<RateLimitOptions> configure)
+    {
+        ThrowIfBuilt();
+        var options = TestOptions.RateLimits(configure);
+        _services.Replace(ServiceDescriptor.Singleton(Options.Create(options)));
+    }
+
+    internal void ApplyUnconfiguredGoogleOAuth()
+    {
+        ThrowIfBuilt();
+        _services.Replace(ServiceDescriptor.Singleton(Options.Create(new GoogleOAuthOptions())));
     }
 
     protected T Track<T>(T disposable) where T : IDisposable => _ownedDisposables.Track(disposable);
@@ -157,7 +142,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton(Options.Create(TestOptions.DisabledRateLimits()));
         _services.AddSingleton(Options.Create(TestOptions.Access()));
         _services.AddSingleton(Options.Create(TestOptions.Workspace()));
-        _services.AddSingleton(Workspace.Workspace.Limits);
+        _services.AddSingleton(Workspace.UserWorkspace.Limits);
 
         _services.AddSingleton<ActionRateLimiter>();
         _services.AddSingleton<UserRefreshLockRegistry>();
@@ -167,27 +152,25 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<IYoutubeDownloader>(Downloader);
         _services.AddSingleton<IYoutubeMusicService>(YoutubeMusicService);
         _services.AddSingleton<IYoutubeTracksStore>(YoutubeTracksStore);
-        _services.AddSingleton<IGoogleTokenService>(GoogleTokenService);
-        _services.AddSingleton<ITokenStorageService>(TokenStorage);
-        _services.AddSingleton<INextPageTokenService>(NextPageTokens);
+        _services.AddSingleton<IGoogleOAuthClient>(GoogleOAuthClient);
+        _services.AddSingleton<IOAuthTokenStore>(OAuthTokenStore);
 
         _services.AddSingleton<IUserContext>(UserContext);
-        _services.AddSingleton<IUserWorkspace>(Workspace.Workspace);
+        _services.AddSingleton<IUserWorkspace>(Workspace.UserWorkspace);
         _services.AddSingleton(Workspace.AudioService);
         _services.AddSingleton(AntiforgeryToken);
         _services.AddSingleton<NavigationManager>(Navigation);
         _services.AddSingleton<IJSRuntime>(JsRuntime);
 
-        _services.AddScoped<ITokenProvider, GoogleTokenProvider>();
-        _services.AddScoped<IOAuthService, GoogleOAuthService>();
+        _services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
         _services.AddScoped<AudioUploadService>();
         _services.AddScoped<CutterService>();
-        _services.AddSingleton<OAuthCallbackHandler>();
+        _services.AddSingleton<YoutubeOAuthFlowService>();
 
-        _services.AddTransient<HomeViewModel>();
+        _services.AddTransient<StudioViewModel>();
         _services.AddTransient<CutterViewModel>();
         _services.AddTransient<YoutubeMusicViewModel>();
-        _services.AddTransient<AudioPlayerViewModel>();
+        _services.AddTransient<StudioPlayerDockViewModel>();
         _services.AddTransient<LayoutViewModel>();
     }
 

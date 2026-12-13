@@ -24,8 +24,8 @@ public sealed class LimiterSampleProvider : ISampleProvider
     private readonly float _kneeDb;
     private readonly float _halfKneeDb;
     private readonly float _slope;
-    private readonly float _attackCoeff;
-    private readonly float _releaseCoeff;
+    private readonly float _attackCoefficient;
+    private readonly float _releaseCoefficient;
     private readonly float[] _delayLine;
     private readonly int _delayFrames;
     private int _delayReadFrame;
@@ -46,7 +46,12 @@ public sealed class LimiterSampleProvider : ISampleProvider
         float releaseSeconds = DefaultReleaseSeconds)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
-        _channels = Math.Max(1, source.WaveFormat.Channels);
+        if (source.WaveFormat.Channels <= 0)
+        {
+            throw new ArgumentException("Audio source must have at least one channel.", nameof(source));
+        }
+
+        _channels = source.WaveFormat.Channels;
         _thresholdDb = thresholdDb;
         _kneeDb = Math.Max(0f, kneeDb);
         _halfKneeDb = _kneeDb * 0.5f;
@@ -58,8 +63,8 @@ public sealed class LimiterSampleProvider : ISampleProvider
         var effectiveRelease = Math.Max(0.001f, releaseSeconds);
 
         // Exponential coefficients reaching ~90% within the attack/release window.
-        _attackCoeff = MathF.Exp(-2.2f / (effectiveAttack * sampleRate));
-        _releaseCoeff = MathF.Exp(-2.2f / (effectiveRelease * sampleRate));
+        _attackCoefficient = MathF.Exp(-2.2f / (effectiveAttack * sampleRate));
+        _releaseCoefficient = MathF.Exp(-2.2f / (effectiveRelease * sampleRate));
 
         _delayFrames = Math.Max(1, (int)MathF.Round(effectiveAttack * sampleRate));
         _delayLine = new float[_delayFrames * _channels];
@@ -117,11 +122,11 @@ public sealed class LimiterSampleProvider : ISampleProvider
 
                 for (var frame = 0; frame < availableFrames; frame++)
                 {
-                    var srcIdx = frame * _channels;
+                    var sourceIndex = frame * _channels;
                     var peak = 0f;
-                    for (var c = 0; c < _channels; c++)
+                    for (var channel = 0; channel < _channels; channel++)
                     {
-                        var abs = MathF.Abs(_readBuffer[srcIdx + c]);
+                        var abs = MathF.Abs(_readBuffer[sourceIndex + channel]);
                         if (abs > peak)
                         {
                             peak = abs;
@@ -136,7 +141,7 @@ public sealed class LimiterSampleProvider : ISampleProvider
                         written += _channels;
                     }
 
-                    PushDelayedFrame(_readBuffer.AsSpan(srcIdx, _channels));
+                    PushDelayedFrame(_readBuffer.AsSpan(sourceIndex, _channels));
                 }
 
                 if (remainder > 0)
@@ -164,19 +169,19 @@ public sealed class LimiterSampleProvider : ISampleProvider
 
     private void PushDelayedFrame(ReadOnlySpan<float> frame)
     {
-        var delayIdx = _delayWriteFrame * _channels;
-        frame.CopyTo(_delayLine.AsSpan(delayIdx, _channels));
+        var delayIndex = _delayWriteFrame * _channels;
+        frame.CopyTo(_delayLine.AsSpan(delayIndex, _channels));
         _delayWriteFrame = (_delayWriteFrame + 1) % _delayFrames;
         _bufferedFrames++;
     }
 
     private void PopDelayedFrame(Span<float> destination)
     {
-        var delayIdx = _delayReadFrame * _channels;
-        var frameGain = ComputeSafeFrameGain(delayIdx);
-        for (var c = 0; c < _channels; c++)
+        var delayIndex = _delayReadFrame * _channels;
+        var frameGain = ComputeSafeFrameGain(delayIndex);
+        for (var channel = 0; channel < _channels; channel++)
         {
-            destination[c] = _delayLine[delayIdx + c] * frameGain;
+            destination[channel] = _delayLine[delayIndex + channel] * frameGain;
         }
 
         _delayReadFrame = (_delayReadFrame + 1) % _delayFrames;
@@ -190,11 +195,11 @@ public sealed class LimiterSampleProvider : ISampleProvider
         // lookahead attack window so transients stay musical and never flat-top clip.
         _envelope = peak > _envelope
             ? peak
-            : _releaseCoeff * _envelope + (1f - _releaseCoeff) * peak;
+            : _releaseCoefficient * _envelope + (1f - _releaseCoefficient) * peak;
 
         var targetGain = ComputeTargetGain(_envelope);
-        var gainCoeff = targetGain < _gain ? _attackCoeff : _releaseCoeff;
-        _gain = gainCoeff * _gain + (1f - gainCoeff) * targetGain;
+        var gainCoefficient = targetGain < _gain ? _attackCoefficient : _releaseCoefficient;
+        _gain = gainCoefficient * _gain + (1f - gainCoefficient) * targetGain;
     }
 
     private float ComputeTargetGain(float level)
@@ -226,12 +231,12 @@ public sealed class LimiterSampleProvider : ISampleProvider
         return MathF.Pow(10f, -gainReductionDb / 20f);
     }
 
-    private float ComputeSafeFrameGain(int delayIdx)
+    private float ComputeSafeFrameGain(int delayIndex)
     {
         var delayedPeak = 0f;
-        for (var c = 0; c < _channels; c++)
+        for (var channel = 0; channel < _channels; channel++)
         {
-            var abs = MathF.Abs(_delayLine[delayIdx + c]);
+            var abs = MathF.Abs(_delayLine[delayIndex + channel]);
             if (abs > delayedPeak)
             {
                 delayedPeak = abs;

@@ -15,7 +15,7 @@ public sealed class YoutubeMusicShelf
 
     public string? Subtitle { get; init; }
 
-    public IReadOnlyList<YoutubeTrack> Tracks { get; init; } = Array.Empty<YoutubeTrack>();
+    public IReadOnlyList<YoutubeTrack> Tracks { get; init; } = [];
 
     /// <summary>
     /// When set, the shelf shows a button that loads more tracks. Used by the

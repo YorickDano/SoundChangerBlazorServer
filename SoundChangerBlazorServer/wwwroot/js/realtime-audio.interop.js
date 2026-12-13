@@ -1,174 +1,179 @@
 // =============
-// SoundChanger Real-Time Audio Interop
+// SoundChanger Real-Time Audio Interop (ES Module)
 // =============
-// Attaches a live Web Audio processing chain (SoundTouch pitch shifting,
-// low-shelf bass boost, gain, and soft limiting) to the Studio <audio> player
-// so slider adjustments take effect immediately during playback.
+// Lazy-loaded by StudioPlayerDock. Defers creating AudioContext and loading
+// soundtouch-worklet.js until Live Preview is actually enabled, bypasses the
+// worklet node when pitch is 1.0x, and caches per-element Web Audio graphs in
+// a WeakMap so re-attaching the same <audio> element never throws InvalidStateError
+// or strands the element muted.
 
-window.realtimeAudio = (() => {
-  const WORKLET_URL = '/js/soundtouch-worklet.js';
-  const RAMP_TIME_SECONDS = 0.015;
+const WORKLET_URL = '/js/soundtouch-worklet.js';
+const RAMP_TIME_SECONDS = 0.015;
 
-  let controller;
-  let connectedElement;
-  let audioContext;
-  let sourceNode;
-  let soundTouchNode;
-  let bassFilter;
-  let gainNode;
-  let limiterNode;
-  let workletSupported = true;
+// Web Audio forbids calling createMediaElementSource twice on the same element,
+// and permanently routes that element through its first MediaElementAudioSourceNode.
+// Keep the graph per element so re-attaching reuses it and detach leaves neutral passthrough.
+const boundGraphs = new WeakMap();
 
-  let latestState = {
-    enabled: true,
-    tempo: 1.0,
-    pitch: 1.0,
-    volume: 1.0,
-    bass: 1.0
+let controller;
+let connectedElement;
+let activeGraph;
+
+let latestState = {
+  enabled: false,
+  tempo: 1.0,
+  pitch: 1.0,
+  volume: 1.0,
+  bassGainDb: 0.0
+};
+
+function clamp(value, min, max, fallback) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.min(max, value))
+    : fallback;
+}
+
+function normalizeState(state) {
+  return {
+    enabled: state?.enabled === true,
+    tempo: clamp(state?.tempo, 0.25, 2.0, 1.0),
+    pitch: clamp(state?.pitch, 0.25, 2.0, 1.0),
+    volume: clamp(state?.volume, 0.0, 10.0, 1.0),
+    bassGainDb: clamp(state?.bassGainDb, -10.0, 10.0, 0.0)
   };
+}
 
-  function clamp(value, min, max, fallback) {
-    return typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(min, Math.min(max, value))
-      : fallback;
+function updateGraphRouting(graph, needsPitchShift) {
+  if (!graph || !graph.sourceNode || !graph.bassFilter) {
+    return;
   }
 
-  function normalizeState(state) {
-    return {
-      enabled: state?.enabled !== false,
-      tempo: clamp(state?.tempo, 0.25, 2.0, 1.0),
-      pitch: clamp(state?.pitch, 0.25, 2.0, 1.0),
-      volume: clamp(state?.volume, 0.0, 10.0, 1.0),
-      bass: clamp(state?.bass, 0.0, 2.0, 1.0)
-    };
+  const shouldUseWorklet = Boolean(graph.soundTouchNode && needsPitchShift);
+  if (shouldUseWorklet === graph.soundTouchRouted) {
+    return;
   }
 
-  function applyState() {
-    const active = latestState.enabled;
-    const tempo = active ? latestState.tempo : 1.0;
-    const pitch = active ? latestState.pitch : 1.0;
-    const volume = active ? latestState.volume : 1.0;
-    const bassDb = active ? (latestState.bass - 1.0) * 10.0 : 0.0;
+  try {
+    graph.sourceNode.disconnect();
+    graph.soundTouchNode?.disconnect();
+  } catch {
+    // Ignore disconnect errors while re-routing.
+  }
 
-    if (connectedElement) {
-      connectedElement.playbackRate = tempo;
-      if ('preservesPitch' in connectedElement) {
-        connectedElement.preservesPitch = true;
-      }
-      if ('mozPreservesPitch' in connectedElement) {
-        connectedElement.mozPreservesPitch = true;
-      }
-      if ('webkitPreservesPitch' in connectedElement) {
-        connectedElement.webkitPreservesPitch = true;
-      }
+  if (shouldUseWorklet) {
+    graph.sourceNode.connect(graph.soundTouchNode);
+    graph.soundTouchNode.connect(graph.bassFilter);
+    graph.soundTouchRouted = true;
+  } else {
+    graph.sourceNode.connect(graph.bassFilter);
+    graph.soundTouchRouted = false;
+  }
+}
+
+function applyGraphValues(graph, tempo, pitch, volume, bassDb, element) {
+  if (element) {
+    element.playbackRate = tempo;
+    if ('preservesPitch' in element) {
+      element.preservesPitch = true;
+    }
+    if ('mozPreservesPitch' in element) {
+      element.mozPreservesPitch = true;
+    }
+    if ('webkitPreservesPitch' in element) {
+      element.webkitPreservesPitch = true;
+    }
+  }
+
+  if (!graph || !graph.audioContext || graph.audioContext.state === 'closed') {
+    return;
+  }
+
+  const needsPitchShift = Math.abs(pitch - 1.0) > 0.001;
+  updateGraphRouting(graph, needsPitchShift);
+
+  const now = graph.audioContext.currentTime;
+
+  const pitchParam = graph.soundTouchNode?.parameters?.get('pitch');
+  if (pitchParam) {
+    pitchParam.setTargetAtTime(pitch, now, RAMP_TIME_SECONDS);
+  }
+
+  graph.bassFilter.gain.setTargetAtTime(bassDb, now, RAMP_TIME_SECONDS);
+  graph.gainNode.gain.setTargetAtTime(volume, now, RAMP_TIME_SECONDS);
+}
+
+function applyState() {
+  const active = latestState.enabled;
+  applyGraphValues(
+    activeGraph,
+    active ? latestState.tempo : 1.0,
+    active ? latestState.pitch : 1.0,
+    active ? latestState.volume : 1.0,
+    active ? latestState.bassGainDb : 0.0,
+    connectedElement
+  );
+}
+
+async function ensureWorkletLoaded(graph, signal) {
+  if (
+    !graph
+    || graph.soundTouchNode
+    || graph.workletLoading
+    || !graph.audioContext
+    || graph.audioContext.state === 'closed'
+    || !graph.audioContext.audioWorklet
+  ) {
+    return;
+  }
+
+  graph.workletLoading = true;
+  try {
+    if (!graph.workletModuleLoaded) {
+      await graph.audioContext.audioWorklet.addModule(WORKLET_URL);
+      graph.workletModuleLoaded = true;
     }
 
-    if (!audioContext || audioContext.state === 'closed') {
+    if (signal.aborted || graph.audioContext.state === 'closed') {
       return;
     }
 
-    const now = audioContext.currentTime;
-
-    const pitchParam = soundTouchNode?.parameters?.get('pitch');
-    if (pitchParam) {
-      pitchParam.setTargetAtTime(pitch, now, RAMP_TIME_SECONDS);
-    }
-
-    if (bassFilter) {
-      bassFilter.gain.setTargetAtTime(bassDb, now, RAMP_TIME_SECONDS);
-    }
-
-    if (gainNode) {
-      gainNode.gain.setTargetAtTime(volume, now, RAMP_TIME_SECONDS);
-    }
-  }
-
-  function detach() {
-    controller?.abort();
-    controller = undefined;
-
-    if (connectedElement) {
-      connectedElement.playbackRate = 1.0;
-    }
-
-    try {
-      sourceNode?.disconnect();
-      soundTouchNode?.disconnect();
-      bassFilter?.disconnect();
-      gainNode?.disconnect();
-      limiterNode?.disconnect();
-    } catch {
-      // Ignore disconnect errors during teardown.
-    }
-
-    connectedElement = undefined;
-    sourceNode = undefined;
-    soundTouchNode = undefined;
-    bassFilter = undefined;
-    gainNode = undefined;
-    limiterNode = undefined;
-
-    if (audioContext && audioContext.state !== 'closed') {
-      audioContext.close().catch(() => {});
-    }
-    audioContext = undefined;
-  }
-
-  async function attach(elementId, state) {
-    if (state) {
-      latestState = normalizeState(state);
-    }
-
-    const audioElement = document.getElementById(elementId);
-    if (!audioElement) {
-      return { attached: false, pitchSupported: false };
-    }
-
-    // MediaElementAudioSourceNode can only be created once per <audio> element.
-    if (connectedElement === audioElement && audioContext && audioContext.state !== 'closed') {
+    graph.soundTouchNode = new AudioWorkletNode(graph.audioContext, 'soundtouch-processor');
+    if (activeGraph === graph) {
       applyState();
-      return { attached: true, pitchSupported: Boolean(soundTouchNode) };
     }
+  } catch {
+    // Do not permanently disable worklet support on transient fetch errors.
+    graph.soundTouchNode = undefined;
+  } finally {
+    graph.workletLoading = false;
+  }
+}
 
-    detach();
+async function ensureAudioGraphAsync(audioElement) {
+  let graph = boundGraphs.get(audioElement);
 
+  if (!graph || graph.audioContext.state === 'closed') {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
-      connectedElement = audioElement;
-      applyState();
-      return { attached: true, pitchSupported: false };
+      return;
     }
 
-    controller = new AbortController();
-    const { signal } = controller;
+    const audioContext = new AudioCtx();
+    let sourceNode;
+    try {
+      sourceNode = audioContext.createMediaElementSource(audioElement);
+    } catch {
+      audioContext.close().catch(() => {});
+      return;
+    }
 
-    connectedElement = audioElement;
-    audioContext = new AudioCtx();
-
-    // Register play listener immediately so autoplay resume works even while
-    // the AudioWorklet module is still loading.
-    audioElement.addEventListener('play', () => {
-      if (audioContext && audioContext.state === 'suspended') {
-        audioContext.resume().catch(() => {});
-      }
-      applyState();
-    }, { signal });
-
-    // Re-apply playbackRate when the <audio> src switches to a different track,
-    // since browsers reset playbackRate to defaultPlaybackRate on loadstart.
-    audioElement.addEventListener('loadedmetadata', () => {
-      applyState();
-    }, { signal });
-
-    sourceNode = audioContext.createMediaElementSource(audioElement);
-
-    bassFilter = audioContext.createBiquadFilter();
+    const bassFilter = audioContext.createBiquadFilter();
     bassFilter.type = 'lowshelf';
     bassFilter.frequency.setValueAtTime(100, audioContext.currentTime);
 
-    gainNode = audioContext.createGain();
+    const gainNode = audioContext.createGain();
 
-    limiterNode = audioContext.createDynamicsCompressor();
+    const limiterNode = audioContext.createDynamicsCompressor();
     limiterNode.threshold.setValueAtTime(-1, audioContext.currentTime);
     limiterNode.knee.setValueAtTime(6, audioContext.currentTime);
     limiterNode.ratio.setValueAtTime(12, audioContext.currentTime);
@@ -179,41 +184,93 @@ window.realtimeAudio = (() => {
     gainNode.connect(limiterNode);
     limiterNode.connect(audioContext.destination);
 
-    // Connect directly first so playback works immediately if the user hits
-    // Play before the worklet module finishes loading.
     sourceNode.connect(bassFilter);
-    applyState();
 
-    if (workletSupported && audioContext.audioWorklet) {
-      try {
-        await audioContext.audioWorklet.addModule(WORKLET_URL);
-        if (signal.aborted || !audioContext || audioContext.state === 'closed') {
-          return { attached: false, pitchSupported: false };
-        }
-
-        soundTouchNode = new AudioWorkletNode(audioContext, 'soundtouch-processor');
-        sourceNode.disconnect();
-        sourceNode.connect(soundTouchNode);
-        soundTouchNode.connect(bassFilter);
-        applyState();
-      } catch {
-        workletSupported = false;
-        soundTouchNode = undefined;
-      }
-    }
-
-    return { attached: true, pitchSupported: Boolean(soundTouchNode) };
+    graph = {
+      audioContext,
+      sourceNode,
+      bassFilter,
+      gainNode,
+      limiterNode,
+      soundTouchNode: undefined,
+      soundTouchRouted: false,
+      workletModuleLoaded: false,
+      workletLoading: false
+    };
+    boundGraphs.set(audioElement, graph);
   }
 
-  function update(state) {
+  activeGraph = graph;
+
+  if (!audioElement.paused && graph.audioContext.state === 'suspended') {
+    graph.audioContext.resume().catch(() => {});
+  }
+
+  applyState();
+
+  if (latestState.enabled && Math.abs(latestState.pitch - 1.0) > 0.001 && controller) {
+    await ensureWorkletLoaded(graph, controller.signal);
+  }
+}
+
+export function detach() {
+  controller?.abort();
+  controller = undefined;
+
+  // Reset the element and graph to neutral passthrough without closing the cached
+  // AudioContext, so playback and future attach() calls on the same element stay audible.
+  applyGraphValues(activeGraph, 1.0, 1.0, 1.0, 0.0, connectedElement);
+
+  connectedElement = undefined;
+  activeGraph = undefined;
+}
+
+export async function attach(elementId, state) {
+  if (state) {
     latestState = normalizeState(state);
-
-    if (audioContext && audioContext.state === 'suspended' && connectedElement && !connectedElement.paused) {
-      audioContext.resume().catch(() => {});
-    }
-
-    applyState();
   }
 
-  return { attach, update, detach };
-})();
+  const audioElement = document.getElementById(elementId);
+  if (!audioElement) {
+    return;
+  }
+
+  if (connectedElement !== audioElement) {
+    detach();
+    connectedElement = audioElement;
+    activeGraph = boundGraphs.get(audioElement);
+    controller = new AbortController();
+    const { signal } = controller;
+
+    audioElement.addEventListener('play', () => {
+      if (activeGraph && activeGraph.audioContext.state === 'suspended') {
+        activeGraph.audioContext.resume().catch(() => {});
+      }
+      applyState();
+    }, { signal });
+
+    audioElement.addEventListener('loadedmetadata', () => {
+      applyState();
+    }, { signal });
+  }
+
+  if (latestState.enabled) {
+    await ensureAudioGraphAsync(audioElement);
+  }
+
+  applyState();
+}
+
+export async function update(state) {
+  latestState = normalizeState(state);
+
+  if (latestState.enabled && connectedElement) {
+    await ensureAudioGraphAsync(connectedElement);
+  }
+
+  if (activeGraph && activeGraph.audioContext.state === 'suspended' && connectedElement && !connectedElement.paused) {
+    activeGraph.audioContext.resume().catch(() => {});
+  }
+
+  applyState();
+}

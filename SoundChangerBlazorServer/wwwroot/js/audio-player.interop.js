@@ -1,12 +1,12 @@
 // ==========================================================
 // SoundChanger — Global Sumi-e Ink Noir Custom Audio Player
 // ==========================================================
-// Enhances every <CustomAudioPlayer> instance across Studio,
+// Enhances every <AudioPlayerBar> instance across Studio,
 // Version History, and Cutter with custom transport controls,
 // scrubbable ink-wash timeline, hover time preview, volume
 // slider, keyboard support, and mutual-exclusion playback.
 
-window.customAudioPlayer = (() => {
+window.audioPlayerBar = (() => {
   const instances = new WeakMap();
   const activeAudios = new Set();
 
@@ -85,6 +85,11 @@ window.customAudioPlayer = (() => {
 
     if (!audio || !playBtn || !seekEl) {
       return;
+    }
+
+    const initialVolumeRaw = Number(root.dataset.initialVolume);
+    if (Number.isFinite(initialVolumeRaw) && initialVolumeRaw >= 0 && initialVolumeRaw <= 1) {
+      audio.volume = initialVolumeRaw;
     }
 
     const controller = new AbortController();
@@ -331,16 +336,16 @@ window.customAudioPlayer = (() => {
       const step = event.shiftKey ? 15 : 5;
       if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
         event.preventDefault();
-        audio.currentTime = clamp(audio.currentTime + step, 0, duration);
+        seekToRatio(clamp((audio.currentTime + step) / duration, 0, 1));
       } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
         event.preventDefault();
-        audio.currentTime = clamp(audio.currentTime - step, 0, duration);
+        seekToRatio(clamp((audio.currentTime - step) / duration, 0, 1));
       } else if (event.key === 'Home') {
         event.preventDefault();
-        audio.currentTime = 0;
+        seekToRatio(0);
       } else if (event.key === 'End') {
         event.preventDefault();
-        audio.currentTime = duration;
+        seekToRatio(1);
       }
     }, { signal });
 

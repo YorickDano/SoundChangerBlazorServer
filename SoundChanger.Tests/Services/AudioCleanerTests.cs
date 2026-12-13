@@ -18,13 +18,13 @@ public class AudioCleanerTests
         var workspaceDir = dir.SubDirectory("g_testworkspace12345");
         File.WriteAllText(Path.Combine(workspaceDir, "track.wav"), "nested");
 
-        var cleaner = new AudioCleaner(new AudioStorageOptions { RootPath = dir.Path });
+        var cleaner = new AudioCleaner(new AudioStorageOptions { RootPath = dir.RootPath });
         await cleaner.CleanOnStartupAsync(TestContext.Current.CancellationToken);
 
-        Assert.True(Directory.Exists(dir.Path));
+        Assert.True(Directory.Exists(dir.RootPath));
         Assert.False(File.Exists(topLevelFile));
         Assert.False(Directory.Exists(workspaceDir));
-        Assert.Empty(Directory.EnumerateFileSystemEntries(dir.Path));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(dir.RootPath));
     }
 
     [Fact]
@@ -41,10 +41,10 @@ public class AudioCleanerTests
         File.SetLastWriteTimeUtc(unrelatedTemp, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2));
 
         var cleaner = new AudioCleaner(
-            new AudioStorageOptions { RootPath = rootDir.Path },
+            new AudioStorageOptions { RootPath = rootDir.RootPath },
             limits,
             clock,
-            tempDirectory: tempDir.Path);
+            tempDirectory: tempDir.RootPath);
 
         await cleaner.CleanOnStartupAsync(TestContext.Current.CancellationToken);
 

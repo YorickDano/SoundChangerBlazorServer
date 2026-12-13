@@ -1,3 +1,4 @@
+using System.Buffers;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -20,6 +21,9 @@ public sealed class AudioUploadService
     private static readonly HashSet<string> DirectlySupportedExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".wav", ".mp3" };
 
+    private static readonly SearchValues<char> InvalidFileNameChars =
+        SearchValues.Create(Path.GetInvalidFileNameChars());
+
     private readonly IUserWorkspace _workspace;
     private readonly ILogger<AudioUploadService> _logger;
 
@@ -31,14 +35,7 @@ public sealed class AudioUploadService
         _logger = logger ?? NullLogger<AudioUploadService>.Instance;
     }
 
-    public Task<AudioFile> ReadAsync(InputFileChangeEventArgs e, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(e);
-
-        return ReadAsync(e.File, cancellationToken);
-    }
-
-    public async Task<AudioFile> ReadAsync(IBrowserFile file, CancellationToken cancellationToken = default)
+    public async Task<AudioFile> SaveUploadAsync(IBrowserFile file, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(file);
 
@@ -51,73 +48,83 @@ public sealed class AudioUploadService
             throw AudioLimitExceededException.UploadTooLarge(maxUploadBytes);
         }
 
-        using var reservation = _workspace.ReserveSpace(file.Size);
-        var maxAllowedBytes = Math.Min(maxUploadBytes, reservation.RemainingBytes);
-
-        Directory.CreateDirectory(_workspace.RootPath);
-
         var originalName = Path.GetFileName(file.Name);
-        var title = Path.GetFileNameWithoutExtension(originalName);
-        var extension = GetSafeExtension(originalName);
-
         var audioFile = new AudioFile
         {
-            Title = title,
-            Extension = extension,
-            WWWRootPath = _workspace.RootPath,
-            Size = file.Size,
-            Created = true
+            Title = Path.GetFileNameWithoutExtension(originalName),
+            Extension = GetSafeExtension(originalName),
+            DirectoryPath = _workspace.RootPath,
+            SizeBytes = file.Size
         };
 
-        if (DirectlySupportedExtensions.Contains(extension))
+        if (DirectlySupportedExtensions.Contains(audioFile.Extension))
         {
-            var uniqueName = _workspace.ReserveUniqueFileName(
-                AudioFileName.Sanitize(title),
-                isPathInUse: null,
-                extension);
-            audioFile.FileName = uniqueName;
-
-            try
-            {
-                await SaveUploadedFileAsync(file, audioFile.FilePath, maxAllowedBytes, cancellationToken).ConfigureAwait(false);
-                // Release the in-flight reservation before VerifyWithinQuota counts the written file on disk.
-                reservation.Dispose();
-
-                await ValidateStoredFileAsync(audioFile, cancellationToken).ConfigureAwait(false);
-                _workspace.MarkActive();
-                _workspace.NotifyStorageChanged();
-                return audioFile;
-            }
-            catch
-            {
-                TryDelete(audioFile.FilePath);
-                throw;
-            }
-            finally
-            {
-                _workspace.ReleaseReservedPaths(audioFile.FilePath);
-            }
+            return await SaveDirectFileAsync(file, audioFile, maxUploadBytes, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        var sourceExtension = string.IsNullOrEmpty(extension) ? ".upload" : extension;
+        return await ConvertAndSaveAsMp3Async(file, audioFile, maxUploadBytes, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<AudioFile> SaveDirectFileAsync(
+        IBrowserFile file,
+        AudioFile audioFile,
+        long maxUploadBytes,
+        CancellationToken cancellationToken)
+    {
+        audioFile.FileNameWithoutExtension = _workspace.ReserveUniqueFileName(
+            AudioFileName.Sanitize(audioFile.Title),
+            isPathInUse: null,
+            audioFile.Extension);
+
+        try
+        {
+            await WriteUploadedFileWithReservationAsync(file, audioFile.FullPath, maxUploadBytes, cancellationToken)
+                .ConfigureAwait(false);
+
+            await ValidateStoredFileAsync(audioFile, cancellationToken).ConfigureAwait(false);
+            _workspace.MarkActive();
+            _workspace.NotifyStorageChanged();
+            return audioFile;
+        }
+        catch
+        {
+            StorageFileHelper.TryDeleteFile(audioFile.FullPath);
+            throw;
+        }
+        finally
+        {
+            _workspace.ReleaseReservedPaths(audioFile.FullPath);
+        }
+    }
+
+    private async Task<AudioFile> ConvertAndSaveAsMp3Async(
+        IBrowserFile file,
+        AudioFile audioFile,
+        long maxUploadBytes,
+        CancellationToken cancellationToken)
+    {
+        var sourceExtension = string.IsNullOrEmpty(audioFile.Extension) ? ".upload" : audioFile.Extension;
         var uniqueBaseName = _workspace.ReserveUniqueFileName(
-            AudioFileName.Sanitize(title),
+            AudioFileName.Sanitize(audioFile.Title),
             isPathInUse: null,
             sourceExtension,
             ".mp3");
         var sourcePath = Path.Combine(_workspace.RootPath, uniqueBaseName + sourceExtension);
 
-        audioFile.FileName = uniqueBaseName;
+        audioFile.FileNameWithoutExtension = uniqueBaseName;
         audioFile.Extension = ".mp3";
 
         try
         {
-            await SaveUploadedFileAsync(file, sourcePath, maxAllowedBytes, cancellationToken).ConfigureAwait(false);
-            reservation.Dispose();
+            await WriteUploadedFileWithReservationAsync(file, sourcePath, maxUploadBytes, cancellationToken)
+                .ConfigureAwait(false);
 
             // Probe duration and verify projected MP3 quota BEFORE queueing FFmpeg so
             // long or unreadable uploads never wait in line or burn CPU.
-            var sourceInfo = await AudioProcessor.ProbeAudioInfoOrThrowAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            var sourceInfo = await AudioMetadataProber.ProbeOrThrowAsync(sourcePath, cancellationToken)
+                .ConfigureAwait(false);
             if (sourceInfo.Duration > _workspace.Limits.MaxTrackDuration)
             {
                 throw AudioLimitExceededException.TrackTooLong(sourceInfo.Duration, _workspace.Limits.MaxTrackDuration);
@@ -133,32 +140,37 @@ public sealed class AudioUploadService
                 _workspace.EnsureSpaceAvailable(netAdditionalBytes);
                 await AudioProcessor.ConvertToMp3Async(
                     sourcePath,
-                    audioFile.FilePath,
-                    AudioProcessor.DefaultMp3Bitrate,
+                    audioFile.FullPath,
+                    AudioProcessor.DefaultMp3BitrateKbps,
                     sourceInfo.Channels > 0 ? sourceInfo.Channels : null,
                     cancellationToken: ct).ConfigureAwait(false);
                 return true;
             }, cancellationToken).ConfigureAwait(false);
 
             // Drop the original first so the quota check counts only the stored MP3.
-            TryDelete(sourcePath);
+            StorageFileHelper.TryDeleteFile(sourcePath);
             await ValidateStoredFileAsync(audioFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            StorageFileHelper.TryDeleteFile(audioFile.FullPath);
+            throw;
         }
         catch (UserFacingException)
         {
-            TryDelete(audioFile.FilePath);
+            StorageFileHelper.TryDeleteFile(audioFile.FullPath);
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to process uploaded audio file '{FileName}'.", originalName);
-            TryDelete(audioFile.FilePath);
+            _logger.LogWarning(ex, "Failed to process uploaded audio file '{FileName}'.", Path.GetFileName(file.Name));
+            StorageFileHelper.TryDeleteFile(audioFile.FullPath);
             throw;
         }
         finally
         {
-            TryDelete(sourcePath);
-            _workspace.ReleaseReservedPaths(sourcePath, audioFile.FilePath);
+            StorageFileHelper.TryDeleteFile(sourcePath);
+            _workspace.ReleaseReservedPaths(sourcePath, audioFile.FullPath);
         }
 
         _workspace.MarkActive();
@@ -166,56 +178,21 @@ public sealed class AudioUploadService
         return audioFile;
     }
 
-    /// <summary>
-    /// Rejects stored files that push the workspace over its quota, cannot be probed,
-    /// or exceed the maximum track duration, deleting them; records metadata otherwise.
-    /// </summary>
-    private async Task ValidateStoredFileAsync(AudioFile audioFile, CancellationToken cancellationToken)
-    {
-        try
-        {
-            audioFile.Size = new FileInfo(audioFile.FilePath).Length;
-            _workspace.VerifyWithinQuota();
-
-            var info = await AudioProcessor.ProbeAudioInfoOrThrowAsync(audioFile.FilePath, cancellationToken).ConfigureAwait(false);
-            if (info.Duration > _workspace.Limits.MaxTrackDuration)
-            {
-                throw AudioLimitExceededException.TrackTooLong(info.Duration, _workspace.Limits.MaxTrackDuration);
-            }
-
-            audioFile.Duration = info.Duration;
-            audioFile.SampleRate = info.SampleRate;
-            audioFile.Channels = info.Channels;
-        }
-        catch
-        {
-            TryDelete(audioFile.FilePath);
-            throw;
-        }
-    }
-
-    private static string GetSafeExtension(string fileName)
-    {
-        var extension = Path.GetExtension(fileName).ToLowerInvariant();
-
-        if (extension.Length is 0 or > 10
-            || extension.Any(c => Path.GetInvalidFileNameChars().Contains(c)))
-        {
-            return string.Empty;
-        }
-
-        return extension;
-    }
-
-    private static async Task SaveUploadedFileAsync(
+    private async Task WriteUploadedFileWithReservationAsync(
         IBrowserFile file,
-        string path,
-        long maxAllowedBytes,
+        string destinationPath,
+        long maxUploadBytes,
         CancellationToken cancellationToken)
     {
+        using var reservation = _workspace.ReserveSpace(file.Size);
+        var maxAllowedBytes = Math.Min(maxUploadBytes, reservation.RemainingBytes);
+
+        // Lazily create the workspace directory only after quota reservation succeeds.
+        Directory.CreateDirectory(_workspace.RootPath);
+
         await using var uploadStream = file.OpenReadStream(maxAllowedSize: maxAllowedBytes);
         await using var fileStream = new FileStream(
-            path,
+            destinationPath,
             FileMode.Create,
             FileAccess.Write,
             FileShare.None,
@@ -225,22 +202,37 @@ public sealed class AudioUploadService
         await uploadStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
     }
 
-    private void TryDelete(string path)
+    /// <summary>
+    /// Rejects stored files that push the workspace over its quota, cannot be probed,
+    /// or exceed the maximum track duration; records metadata otherwise.
+    /// </summary>
+    private async Task ValidateStoredFileAsync(AudioFile audioFile, CancellationToken cancellationToken)
     {
-        try
+        audioFile.SizeBytes = new FileInfo(audioFile.FullPath).Length;
+        _workspace.VerifyWithinQuota();
+
+        var info = await AudioMetadataProber.ProbeOrThrowAsync(audioFile.FullPath, cancellationToken)
+            .ConfigureAwait(false);
+        if (info.Duration > _workspace.Limits.MaxTrackDuration)
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            throw AudioLimitExceededException.TrackTooLong(info.Duration, _workspace.Limits.MaxTrackDuration);
         }
-        catch (IOException ex)
+
+        audioFile.Duration = info.Duration;
+        audioFile.SampleRateHz = info.SampleRateHz;
+        audioFile.Channels = info.Channels;
+    }
+
+    private static string GetSafeExtension(string fileName)
+    {
+        var extension = Path.GetExtension(fileName).ToLowerInvariant();
+
+        if (extension.Length is 0 or > 10
+            || extension.AsSpan().ContainsAny(InvalidFileNameChars))
         {
-            _logger.LogDebug(ex, "Could not remove temporary upload file '{FilePath}'.", path);
+            return string.Empty;
         }
-        catch (UnauthorizedAccessException ex)
-        {
-            _logger.LogDebug(ex, "Permission denied while removing temporary upload file '{FilePath}'.", path);
-        }
+
+        return extension;
     }
 }

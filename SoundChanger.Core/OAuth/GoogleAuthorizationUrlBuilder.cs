@@ -11,11 +11,11 @@ namespace SoundChanger.Core.OAuth;
 /// </summary>
 public sealed class GoogleAuthorizationUrlBuilder
 {
-    private readonly GoogleOAuthSettings _settings;
+    private readonly GoogleOAuthOptions _options;
 
-    public GoogleAuthorizationUrlBuilder(GoogleOAuthSettings settings)
+    public GoogleAuthorizationUrlBuilder(GoogleOAuthOptions options)
     {
-        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
     }
 
     public static string ComputePkceCodeChallenge(string codeVerifier)
@@ -34,10 +34,10 @@ public sealed class GoogleAuthorizationUrlBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(state);
         ArgumentException.ThrowIfNullOrWhiteSpace(codeChallenge);
 
-        var authUrl = Require(_settings.AuthUrl, nameof(GoogleOAuthSettings.AuthUrl));
-        var clientId = Require(_settings.ClientId, nameof(GoogleOAuthSettings.ClientId));
-        var redirectUri = Require(_settings.RedirectUri, nameof(GoogleOAuthSettings.RedirectUri));
-        var scope = Require(_settings.Scope, nameof(GoogleOAuthSettings.Scope));
+        var authUrl = GoogleOAuthOptions.RequireSetting(_options.AuthUrl, nameof(GoogleOAuthOptions.AuthUrl));
+        var clientId = GoogleOAuthOptions.RequireSetting(_options.ClientId, nameof(GoogleOAuthOptions.ClientId));
+        var redirectUri = GoogleOAuthOptions.RequireSetting(_options.RedirectUri, nameof(GoogleOAuthOptions.RedirectUri));
+        var scope = GoogleOAuthOptions.RequireSetting(_options.Scope, nameof(GoogleOAuthOptions.Scope));
 
         var parameters = new Dictionary<string, string>
         {
@@ -70,9 +70,4 @@ public sealed class GoogleAuthorizationUrlBuilder
 
         return $"{baseUrl}{separator}{queryString}";
     }
-
-    private static string Require(string value, string settingName) =>
-        string.IsNullOrWhiteSpace(value)
-            ? throw new InvalidOperationException($"Google:{settingName} is not configured.")
-            : value;
 }

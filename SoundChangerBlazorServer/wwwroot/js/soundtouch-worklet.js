@@ -1129,6 +1129,7 @@ var SoundTouchWorklet = function (_AudioWorkletProcesso) {
     _this = _callSuper(this, SoundTouchWorklet);
     _this.bufferSize = 128;
     _this._samples = new Float32Array(_this.bufferSize * 2);
+    _this._processedSamples = new Float32Array(_this.bufferSize * 2);
     _this._pipe = new SoundTouch();
     return _this;
   }
@@ -1142,6 +1143,13 @@ var SoundTouchWorklet = function (_AudioWorkletProcesso) {
       var rightInput = inputs[0].length > 1 ? inputs[0][1] : inputs[0][0];
       var leftOutput = outputs[0][0];
       var rightOutput = outputs[0].length > 1 ? outputs[0][1] : outputs[0][0];
+      var requiredLength = leftInput.length * 2;
+      if (this._samples.length < requiredLength) {
+        this._samples = new Float32Array(requiredLength);
+      }
+      if (this._processedSamples.length < requiredLength) {
+        this._processedSamples = new Float32Array(requiredLength);
+      }
       var samples = this._samples;
       if (!leftOutput || !leftOutput.length) return false;
       var rate = (_parameters$rate$ = parameters.rate[0]) !== null && _parameters$rate$ !== void 0 ? _parameters$rate$ : parameters.rate;
@@ -1157,7 +1165,7 @@ var SoundTouchWorklet = function (_AudioWorkletProcesso) {
       }
       this._pipe.inputBuffer.putSamples(samples, 0, leftInput.length);
       this._pipe.process();
-      var processedSamples = new Float32Array(leftInput.length * 2);
+      var processedSamples = this._processedSamples;
       this._pipe.outputBuffer.receiveSamples(processedSamples, leftOutput.length);
       for (var _i = 0; _i < leftInput.length; _i++) {
         leftOutput[_i] = processedSamples[_i * 2];

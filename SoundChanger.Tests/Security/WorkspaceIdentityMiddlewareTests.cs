@@ -8,6 +8,7 @@ using NSubstitute;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
@@ -52,7 +53,7 @@ public class WorkspaceIdentityMiddlewareTests
     [Fact]
     public async Task InvokeAsync_AuthenticatedUser_AttachesUserWorkspaceKeyAndTouchesExistingWorkspace()
     {
-        var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero));
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero));
         using var workspaces = new TestWorkspaceManager(clock);
         var existingWs = workspaces.CreateUserWorkspace("google:alice", out var expectedKey);
 
@@ -61,7 +62,7 @@ public class WorkspaceIdentityMiddlewareTests
         var middleware = CreateMiddleware(container);
         var context = new DefaultHttpContext
         {
-            User = ClaimsPrincipalBuilder.Authenticated("google:alice", "alice@example.com")
+            User = TestUsers.Authenticated("google:alice", "alice@example.com")
         };
 
         await middleware.InvokeAsync(context);
@@ -102,7 +103,7 @@ public class WorkspaceIdentityMiddlewareTests
         var container = new TestServiceContainer()
             .ConfigureServices(services =>
             {
-                services.AddSingleton<IUserWorkspaceManager>(workspaces.Manager);
+                services.AddSingleton<IUserWorkspaceManager>(workspaces.Instance);
                 services.AddSingleton(Options.Create(new ReverseProxyOptions { Enabled = reverseProxyEnabled }));
             });
 

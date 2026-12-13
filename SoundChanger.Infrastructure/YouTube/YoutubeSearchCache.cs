@@ -1,13 +1,13 @@
 using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
-using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
 /// Bounded, stampede-coalescing memory cache for public (API-key-only) YouTube
-/// video and playlist lookups. Never stores per-user OAuth data.
+/// lookups. Key prefixes must remain type-disjoint because in-flight tasks share
+/// one dictionary. Never stores per-user OAuth data.
 /// </summary>
 public sealed class YoutubeSearchCache : IDisposable
 {
@@ -67,14 +67,17 @@ public sealed class YoutubeSearchCache : IDisposable
         return builder.ToString();
     }
 
-    public static string BuildPlaylistByIdCacheKey(string playlistId) =>
-        "yt:search:playlist:id:" + playlistId;
+    public static string BuildPlaylistByIdCacheKey(string playlistId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(playlistId);
+        return "yt:search:playlist:id:" + playlistId;
+    }
 
     /// <summary>
-    /// Builds a cache key for a playlist lookup. Extracted playlist IDs keep their
+    /// Resolves a cache key for a playlist lookup. Extracted playlist IDs keep their
     /// original casing (YouTube IDs are case-sensitive); free-text queries are normalized.
     /// </summary>
-    public static (string Key, string? PlaylistId) BuildPlaylistCacheKey(string query)
+    public static (string Key, string? PlaylistId) ResolvePlaylistCacheKey(string query)
     {
         var playlistId = YoutubeUrlParser.ExtractPlaylistId(query);
         if (!string.IsNullOrEmpty(playlistId))
@@ -87,6 +90,9 @@ public sealed class YoutubeSearchCache : IDisposable
 
     public static string BuildVideoSearchCacheKey(string query) =>
         "yt:search:video:" + NormalizeSearchQuery(query);
+
+    public static string BuildChannelTracksCacheKey(string channelId, int clampedMaxResults) =>
+        $"yt:public:channel:{channelId}:{clampedMaxResults}";
 
     public async Task<T> GetOrCreateAsync<T>(
         string key,

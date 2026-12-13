@@ -62,10 +62,10 @@ public class CutterViewModelTests
 
         Assert.Null(vm.ActionError);
         Assert.NotNull(vm.StatusMessage);
-        Assert.Single(vm.Cutters);
-        Assert.Equal(vm.Cutters[0].FileName, vm.NewestCutFileName);
-        Assert.True(File.Exists(vm.Cutters[0].FilePath));
-        Assert.InRange(vm.Cutters[0].Duration.TotalSeconds, 1.45, 1.55);
+        Assert.Single(vm.SavedCuts);
+        Assert.Equal(vm.SavedCuts[0].FileNameWithoutExtension, vm.NewestCutFileName);
+        Assert.True(File.Exists(vm.SavedCuts[0].FullPath));
+        Assert.InRange(vm.SavedCuts[0].Duration.TotalSeconds, 1.45, 1.55);
     }
 
     [Fact]
@@ -84,9 +84,9 @@ public class CutterViewModelTests
         await vm.CutAsync(1.0, 2.0, ct);
 
         Assert.Null(vm.ActionError);
-        Assert.Single(vm.Cutters);
-        Assert.Contains("Cut Out", vm.Cutters[0].Title);
-        Assert.InRange(vm.Cutters[0].Duration.TotalSeconds, 1.75, 1.85);
+        Assert.Single(vm.SavedCuts);
+        Assert.Contains("Cut Out", vm.SavedCuts[0].Title);
+        Assert.InRange(vm.SavedCuts[0].Duration.TotalSeconds, 1.75, 1.85);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public class CutterViewModelTests
         await vm.CutAsync(0.0, 2.0, ct);
 
         Assert.NotNull(vm.ActionError);
-        Assert.Empty(vm.Cutters);
+        Assert.Empty(vm.SavedCuts);
     }
 
     [Fact]
@@ -118,33 +118,33 @@ public class CutterViewModelTests
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         await vm.CutAsync(0.5, 2.0, ct);
 
-        var cutFile = vm.Cutters[0];
-        var loaded = await vm.LoadCutAsSourceAsync(cutFile.FileName, ct);
+        var cutFile = vm.SavedCuts[0];
+        var loaded = await vm.LoadCutAsSourceAsync(cutFile.FileNameWithoutExtension, ct);
 
         Assert.True(loaded);
-        Assert.Equal(cutFile.FilePath, vm.CurrentFile!.FilePath);
+        Assert.Equal(cutFile.FullPath, vm.CurrentFile!.FullPath);
 
         // Deleting the active source is blocked.
-        await vm.DeleteCutAsync(cutFile.FileName, ct);
+        await vm.DeleteCutAsync(cutFile.FileNameWithoutExtension, ct);
         Assert.NotNull(vm.ActionError);
-        Assert.True(File.Exists(cutFile.FilePath));
+        Assert.True(File.Exists(cutFile.FullPath));
 
         // Switching back to original allows deleting the cut.
         var switched = await vm.SelectTrackAsync(original.Id, ct);
         Assert.True(switched);
-        await vm.DeleteCutAsync(cutFile.FileName, ct);
+        await vm.DeleteCutAsync(cutFile.FileNameWithoutExtension, ct);
         Assert.Null(vm.ActionError);
-        Assert.Empty(vm.Cutters);
-        Assert.False(File.Exists(cutFile.FilePath));
+        Assert.Empty(vm.SavedCuts);
+        Assert.False(File.Exists(cutFile.FullPath));
 
-        // Edit does not navigate when the cut is missing.
-        vm.Edit("nonexistent");
+        // OpenCutInStudio does not navigate when the cut is missing.
+        vm.OpenCutInStudio("nonexistent");
         Assert.NotNull(vm.ActionError);
         Assert.Null(harness.Navigation.LastNavigatedUri);
     }
 
     [Fact]
-    public async Task Edit_OpensCutInStudioWithoutDuplicatingLibraryEntry()
+    public async Task OpenCutInStudio_OpensWithoutDuplicatingLibraryEntry()
     {
         using var harness = new CutterTestHarness();
         harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
@@ -155,12 +155,12 @@ public class CutterViewModelTests
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         await vm.CutAsync(0.2, 1.2, ct);
 
-        var cutName = vm.Cutters[0].FileName;
-        vm.Edit(cutName);
-        vm.Edit(cutName);
+        var cutName = vm.SavedCuts[0].FileNameWithoutExtension;
+        vm.OpenCutInStudio(cutName);
+        vm.OpenCutInStudio(cutName);
 
         Assert.Equal("/", harness.Navigation.LastNavigatedUri);
         Assert.False(harness.Navigation.LastForceLoad);
-        Assert.Equal(2, harness.Workspace.AudioService.GetList().Count);
+        Assert.Equal(2, harness.Workspace.AudioService.GetTracks().Count);
     }
 }

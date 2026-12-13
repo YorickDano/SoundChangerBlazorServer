@@ -45,12 +45,12 @@ public class StorageCleanupWorkerTests
         File.SetLastWriteTimeUtc(unrelatedTemp, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
 
         var cleaner = new AudioCleaner(
-            new AudioStorageOptions { RootPath = rootDir.Path },
+            new AudioStorageOptions { RootPath = rootDir.RootPath },
             limits,
             clock,
-            tempDirectory: tempDir.Path);
+            tempDirectory: tempDir.RootPath);
         using var worker = new StorageCleanupWorker(
-            manager.Manager,
+            manager.Instance,
             cleaner,
             Options.Create(TestOptions.Workspace()),
             limits,
@@ -85,7 +85,7 @@ public class StorageCleanupWorkerTests
             .DeleteUnusedFilesAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new FileCleanupResult(3, 1024)));
         audioCleaner
-            .DeleteExpiredTempFiles()
+            .DeleteExpiredTempFiles(Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 passCompleted.TrySetResult();
@@ -129,7 +129,7 @@ public class StorageCleanupWorkerTests
         await workspaceManager.Received(1).DeleteUnusedFilesAsync(
             TimeSpan.FromMinutes(90),
             Arg.Any<CancellationToken>());
-        audioCleaner.Received(1).DeleteExpiredTempFiles();
+        audioCleaner.Received(1).DeleteExpiredTempFiles(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -149,12 +149,12 @@ public class StorageCleanupWorkerTests
             audioCleaner,
             Options.Create(TestOptions.Workspace()),
             TestOptions.AudioLimits(),
-            TestOptions.Clock());
+            TestClock.Create());
 
         var exception = await Record.ExceptionAsync(() =>
             worker.RunCleanupAsync(TestContext.Current.CancellationToken));
 
         Assert.Null(exception);
-        audioCleaner.Received(1).DeleteExpiredTempFiles();
+        audioCleaner.Received(1).DeleteExpiredTempFiles(Arg.Any<CancellationToken>());
     }
 }

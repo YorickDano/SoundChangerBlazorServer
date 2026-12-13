@@ -1,10 +1,6 @@
-namespace SoundChanger.Core.OAuth;
+using System.Diagnostics.CodeAnalysis;
 
-public sealed record OAuthFlowTicket(
-    string State,
-    string CodeVerifier,
-    string UserId,
-    DateTimeOffset ExpiresAtUtc);
+namespace SoundChanger.Core.OAuth;
 
 public interface IOAuthFlowProtector
 {
@@ -12,5 +8,5 @@ public interface IOAuthFlowProtector
 
     string Protect(OAuthFlowTicket ticket);
 
-    bool TryUnprotect(string? protectedValue, out OAuthFlowTicket? ticket);
+    bool TryUnprotect(string? protectedValue, [NotNullWhen(true)] out OAuthFlowTicket? ticket);
 }

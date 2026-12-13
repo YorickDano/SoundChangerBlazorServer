@@ -28,16 +28,16 @@ public static class YoutubeFormatting
 
         return value switch
         {
-            >= 1_000_000_000 => $"{Compact(value / 1_000_000_000d)}B views",
-            >= 1_000_000 => $"{Compact(value / 1_000_000d)}M views",
+            >= 999_500_000 => $"{Compact(value / 1_000_000_000d)}B views",
+            >= 999_500 => $"{Compact(value / 1_000_000d)}M views",
             >= 1_000 => $"{Compact(value / 1_000d)}K views",
             _ => $"{value.ToString("N0", CultureInfo.InvariantCulture)} views"
         };
     }
 
-    public static string Published(DateTime? publishedAt)
+    public static string PublishedYear(DateTime? publishedAtUtc)
     {
-        if (publishedAt is not { } value)
+        if (publishedAtUtc is not { } value)
         {
             return string.Empty;
         }

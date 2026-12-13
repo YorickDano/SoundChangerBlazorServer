@@ -1,10 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Antiforgery;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using SoundChanger.Core.Options;
-using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Testing.Hosting;
 
@@ -17,31 +14,6 @@ internal static class HttpClientTestExtensions
         client.DefaultRequestHeaders.Add(TestHeaderAuthHandler.UserIdHeader, userId);
         client.DefaultRequestHeaders.Add(TestHeaderAuthHandler.EmailHeader, email);
         return client;
-    }
-
-    public static string ReadGuestWorkspaceKey(
-        this SoundChangerWebAppFactory factory,
-        HttpResponseMessage response)
-    {
-        var dpProvider = factory.Services.GetRequiredService<IDataProtectionProvider>();
-        var protector = dpProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
-        var (_, rawCookie) = ParseSetCookie(response, $"{AuthConstants.GuestWorkspaceCookieName}=");
-        return protector.Unprotect(rawCookie);
-    }
-
-    public static async Task<string> SeedWorkspaceFileAsync(
-        this SoundChangerWebAppFactory factory,
-        string workspaceKey,
-        string fileName,
-        byte[] content,
-        CancellationToken cancellationToken = default)
-    {
-        var storage = factory.Services.GetRequiredService<AudioStorageOptions>();
-        var dir = Path.Combine(storage.RootPath, workspaceKey);
-        Directory.CreateDirectory(dir);
-        var fullPath = Path.Combine(dir, fileName);
-        await File.WriteAllBytesAsync(fullPath, content, cancellationToken);
-        return fullPath;
     }
 
     public static Task<HttpResponseMessage> PostWithAntiforgeryAsync(
@@ -83,7 +55,7 @@ internal static class HttpClientTestExtensions
         return client.PostAsync(requestUri, new FormUrlEncodedContent(fields), cancellationToken);
     }
 
-    private static (string Name, string Value) ParseSetCookie(HttpResponseMessage response, string namePrefix)
+    internal static (string Name, string Value) ParseSetCookie(HttpResponseMessage response, string namePrefix)
     {
         var setCookie = response.Headers.GetValues("Set-Cookie")
             .First(c => c.StartsWith(namePrefix, StringComparison.Ordinal));

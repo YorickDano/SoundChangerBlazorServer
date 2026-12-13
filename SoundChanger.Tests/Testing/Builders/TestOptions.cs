@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Options;
 using SoundChangerBlazorServer.Security;
 
@@ -6,14 +5,9 @@ namespace SoundChanger.Tests.Testing.Builders;
 
 internal static class TestOptions
 {
-    public static readonly DateTimeOffset DefaultUtcNow = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
-
-    public static FakeTimeProvider Clock(DateTimeOffset? startUtc = null) =>
-        new(startUtc ?? DefaultUtcNow);
-
-    public static GoogleOAuthSettings GoogleOAuth(Action<GoogleOAuthSettings>? configure = null)
+    public static GoogleOAuthOptions GoogleOAuth(Action<GoogleOAuthOptions>? configure = null)
     {
-        var settings = new GoogleOAuthSettings
+        var options = new GoogleOAuthOptions
         {
             ClientId = "test-client-id",
             ClientSecret = "test-client-secret",
@@ -22,8 +16,8 @@ internal static class TestOptions
             TokenUrl = "https://oauth2.googleapis.com/token",
             Scope = "https://www.googleapis.com/auth/youtube.readonly"
         };
-        configure?.Invoke(settings);
-        return settings;
+        configure?.Invoke(options);
+        return options;
     }
 
     public static AudioLimitsOptions AudioLimits(Action<AudioLimitsOptions>? configure = null)

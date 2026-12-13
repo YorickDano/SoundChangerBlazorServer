@@ -1,0 +1,522 @@
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Forms;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using SoundChanger.Core.Audio;
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
+using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
+using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
+
+namespace SoundChangerBlazorServer.ViewModels;
+
+public enum StudioOperation
+{
+    None,
+    Uploading,
+    SearchingYoutube,
+    LoadingYoutubeTrack,
+    ApplyingEffects
+}
+
+public enum YoutubeSearchKind
+{
+    Video,
+    Playlist
+}
+
+/// <summary>
+/// State and commands for the Studio page. The page binds controls to the
+/// properties and commands exposed here.
+/// </summary>
+public sealed class StudioViewModel : IDisposable
+{
+    private readonly IAudioService _audioService;
+    private readonly AudioUploadService _audioUploadService;
+    private readonly IYoutubeDownloader _youtubeDownloader;
+    private readonly NavigationManager _navigationManager;
+    private readonly ILogger<StudioViewModel> _logger;
+    private readonly ActionRateLimiter _rateLimiter;
+    private readonly IUserContext _userContext;
+    private readonly AudioLimitsOptions _limits;
+    private readonly ViewModelCancellation _lifetime = new();
+
+    private string? _youtubeSearchQuery;
+
+    public StudioViewModel(
+        IAudioService audioService,
+        AudioUploadService audioUploadService,
+        IYoutubeDownloader youtubeDownloader,
+        NavigationManager navigationManager,
+        ActionRateLimiter rateLimiter,
+        IUserContext userContext,
+        AudioLimitsOptions? limits = null,
+        ILogger<StudioViewModel>? logger = null)
+    {
+        _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
+        _audioUploadService = audioUploadService ?? throw new ArgumentNullException(nameof(audioUploadService));
+        _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
+        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
+        _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
+        _limits = limits ?? new AudioLimitsOptions();
+        _logger = logger ?? NullLogger<StudioViewModel>.Instance;
+    }
+
+    public AudioFile? CurrentTrack { get; private set; }
+
+    public IReadOnlyList<AudioFile> SessionTracks { get; private set; } = [];
+
+    public IReadOnlyList<YoutubeVideo>? YoutubeSearchResults { get; private set; }
+
+    public AudioEffectsSettings Settings { get; } = new();
+
+    public StudioOperation ActiveOperation { get; private set; } = StudioOperation.None;
+
+    public bool IsBusy => ActiveOperation != StudioOperation.None;
+
+    public bool ShowAudioWorkingOverlay =>
+        ActiveOperation is StudioOperation.Uploading
+            or StudioOperation.LoadingYoutubeTrack
+            or StudioOperation.ApplyingEffects;
+
+    public bool IsLivePreviewEnabled { get; private set; }
+
+    public bool AreSearchResultsVisible { get; private set; }
+
+    public bool IsVersionHistoryVisible { get; private set; }
+
+    public bool PendingScrollToEditor { get; private set; }
+
+    public string? UploadError { get; private set; }
+
+    public string? YoutubeSearchError { get; private set; }
+
+    public string? EffectsError { get; private set; }
+
+    public string? LibraryError { get; private set; }
+
+    public string? YoutubeSearchQuery
+    {
+        get => _youtubeSearchQuery;
+        set
+        {
+            _youtubeSearchQuery = value;
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                YoutubeSearchError = null;
+            }
+        }
+    }
+
+    public YoutubeSearchKind YoutubeSearchKind { get; set; } = YoutubeSearchKind.Video;
+
+    public bool HasCompletedYoutubeSearch => YoutubeSearchResults is not null;
+
+    public bool HasCurrentTrack => CurrentTrack is not null;
+
+    public bool HasVersionHistory => SessionTracks.Count > 0;
+
+    public bool CanRevertToPreviousVersion => _audioService.CanSelectPreviousTrack();
+
+    public bool ShowMp3Bitrate => Settings.OutputFormat == AudioOutputFormat.Mp3;
+
+    public double MaxUploadMegabytes => _limits.MaxUploadMegabytes;
+
+    public double MinTempo => AudioProcessor.MinTempo;
+
+    public double MaxTempo => AudioProcessor.MaxTempo;
+
+    public double MinPitch => AudioProcessor.MinPitch;
+
+    public double MaxPitch => AudioProcessor.MaxPitch;
+
+    public double MinBassGainDb => AudioProcessor.MinBassGainDb;
+
+    public double MaxBassGainDb => AudioProcessor.MaxBassGainDb;
+
+    public double MinLivePreviewTempo => 0.25;
+
+    public double MinLivePreviewPitch => 0.25;
+
+    public bool ShowTempoPreviewClampHint => IsLivePreviewEnabled && Settings.Tempo < MinLivePreviewTempo;
+
+    public bool ShowPitchPreviewClampHint => IsLivePreviewEnabled && Settings.Pitch < MinLivePreviewPitch;
+
+    public bool IsCurrentTrack(int id) => CurrentTrack is not null && CurrentTrack.Id == id;
+
+    public bool ConsumePendingScrollToEditor()
+    {
+        if (!PendingScrollToEditor || !HasCurrentTrack)
+        {
+            return false;
+        }
+
+        PendingScrollToEditor = false;
+        return true;
+    }
+
+    public async Task InitializeAsync(string? videoId)
+    {
+        RefreshLibrary();
+
+        if (!YoutubeIdValidator.IsValidVideoId(videoId))
+        {
+            return;
+        }
+
+        var existing = SessionTracks.FirstOrDefault(file => file.VideoId == videoId && !file.IsProcessed);
+
+        if (existing is not null)
+        {
+            YoutubeSearchError = null;
+            try
+            {
+                _audioService.SelectTrack(existing.Id);
+                PendingScrollToEditor = true;
+            }
+            catch (Exception ex)
+            {
+                YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
+                    "Could not switch to the selected track.",
+                    out var correlationId);
+                _logger.LogWarning(ex, "Could not switch to existing track '{VideoId}' (ref: {CorrelationId}).", videoId, correlationId);
+            }
+
+            RefreshLibrary();
+        }
+        else
+        {
+            await LoadYoutubeTrackAsync(videoId!);
+        }
+
+        if (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _navigationManager.NavigateTo("/", forceLoad: false);
+    }
+
+    public async Task UploadFileAsync(IBrowserFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+
+        if (IsBusy)
+        {
+            return;
+        }
+
+        UploadError = null;
+        ActiveOperation = StudioOperation.Uploading;
+
+        try
+        {
+            EnsureAllowed(RateLimitedAction.Upload);
+            var audioFile = await _audioUploadService.SaveUploadAsync(file, _lifetime.Token);
+            _audioService.AddTrack(audioFile);
+            PendingScrollToEditor = true;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (UserFacingException ex)
+        {
+            UploadError = ex.UserMessage;
+        }
+        catch (IOException ex)
+        {
+            UploadError = UiErrorFormatting.WithCorrelationId(
+                "Could not read the selected file. Make sure it is within the size limit and accessible.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Upload failed for '{FileName}' (ref: {CorrelationId}).", file.Name, correlationId);
+        }
+        catch (Exception ex)
+        {
+            UploadError = UiErrorFormatting.WithCorrelationId(
+                "Could not open the selected file. Please choose a valid audio file.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Failed to upload or convert '{FileName}' (ref: {CorrelationId}).", file.Name, correlationId);
+        }
+        finally
+        {
+            ActiveOperation = StudioOperation.None;
+            RefreshLibrary();
+        }
+    }
+
+    public async Task SearchYoutubeAsync()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        YoutubeSearchError = null;
+
+        if (string.IsNullOrWhiteSpace(YoutubeSearchQuery))
+        {
+            YoutubeSearchError = "Enter a song title, URL, or playlist to search.";
+            return;
+        }
+
+        ActiveOperation = StudioOperation.SearchingYoutube;
+
+        try
+        {
+            EnsureAllowed(RateLimitedAction.Search);
+            var query = YoutubeSearchQuery.Trim();
+            YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
+                ? await _youtubeDownloader.SearchVideosAsync(query, _lifetime.Token)
+                : (await _youtubeDownloader.GetPlaylistAsync(query, _lifetime.Token)).Videos;
+
+            AreSearchResultsVisible = true;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (UserFacingException ex)
+        {
+            YoutubeSearchError = ex.UserMessage;
+        }
+        catch (Exception ex)
+        {
+            YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
+                "YouTube search failed. Please try again.",
+                out var correlationId);
+            _logger.LogWarning(ex, "YouTube search failed for query '{Query}' (ref: {CorrelationId}).", YoutubeSearchQuery, correlationId);
+        }
+        finally
+        {
+            ActiveOperation = StudioOperation.None;
+        }
+    }
+
+    public async Task LoadYoutubeTrackAsync(string videoId)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        YoutubeSearchError = null;
+        ActiveOperation = StudioOperation.LoadingYoutubeTrack;
+
+        try
+        {
+            if (!_audioService.HasLoadedVideo(videoId))
+            {
+                EnsureAllowed(RateLimitedAction.Download);
+            }
+
+            var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, _lifetime.Token);
+
+            if (loaded)
+            {
+                PendingScrollToEditor = true;
+            }
+            else
+            {
+                YoutubeSearchError = "Could not download this track. It may be unavailable or blocked by YouTube.";
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (UserFacingException ex)
+        {
+            YoutubeSearchError = ex.UserMessage;
+        }
+        catch (Exception ex)
+        {
+            YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
+                "Could not load this YouTube track.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not load YouTube track '{VideoId}' (ref: {CorrelationId}).", videoId, correlationId);
+        }
+        finally
+        {
+            ActiveOperation = StudioOperation.None;
+            RefreshLibrary();
+        }
+    }
+
+    public void OpenTrackVersion(int trackId)
+    {
+        LibraryError = null;
+
+        try
+        {
+            _audioService.SelectTrack(trackId);
+            PendingScrollToEditor = true;
+        }
+        catch (Exception ex)
+        {
+            LibraryError = UiErrorFormatting.WithCorrelationId(
+                "Could not switch to the selected version.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not switch to audio id {AudioId} (ref: {CorrelationId}).", trackId, correlationId);
+        }
+
+        RefreshLibrary();
+    }
+
+    public void RevertToPreviousVersion()
+    {
+        EffectsError = null;
+
+        try
+        {
+            _audioService.SelectPreviousTrack();
+        }
+        catch (Exception ex)
+        {
+            EffectsError = UiErrorFormatting.WithCorrelationId(
+                "Could not revert to the previous version.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not revert to previous audio version (ref: {CorrelationId}).", correlationId);
+        }
+
+        RefreshLibrary();
+    }
+
+    public async Task ApplyEffectsAsync()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        EffectsError = null;
+        ActiveOperation = StudioOperation.ApplyingEffects;
+
+        try
+        {
+            if (CurrentTrack is null)
+            {
+                throw new InvalidOperationException("No audio file is loaded.");
+            }
+
+            EnsureAllowed(RateLimitedAction.Process);
+            Settings.Normalize();
+            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, Settings, _lifetime.Token);
+            // Reset live preview sliders back to neutral so the newly rendered
+            // track is not double-processed when played immediately.
+            Settings.ResetEffects();
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (UserFacingException ex)
+        {
+            EffectsError = ex.UserMessage;
+        }
+        catch (Exception ex)
+        {
+            EffectsError = UiErrorFormatting.WithCorrelationId(
+                "Could not process the audio file. Please try again.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Audio processing failed (ref: {CorrelationId}).", correlationId);
+        }
+        finally
+        {
+            ActiveOperation = StudioOperation.None;
+            RefreshLibrary();
+        }
+    }
+
+    public void DeleteTrackVersion(int trackId)
+    {
+        LibraryError = null;
+
+        try
+        {
+            _audioService.DeleteTrack(trackId);
+        }
+        catch (Exception ex)
+        {
+            LibraryError = UiErrorFormatting.WithCorrelationId(
+                "Could not delete the selected version.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not delete audio id {AudioId} (ref: {CorrelationId}).", trackId, correlationId);
+        }
+
+        RefreshLibrary();
+    }
+
+    public void ResetEffects() => Settings.ResetEffects();
+
+    public void ToggleLivePreview() => IsLivePreviewEnabled = !IsLivePreviewEnabled;
+
+    public void SetTempo(double? value)
+    {
+        if (value is { } tempo && double.IsFinite(tempo))
+        {
+            Settings.Tempo = tempo;
+        }
+    }
+
+    public void SetPitch(double? value)
+    {
+        if (value is { } pitch && double.IsFinite(pitch))
+        {
+            Settings.Pitch = pitch;
+        }
+    }
+
+    public void SetVolume(double? value)
+    {
+        if (value is { } volume && double.IsFinite(volume))
+        {
+            Settings.Volume = volume;
+        }
+    }
+
+    public void SetBassGainDb(double? value)
+    {
+        if (value is { } bassGainDb && double.IsFinite(bassGainDb))
+        {
+            Settings.BassGainDb = bassGainDb;
+        }
+    }
+
+    public void SetQuality(double? value)
+    {
+        if (value is { } quality && double.IsFinite(quality))
+        {
+            Settings.Quality = quality;
+        }
+    }
+
+    public void DismissUploadError() => UploadError = null;
+
+    public void DismissYoutubeSearchError() => YoutubeSearchError = null;
+
+    public void DismissEffectsError() => EffectsError = null;
+
+    public void DismissLibraryError() => LibraryError = null;
+
+    public void ToggleSearchResults() => AreSearchResultsVisible = !AreSearchResultsVisible;
+
+    public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
+
+    public void Dispose() => _lifetime.Dispose();
+
+    private void EnsureAllowed(RateLimitedAction action) =>
+        _rateLimiter.EnsureAllowed(action, _userContext.Current);
+
+    private void RefreshLibrary()
+    {
+        CurrentTrack = _audioService.GetCurrentTrack();
+        SessionTracks = _audioService.GetTracks();
+    }
+}

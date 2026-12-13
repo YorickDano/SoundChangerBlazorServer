@@ -33,7 +33,8 @@ public sealed class SqliteDatabase : IDisposable
             DataSource = _databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = true,
-            DefaultTimeout = 5
+            DefaultTimeout = 5,
+            ForeignKeys = true
         }.ToString();
     }
 
@@ -84,13 +85,16 @@ public sealed class SqliteDatabase : IDisposable
     private async Task<SqliteConnection> OpenRawConnectionAsync(CancellationToken cancellationToken)
     {
         var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;";
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-        return connection;
+        try
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static async Task EnableWalAsync(
@@ -130,23 +134,20 @@ public sealed class SqliteDatabase : IDisposable
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (version < CurrentSchemaVersion)
+        // Existing single-user rows (including pre-versioned user_version = 0 tables)
+        // have no UserId owner. Drop them rather than attributing them to the first user.
+        if (version > 0)
         {
-            // Existing single-user rows (including pre-versioned user_version = 0 tables)
-            // have no UserId owner. Drop them rather than attributing them to the first user.
-            if (version > 0)
-            {
-                _logger.LogInformation(
-                    "Migrating SQLite cache schema from v{OldVersion} to v{NewVersion}; dropping unowned single-user cache tables.",
-                    version,
-                    CurrentSchemaVersion);
-            }
-
-            await ExecuteNonQueryAsync(connection, transaction, """
-                DROP TABLE IF EXISTS YoutubeTracks;
-                DROP TABLE IF EXISTS YoutubeCacheState;
-                """, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation(
+                "Migrating SQLite database schema from v{OldVersion} to v{NewVersion}; dropping unowned single-user cache tables.",
+                version,
+                CurrentSchemaVersion);
         }
+
+        await ExecuteNonQueryAsync(connection, transaction, """
+            DROP TABLE IF EXISTS YoutubeTracks;
+            DROP TABLE IF EXISTS YoutubeCacheState;
+            """, cancellationToken).ConfigureAwait(false);
 
         await ExecuteNonQueryAsync(connection, transaction, """
             CREATE TABLE IF NOT EXISTS Users

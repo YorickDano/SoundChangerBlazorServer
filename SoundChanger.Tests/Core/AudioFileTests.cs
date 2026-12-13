@@ -12,13 +12,13 @@ public class AudioFileTests
         var root = Path.Combine(Path.GetTempPath(), "audio");
         var file = new AudioFile
         {
-            WWWRootPath = root,
-            FileName = "my song",
+            DirectoryPath = root,
+            FileNameWithoutExtension = "my song",
             Extension = ".mp3"
         };
 
-        Assert.Equal(Path.Combine(root, "my song.mp3"), file.FilePath);
-        Assert.Equal("my song.mp3", file.AudioPath);
+        Assert.Equal(Path.Combine(root, "my song.mp3"), file.FullPath);
+        Assert.Equal("my song.mp3", file.FileName);
         Assert.Equal("/media/my%20song.mp3", file.AudioUrl);
     }
 
@@ -30,57 +30,56 @@ public class AudioFileTests
     }
 
     [Fact]
-    public void CopyTo_CopiesMetadata()
+    public void Clone_CopiesMetadataWithoutId()
     {
         var source = new AudioFile
         {
             Id = 7,
-            FileName = "source",
+            FileNameWithoutExtension = "source",
             Title = "Source title",
             Extension = ".wav",
             VideoId = "video",
-            ImageUrl = "image",
+            ThumbnailUrl = "image",
             Author = "author",
-            Created = true,
-            WWWRootPath = @"C:\audio",
+            DirectoryPath = @"C:\audio",
             Tempo = 1.2,
             Pitch = 0.8,
-            Rate = 0.9,
             Duration = TimeSpan.FromSeconds(12),
-            Size = 1234,
-            IsChanged = true
+            SampleRateHz = 48_000,
+            Channels = 2,
+            SizeBytes = 1234,
+            IsProcessed = true
         };
-        var target = new AudioFile();
 
-        source.CopyTo(target);
+        var clone = source.Clone();
 
-        Assert.Equal(source.FileName, target.FileName);
-        Assert.Equal(source.Title, target.Title);
-        Assert.Equal(source.Extension, target.Extension);
-        Assert.Equal(source.VideoId, target.VideoId);
-        Assert.Equal(source.ImageUrl, target.ImageUrl);
-        Assert.Equal(source.Author, target.Author);
-        Assert.Equal(source.Created, target.Created);
-        Assert.Equal(source.WWWRootPath, target.WWWRootPath);
-        Assert.Equal(source.Tempo, target.Tempo);
-        Assert.Equal(source.Pitch, target.Pitch);
-        Assert.Equal(source.Rate, target.Rate);
-        Assert.Equal(source.Duration, target.Duration);
-        Assert.Equal(source.Size, target.Size);
-        Assert.Equal(source.IsChanged, target.IsChanged);
+        Assert.Equal(0, clone.Id);
+        Assert.Equal(source.FileNameWithoutExtension, clone.FileNameWithoutExtension);
+        Assert.Equal(source.Title, clone.Title);
+        Assert.Equal(source.Extension, clone.Extension);
+        Assert.Equal(source.VideoId, clone.VideoId);
+        Assert.Equal(source.ThumbnailUrl, clone.ThumbnailUrl);
+        Assert.Equal(source.Author, clone.Author);
+        Assert.Equal(source.DirectoryPath, clone.DirectoryPath);
+        Assert.Equal(source.Tempo, clone.Tempo);
+        Assert.Equal(source.Pitch, clone.Pitch);
+        Assert.Equal(source.Duration, clone.Duration);
+        Assert.Equal(source.SampleRateHz, clone.SampleRateHz);
+        Assert.Equal(source.Channels, clone.Channels);
+        Assert.Equal(source.SizeBytes, clone.SizeBytes);
+        Assert.Equal(source.IsProcessed, clone.IsProcessed);
     }
 
     [Fact]
-    public void Init_FromPath_PopulatesNameTitleAndExtension()
+    public void FromFilePath_PopulatesNameTitleAndExtension()
     {
         var root = Path.Combine(Path.GetTempPath(), "audio");
         var fullPath = Path.Combine(root, "Track Name.MP3");
-        var file = AudioFile.Init(fullPath, root);
+        var file = AudioFile.FromFilePath(fullPath, root);
 
-        Assert.Equal("Track Name", file.FileName);
+        Assert.Equal("Track Name", file.FileNameWithoutExtension);
         Assert.Equal("Track Name", file.Title);
         Assert.Equal(".mp3", file.Extension);
-        Assert.Equal(root, file.WWWRootPath);
-        Assert.True(file.Created);
+        Assert.Equal(root, file.DirectoryPath);
     }
 }

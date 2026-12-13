@@ -1,21 +1,19 @@
-using SoundChanger.Core.Models.YoutubeModels;
+using SoundChanger.Core.Models;
 
 namespace SoundChanger.Core.Services.Interfaces;
 
 public interface IYoutubeDownloader
 {
-    Task<(YoutubeVideo Video, string Path)> Download(
+    Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
         CancellationToken cancellationToken = default);
 
-    Task<YoutubeVideo> GetVideo(string id, CancellationToken cancellationToken = default);
-
-    Task<IEnumerable<YoutubeVideo>> GetVideosAsync(
+    Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(
         string query,
         CancellationToken cancellationToken = default);
 
     Task<YoutubePlaylist> GetPlaylistAsync(
-        string query,
+        string playlistUrlOrQuery,
         CancellationToken cancellationToken = default);
 }

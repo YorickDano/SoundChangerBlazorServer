@@ -79,9 +79,9 @@ public sealed class AudioCutSampleProvider : ISampleProvider
         _startFrame = startFrame;
         _endFrame = endFrame;
 
-        var requestedFadeIn = Math.Clamp(SanitizeDuration(settings.FadeInSeconds), 0, MaxFadeSeconds);
-        var requestedFadeOut = Math.Clamp(SanitizeDuration(settings.FadeOutSeconds), 0, MaxFadeSeconds);
-        var requestedCrossfade = Math.Clamp(SanitizeDuration(settings.CrossfadeSeconds), 0, MaxCrossfadeSeconds);
+        var requestedFadeIn = ClampFiniteDuration(settings.FadeInSeconds, MaxFadeSeconds);
+        var requestedFadeOut = ClampFiniteDuration(settings.FadeOutSeconds, MaxFadeSeconds);
+        var requestedCrossfade = ClampFiniteDuration(settings.CrossfadeSeconds, MaxCrossfadeSeconds);
 
         if (_mode == AudioCutMode.KeepSelection)
         {
@@ -135,8 +135,6 @@ public sealed class AudioCutSampleProvider : ISampleProvider
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
-
-    public long TotalOutputFrames => _totalOutputFrames;
 
     public int Read(Span<float> buffer)
     {
@@ -355,6 +353,6 @@ public sealed class AudioCutSampleProvider : ISampleProvider
         return samplesRead / _channels;
     }
 
-    private static double SanitizeDuration(double value) =>
-        double.IsFinite(value) ? value : 0;
+    private static double ClampFiniteDuration(double value, double maxSeconds) =>
+        double.IsFinite(value) ? Math.Clamp(value, 0, maxSeconds) : 0;
 }

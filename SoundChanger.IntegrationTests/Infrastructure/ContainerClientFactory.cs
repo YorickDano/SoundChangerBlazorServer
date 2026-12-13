@@ -30,7 +30,7 @@ public static class ContainerClientFactory
         };
     }
 
-    public static HttpClient CreateForContainer(
+    public static HttpClient Create(
         IContainer container,
         bool handleCookies = true,
         bool allowAutoRedirect = false) =>

@@ -93,7 +93,7 @@ public sealed class ExternalToolsOptions
                 return trimmed;
             }
 
-            if (HasPathSegment(trimmed))
+            if (IsExplicitPath(trimmed))
             {
                 var directory = Path.GetDirectoryName(trimmed);
                 return string.IsNullOrWhiteSpace(directory) ? null : directory;
@@ -106,7 +106,7 @@ public sealed class ExternalToolsOptions
         return string.IsNullOrWhiteSpace(BinaryFolder) ? null : BinaryFolder.Trim();
     }
 
-    public static bool HasPathSegment(string value) =>
+    public static bool IsExplicitPath(string value) =>
         Path.IsPathRooted(value)
         || value.Contains(Path.DirectorySeparatorChar)
         || value.Contains(Path.AltDirectorySeparatorChar);
@@ -134,7 +134,7 @@ public sealed class ExternalToolsOptions
         }
 
         var trimmed = value.Trim();
-        return HasPathSegment(trimmed)
+        return IsExplicitPath(trimmed)
             ? Path.GetFullPath(trimmed, contentRootPath)
             : trimmed;
     }

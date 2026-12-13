@@ -19,6 +19,8 @@ namespace SoundChangerBlazorServer.ViewModels;
 public sealed class CutterViewModel : IDisposable
 {
     public const double MinSelectionSeconds = 0.1;
+    public const double MaxFadeSeconds = 5.0;
+    public const double MaxCrossfadeSeconds = 2.0;
 
     private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
 
@@ -28,7 +30,7 @@ public sealed class CutterViewModel : IDisposable
     private readonly ILogger<CutterViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
-    private readonly List<AudioFile> _cutters = [];
+    private readonly List<AudioFile> _savedCuts = [];
     private readonly ViewModelCancellation _lifetime = new();
 
     public CutterViewModel(
@@ -51,9 +53,9 @@ public sealed class CutterViewModel : IDisposable
 
     public AudioFile? CurrentFile { get; private set; }
 
-    public IReadOnlyList<AudioFile> LibraryTracks => _audioService.GetList();
+    public IReadOnlyList<AudioFile> LibraryTracks => _audioService.GetTracks();
 
-    public IReadOnlyList<AudioFile> Cutters => _cutters;
+    public IReadOnlyList<AudioFile> SavedCuts => _savedCuts;
 
     /// <summary>
     /// Fatal load error when no valid audio file is available to cut.
@@ -93,7 +95,7 @@ public sealed class CutterViewModel : IDisposable
 
     public AudioOutputFormat OutputFormat { get; private set; } = AudioOutputFormat.Mp3;
 
-    public int Mp3Bitrate { get; private set; } = AudioProcessor.DefaultMp3Bitrate;
+    public int Mp3BitrateKbps { get; private set; } = AudioProcessor.DefaultMp3BitrateKbps;
 
     public double SelectionDurationSeconds => Math.Max(0, EndSeconds - StartSeconds);
 
@@ -140,8 +142,8 @@ public sealed class CutterViewModel : IDisposable
             InitializeDefaultsForCurrentFile(state.CurrentFile);
         }
 
-        _cutters.Clear();
-        _cutters.AddRange(state.Cutters);
+        _savedCuts.Clear();
+        _savedCuts.AddRange(state.SavedCuts);
         StateChanged?.Invoke();
     }
 
@@ -160,30 +162,15 @@ public sealed class CutterViewModel : IDisposable
             return false;
         }
 
-        _audioService.ReturnTo(trackId);
-        var snapshot = await _lifetime.RunLinkedAsync(
-            ct => _cutterService.LoadSnapshotAsync(target, ct),
+        _audioService.SelectTrack(trackId);
+        return await LoadSourceSnapshotAsync(
+            target,
+            failureMessage: "Could not load the selected track into the cutter.",
+            statusMessage: null,
             cancellationToken);
-        if (_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-        if (snapshot is null)
-        {
-            ActionError = "Could not load the selected track into the cutter.";
-            StateChanged?.Invoke();
-            return false;
-        }
-
-        CurrentFile = snapshot;
-        ActionError = null;
-        StatusMessage = null;
-        InitializeDefaultsForCurrentFile(snapshot);
-        StateChanged?.Invoke();
-        return true;
     }
 
-    public void UpdateRange(double startSeconds, double endSeconds)
+    public void SyncRangeFromTimeline(double startSeconds, double endSeconds)
     {
         if (!double.IsFinite(startSeconds) || !double.IsFinite(endSeconds))
         {
@@ -202,9 +189,9 @@ public sealed class CutterViewModel : IDisposable
         EndSeconds = Math.Clamp(endSeconds, Math.Min(max, StartSeconds + MinSelectionSeconds), max);
     }
 
-    public void ApplyPreset(double startSeconds, double endSeconds)
+    public void SetSelectionRange(double startSeconds, double endSeconds)
     {
-        UpdateRange(startSeconds, endSeconds);
+        SyncRangeFromTimeline(startSeconds, endSeconds);
         StateChanged?.Invoke();
     }
 
@@ -222,7 +209,7 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        FadeInSeconds = Math.Round(Math.Clamp(seconds, 0, 5.0), 2);
+        FadeInSeconds = Math.Round(Math.Clamp(seconds, 0, MaxFadeSeconds), 2);
         StateChanged?.Invoke();
     }
 
@@ -233,7 +220,7 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        FadeOutSeconds = Math.Round(Math.Clamp(seconds, 0, 5.0), 2);
+        FadeOutSeconds = Math.Round(Math.Clamp(seconds, 0, MaxFadeSeconds), 2);
         StateChanged?.Invoke();
     }
 
@@ -244,7 +231,7 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        CrossfadeSeconds = Math.Round(Math.Clamp(seconds, 0, 2.0), 2);
+        CrossfadeSeconds = Math.Round(Math.Clamp(seconds, 0, MaxCrossfadeSeconds), 2);
         StateChanged?.Invoke();
     }
 
@@ -254,9 +241,9 @@ public sealed class CutterViewModel : IDisposable
         StateChanged?.Invoke();
     }
 
-    public void SetMp3Bitrate(int bitrate)
+    public void SetMp3BitrateKbps(int bitrateKbps)
     {
-        Mp3Bitrate = Math.Clamp(bitrate, AudioProcessor.MinMp3Bitrate, AudioProcessor.MaxMp3Bitrate);
+        Mp3BitrateKbps = Math.Clamp(bitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
         StateChanged?.Invoke();
     }
 
@@ -311,15 +298,15 @@ public sealed class CutterViewModel : IDisposable
                 FadeOutSeconds = FadeOutSeconds,
                 CrossfadeSeconds = Mode == AudioCutMode.RemoveSelection ? CrossfadeSeconds : 0,
                 OutputFormat = OutputFormat,
-                Mp3Bitrate = Mp3Bitrate
+                Mp3BitrateKbps = Mp3BitrateKbps
             };
 
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 
-            var cutter = await _cutterService.CutAsync(CurrentFile, settings, linkedCts.Token);
-            _cutters.Insert(0, cutter);
-            NewestCutFileName = cutter.FileName;
-            StatusMessage = $"Saved \"{cutter.Title}\".";
+            var cut = await _cutterService.CutAsync(CurrentFile, settings, linkedCts.Token);
+            _savedCuts.Insert(0, cut);
+            NewestCutFileName = cut.FileNameWithoutExtension;
+            StatusMessage = $"Saved \"{cut.Title}\".";
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -338,7 +325,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not cut the audio file.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not cut audio file '{FilePath}' (ref: {CorrelationId}).", CurrentFile.FilePath, correlationId);
+            _logger.LogWarning(ex, "Could not cut audio file '{FilePath}' (ref: {CorrelationId}).", CurrentFile.FullPath, correlationId);
         }
         finally
         {
@@ -347,73 +334,58 @@ public sealed class CutterViewModel : IDisposable
         }
     }
 
-    public void Edit(string fileName)
+    public void OpenCutInStudio(string fileNameWithoutExtension)
     {
-        var file = _cutters.FirstOrDefault(cutter => cutter.FileName == fileName);
+        var cut = _savedCuts.FirstOrDefault(item => item.FileNameWithoutExtension == fileNameWithoutExtension);
 
-        if (file is null)
+        if (cut is null)
         {
             ActionError = "The selected cut could not be found.";
             StateChanged?.Invoke();
             return;
         }
 
-        EnsureInLibraryAndSelect(file);
+        EnsureInLibraryAndSelect(cut);
         _navigationManager.NavigateTo("/", forceLoad: false);
     }
 
-    public async Task<bool> LoadCutAsSourceAsync(string fileName, CancellationToken cancellationToken = default)
+    public async Task<bool> LoadCutAsSourceAsync(string fileNameWithoutExtension, CancellationToken cancellationToken = default)
     {
         if (IsCutting)
         {
             return false;
         }
 
-        var file = _cutters.FirstOrDefault(cutter => cutter.FileName == fileName);
-        if (file is null || !File.Exists(file.FilePath))
+        var cut = _savedCuts.FirstOrDefault(item => item.FileNameWithoutExtension == fileNameWithoutExtension);
+        if (cut is null)
         {
-            ActionError = "The selected cut could not be found on disk.";
+            ActionError = "The selected cut could not be found.";
             StateChanged?.Invoke();
             return false;
         }
 
-        var selected = EnsureInLibraryAndSelect(file);
-        var snapshot = await _lifetime.RunLinkedAsync(
-            ct => _cutterService.LoadSnapshotAsync(selected, ct),
+        var selected = EnsureInLibraryAndSelect(cut);
+        return await LoadSourceSnapshotAsync(
+            selected,
+            failureMessage: "Could not load the selected cut into the cutter.",
+            statusMessage: $"Loaded \"{selected.Title}\" for further cutting.",
             cancellationToken);
-        if (_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-        if (snapshot is null)
-        {
-            ActionError = "Could not load the selected cut into the cutter.";
-            StateChanged?.Invoke();
-            return false;
-        }
-
-        CurrentFile = snapshot;
-        ActionError = null;
-        StatusMessage = $"Loaded \"{snapshot.Title}\" for further cutting.";
-        InitializeDefaultsForCurrentFile(snapshot);
-        StateChanged?.Invoke();
-        return true;
     }
 
-    public async Task DeleteCutAsync(string fileName, CancellationToken cancellationToken = default)
+    public async Task DeleteCutAsync(string fileNameWithoutExtension, CancellationToken cancellationToken = default)
     {
         if (IsCutting)
         {
             return;
         }
 
-        var file = _cutters.FirstOrDefault(cutter => cutter.FileName == fileName);
-        if (file is null)
+        var cut = _savedCuts.FirstOrDefault(item => item.FileNameWithoutExtension == fileNameWithoutExtension);
+        if (cut is null)
         {
             return;
         }
 
-        if (CurrentFile is not null && PathComparer.Equals(CurrentFile.FilePath, file.FilePath))
+        if (CurrentFile is not null && PathComparer.Equals(CurrentFile.FullPath, cut.FullPath))
         {
             ActionError = "Switch to another track before deleting the currently loaded source.";
             StateChanged?.Invoke();
@@ -424,15 +396,15 @@ public sealed class CutterViewModel : IDisposable
 
         try
         {
-            if (!await _cutterService.DeleteCutAsync(file, linkedCts.Token))
+            if (!await _cutterService.DeleteCutAsync(cut, linkedCts.Token))
             {
                 ActionError = "Could not delete the selected cut.";
                 StateChanged?.Invoke();
                 return;
             }
 
-            _cutters.Remove(file);
-            if (NewestCutFileName == file.FileName)
+            _savedCuts.Remove(cut);
+            if (NewestCutFileName == cut.FileNameWithoutExtension)
             {
                 NewestCutFileName = null;
             }
@@ -453,7 +425,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not delete the selected cut.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not delete cut file '{FilePath}' (ref: {CorrelationId}).", file.FilePath, correlationId);
+            _logger.LogWarning(ex, "Could not delete cut file '{FilePath}' (ref: {CorrelationId}).", cut.FullPath, correlationId);
             StateChanged?.Invoke();
         }
     }
@@ -478,21 +450,47 @@ public sealed class CutterViewModel : IDisposable
 
     public void Dispose() => _lifetime.Dispose();
 
+    private async Task<bool> LoadSourceSnapshotAsync(
+        AudioFile source,
+        string failureMessage,
+        string? statusMessage,
+        CancellationToken cancellationToken)
+    {
+        var snapshot = await _lifetime.RunLinkedAsync(
+            ct => _cutterService.LoadSnapshotAsync(source, ct),
+            cancellationToken);
+        if (_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        if (snapshot is null)
+        {
+            ActionError = failureMessage;
+            StateChanged?.Invoke();
+            return false;
+        }
+
+        CurrentFile = snapshot;
+        ActionError = null;
+        StatusMessage = statusMessage;
+        InitializeDefaultsForCurrentFile(snapshot);
+        StateChanged?.Invoke();
+        return true;
+    }
+
     private AudioFile EnsureInLibraryAndSelect(AudioFile cut)
     {
-        var existing = _audioService.GetList()
-            .FirstOrDefault(f => PathComparer.Equals(f.FilePath, cut.FilePath));
+        var existing = _audioService.GetTracks()
+            .FirstOrDefault(f => PathComparer.Equals(f.FullPath, cut.FullPath));
 
         if (existing is not null)
         {
-            _audioService.ReturnTo(existing.Id);
+            _audioService.SelectTrack(existing.Id);
             return existing;
         }
 
-        var copy = new AudioFile();
-        cut.CopyTo(copy);
-        _audioService.AddAudio(copy);
-        return _audioService.GetCurrentFile();
+        return _audioService.AddTrack(cut.Clone());
     }
 
     private void InitializeDefaultsForCurrentFile(AudioFile file)

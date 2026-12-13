@@ -1,9 +1,11 @@
+using System.Globalization;
+
 namespace SoundChanger.Core.Utils;
 
 public static class ExternalUrls
 {
-    public const string YouTube = "https://www.youtube.com/watch?v={0}";
+    public const string Youtube = "https://www.youtube.com/watch?v={0}";
 
-    public static string YouTubeVideo(string id) =>
-        string.Format(YouTube, Uri.EscapeDataString(id ?? string.Empty));
+    public static string YoutubeVideo(string id) =>
+        string.Format(CultureInfo.InvariantCulture, Youtube, Uri.EscapeDataString(id ?? string.Empty));
 }

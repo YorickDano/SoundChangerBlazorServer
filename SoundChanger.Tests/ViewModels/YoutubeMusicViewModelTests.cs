@@ -1,6 +1,7 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 
 namespace SoundChanger.Tests.ViewModels;
@@ -16,13 +17,13 @@ public class YoutubeMusicViewModelTests
         using var harness = new YoutubeMusicTestHarness().AsGuest();
         harness.YoutubeMusicService.OnSearch = (_, _) =>
             Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(
-                ([YoutubeDataBuilder.Track("pub-1", "Public Song")], null));
+                ([TestYoutubeData.Track("pub-1", "Public Song")], null));
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync();
 
         Assert.True(vm.NeedsSignIn);
-        Assert.True(vm.NeedsYoutubeConnection);
+        Assert.False(vm.NeedsYoutubeConnection);
         Assert.True(vm.NeedsAuthorization);
         Assert.False(vm.IsConnected);
         Assert.Equal("Sign in with Google", vm.ConnectButtonLabel);
@@ -69,11 +70,11 @@ public class YoutubeMusicViewModelTests
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync(auth: "failed", reason: "state");
-        Assert.Contains("expired or was invalid", vm.Error);
+        Assert.Contains("expired or was invalid", vm.ExploreError);
 
         await vm.InitializeAsync(auth: "disconnected", reason: null);
         Assert.Contains("disconnected", vm.StatusMessage);
-        Assert.Null(vm.Error);
+        Assert.Null(vm.ExploreError);
     }
 
     [Fact]
@@ -81,22 +82,20 @@ public class YoutubeMusicViewModelTests
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.YoutubeMusicService.LikedPages["page-2"] = (
-            [YoutubeDataBuilder.Track("t2", "Track 2", duration: TimeSpan.FromMinutes(3))],
+            [TestYoutubeData.Track("t2", "Track 2", duration: TimeSpan.FromMinutes(3))],
             null);
-        harness.NextPageTokens.NextPageToken = "page-2";
-        harness.TokenStorage.Seed(DefaultUserId, "token");
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         harness.YoutubeTracksStore.Seed(
             DefaultUserId,
-            YoutubeDataBuilder.Saved(
+            TestYoutubeData.Cached(
                 nextPageToken: "page-2",
-                YoutubeDataBuilder.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))));
+                TestYoutubeData.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))));
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync();
         await vm.LoadMoreLikedAsync();
 
         Assert.True(vm.IsConnected);
-        Assert.Null(harness.NextPageTokens.NextPageToken);
         var likesShelf = Assert.Single(vm.Shelves, s => s.Key == "likes");
         Assert.False(likesShelf.CanLoadMore);
         Assert.Equal(2, likesShelf.Tracks.Count);
@@ -107,15 +106,15 @@ public class YoutubeMusicViewModelTests
     public async Task InitializeAsync_PersistsEnrichedTrackMetadataToStore()
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
-        harness.YoutubeMusicService.DetailsById["t1"] = YoutubeDataBuilder.Track(
+        harness.YoutubeMusicService.DetailsById["t1"] = TestYoutubeData.Track(
             "t1", "Track 1", channelId: "ch-1", duration: TimeSpan.FromMinutes(4), viewCount: 1000);
-        harness.TokenStorage.Seed(DefaultUserId, "token");
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         harness.YoutubeTracksStore.Seed(
             DefaultUserId,
-            new SavedYoutubeTracks
+            new CachedYoutubeTracks
             {
                 Tracks = Enumerable.Range(1, 50)
-                    .Select(i => YoutubeDataBuilder.Track(
+                    .Select(i => TestYoutubeData.Track(
                         $"t{i}",
                         $"Track {i}",
                         channelId: i == 1 ? null : "ch-existing",
@@ -140,13 +139,13 @@ public class YoutubeMusicViewModelTests
         for (var i = 1; i <= 125; i++)
         {
             var id = $"t{i}";
-            tracks.Add(YoutubeDataBuilder.Track(id, $"Track {i}", channelId: null, duration: null));
-            harness.YoutubeMusicService.DetailsById[id] = YoutubeDataBuilder.Track(
+            tracks.Add(TestYoutubeData.Track(id, $"Track {i}", channelId: null, duration: null));
+            harness.YoutubeMusicService.DetailsById[id] = TestYoutubeData.Track(
                 id, $"Track {i}", channelId: "ch-1", duration: TimeSpan.FromSeconds(180 + i));
         }
 
-        harness.TokenStorage.Seed(DefaultUserId, "token");
-        harness.YoutubeTracksStore.Seed(DefaultUserId, new SavedYoutubeTracks { Tracks = tracks });
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        harness.YoutubeTracksStore.Seed(DefaultUserId, new CachedYoutubeTracks { Tracks = tracks });
 
         await harness.ViewModel.InitializeAsync();
 
@@ -178,7 +177,7 @@ public class YoutubeMusicViewModelTests
                 }
             }
 
-            return ([YoutubeDataBuilder.Track("second-1", "Second Result")], null);
+            return ([TestYoutubeData.Track("second-1", "Second Result")], null);
         };
         var vm = harness.ViewModel;
 
@@ -199,7 +198,7 @@ public class YoutubeMusicViewModelTests
     [Fact]
     public void Greeting_UsesInjectedTimeProvider()
     {
-        var clock = TestOptions.Clock(new DateTimeOffset(2030, 1, 1, 9, 0, 0, TimeSpan.Zero));
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 9, 0, 0, TimeSpan.Zero));
         using var harness = new YoutubeMusicTestHarness(clock).AsGuest();
 
         Assert.Equal("Good morning", harness.ViewModel.Greeting);

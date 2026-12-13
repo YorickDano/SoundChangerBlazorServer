@@ -222,16 +222,16 @@ public class AudioJobSchedulerTests
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 1, queued: 1));
         using var testWs = new TestWorkspace(jobScheduler: scheduler);
         var observed = new List<AudioJobState>();
-        testWs.Workspace.JobStateChanged += () => observed.Add(testWs.Workspace.JobState);
+        testWs.UserWorkspace.JobStateChanged += () => observed.Add(testWs.UserWorkspace.JobState);
 
-        var result = await testWs.Workspace.RunJobAsync(
+        var result = await testWs.UserWorkspace.RunJobAsync(
             AudioJobKind.Processing,
             _ => Task.FromResult("done"),
             TestContext.Current.CancellationToken);
 
         Assert.Equal("done", result);
         Assert.Equal([AudioJobState.Running, AudioJobState.Idle], observed);
-        Assert.Equal(AudioJobState.Idle, testWs.Workspace.JobState);
+        Assert.Equal(AudioJobState.Idle, testWs.UserWorkspace.JobState);
     }
 
     [Fact]
@@ -241,15 +241,15 @@ public class AudioJobSchedulerTests
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var ct = TestContext.Current.CancellationToken;
 
-        var first = testWs.Workspace.RunJobAsync(AudioJobKind.Processing, _ => gate.Task, ct);
+        var first = testWs.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => gate.Task, ct);
 
         await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
-            testWs.Workspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct));
+            testWs.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct));
 
-        Assert.True(await testWs.Workspace.RunJobAsync(AudioJobKind.Download, _ => Task.FromResult(true), ct));
+        Assert.True(await testWs.UserWorkspace.RunJobAsync(AudioJobKind.Download, _ => Task.FromResult(true), ct));
 
         gate.SetResult(true);
         Assert.True(await first);
-        Assert.Equal(AudioJobState.Idle, testWs.Workspace.JobState);
+        Assert.Equal(AudioJobState.Idle, testWs.UserWorkspace.JobState);
     }
 }

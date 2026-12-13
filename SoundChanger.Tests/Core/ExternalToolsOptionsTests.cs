@@ -12,7 +12,7 @@ public class ExternalToolsOptionsTests
     public void Resolve_EmptyValues_ReturnsNullsForPathResolution()
     {
         using var dir = new TestDirectory();
-        var resolved = new ExternalToolsOptions().Resolve(dir.Path);
+        var resolved = new ExternalToolsOptions().Resolve(dir.RootPath);
 
         Assert.Null(resolved.BinaryFolder);
         Assert.Null(resolved.YtDlpPath);
@@ -29,9 +29,9 @@ public class ExternalToolsOptionsTests
         var resolved = new ExternalToolsOptions
         {
             BinaryFolder = "custom-bin"
-        }.Resolve(dir.Path);
+        }.Resolve(dir.RootPath);
 
-        var expectedFolder = Path.GetFullPath("custom-bin", dir.Path);
+        var expectedFolder = Path.GetFullPath("custom-bin", dir.RootPath);
         Assert.Equal(expectedFolder, resolved.BinaryFolder);
         Assert.Equal(expectedFolder, resolved.GetFFmpegBinaryFolder());
         Assert.Equal(Path.Combine(expectedFolder, "yt-dlp"), resolved.ResolveYtDlpPath("yt-dlp"));
@@ -47,7 +47,7 @@ public class ExternalToolsOptionsTests
             BinaryFolder = "custom-bin",
             YtDlpPath = "yt-dlp",
             FFmpegPath = "ffmpeg"
-        }.Resolve(dir.Path);
+        }.Resolve(dir.RootPath);
 
         Assert.Equal("yt-dlp", resolved.YtDlpPath);
         Assert.Equal("ffmpeg", resolved.FFmpegPath);
@@ -61,14 +61,14 @@ public class ExternalToolsOptionsTests
     public void GetFFmpegBinaryFolder_PrefersExplicitFFmpegPathOverBinaryFolder()
     {
         using var dir = new TestDirectory();
-        var binDir = dir.File("bin-a");
+        var binDir = dir.GetFilePath("bin-a");
         var explicitDir = dir.SubDirectory("bin-b");
 
         var resolved = new ExternalToolsOptions
         {
             BinaryFolder = binDir,
             FFmpegPath = Path.Combine(explicitDir, "ffmpeg")
-        }.Resolve(dir.Path);
+        }.Resolve(dir.RootPath);
 
         Assert.Equal(explicitDir, resolved.GetFFmpegBinaryFolder());
     }
@@ -116,7 +116,7 @@ public class ExternalToolsOptionsTests
         var resolved = new ExternalToolsOptions
         {
             FFmpegPath = explicitDir
-        }.Resolve(dir.Path);
+        }.Resolve(dir.RootPath);
 
         Assert.Equal(Path.Combine(explicitDir, "ffmpeg"), resolved.ResolveFFmpegPath("ffmpeg"));
         Assert.Equal(Path.Combine(explicitDir, "ffprobe"), resolved.ResolveFFprobePath("ffprobe"));

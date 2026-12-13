@@ -7,7 +7,7 @@ public sealed class YoutubeTrack
     public string? ChannelId { get; set; }
     public string ChannelTitle { get; set; } = string.Empty;
     public string? ThumbnailUrl { get; set; }
-    public DateTime? PublishedAt { get; set; }
+    public DateTime? PublishedAtUtc { get; set; }
     public TimeSpan? Duration { get; set; }
     public long? ViewCount { get; set; }
 
@@ -34,7 +34,7 @@ public sealed class YoutubeTrack
                 ? ChannelTitle
                 : detail.ChannelTitle,
             ThumbnailUrl = detail.ThumbnailUrl ?? ThumbnailUrl,
-            PublishedAt = detail.PublishedAt ?? PublishedAt,
+            PublishedAtUtc = detail.PublishedAtUtc ?? PublishedAtUtc,
             CategoryId = detail.CategoryId ?? CategoryId,
             Duration = detail.Duration ?? Duration,
             ViewCount = detail.ViewCount ?? ViewCount

@@ -57,27 +57,17 @@ public sealed class ActionRateLimiter : IDisposable
 
         var cache = _caches[action];
         var callerKey = GetCallerKey(caller);
+        var limiter = cache.GetOrCreate(callerKey);
 
-        for (var attempt = 0; attempt < 2; attempt++)
+        limiter.TryReplenish();
+        using var lease = limiter.AttemptAcquire();
+        if (lease.IsAcquired)
         {
-            var limiter = cache.GetOrCreate(callerKey);
-
-            try
-            {
-                using var lease = limiter.AttemptAcquire();
-                if (lease.IsAcquired)
-                {
-                    return;
-                }
-
-                TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-                throw new RateLimitExceededException(retryAfter);
-            }
-            catch (ObjectDisposedException) when (attempt == 0)
-            {
-                // Entry was evicted and disposed between lookup and acquire; retry once.
-            }
+            return;
         }
+
+        TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
+        throw new RateLimitExceededException(retryAfter);
     }
 
     public static string GetCallerKey(CurrentUser caller)
@@ -111,6 +101,7 @@ public sealed class ActionRateLimiter : IDisposable
     {
         private readonly Lock _createLock = new();
         private readonly MemoryCache _cache;
+        private readonly int _maxCallers;
         private readonly int _tokenLimit;
         private readonly int _tokensPerPeriod;
         private readonly TimeSpan _replenishmentPeriod;
@@ -121,6 +112,7 @@ public sealed class ActionRateLimiter : IDisposable
             var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
             var windowSeconds = Math.Max(1, effectiveRule.WindowSeconds);
 
+            _maxCallers = maxCallers;
             _tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
             var window = TimeSpan.FromSeconds(windowSeconds);
 
@@ -159,13 +151,22 @@ public sealed class ActionRateLimiter : IDisposable
                     return existing;
                 }
 
+                if (_cache.Count >= _maxCallers)
+                {
+                    // Ensure at least one entry is removed even when _maxCallers is small.
+                    var compactRatio = Math.Clamp(Math.Max(0.1, 1.0 / _maxCallers + 1e-6), 0.1, 1.0);
+                    _cache.Compact(compactRatio);
+                }
+
+                // AutoReplenishment = false avoids allocating a Timer per caller and lets us
+                // replenish on demand without disposal races when entries are evicted.
                 var created = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
                 {
                     TokenLimit = _tokenLimit,
                     TokensPerPeriod = _tokensPerPeriod,
                     ReplenishmentPeriod = _replenishmentPeriod,
                     QueueLimit = 0,
-                    AutoReplenishment = true
+                    AutoReplenishment = false
                 });
 
                 var entryOptions = new MemoryCacheEntryOptions
@@ -173,10 +174,6 @@ public sealed class ActionRateLimiter : IDisposable
                     SlidingExpiration = _slidingExpiration,
                     Size = 1
                 };
-                entryOptions.RegisterPostEvictionCallback(static (_, value, _, _) =>
-                {
-                    (value as IDisposable)?.Dispose();
-                });
 
                 _cache.Set(callerKey, created, entryOptions);
 

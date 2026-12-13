@@ -9,17 +9,17 @@ public sealed class ContainerVolumePair : IDisposable
     public ContainerVolumePair()
     {
         RootPath = Path.Combine(Path.GetTempPath(), "soundchanger-docker-it", Guid.NewGuid().ToString("N"));
-        DataProtectionKeysDir = Path.Combine(RootPath, "dp-keys");
-        AppDataDir = Path.Combine(RootPath, "app-data");
-        Directory.CreateDirectory(DataProtectionKeysDir);
-        Directory.CreateDirectory(AppDataDir);
+        DataProtectionKeysPath = Path.Combine(RootPath, "dp-keys");
+        AppDataPath = Path.Combine(RootPath, "app-data");
+        Directory.CreateDirectory(DataProtectionKeysPath);
+        Directory.CreateDirectory(AppDataPath);
     }
 
     public string RootPath { get; }
 
-    public string DataProtectionKeysDir { get; }
+    public string DataProtectionKeysPath { get; }
 
-    public string AppDataDir { get; }
+    public string AppDataPath { get; }
 
     public void Dispose()
     {

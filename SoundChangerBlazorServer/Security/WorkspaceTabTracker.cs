@@ -25,9 +25,21 @@ public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
     public override async Task OnCircuitOpenedAsync(Circuit circuit, CancellationToken cancellationToken)
     {
         var user = await _userContext.EnsureInitializedAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _released) != 0)
+        {
+            return;
+        }
+
         var workspace = _workspaceManager.GetOrCreate(user.WorkspaceKey);
         workspace.OnTabOpened();
-        _workspace = workspace;
+        Volatile.Write(ref _workspace, workspace);
+
+        // If the circuit closed while we were initializing or registering the tab,
+        // release the increment immediately so ActiveTabs can never leak.
+        if (Volatile.Read(ref _released) != 0)
+        {
+            Interlocked.Exchange(ref _workspace, null)?.OnTabClosed();
+        }
     }
 
     public override Task OnCircuitClosedAsync(Circuit circuit, CancellationToken cancellationToken)
@@ -40,10 +52,7 @@ public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
 
     private void ReleaseTab()
     {
-        if (Interlocked.Exchange(ref _released, 1) == 0)
-        {
-            _workspace?.OnTabClosed();
-            _workspace = null;
-        }
+        Volatile.Write(ref _released, 1);
+        Interlocked.Exchange(ref _workspace, null)?.OnTabClosed();
     }
 }

@@ -10,9 +10,9 @@ internal sealed class StudioTestHarness(
     FakeYoutubeDownloader? downloader = null)
     : TestServiceContainer(audioLimits: limits, downloader: downloader)
 {
-    private HomeViewModel? _viewModel;
+    private StudioViewModel? _viewModel;
 
-    public HomeViewModel ViewModel => _viewModel ??= GetRequiredService<HomeViewModel>();
+    public StudioViewModel ViewModel => _viewModel ??= GetRequiredService<StudioViewModel>();
 
     public AudioUploadService UploadService => GetRequiredService<AudioUploadService>();
 

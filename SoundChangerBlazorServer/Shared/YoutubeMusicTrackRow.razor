@@ -3,7 +3,7 @@
 @{
     var duration = YoutubeFormatting.Duration(Track.Duration);
     var views = YoutubeFormatting.Views(Track.ViewCount);
-    var published = YoutubeFormatting.Published(Track.PublishedAt);
+    var published = YoutubeFormatting.PublishedYear(Track.PublishedAtUtc);
 }
 
 <article class="yt-row">
@@ -62,7 +62,7 @@
     <div class="yt-row-actions">
         <a class="btn btn-secondary btn-sm" href="@($"/{Track.Id}")">Load in studio</a>
         <a class="btn btn-ghost btn-sm"
-           href="@ExternalUrls.YouTubeVideo(Track.Id)"
+           href="@ExternalUrls.YoutubeVideo(Track.Id)"
            target="_blank"
            rel="noopener">YouTube</a>
     </div>
