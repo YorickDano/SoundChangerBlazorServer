@@ -2,6 +2,7 @@ using System.Net;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
+using DotNet.Testcontainers.Volumes;
 
 namespace SoundChanger.IntegrationTests.Infrastructure;
 
@@ -21,7 +22,7 @@ public sealed class SoundChangerContainerBuilder
         ["HttpsRedirection__Enabled"] = "false",
         ["AllowedHosts"] = "*"
     };
-    private readonly List<(string HostPath, string ContainerPath)> _bindMounts = [];
+    private readonly List<(IVolume Volume, string ContainerPath)> _volumeMounts = [];
     private INetwork? _network;
     private string? _networkAlias;
     private HttpStatusCode _expectedHealthStatus = HttpStatusCode.OK;
@@ -45,18 +46,19 @@ public sealed class SoundChangerContainerBuilder
         return this;
     }
 
-    public SoundChangerContainerBuilder WithBindMount(string hostPath, string containerPath)
+    public SoundChangerContainerBuilder WithVolumeMount(IVolume volume, string containerPath)
     {
-        Directory.CreateDirectory(hostPath);
-        _bindMounts.Add((hostPath, containerPath));
+        ArgumentNullException.ThrowIfNull(volume);
+        ArgumentException.ThrowIfNullOrWhiteSpace(containerPath);
+        _volumeMounts.Add((volume, containerPath));
         return this;
     }
 
     public SoundChangerContainerBuilder WithVolumes(ContainerVolumePair volumes)
     {
         ArgumentNullException.ThrowIfNull(volumes);
-        return WithBindMount(volumes.DataProtectionKeysPath, "/app/DataProtectionKeys")
-            .WithBindMount(volumes.AppDataPath, "/app/App_Data");
+        return WithVolumeMount(volumes.DataProtectionKeysVolume, "/app/DataProtectionKeys")
+            .WithVolumeMount(volumes.AppDataVolume, "/app/App_Data");
     }
 
     public SoundChangerContainerBuilder WithGoogleOAuth(
@@ -132,9 +134,9 @@ public sealed class SoundChangerContainerBuilder
             }
         }
 
-        foreach (var (hostPath, containerPath) in _bindMounts)
+        foreach (var (volume, containerPath) in _volumeMounts)
         {
-            builder = builder.WithBindMount(hostPath, containerPath);
+            builder = builder.WithVolumeMount(volume, containerPath);
         }
 
         builder = builder.WithWaitStrategy(

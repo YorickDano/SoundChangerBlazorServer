@@ -14,8 +14,8 @@ namespace SoundChanger.Core.Services;
 /// </summary>
 public sealed class AudioService : IAudioService
 {
-    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
-    private static readonly StringComparison PathComparison = FileSystemPathComparison.Comparison;
+    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
+    private static readonly StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
 
     private readonly List<AudioFile> _tracks = [];
     private readonly HashSet<string> _localReservedPaths = new(PathComparer);

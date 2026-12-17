@@ -19,7 +19,7 @@ public static class AudioFileName
             .Distinct()
             .ToArray());
 
-    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
@@ -100,7 +100,7 @@ public static class AudioFileName
             }
         }
 
-        if (WindowsReservedNames.Contains(result))
+        if (ReservedDeviceNames.Contains(result))
         {
             result = result.Length < maxLength ? $"_{result}" : "_audio"[..Math.Min(6, maxLength)];
         }

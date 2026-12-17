@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
 using SoundChanger.Core.Options;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -74,40 +77,6 @@ public class ExternalToolsOptionsTests
     }
 
     [Fact]
-    public void StartupCheck_FindsToolsInConfiguredFolderOrPath()
-    {
-        using var dir = new TestDirectory();
-        var windowsBinDir = dir.SubDirectory("win-bin");
-        var unixBinDir = dir.SubDirectory("unix-bin");
-
-        dir.WriteText(Path.Combine("win-bin", "ffmpeg.exe"), string.Empty);
-        dir.WriteText(Path.Combine("win-bin", "ffprobe.exe"), string.Empty);
-        dir.WriteText(Path.Combine("win-bin", "yt-dlp.exe"), string.Empty);
-
-        dir.WriteText(Path.Combine("unix-bin", "ffmpeg"), string.Empty);
-        dir.WriteText(Path.Combine("unix-bin", "ffprobe"), string.Empty);
-        dir.WriteText(Path.Combine("unix-bin", "yt-dlp"), string.Empty);
-
-        var missingFromFolder = ExternalToolsStartupCheck.FindMissingTools(
-            new ExternalToolsOptions { BinaryFolder = windowsBinDir },
-            pathEnv: string.Empty,
-            pathExtEnv: ".EXE");
-        Assert.Empty(missingFromFolder);
-
-        var missingFromQuotedPath = ExternalToolsStartupCheck.FindMissingTools(
-            new ExternalToolsOptions(),
-            pathEnv: $"\"{windowsBinDir}\"",
-            pathExtEnv: ".EXE");
-        Assert.Empty(missingFromQuotedPath);
-
-        var missingUnixTools = ExternalToolsStartupCheck.FindMissingTools(
-            new ExternalToolsOptions(),
-            pathEnv: unixBinDir,
-            pathExtEnv: string.Empty);
-        Assert.Empty(missingUnixTools);
-    }
-
-    [Fact]
     public void ResolveFFprobePath_FollowsFFmpegDirectoryOverride()
     {
         using var dir = new TestDirectory();
@@ -123,6 +92,29 @@ public class ExternalToolsOptionsTests
     }
 
     [Fact]
+    public void StartupCheck_ProbesResolvedExecutablesWithVersionFlags()
+    {
+        using var dir = new TestDirectory();
+        var binDir = dir.SubDirectory("custom-bin");
+        var probed = new ConcurrentBag<(string Executable, string Arg, TimeSpan Timeout)>();
+        var timeout = TimeSpan.FromSeconds(2);
+
+        var missing = ExternalToolsStartupCheck.FindMissingTools(
+            new ExternalToolsOptions { BinaryFolder = binDir },
+            timeout,
+            (executable, arg, t) =>
+            {
+                probed.Add((executable, arg, t));
+                return !executable.EndsWith("yt-dlp", StringComparison.Ordinal);
+            });
+
+        Assert.Equal(["yt-dlp"], missing);
+        Assert.Contains((Path.Combine(binDir, "ffmpeg"), "-version", timeout), probed);
+        Assert.Contains((Path.Combine(binDir, "ffprobe"), "-version", timeout), probed);
+        Assert.Contains((Path.Combine(binDir, "yt-dlp"), "--version", timeout), probed);
+    }
+
+    [Fact]
     public void StartupCheck_ReportsMissingToolsWhenAbsent()
     {
         using var dir = new TestDirectory();
@@ -130,9 +122,62 @@ public class ExternalToolsOptionsTests
 
         var missing = ExternalToolsStartupCheck.FindMissingTools(
             new ExternalToolsOptions { BinaryFolder = emptyDir },
-            pathEnv: string.Empty,
-            pathExtEnv: ".EXE");
+            probeTimeout: TimeSpan.FromSeconds(2));
 
         Assert.Equal(["ffmpeg", "ffprobe", "yt-dlp"], missing);
+    }
+
+    [Fact]
+    public void StartupCheck_ProbeExecutable_VerifiesLaunchAndExitCode()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+
+        Assert.True(ExternalToolsStartupCheck.ProbeExecutable("dotnet", "--version", timeout));
+        Assert.False(ExternalToolsStartupCheck.ProbeExecutable("dotnet", "--definitely-not-a-valid-flag-46", timeout));
+        Assert.False(ExternalToolsStartupCheck.ProbeExecutable("definitely-nonexistent-soundchanger-tool-46", "--version", timeout));
+        Assert.False(ExternalToolsStartupCheck.ProbeExecutable("   ", "--version", timeout));
+    }
+
+    [Fact]
+    public void StartupCheck_InvalidTimeout_Throws()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ExternalToolsStartupCheck.FindMissingTools(new ExternalToolsOptions(), TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void StartupCheck_LogMissingTools_LogsOsAgnosticWarningOnlyWhenMissing()
+    {
+        var logger = Substitute.For<ILogger>();
+
+        ExternalToolsStartupCheck.LogMissingTools(
+            new ExternalToolsOptions(),
+            logger,
+            static (_, _, _) => true);
+
+        logger.DidNotReceiveWithAnyArgs().Log(
+            LogLevel.Warning,
+            default,
+            Arg.Any<object>(),
+            default,
+            Arg.Any<Func<object, Exception?, string>>());
+
+        ExternalToolsStartupCheck.LogMissingTools(
+            new ExternalToolsOptions(),
+            logger,
+            static (exe, _, _) => exe == "ffmpeg");
+
+        logger.Received(1).Log(
+            LogLevel.Warning,
+            Arg.Any<EventId>(),
+            Arg.Is<object>(state =>
+                state.ToString()!.Contains("ffprobe, yt-dlp", StringComparison.Ordinal)
+                && state.ToString()!.Contains("PATH", StringComparison.Ordinal)
+                && state.ToString()!.Contains("ExternalTools:BinaryFolder", StringComparison.Ordinal)
+                && !state.ToString()!.Contains("Windows", StringComparison.OrdinalIgnoreCase)
+                && !state.ToString()!.Contains("Linux", StringComparison.OrdinalIgnoreCase)
+                && !state.ToString()!.Contains("winget", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<Exception?>(),
+            Arg.Any<Func<object, Exception?, string>>());
     }
 }

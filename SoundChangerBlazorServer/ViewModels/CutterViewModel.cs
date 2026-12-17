@@ -22,7 +22,7 @@ public sealed class CutterViewModel : IDisposable
     public const double MaxFadeSeconds = 5.0;
     public const double MaxCrossfadeSeconds = 2.0;
 
-    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
+    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
     private readonly CutterService _cutterService;
     private readonly IAudioService _audioService;

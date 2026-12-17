@@ -10,11 +10,19 @@ public static class WorkspacePathGuard
         }
 
         var fullRoot = Path.GetFullPath(rootPath);
-        var rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
-            ? fullRoot
-            : fullRoot + Path.DirectorySeparatorChar;
         var fullCandidate = Path.GetFullPath(candidatePath);
+        var relative = Path.GetRelativePath(fullRoot, fullCandidate);
 
-        return fullCandidate.StartsWith(rootWithSep, FileSystemPathComparison.Comparison);
+        if (string.IsNullOrEmpty(relative)
+            || relative == "."
+            || Path.IsPathRooted(relative)
+            || relative == ".."
+            || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+            || relative.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return true;
     }
 }

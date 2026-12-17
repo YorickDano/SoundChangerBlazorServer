@@ -36,9 +36,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 ## Prerequisites
 
 - .NET 11 SDK
-- FFmpeg (`ffmpeg` + `ffprobe`) and `yt-dlp` on `PATH` (identical on Windows and Linux):
-  - Windows: `winget install Gyan.FFmpeg yt-dlp.yt-dlp` (or configure `ExternalTools:BinaryFolder` in `appsettings.json` to point at an existing folder)
-  - Linux/macOS: install via your package manager (`apt`/`brew`) and ensure they are on `PATH`
+- FFmpeg (`ffmpeg` + `ffprobe`) and `yt-dlp` on `PATH` (install via your system package manager, or configure `ExternalTools:BinaryFolder` in `appsettings.json`)
 - A YouTube Data API key for search/download metadata
 - Google OAuth 2.0 Web Client credentials (optional — required for Google Sign-In and YouTube Music likes)
 
@@ -58,20 +56,13 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `YoutubeDownloaderSettings` – YouTube video/playlist base URLs
 - `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
 - `YoutubeCache:DatabasePath` (or `Storage:DatabasePath`) – SQLite database path (default `App_Data/youtube-cache.db`)
-- `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH` identically on Windows and Linux.
-- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) for encrypting keys at rest identically on Windows and Linux. To generate a self-signed `.pfx` for production:
-  - Linux / macOS / Git Bash:
-    ```bash
-    MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -keyout dp.key -out dp.crt -days 3650 -nodes -subj "/CN=SoundChanger-DataProtection"
-    openssl pkcs12 -export -out dp-cert.pfx -inkey dp.key -in dp.crt -passout pass:YOUR_STRONG_PASSWORD
-    ```
-  - Windows PowerShell (with OpenSSL installed):
-    ```powershell
-    openssl req -x509 -newkey rsa:2048 -keyout dp.key -out dp.crt -days 3650 -nodes -subj "/CN=SoundChanger-DataProtection"
-    openssl pkcs12 -export -out dp-cert.pfx -inkey dp.key -in dp.crt -passout pass:YOUR_STRONG_PASSWORD
-    ```
+- `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
+- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) for encrypting keys at rest. To generate a self-signed `.pfx` for production:
+  ```bash
+  openssl req -x509 -newkey rsa:2048 -keyout dp.key -out dp.crt -days 3650 -nodes -subj "/CN=SoundChanger-DataProtection"
+  openssl pkcs12 -export -out dp-cert.pfx -inkey dp.key -in dp.crt -passout pass:YOUR_STRONG_PASSWORD
+  ```
   Then store `dp-cert.pfx` outside the repository (e.g. mounted volume or local folder) and set `DataProtection:CertificatePath` and `DataProtection:CertificatePassword` via environment variables or `dotnet user-secrets`.
-  *(Upgrading an older Windows install that previously encrypted keys with DPAPI: delete `SoundChangerBlazorServer/DataProtectionKeys/` once before restarting so new keys are generated; signed-in users will simply sign in once more.)*
 - `HttpsRedirection:Enabled` – set to `false` when TLS is terminated upstream or serving plain HTTP locally (default `true`)
 
 For local development, store secrets outside `appsettings.json` using user secrets (or gitignored `appsettings.Development.json`):

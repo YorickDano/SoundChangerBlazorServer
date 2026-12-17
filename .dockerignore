@@ -23,10 +23,6 @@
 **/values.dev.yaml
 **/appsettings.Development.json
 **/appsettings.Local.json
-# Windows-only binaries; the Linux image installs ffmpeg and yt-dlp globally.
-**/Tools/*.exe
-**/wwwroot/ffmpeg.exe
-**/wwwroot/yt-dlp.exe
 
 # Runtime data should never be baked into the image.
 **/wwwroot/*.mp3

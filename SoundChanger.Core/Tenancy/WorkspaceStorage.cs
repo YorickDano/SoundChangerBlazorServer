@@ -11,7 +11,7 @@ namespace SoundChanger.Core.Tenancy;
 /// </summary>
 internal sealed class WorkspaceStorage
 {
-    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
+    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;

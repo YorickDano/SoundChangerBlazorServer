@@ -11,7 +11,7 @@ namespace SoundChanger.Core.Tenancy;
 
 public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
-    private static readonly StringComparer PathComparer = FileSystemPathComparison.Comparer;
+    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
     private const int KeyLockStripeCount = 64;
 
     private readonly string _baseRootPath;
@@ -388,7 +388,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         var existingUserPaths = userWorkspace.AudioService
             .GetTracks()
-            .Select(f => f.FullPath)
+            .Where(f => !string.IsNullOrWhiteSpace(f.FullPath))
+            .Select(f => Path.GetFullPath(f.FullPath))
             .ToHashSet(PathComparer);
 
         var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
@@ -416,7 +417,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 try
                 {
                     MoveOrCopyFile(sourcePath, destinationPath);
-                    existingUserPaths.Add(destinationPath);
+                    existingUserPaths.Add(Path.GetFullPath(destinationPath));
                     movedMap[Path.GetFullPath(sourcePath)] = (uniqueBaseName, destinationPath);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

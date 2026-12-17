@@ -46,7 +46,7 @@ public sealed class SoundChangerDockerFixture : IAsyncLifetime
         }
 
         var imageName = await DockerImageProvider.EnsureImageAsync(_config);
-        _volumes = new ContainerVolumePair();
+        _volumes = await ContainerVolumePair.CreateAsync();
 
         _network = new NetworkBuilder()
             .WithName($"soundchanger-it-{Guid.NewGuid():N}")
@@ -127,7 +127,10 @@ public sealed class SoundChangerDockerFixture : IAsyncLifetime
             await _network.DisposeAsync();
         }
 
-        _volumes?.Dispose();
+        if (_volumes is not null)
+        {
+            await _volumes.DisposeAsync();
+        }
     }
 
     private async Task WaitForExternalHealthAsync()
