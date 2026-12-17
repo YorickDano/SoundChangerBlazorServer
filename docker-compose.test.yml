@@ -11,6 +11,16 @@ services:
     build:
       context: .
       dockerfile: SoundChangerBlazorServer/Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,exec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - test-dataprotection-keys:/app/DataProtectionKeys
+      - test-app-data:/app/App_Data
     depends_on:
       oauth-mock:
         condition: service_healthy
@@ -26,7 +36,7 @@ services:
       - Google__RedirectUri=http://soundchanger-sut:8080/oauthcallback
       - Google__Scope=https://www.googleapis.com/auth/youtube.readonly
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      test: ["CMD", "/usr/local/bin/healthcheck"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -43,3 +53,7 @@ services:
     environment:
       - TEST_BASE_URL=http://soundchanger-sut:8080
       - WIREMOCK_ADMIN_URL=http://oauth-mock:8080
+
+volumes:
+  test-dataprotection-keys:
+  test-app-data:

@@ -4,6 +4,14 @@ services:
     build:
       context: .
       dockerfile: SoundChangerBlazorServer/Dockerfile
+    read_only: true
+    tmpfs:
+      # PyInstaller standalone yt-dlp extracts to /tmp at runtime, so /tmp requires exec.
+      - /tmp:size=1g,exec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - dataprotection-keys:/app/DataProtectionKeys
       - app-data:/app/App_Data

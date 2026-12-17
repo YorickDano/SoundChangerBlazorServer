@@ -25,6 +25,7 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
         Directory.CreateDirectory(ephemeralAudioDir);
         var ephemeralTrackPath = Path.Combine(ephemeralAudioDir, "stale.wav");
         await File.WriteAllTextAsync(ephemeralTrackPath, "stale-audio", ct);
+        volumes.EnsureContainerWritable();
 
         string rawCookiePair = string.Empty;
 

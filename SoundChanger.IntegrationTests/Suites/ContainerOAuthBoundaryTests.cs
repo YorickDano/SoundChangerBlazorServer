@@ -107,11 +107,18 @@ public sealed class ContainerOAuthBoundaryTests(SoundChangerDockerFixture env)
                 cancellationToken: ct);
 
             // Verify the exact Google__TokenUrl configured inside soundchanger-sut resolves and routes to oauth-mock.
+            // Uses bash /dev/tcp because curl is intentionally omitted from the hardened runtime image.
             var exec = await env.ExecInAppContainerAsync(
-                ["sh", "-c", """curl -fsS -X POST -d "grant_type=authorization_code" "$Google__TokenUrl" """],
+                [
+                    "/bin/bash",
+                    "-c",
+                    """set -e; url="$Google__TokenUrl"; rest="${url#http://}"; hostport="${rest%%/*}"; path="/${rest#*/}"; host="${hostport%%:*}"; port="${hostport##*:}"; body="grant_type=authorization_code"; exec 3<>"/dev/tcp/${host}/${port}"; printf 'POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "$path" "$hostport" "${#body}" "$body" >&3; cat <&3"""
+                ],
                 ct);
 
-            Assert.Equal(0, exec.ExitCode);
+            Assert.True(
+                exec.ExitCode == 0,
+                $"Expected exit code 0, got {exec.ExitCode}. STDOUT:\n{exec.Stdout}\nSTDERR:\n{exec.Stderr}");
             Assert.Contains("mock-access", exec.Stdout, StringComparison.Ordinal);
             Assert.Equal(1, await env.WireMock.CountRequestsAsync("POST", "/token", ct));
         }, TestContext.Current.CancellationToken);
