@@ -1,10 +1,8 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
-using SoundChanger.Core.Options;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fixtures;
-using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Core;
 
@@ -96,10 +94,7 @@ public class AudioInputTests
     [Fact]
     public async Task Open_CompressedMp3AndRenamedWav_DecodesViaFFmpegAndCleansUpTempFile()
     {
-        if (ExternalToolsStartupCheck.FindMissingTools(new ExternalToolsOptions()).Contains("ffmpeg"))
-        {
-            Assert.Skip("ffmpeg is not available on PATH in this environment.");
-        }
+        FfmpegTestHelpers.SkipIfMissing();
 
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;

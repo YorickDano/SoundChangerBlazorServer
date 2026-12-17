@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.AspNetCore.Components.Forms;
 using SoundChanger.Tests.Testing.Audio;
 
@@ -24,6 +25,12 @@ internal sealed class FakeBrowserFile(
 
     public static FakeBrowserFile FromBytes(string name, int sizeBytes, string contentType = "audio/mpeg") =>
         new(name, new byte[sizeBytes], contentType);
+
+    public static FakeBrowserFile FromBytes(string name, byte[] bytes, string contentType = "audio/mpeg") =>
+        new(name, bytes, contentType);
+
+    public static FakeBrowserFile FromText(string name, string text, string contentType = "text/plain") =>
+        new(name, Encoding.UTF8.GetBytes(text), contentType);
 
     public Stream OpenReadStream(long maxAllowedSize = 512000, CancellationToken cancellationToken = default)
     {

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using FFMpegCore;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 
@@ -15,13 +14,13 @@ public static class AudioMetadataProber
 
     public static AudioMediaInfo GetAudioInfo(string path)
     {
-        ValidateExistingAudioFile(path);
+        MediaInspector.ValidateExistingFile(path);
 
         if (!AudioInput.IsDirectFormat(path))
         {
             try
             {
-                if (TryExtractMediaInfo(FFProbe.Analyse(path), out var probed))
+                if (MediaInspector.TryExtractMediaInfo(MediaInspector.Analyse(path), out var probed))
                 {
                     return probed;
                 }
@@ -40,16 +39,16 @@ public static class AudioMetadataProber
         string path,
         CancellationToken cancellationToken = default)
     {
-        ValidateExistingAudioFile(path);
+        MediaInspector.ValidateExistingFile(path);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!AudioInput.IsDirectFormat(path))
         {
             try
             {
-                var mediaInfo = await FFProbe.AnalyseAsync(path, cancellationToken: cancellationToken)
+                var mediaInfo = await MediaInspector.AnalyseAsync(path, cancellationToken)
                     .ConfigureAwait(false);
-                if (TryExtractMediaInfo(mediaInfo, out var probed))
+                if (MediaInspector.TryExtractMediaInfo(mediaInfo, out var probed))
                 {
                     return probed;
                 }
@@ -117,31 +116,5 @@ public static class AudioMetadataProber
         return needsProbe
             ? ProbeOrThrowAsync(path, cancellationToken)
             : Task.FromResult(cached);
-    }
-
-    private static void ValidateExistingAudioFile(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-
-        if (!File.Exists(path))
-        {
-            throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
-        }
-    }
-
-    private static bool TryExtractMediaInfo(IMediaAnalysis mediaInfo, out AudioMediaInfo result)
-    {
-        if (mediaInfo.Duration > TimeSpan.Zero)
-        {
-            var stream = mediaInfo.PrimaryAudioStream;
-            result = new AudioMediaInfo(
-                mediaInfo.Duration,
-                stream?.SampleRateHz ?? 0,
-                stream?.Channels ?? 0);
-            return true;
-        }
-
-        result = default;
-        return false;
     }
 }

@@ -166,7 +166,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
         // Decode to 32-bit IEEE float WAV so compressed inputs (e.g. MP3) retain
         // full floating-point headroom into SoundTouch and EQ without premature clipping.
         FFMpegArguments
-            .FromFileInput(inputPath)
+            .FromFileInput(inputPath, options => MediaInspector.ApplySafeInputArguments(options))
             .OutputToFile(outputPath, overwrite: true, options => options
                 .WithAudioCodec("pcm_f32le")
                 .WithCustomArgument("-vn"))

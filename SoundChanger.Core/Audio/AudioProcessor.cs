@@ -130,7 +130,7 @@ public static class AudioProcessor
         try
         {
             var converted = await FFMpegArguments
-                .FromFileInput(inputPath)
+                .FromFileInput(inputPath, options => MediaInspector.ApplySafeInputArguments(options))
                 .OutputToFile(outputPath, overwrite: true, options => options
                     .WithAudioCodec("libmp3lame")
                     .WithCustomArgument($"-vn -ac {normalizedChannels} -b:a {normalizedBitrate}k"))
