@@ -83,8 +83,47 @@ jobs:
         with:
           dotnet-version: "11.0.x"
 
-      - name: Build production Docker image for integration tests
-        run: docker build -t soundchanger-it:ci -f SoundChangerBlazorServer/Dockerfile .
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Verify multi-arch Docker image build (linux/amd64, linux/arm64)
+        run: docker buildx build --platform linux/amd64,linux/arm64 -f SoundChangerBlazorServer/Dockerfile .
+
+      - name: Load amd64 production Docker image for scan and integration tests
+        run: docker buildx build --platform linux/amd64 --load -t soundchanger-it:ci -f SoundChangerBlazorServer/Dockerfile .
+
+      - name: Assert non-root UID, verified yt-dlp, and hardened runtime
+        run: |
+          docker run --rm \
+            --read-only \
+            --tmpfs /tmp:size=1g,exec,nosuid,nodev \
+            --security-opt no-new-privileges:true \
+            --cap-drop ALL \
+            --entrypoint /bin/bash \
+            soundchanger-it:ci -c '
+              set -euo pipefail
+              uid="$(id -u)"
+              echo "Container UID: $uid"
+              test "$uid" -ne 0
+              ytdlp_version="$(yt-dlp --version)"
+              test -n "$ytdlp_version"
+              echo "yt-dlp version: $ytdlp_version"
+              ! command -v curl
+              ! command -v python3
+            '
+
+      - name: Scan production image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: soundchanger-it:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
 
       - name: Run Testcontainers Docker integration suite
         env:
