@@ -1,3 +1,4 @@
+using System.Numerics;
 using NAudio.Wave;
 
 namespace SoundChanger.Core.Audio;
@@ -9,6 +10,9 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 public sealed class ClampingSampleProvider : ISampleProvider
 {
+    private static readonly Vector<float> MinVector = new(-1f);
+    private static readonly Vector<float> MaxVector = new(1f);
+
     private readonly ISampleProvider _source;
 
     public ClampingSampleProvider(ISampleProvider source)
@@ -21,8 +25,23 @@ public sealed class ClampingSampleProvider : ISampleProvider
     public int Read(Span<float> buffer)
     {
         var read = _source.Read(buffer);
+        if (read <= 0)
+        {
+            return read;
+        }
 
-        for (var i = 0; i < read; ++i)
+        var i = 0;
+        if (Vector.IsHardwareAccelerated && read >= Vector<float>.Count)
+        {
+            var simdLength = read - (read % Vector<float>.Count);
+            for (; i < simdLength; i += Vector<float>.Count)
+            {
+                var vec = new Vector<float>(buffer.Slice(i, Vector<float>.Count));
+                Vector.Min(Vector.Max(vec, MinVector), MaxVector).CopyTo(buffer.Slice(i, Vector<float>.Count));
+            }
+        }
+
+        for (; i < read; i++)
         {
             buffer[i] = Math.Clamp(buffer[i], -1f, 1f);
         }

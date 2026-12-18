@@ -37,8 +37,19 @@ public static class AudioSizeEstimator
             return (long)(seconds * bitrate * 1000 / 8);
         }
 
-        var effectiveSampleRate = (sampleRateHz is > 0 ? sampleRateHz.Value : AssumedSampleRateHz)
-            * Math.Clamp(quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
+        var sourceRate = sampleRateHz is > 0 ? sampleRateHz.Value : AssumedSampleRateHz;
+        var clampedQuality = Math.Clamp(quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
+        var effectiveSampleRate = sourceRate;
+        if (clampedQuality < 0.999)
+        {
+            var rawTargetRate = (int)Math.Round(sourceRate * clampedQuality);
+            var snapped = AudioProcessor.SnapToMpegSampleRate(rawTargetRate, sourceRate);
+            if (snapped >= 8000 && snapped < sourceRate)
+            {
+                effectiveSampleRate = snapped;
+            }
+        }
+
         var effectiveChannels = channels is > 0 ? channels.Value : AssumedChannels;
         return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + WavHeaderBytes;
     }

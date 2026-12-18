@@ -36,4 +36,20 @@ public class AudioSizeEstimatorTests
         Assert.Equal(10L * 48_000 * 2 * 2 + 44, defaultStereo48k);
         Assert.Equal(10L * 96_000 * 6 * 2 + 44, surround96k);
     }
+
+    [Fact]
+    public void EstimateBytes_SnapsReducedQualityToMpegSampleRateWithoutUnderestimating()
+    {
+        var duration = TimeSpan.FromSeconds(10);
+
+        // 44100 * 0.7 = 30870 Hz, which AudioProcessor snaps UP to 32000 Hz.
+        var estimated = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Wav,
+            quality: 0.7,
+            sampleRateHz: 44_100,
+            channels: 2);
+
+        Assert.Equal(10L * 32_000 * 2 * 2 + 44, estimated);
+    }
 }

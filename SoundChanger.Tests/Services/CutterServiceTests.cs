@@ -1,5 +1,6 @@
 using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
@@ -108,5 +109,41 @@ public class CutterServiceTests
         Assert.False(File.Exists(cut.FullPath));
         Assert.Single(testWs.AudioService.GetTracks());
         Assert.Equal(source.Id, testWs.AudioService.GetCurrentTrack()!.Id);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task CutAsync_AllowsCuttingProcessedMp3LongerThanMaxTrackDurationWithinMaxOutputDuration()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o =>
+        {
+            o.MaxTrackDurationMinutes = 0.03; // 1.8 s
+            o.MaxOutputDurationMinutes = 0.10; // 6.0 s
+        }));
+        var source = testWs.AddWaveTrack("source.wav", seconds: 1.5, populateDuration: true);
+
+        await testWs.AudioService.ApplyEffectsAsync(
+            source.Id,
+            new SoundChanger.Core.Models.AudioEffectsSettings
+            {
+                Tempo = 0.5,
+                OutputFormat = SoundChanger.Core.Models.AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 128
+            },
+            ct);
+
+        var processed = testWs.AudioService.GetCurrentTrack()!;
+        Assert.True(processed.Duration > testWs.UserWorkspace.Limits.MaxTrackDuration);
+
+        var cutter = new CutterService(testWs.UserWorkspace);
+        var cut = await cutter.CutAsync(
+            processed,
+            TestAudioData.Mp3Cut(0.5, 2.5),
+            ct);
+
+        Assert.True(File.Exists(cut.FullPath));
+        Assert.InRange(cut.Duration.TotalSeconds, 1.8, 2.2);
     }
 }

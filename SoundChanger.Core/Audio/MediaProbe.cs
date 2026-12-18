@@ -1,0 +1,357 @@
+using System.Diagnostics;
+using System.Globalization;
+using FFMpegCore;
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Services;
+
+namespace SoundChanger.Core.Audio;
+
+public enum MediaUploadDisposition
+{
+    KeepAsMp3,
+    KeepAsWav,
+    TranscodeToMp3
+}
+
+public readonly record struct MediaInspectionResult(
+    AudioMediaInfo MediaInfo,
+    MediaUploadDisposition Disposition);
+
+/// <summary>
+/// Async-only media metadata probing, upload inspection, and FFmpeg/FFProbe input hardening.
+/// Centralizes protocol, demuxer, and decoder whitelists, enforces bounded duration
+/// verification against forged container headers, and fails closed without full-file decoding.
+/// </summary>
+public static class MediaProbe
+{
+    /// <summary>
+    /// Allowed FFmpeg input container/demuxer formats (excludes obscure/high-risk demuxers
+    /// such as asf, wv, ape, amr, hls, and concat).
+    /// </summary>
+    public const string AllowedFormatWhitelist =
+        "mp3,wav,flac,ogg,mov,mp4,m4a,matroska,webm,aac,aiff";
+
+    /// <summary>
+    /// Allowed FFmpeg audio decoder names. FFmpeg matches exact decoder names (wildcards are
+    /// not expanded), so explicit PCM variants and both <c>mp3</c>/<c>mp3float</c> are listed
+    /// while all video, image, and subtitle decoders (h264, hevc, png, mjpeg, etc.) are blocked.
+    /// </summary>
+    public const string AllowedCodecWhitelist =
+        "mp3,mp3float,aac,aac_fixed,flac,vorbis,opus,libopus,alac," +
+        "pcm_u8,pcm_s8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be," +
+        "pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be," +
+        "pcm_s64le,pcm_s64be,pcm_alaw,pcm_mulaw";
+
+    public const string SafeInputArgs =
+        $"-protocol_whitelist file -format_whitelist {AllowedFormatWhitelist} -codec_whitelist {AllowedCodecWhitelist}";
+
+    public const int MaxInternalChannels = 2;
+    public const int MaxInternalSampleRateHz = 48_000;
+    public const int MinInternalSampleRateHz = 8_000;
+
+    /// <summary>Maximum allowed relative deviation between probed header duration and actual stream duration.</summary>
+    public const double MaxDurationDeviationRatio = 0.05;
+
+    /// <summary>
+    /// Minimum absolute duration tolerance (150 ms) so short clips with standard MP3 frame
+    /// padding (~26–52 ms) are not falsely rejected while forged headers are still caught.
+    /// </summary>
+    public const double MinDurationToleranceSeconds = 0.15;
+
+    private static readonly string[] SafeInputArgumentList =
+    [
+        "-protocol_whitelist", "file",
+        "-format_whitelist", AllowedFormatWhitelist,
+        "-codec_whitelist", AllowedCodecWhitelist
+    ];
+
+    private static readonly HashSet<string> DirectWavCodecs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pcm_u8",
+        "pcm_s16le",
+        "pcm_s24le",
+        "pcm_s32le",
+        "pcm_f32le"
+    };
+
+    public static IReadOnlyList<string> SafeInputArguments => SafeInputArgumentList;
+
+    public static void ApplySafeInputArguments(FFMpegInputOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.WithCustomArgument(SafeInputArgs);
+    }
+
+    public static bool IsDurationDeviationExceeded(TimeSpan actualDuration, TimeSpan expectedDuration)
+    {
+        if (expectedDuration <= TimeSpan.Zero)
+        {
+            return actualDuration <= TimeSpan.Zero;
+        }
+
+        var toleranceSeconds = Math.Max(
+            expectedDuration.TotalSeconds * MaxDurationDeviationRatio,
+            MinDurationToleranceSeconds);
+
+        return Math.Abs(actualDuration.TotalSeconds - expectedDuration.TotalSeconds) > toleranceSeconds;
+    }
+
+    /// <summary>
+    /// Probes audio metadata asynchronously. Standard uncompressed WAV/AIFF headers are read
+    /// directly in-process without decoding; compressed formats are probed via FFProbe with
+    /// <see cref="SafeInputArgs"/>. Returns <see langword="null"/> if the file cannot be probed
+    /// or reports a non-positive duration (fail-closed; no full-file decode fallback).
+    /// </summary>
+    public static async Task<AudioMediaInfo?> ProbeAsync(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateExistingFile(path);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (AudioInput.IsDirectFormat(path) && AudioInput.TryProbeDirect(path, out var directInfo))
+        {
+            return directInfo.Duration > TimeSpan.Zero ? directInfo : null;
+        }
+
+        try
+        {
+            var mediaInfo = await AnalyseAsync(path, cancellationToken).ConfigureAwait(false);
+            return TryExtractMediaInfo(mediaInfo, out var probed) ? probed : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"MediaProbe could not read audio metadata for '{path}': {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Probes audio metadata asynchronously and throws
+    /// <see cref="UserFacingException.UnreadableAudio"/> when the file cannot be probed
+    /// or has a non-positive duration (fail-closed).
+    /// </summary>
+    public static async Task<AudioMediaInfo> ProbeOrThrowAsync(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        var info = await ProbeAsync(path, cancellationToken).ConfigureAwait(false);
+        if (info is null || info.Value.Duration <= TimeSpan.Zero)
+        {
+            throw UserFacingException.UnreadableAudio();
+        }
+
+        return info.Value;
+    }
+
+    /// <summary>
+    /// Returns cached metadata when sufficient for size/duration checks, or probes the file via
+    /// <see cref="ProbeOrThrowAsync"/> when duration or WAV format details are missing.
+    /// </summary>
+    public static Task<AudioMediaInfo> GetOrProbeAsync(
+        string path,
+        AudioMediaInfo cached,
+        AudioOutputFormat outputFormat,
+        CancellationToken cancellationToken = default)
+    {
+        var needsProbe = cached.Duration <= TimeSpan.Zero
+            || (outputFormat == AudioOutputFormat.Wav && (cached.SampleRateHz <= 0 || cached.Channels <= 0));
+
+        return needsProbe
+            ? ProbeOrThrowAsync(path, cancellationToken)
+            : Task.FromResult(cached);
+    }
+
+    /// <summary>
+    /// Probes an untrusted upload with <see cref="SafeInputArgs"/> (ignoring filename extension),
+    /// requiring a valid duration and audio stream, and classifies whether the file can be kept
+    /// directly as MP3/WAV or must be transcoded to MP3.
+    /// </summary>
+    public static async Task<MediaInspectionResult> InspectUploadAsync(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateExistingFile(path);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        IMediaAnalysis mediaInfo;
+        try
+        {
+            mediaInfo = await AnalyseAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"MediaProbe rejected upload '{path}': {ex.Message}");
+            throw UserFacingException.UnreadableAudio();
+        }
+
+        if (!TryExtractMediaInfo(mediaInfo, out var audioInfo))
+        {
+            throw UserFacingException.UnreadableAudio();
+        }
+
+        var formatName = mediaInfo.Format.FormatName ?? string.Empty;
+        var audioCodecName = mediaInfo.PrimaryAudioStream?.CodecName ?? string.Empty;
+        var disposition = ResolveDisposition(formatName, audioCodecName);
+
+        return new MediaInspectionResult(audioInfo, disposition);
+    }
+
+    /// <summary>
+    /// Verifies that an MP3 file's actual packet stream duration matches its probed header
+    /// duration within tolerance and does not exceed <paramref name="maxDuration"/>, catching
+    /// forged Xing/VBRI headers (duration/decompression bombs) without re-encoding the file.
+    /// </summary>
+    public static async Task<TimeSpan> VerifyMp3DurationAsync(
+        string path,
+        TimeSpan expectedDuration,
+        TimeSpan maxDuration,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateExistingFile(path);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Cap scanning just beyond the allowed deviation / maxDuration so a forged 18-hour file
+        // is detected and stopped quickly instead of scanning to EOF.
+        var scanCapSeconds = FfmpegProcessHelper.ComputeBoundedDurationCapSeconds(
+            expectedDuration,
+            maxDuration,
+            AudioProcessor.DefaultMaxOutputDuration);
+
+        var startInfo = FfmpegProcessHelper.CreateHardenedInputStartInfo(path);
+        startInfo.ArgumentList.Add("-t");
+        startInfo.ArgumentList.Add(scanCapSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add("-c:a");
+        startInfo.ArgumentList.Add("copy");
+        startInfo.ArgumentList.Add("-f");
+        startInfo.ArgumentList.Add("null");
+        startInfo.ArgumentList.Add("-");
+        startInfo.ArgumentList.Add("-progress");
+        startInfo.ArgumentList.Add("pipe:1");
+
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start())
+        {
+            throw new InvalidOperationException("Could not start FFmpeg to validate MP3 duration.");
+        }
+
+        using var ctRegistration = cancellationToken.Register(static state =>
+        {
+            FfmpegProcessHelper.TryKillProcessTree((Process)state!);
+        }, process);
+
+        var stderrTask = FfmpegProcessHelper.DrainBoundedAsync(process.StandardError);
+        long? lastOutTimeUs = null;
+
+        try
+        {
+            while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+            {
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
+                    && long.TryParse(line.AsSpan("out_time_us=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var us)
+                    && us >= 0)
+                {
+                    lastOutTimeUs = us;
+                }
+            }
+
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+
+            if (process.ExitCode != 0)
+            {
+                Debug.WriteLine($"MediaProbe MP3 verification failed for '{path}' (exit {process.ExitCode}): {stderr}");
+                throw UserFacingException.UnreadableAudio();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            FfmpegProcessHelper.TryKillProcessTree(process);
+            throw;
+        }
+        catch
+        {
+            FfmpegProcessHelper.TryKillProcessTree(process);
+            throw;
+        }
+
+        if (lastOutTimeUs is null || lastOutTimeUs.Value <= 0)
+        {
+            throw UserFacingException.UnreadableAudio();
+        }
+
+        var actualDuration = TimeSpan.FromTicks(lastOutTimeUs.Value * 10);
+
+        if (actualDuration > maxDuration)
+        {
+            throw AudioLimitExceededException.TrackTooLong(actualDuration, maxDuration);
+        }
+
+        if (IsDurationDeviationExceeded(actualDuration, expectedDuration))
+        {
+            throw UserFacingException.UnreadableAudio();
+        }
+
+        return actualDuration;
+    }
+
+    internal static void ValidateExistingFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
+        }
+    }
+
+    internal static Task<IMediaAnalysis> AnalyseAsync(
+        string path,
+        CancellationToken cancellationToken = default) =>
+        FFProbe.AnalyseAsync(path, customArguments: SafeInputArgs, cancellationToken: cancellationToken);
+
+    internal static bool TryExtractMediaInfo(IMediaAnalysis? mediaInfo, out AudioMediaInfo result)
+    {
+        var stream = mediaInfo?.PrimaryAudioStream;
+        if (mediaInfo is not null && stream is not null && mediaInfo.Duration > TimeSpan.Zero)
+        {
+            result = new AudioMediaInfo(
+                mediaInfo.Duration,
+                stream.SampleRateHz ?? 0,
+                stream.Channels ?? 0);
+            return true;
+        }
+
+        result = default;
+        return false;
+    }
+
+    internal static MediaUploadDisposition ResolveDisposition(string formatName, string audioCodecName)
+    {
+        var formats = formatName.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (formats.Any(f => f.Equals("mp3", StringComparison.OrdinalIgnoreCase))
+            && audioCodecName.Equals("mp3", StringComparison.OrdinalIgnoreCase))
+        {
+            return MediaUploadDisposition.KeepAsMp3;
+        }
+
+        if (formats.Any(f => f.Equals("wav", StringComparison.OrdinalIgnoreCase))
+            && DirectWavCodecs.Contains(audioCodecName))
+        {
+            return MediaUploadDisposition.KeepAsWav;
+        }
+
+        return MediaUploadDisposition.TranscodeToMp3;
+    }
+}

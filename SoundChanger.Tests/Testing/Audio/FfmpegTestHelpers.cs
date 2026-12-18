@@ -70,4 +70,66 @@ internal static class FfmpegTestHelpers
         await AudioProcessor.ConvertToMp3Async(wavPath, mp3Path, bitrateKbps: 128, cancellationToken: cancellationToken);
         return mp3Path;
     }
+
+    public static async Task<string> CreateEncodedWavFromWaveAsync(
+        string directory,
+        string fileName,
+        string audioCodec,
+        double seconds,
+        CancellationToken cancellationToken)
+    {
+        var wavPath = AudioTestFiles.WriteWave(directory, "source-pcm.wav", seconds: seconds);
+        var encodedPath = Path.Combine(directory, fileName);
+        var encoded = await FFMpegArguments
+            .FromFileInput(wavPath)
+            .OutputToFile(encodedPath, overwrite: true, o => o.WithAudioCodec(audioCodec).ForceFormat("wav"))
+            .CancellableThrough(cancellationToken)
+            .ProcessAsynchronously(cancellationToken: cancellationToken);
+        Assert.True(encoded.Success);
+        return encodedPath;
+    }
+
+    /// <summary>
+    /// Patches the Xing/Info frame count header inside an MP3 payload to simulate a forged
+    /// header claiming a much shorter duration than the real audio frames.
+    /// </summary>
+    public static bool TryForgeXingFrameCount(byte[] mp3Bytes, uint claimedFrames)
+    {
+        ReadOnlySpan<byte> xingTag = "Xing"u8;
+        ReadOnlySpan<byte> infoTag = "Info"u8;
+
+        var offset = mp3Bytes.AsSpan().IndexOf(xingTag);
+        if (offset < 0)
+        {
+            offset = mp3Bytes.AsSpan().IndexOf(infoTag);
+        }
+
+        if (offset < 0 || offset + 12 > mp3Bytes.Length)
+        {
+            return false;
+        }
+
+        var flags = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(mp3Bytes.AsSpan(offset + 4, 4));
+        if ((flags & 0x01u) == 0)
+        {
+            return false;
+        }
+
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(
+            mp3Bytes.AsSpan(offset + 8, 4),
+            claimedFrames);
+        return true;
+    }
+
+    public static HashSet<string> SnapshotSoundChangerTempWavs() =>
+        Directory.GetFiles(Path.GetTempPath(), "soundchanger-*.wav")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    public static void AssertNoNewTempWavs(HashSet<string> before)
+    {
+        var created = Directory.GetFiles(Path.GetTempPath(), "soundchanger-*.wav")
+            .Where(path => !before.Contains(path))
+            .ToList();
+        Assert.Empty(created);
+    }
 }

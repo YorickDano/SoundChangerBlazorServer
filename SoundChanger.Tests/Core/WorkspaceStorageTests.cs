@@ -1,10 +1,12 @@
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
@@ -161,5 +163,29 @@ public class WorkspaceStorageTests
 
         using var second = testWs.UserWorkspace.ReserveSpace(400 * 1024);
         Assert.Equal(1024 * 1024, second.RemainingBytes);
+    }
+
+    [Fact]
+    public void EnsureSpaceAvailable_AndReserveSpace_RejectWhenHostFreeDiskSpaceIsInsufficient()
+    {
+        using var dir = new TestDirectory();
+        var storage = new WorkspaceStorage(
+            dir.RootPath,
+            quotaBytes: 100 * 1024 * 1024,
+            new AudioLimitsOptions(),
+            TestClock.Create(),
+            static () => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            ensureGlobalCapacity: null,
+            getAvailableFreeSpace: static _ => 4096);
+
+        Assert.Throws<AudioLimitExceededException>(() => storage.EnsureSpaceAvailable(8192));
+        Assert.Throws<AudioLimitExceededException>(() => storage.ReserveSpace(8192));
+
+        // Reservation must have rolled back on disk-full rejection.
+        Assert.Equal(0, storage.CachedCommittedBytes);
+
+        // Smaller write that fits in available free disk space succeeds.
+        using var reservation = storage.ReserveSpace(2048);
+        Assert.Equal(2048, storage.CachedCommittedBytes);
     }
 }

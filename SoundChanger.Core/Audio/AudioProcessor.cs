@@ -1,13 +1,16 @@
+using System.Globalization;
 using FFMpegCore;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Audio;
 
 /// <summary>
-/// Applies tempo/pitch/volume/bass effects and audio cuts, and encodes MP3/WAV outputs.
+/// Applies tempo/pitch/volume/bass effects and audio cuts, and encodes MP3/WAV outputs
+/// using streaming PCM pipes with zero intermediate temporary WAV files.
 /// Tempo and pitch are independent.
 /// </summary>
 public static class AudioProcessor
@@ -25,6 +28,9 @@ public static class AudioProcessor
     public const int MinMp3BitrateKbps = 64;
     public const int MaxMp3BitrateKbps = 320;
     public const int DefaultMp3BitrateKbps = 192;
+
+    /// <summary>Default safety ceiling for FFmpeg <c>-t</c> output duration caps when callers omit explicit limits.</summary>
+    public static readonly TimeSpan DefaultMaxOutputDuration = TimeSpan.FromMinutes(60);
 
     /// <summary>Valid MPEG-1 / MPEG-2 / MPEG-2.5 Layer III sample rates, descending.</summary>
     private static readonly int[] MpegSampleRates = [48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
@@ -83,10 +89,11 @@ public static class AudioProcessor
         });
     }
 
-    public static Task ApplyEffectsAsync(
+    public static Task<AudioMediaInfo> ApplyEffectsAsync(
         string inputPath,
         string outputPath,
         AudioEffectsSettings settings,
+        AudioProcessingOptions? options = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
@@ -98,24 +105,19 @@ public static class AudioProcessor
         return RenderToOutputAsync(
             inputPath,
             outputPath,
-            tempPrefix: "soundchanger",
             mp3BitrateKbps: snapshot.Mp3BitrateKbps,
-            (reader, wavPath, ct) => WriteEffectsWav(reader, wavPath, snapshot, ct),
+            startOffset: null,
+            options ?? default,
+            buildPipeline: reader => BuildEffectsPipeline(reader, snapshot),
             cancellationToken);
     }
-
-    public static Task ConvertToMp3Async(
-        string inputPath,
-        string outputPath,
-        int bitrateKbps = DefaultMp3BitrateKbps,
-        CancellationToken cancellationToken = default) =>
-        ConvertToMp3Async(inputPath, outputPath, bitrateKbps, channels: null, cancellationToken);
 
     public static async Task ConvertToMp3Async(
         string inputPath,
         string outputPath,
-        int bitrateKbps,
-        int? channels,
+        int bitrateKbps = DefaultMp3BitrateKbps,
+        int? channels = null,
+        AudioProcessingOptions? options = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
@@ -126,16 +128,35 @@ public static class AudioProcessor
             throw new FileNotFoundException($"Audio file '{inputPath}' was not found.", inputPath);
         }
 
+        var processingOptions = options ?? default;
         var normalizedBitrate = Math.Clamp(bitrateKbps, MinMp3BitrateKbps, MaxMp3BitrateKbps);
-        var normalizedChannels = channels is > 0 ? Math.Clamp(channels.Value, 1, 2) : 2;
+        var normalizedChannels = FfmpegProcessHelper.ClampInternalChannels(
+            channels ?? processingOptions.KnownSourceInfo?.Channels);
+        var cappedSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(
+            processingOptions.KnownSourceInfo?.SampleRateHz);
+        var effectiveMaxDuration = processingOptions.MaxOutputDuration is { } d && d > TimeSpan.Zero
+            ? d
+            : DefaultMaxOutputDuration;
+        var effectiveMaxBytes = ResolveMaxMp3Bytes(
+            effectiveMaxDuration,
+            normalizedBitrate,
+            processingOptions.MaxOutputBytes);
 
         try
         {
+            var outputArgs = BuildMp3OutputArgs(
+                normalizedBitrate,
+                normalizedChannels,
+                cappedSampleRate,
+                effectiveMaxDuration,
+                effectiveMaxBytes,
+                includeMapFirstAudio: true);
+
             var converted = await FFMpegArguments
-                .FromFileInput(inputPath, options => MediaInspector.ApplySafeInputArguments(options))
-                .OutputToFile(outputPath, overwrite: true, options => options
+                .FromFileInput(inputPath, inputOpts => MediaProbe.ApplySafeInputArguments(inputOpts))
+                .OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
                     .WithAudioCodec("libmp3lame")
-                    .WithCustomArgument($"-vn -ac {normalizedChannels} -b:a {normalizedBitrate}k"))
+                    .WithCustomArgument(outputArgs))
                 .CancellableThrough(cancellationToken)
                 .ProcessAsynchronously()
                 .ConfigureAwait(false);
@@ -152,10 +173,11 @@ public static class AudioProcessor
         }
     }
 
-    public static Task CutAsync(
+    public static Task<AudioMediaInfo> CutAsync(
         string inputPath,
         string outputPath,
         AudioCutSettings settings,
+        AudioProcessingOptions? options = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
@@ -172,21 +194,28 @@ public static class AudioProcessor
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
 
+        // For KeepSelection, seek directly to StartSeconds instead of decoding the entire prefix.
+        TimeSpan? startOffset = snapshot.Mode == AudioCutMode.KeepSelection && snapshot.StartSeconds > 0
+            ? TimeSpan.FromSeconds(snapshot.StartSeconds)
+            : null;
+
         return RenderToOutputAsync(
             inputPath,
             outputPath,
-            tempPrefix: "soundchanger-cut",
             mp3BitrateKbps: snapshot.Mp3BitrateKbps,
-            (reader, wavPath, ct) => WriteCutWav(reader, wavPath, snapshot, ct),
+            startOffset: startOffset,
+            options ?? default,
+            buildPipeline: reader => BuildCutPipeline(reader, snapshot),
             cancellationToken);
     }
 
-    private static async Task RenderToOutputAsync(
+    private static async Task<AudioMediaInfo> RenderToOutputAsync(
         string inputPath,
         string outputPath,
-        string tempPrefix,
         int mp3BitrateKbps,
-        Action<AudioInput, string, CancellationToken> writeWav,
+        TimeSpan? startOffset,
+        AudioProcessingOptions options,
+        Func<AudioInput, ISampleProvider> buildPipeline,
         CancellationToken cancellationToken)
     {
         var outputExtension = Path.GetExtension(outputPath).ToLowerInvariant();
@@ -196,50 +225,78 @@ public static class AudioProcessor
         }
 
         var writeMp3 = outputExtension == ".mp3";
-        var wavPath = writeMp3
-            ? Path.Combine(Path.GetTempPath(), $"{tempPrefix}-{Guid.NewGuid():N}.wav")
-            : outputPath;
+        var normalizedBitrate = Math.Clamp(mp3BitrateKbps, MinMp3BitrateKbps, MaxMp3BitrateKbps);
+        var maxOutputDuration = options.MaxOutputDuration is { } d && d > TimeSpan.Zero
+            ? d
+            : DefaultMaxOutputDuration;
 
         try
         {
-            using var reader = await AudioInput.OpenAsync(inputPath, cancellationToken).ConfigureAwait(false);
-            var channels = reader.WaveFormat.Channels;
+            using var reader = await AudioInput.OpenAsync(
+                inputPath,
+                startOffset,
+                options.MaxInputDuration,
+                options.KnownSourceInfo,
+                cancellationToken).ConfigureAwait(false);
 
-            await Task.Run(() => writeWav(reader, wavPath, cancellationToken), cancellationToken)
-                      .ConfigureAwait(false);
+            ISampleProvider samples = buildPipeline(reader);
+            var counter = new CountingSampleProvider(samples);
+            samples = counter;
+
+            samples = new BoundedOutputSampleProvider(
+                samples,
+                maxOutputDuration,
+                writeMp3 ? null : AudioSizeEstimator.MaxSafeWavBytes);
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                samples = new CancellableSampleProvider(samples, cancellationToken);
+            }
 
             if (writeMp3)
             {
-                await ConvertToMp3Async(
-                    wavPath,
-                    outputPath,
-                    mp3BitrateKbps,
+                var channels = FfmpegProcessHelper.ClampInternalChannels(samples.WaveFormat.Channels);
+                var effectiveMaxBytes = ResolveMaxMp3Bytes(maxOutputDuration, normalizedBitrate, options.MaxOutputBytes);
+                var pipeSource = new SampleProviderPipeSource(samples);
+                var outputArgs = BuildMp3OutputArgs(
+                    normalizedBitrate,
                     channels,
-                    cancellationToken).ConfigureAwait(false);
+                    sampleRateHz: null,
+                    maxOutputDuration,
+                    effectiveMaxBytes,
+                    includeMapFirstAudio: false);
+
+                var encoded = await FFMpegArguments
+                    .FromPipeInput(pipeSource)
+                    .OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
+                        .WithAudioCodec("libmp3lame")
+                        .WithCustomArgument(outputArgs))
+                    .CancellableThrough(cancellationToken)
+                    .ProcessAsynchronously()
+                    .ConfigureAwait(false);
+
+                if (!encoded.Success)
+                {
+                    throw new InvalidOperationException($"FFmpeg could not encode '{outputPath}' to MP3.");
+                }
             }
+            else
+            {
+                await Task.Run(() => WaveFileWriter.CreateWaveFile16(outputPath, samples), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return counter.MediaInfo;
         }
         catch
         {
             StorageFileHelper.TryDeleteFile(outputPath);
             throw;
         }
-        finally
-        {
-            if (writeMp3)
-            {
-                StorageFileHelper.TryDeleteFile(wavPath);
-            }
-        }
     }
 
-    private static void WriteEffectsWav(
-        AudioInput reader,
-        string outputPath,
-        AudioEffectsSettings settings,
-        CancellationToken cancellationToken)
+    private static ISampleProvider BuildEffectsPipeline(AudioInput reader, AudioEffectsSettings settings)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
         var sourceFormat = reader.WaveFormat;
 
         // SoundTouch requires 32-bit IEEE float input. AudioInput always supplies it.
@@ -274,37 +331,115 @@ public static class AudioProcessor
         }
 
         // Soft-knee limiter matches the live Web Audio DynamicsCompressor so high
-        // volume/bass exports stay loud and clean instead of hard-clipping.
-        samples = new LimiterSampleProvider(samples);
-
-        // Final safety clamp before 16-bit PCM quantization.
-        samples = new ClampingSampleProvider(samples);
-
-        if (cancellationToken.CanBeCanceled)
-        {
-            samples = new CancellableSampleProvider(samples, cancellationToken);
-        }
-
-        WaveFileWriter.CreateWaveFile16(outputPath, samples);
+        // volume/bass exports stay loud and clean instead of hard-clipping, and
+        // guarantees |x| <= 1 so no separate post-limiter Clamp pass is required.
+        return new LimiterSampleProvider(samples);
     }
 
-    private static void WriteCutWav(
-        AudioInput reader,
-        string outputPath,
-        AudioCutSettings settings,
-        CancellationToken cancellationToken)
+    private static ISampleProvider BuildCutPipeline(AudioInput reader, AudioCutSettings settings)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        ISampleProvider samples = new AudioCutSampleProvider(
+            reader,
+            reader.TotalTime,
+            settings,
+            reader.ActualStartOffset);
 
-        ISampleProvider samples = new AudioCutSampleProvider(reader, reader.TotalTime, settings);
-        samples = new ClampingSampleProvider(samples);
-
-        if (cancellationToken.CanBeCanceled)
+        // Equal-power crossfade (cos/sin) can boost correlated signals by up to +3 dB;
+        // limit the splice cleanly instead of hard-clipping.
+        if (settings.Mode == AudioCutMode.RemoveSelection && settings.CrossfadeSeconds > 0)
         {
-            samples = new CancellableSampleProvider(samples, cancellationToken);
+            return new LimiterSampleProvider(samples);
         }
 
-        WaveFileWriter.CreateWaveFile16(outputPath, samples);
+        return new ClampingSampleProvider(samples);
+    }
+
+    private static string BuildMp3OutputArgs(
+        int bitrateKbps,
+        int channels,
+        int? sampleRateHz,
+        TimeSpan maxOutputDuration,
+        long maxOutputBytes,
+        bool includeMapFirstAudio)
+    {
+        var mapPart = includeMapFirstAudio ? "-map 0:a:0 " : string.Empty;
+        var ratePart = sampleRateHz is > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"-ar {sampleRateHz.Value} ")
+            : string.Empty;
+        // Add a small duration margin (0.5 s) so normal LAME frame rounding/padding does not truncate valid clips.
+        var durationCapSeconds = Math.Max(1.0, maxOutputDuration.TotalSeconds + 0.5);
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"-vn -sn -dn {mapPart}-ac {channels} {ratePart}-b:a {bitrateKbps}k -t {durationCapSeconds:0.###} -fs {maxOutputBytes}");
+    }
+
+    private static long ResolveMaxMp3Bytes(TimeSpan maxOutputDuration, int bitrateKbps, long? explicitLimitBytes)
+    {
+        // Always include generous headroom for ID3/Xing headers and VBR/CBR frame padding so
+        // legitimate exports never hit -fs prematurely, while still capping runaway outputs.
+        var estimatedCeiling = AudioSizeEstimator.EstimateBytes(maxOutputDuration, AudioOutputFormat.Mp3, bitrateKbps);
+        var durationBasedCap = (long)(estimatedCeiling * 1.25) + 2L * 1024 * 1024;
+
+        if (explicitLimitBytes is > 0)
+        {
+            return Math.Max(1024 * 1024, Math.Min(explicitLimitBytes.Value, durationBasedCap));
+        }
+
+        return durationBasedCap;
+    }
+
+    private sealed class BoundedOutputSampleProvider : ISampleProvider
+    {
+        private readonly ISampleProvider _source;
+        private readonly TimeSpan _maxDuration;
+        private readonly long _maxFramesByDuration;
+        private readonly long? _maxFramesByWavSize;
+        private readonly int _channels;
+        private long _framesEmitted;
+
+        public BoundedOutputSampleProvider(
+            ISampleProvider source,
+            TimeSpan maxDuration,
+            long? maxWavBytes)
+        {
+            _source = source;
+            _maxDuration = maxDuration;
+            _channels = Math.Max(1, source.WaveFormat.Channels);
+            var sampleRate = Math.Max(1, source.WaveFormat.SampleRate);
+            _maxFramesByDuration = (long)Math.Ceiling((maxDuration.TotalSeconds + 0.5) * sampleRate);
+
+            if (maxWavBytes is > 44)
+            {
+                _maxFramesByWavSize = (maxWavBytes.Value - 44) / (_channels * sizeof(short));
+            }
+        }
+
+        public WaveFormat WaveFormat => _source.WaveFormat;
+
+        public int Read(Span<float> buffer)
+        {
+            var read = _source.Read(buffer);
+            if (read <= 0)
+            {
+                return read;
+            }
+
+            _framesEmitted += read / _channels;
+
+            if (_maxFramesByWavSize is { } wavFrameCap && _framesEmitted > wavFrameCap)
+            {
+                throw AudioLimitExceededException.WavTooLarge(AudioSizeEstimator.MaxSafeWavBytes);
+            }
+
+            if (_framesEmitted > _maxFramesByDuration)
+            {
+                var actual = TimeSpan.FromSeconds((double)_framesEmitted / Math.Max(1, WaveFormat.SampleRate));
+                throw AudioLimitExceededException.OutputTooLong(actual, _maxDuration);
+            }
+
+            return read;
+        }
     }
 
     private sealed class CancellableSampleProvider(

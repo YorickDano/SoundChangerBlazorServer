@@ -38,7 +38,8 @@ public sealed class AudioCutSampleProvider : ISampleProvider
     public AudioCutSampleProvider(
         ISampleProvider source,
         TimeSpan sourceDuration,
-        AudioCutSettings settings)
+        AudioCutSettings settings,
+        TimeSpan initialSourceOffset = default)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(settings);
@@ -132,6 +133,14 @@ public sealed class AudioCutSampleProvider : ISampleProvider
         _fadeInFrames = fadeInFrames;
         _fadeOutFrames = fadeOutFrames;
         _scratchBuffer = new float[4096 * _channels];
+
+        if (initialSourceOffset > TimeSpan.Zero)
+        {
+            var preSkippedFrames = Math.Min(
+                _mode == AudioCutMode.KeepSelection ? _startFrame : totalSourceFrames,
+                (long)Math.Round(initialSourceOffset.TotalSeconds * sampleRate));
+            _sourceSamplesConsumed = Math.Max(0, preSkippedFrames) * _channels;
+        }
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
@@ -163,7 +172,12 @@ public sealed class AudioCutSampleProvider : ISampleProvider
     {
         if (!_skippedPrefix)
         {
-            SkipSourceFrames(_startFrame);
+            var remainingPrefix = _startFrame - SourceFramesConsumed;
+            if (remainingPrefix > 0)
+            {
+                SkipSourceFrames(remainingPrefix);
+            }
+
             _skippedPrefix = true;
         }
 
