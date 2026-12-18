@@ -15,6 +15,7 @@ public sealed class BassBoostSampleProvider : ISampleProvider
     private readonly ISampleProvider _source;
     private readonly BiQuadFilter[] _filters;
     private readonly int _channels;
+    private int _channelOffset;
 
     public BassBoostSampleProvider(ISampleProvider source, float gainDb)
     {
@@ -43,25 +44,6 @@ public sealed class BassBoostSampleProvider : ISampleProvider
             return read;
         }
 
-        if (_channels == 2)
-        {
-            var left = _filters[0];
-            var right = _filters[1];
-            var fullLimit = read & ~1;
-            for (var i = 0; i < fullLimit; i += 2)
-            {
-                buffer[i] = left.Transform(buffer[i]);
-                buffer[i + 1] = right.Transform(buffer[i + 1]);
-            }
-
-            if (fullLimit < read)
-            {
-                buffer[fullLimit] = left.Transform(buffer[fullLimit]);
-            }
-
-            return read;
-        }
-
         if (_channels == 1)
         {
             var filter = _filters[0];
@@ -73,18 +55,67 @@ public sealed class BassBoostSampleProvider : ISampleProvider
             return read;
         }
 
-        var frameLimit = read - (read % _channels);
-        for (var offset = 0; offset < frameLimit; offset += _channels)
+        if (_channels == 2)
         {
-            for (var ch = 0; ch < _channels; ch++)
+            var left = _filters[0];
+            var right = _filters[1];
+            var i = 0;
+
+            if (_channelOffset == 1)
             {
-                buffer[offset + ch] = _filters[ch].Transform(buffer[offset + ch]);
+                buffer[0] = right.Transform(buffer[0]);
+                _channelOffset = 0;
+                i = 1;
+            }
+
+            var pairEnd = i + ((read - i) & ~1);
+            for (; i < pairEnd; i += 2)
+            {
+                buffer[i] = left.Transform(buffer[i]);
+                buffer[i + 1] = right.Transform(buffer[i + 1]);
+            }
+
+            if (i < read)
+            {
+                buffer[i] = left.Transform(buffer[i]);
+                _channelOffset = 1;
+            }
+
+            return read;
+        }
+
+        var index = 0;
+        if (_channelOffset != 0)
+        {
+            var alignCount = Math.Min(read, _channels - _channelOffset);
+            for (var k = 0; k < alignCount; k++)
+            {
+                buffer[index] = _filters[_channelOffset].Transform(buffer[index]);
+                index++;
+                _channelOffset++;
+            }
+
+            if (_channelOffset == _channels)
+            {
+                _channelOffset = 0;
             }
         }
 
-        for (var i = frameLimit; i < read; i++)
+        var remaining = read - index;
+        var frameLimit = index + remaining - (remaining % _channels);
+        for (; index < frameLimit; index += _channels)
         {
-            buffer[i] = _filters[i - frameLimit].Transform(buffer[i]);
+            for (var ch = 0; ch < _channels; ch++)
+            {
+                buffer[index + ch] = _filters[ch].Transform(buffer[index + ch]);
+            }
+        }
+
+        while (index < read)
+        {
+            buffer[index] = _filters[_channelOffset].Transform(buffer[index]);
+            index++;
+            _channelOffset++;
         }
 
         return read;

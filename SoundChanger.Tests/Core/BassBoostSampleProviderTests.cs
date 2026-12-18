@@ -84,4 +84,39 @@ public class BassBoostSampleProviderTests
         Assert.True(leftEnergy > 0.1);
         Assert.Equal(0.0, rightEnergy, precision: 6);
     }
+
+    [Fact]
+    public void Read_UnalignedStereoChunks_PreservesChannelPhaseIdenticalToFullReads()
+    {
+        const int sampleRate = 44100;
+        const int frames = 1024;
+        var stereo = new float[frames * 2];
+        for (var i = 0; i < frames; i++)
+        {
+            stereo[i * 2] = 0.25f * MathF.Sin(2f * MathF.PI * 60f * i / sampleRate);
+            stereo[i * 2 + 1] = -0.15f * MathF.Cos(2f * MathF.PI * 90f * i / sampleRate);
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+        var baseline = new float[stereo.Length];
+        var baselineProvider = new BassBoostSampleProvider(new ArraySampleProvider(stereo, format), gainDb: 6f);
+        Assert.Equal(stereo.Length, baselineProvider.Read(baseline));
+
+        // Read in odd 3-sample chunks (1.5 stereo frames) to exercise cross-call channel offset tracking.
+        var chunkedProvider = new BassBoostSampleProvider(new ArraySampleProvider(stereo, format), gainDb: 6f);
+        var chunked = new float[stereo.Length];
+        var offset = 0;
+        while (offset < chunked.Length)
+        {
+            var count = Math.Min(3, chunked.Length - offset);
+            var read = chunkedProvider.Read(chunked.AsSpan(offset, count));
+            Assert.True(read > 0);
+            offset += read;
+        }
+
+        for (var i = 0; i < baseline.Length; i++)
+        {
+            Assert.Equal(baseline[i], chunked[i]);
+        }
+    }
 }
