@@ -67,9 +67,26 @@ internal sealed class SampleProviderPipeSource : IPipeSource
             {
                 throw new OperationCanceledException(cancellationToken);
             }
+            catch (IOException)
+            {
+                // Downstream FFmpeg closed the pipe early (e.g. hit -t/-fs or exited with an error).
+                // Stop writing cleanly so FFMpegCore can collect and surface the real exit code / stderr.
+                return;
+            }
         }
 
-        await outputStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await outputStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (IOException)
+        {
+            // Downstream closed the pipe right at EOF.
+        }
     }
 
     private static int ConvertFloatToPcm16(ReadOnlySpan<float> samples, Span<byte> destination)

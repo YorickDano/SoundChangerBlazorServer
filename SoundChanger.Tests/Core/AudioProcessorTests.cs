@@ -342,4 +342,67 @@ public class AudioProcessorTests
         Assert.False(File.Exists(output));
         FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
     }
+
+    [Fact]
+    public async Task SampleProviderPipeSource_BrokenDownstreamPipe_ExitsCleanlyWithoutMaskingFfmpegExit()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
+        var source = new ArraySampleProvider(new float[44100 * 2], format);
+        var pipeSource = new SampleProviderPipeSource(source);
+        await using var brokenPipe = new BrokenPipeStream(failAfterWrites: 1);
+
+        // Broken pipe without cancellation exits cleanly so FFMpegCore can report the child process exit code/stderr.
+        await pipeSource.WriteAsync(brokenPipe, TestContext.Current.CancellationToken);
+        Assert.Equal(2, brokenPipe.WriteCalls);
+    }
+
+    [Fact]
+    public async Task SampleProviderPipeSource_SourceReadError_StillPropagates()
+    {
+        var pipeSource = new SampleProviderPipeSource(new FailingSampleProvider());
+        await using var sink = new MemoryStream();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            pipeSource.WriteAsync(sink, TestContext.Current.CancellationToken));
+    }
+
+    private sealed class BrokenPipeStream(int failAfterWrites) : Stream
+    {
+        public int WriteCalls { get; private set; }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get; set; }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            WriteCalls++;
+            if (WriteCalls > failAfterWrites)
+            {
+                throw new IOException("Pipe is broken.");
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FailingSampleProvider : ISampleProvider
+    {
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
+
+        public int Read(Span<float> buffer) => throw new InvalidOperationException("Upstream decode failed.");
+    }
 }
