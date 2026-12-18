@@ -246,7 +246,7 @@ public class AudioUploadServiceTests
         Assert.Single(testWs.Files);
         Assert.InRange(stored.Duration.TotalSeconds, 0.7, 0.95);
 
-        var inspection = await MediaInspector.InspectAsync(stored.FullPath, ct);
+        var inspection = await MediaProbe.InspectUploadAsync(stored.FullPath, ct);
         Assert.Equal(MediaUploadDisposition.KeepAsMp3, inspection.Disposition);
     }
 
@@ -270,5 +270,52 @@ public class AudioUploadServiceTests
         Assert.Equal(".mp3", stored.Extension);
         Assert.Equal(mp3Bytes.Length, stored.SizeBytes);
         Assert.Equal(mp3Bytes, await File.ReadAllBytesAsync(stored.FullPath, ct));
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_ForgedXingHeaderMp3_RejectsDurationSpoofingAndLeavesNoFiles()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var tempDir = new TestDirectory();
+        var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(tempDir.RootPath, "real4s.mp3", seconds: 4.0, ct);
+        var forgedBytes = await File.ReadAllBytesAsync(mp3Path, ct);
+        Assert.True(FfmpegTestHelpers.TryForgeXingFrameCount(forgedBytes, claimedFrames: 38)); // ~1.0s claimed for 4.0s audio
+
+        using var testWs = new TestWorkspace();
+        var uploads = new AudioUploadService(testWs.UserWorkspace);
+
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("forged.mp3", forgedBytes, "audio/mpeg"), ct));
+
+        Assert.Empty(testWs.Files);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_AlawWav_TranscodesToMp3InsteadOfKeepingWav()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var tempDir = new TestDirectory();
+        var alawPath = await FfmpegTestHelpers.CreateEncodedWavFromWaveAsync(
+            tempDir.RootPath,
+            "alaw.wav",
+            audioCodec: "pcm_alaw",
+            seconds: 0.8,
+            ct);
+        var alawBytes = await File.ReadAllBytesAsync(alawPath, ct);
+
+        using var testWs = new TestWorkspace();
+        var uploads = new AudioUploadService(testWs.UserWorkspace);
+
+        var stored = await uploads.SaveUploadAsync(
+            FakeBrowserFile.FromBytes("alaw.wav", alawBytes, "audio/wav"),
+            ct);
+
+        Assert.Equal(".mp3", stored.Extension);
+        Assert.True(File.Exists(stored.FullPath));
+        Assert.Single(testWs.Files);
     }
 }

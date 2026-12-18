@@ -1,3 +1,4 @@
+using NAudio.Wave;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
@@ -11,41 +12,138 @@ namespace SoundChanger.Tests.Core;
 public class AudioProcessorTests
 {
     [Fact]
-    public async Task ApplyEffectsAsync_WritesWavWithEffects()
+    public async Task ApplyEffectsAsync_WritesWavWithEffectsAndReturnsMetadata()
     {
         using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath);
         var output = dir.GetFilePath("processed.wav");
 
-        await AudioProcessor.ApplyEffectsAsync(
+        var rendered = await AudioProcessor.ApplyEffectsAsync(
             input,
             output,
             TestAudioData.WavEffects(tempo: 1.1, pitch: 0.9, volume: 0.8),
-            cancellationToken: TestContext.Current.CancellationToken);
+            cancellationToken: ct);
 
         Assert.True(File.Exists(output));
         Assert.True(new FileInfo(output).Length > 0);
-        Assert.InRange(AudioMetadataProber.GetDuration(output).TotalSeconds, 0.5, 2.0);
+        Assert.InRange(rendered.Duration.TotalSeconds, 0.5, 2.0);
+        Assert.Equal(44100, rendered.SampleRateHz);
+        Assert.Equal(1, rendered.Channels);
+
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.InRange(probed.Duration.TotalSeconds, 0.5, 2.0);
+        Assert.InRange(Math.Abs(rendered.Duration.TotalSeconds - probed.Duration.TotalSeconds), 0, 0.02);
     }
 
     [Fact]
-    public void GetDuration_ReadsWaveMetadata()
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_Mp3ToMp3_StreamsWithoutCreatingAnyTempWavs()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var inputMp3 = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "input.mp3", seconds: 2.0, ct);
+        var outputMp3 = dir.GetFilePath("output.mp3");
+
+        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+
+        var rendered = await AudioProcessor.ApplyEffectsAsync(
+            inputMp3,
+            outputMp3,
+            new AudioEffectsSettings
+            {
+                Tempo = 1.25,
+                Pitch = 0.9,
+                BassGainDb = 4.0,
+                Volume = 1.5,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 192
+            },
+            cancellationToken: ct);
+
+        Assert.True(File.Exists(outputMp3));
+        Assert.True(new FileInfo(outputMp3).Length > 0);
+        Assert.InRange(rendered.Duration.TotalSeconds, 1.4, 1.8);
+
+        var probed = await MediaProbe.ProbeOrThrowAsync(outputMp3, ct);
+        Assert.InRange(probed.Duration.TotalSeconds, 1.4, 1.85);
+
+        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task CutAsync_Mp3ToMp3_KeepAndRemoveStreamWithoutCreatingTempWavs()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var inputMp3 = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "source.mp3", seconds: 3.0, ct);
+        var trimmedMp3 = dir.GetFilePath("trimmed.mp3");
+        var stitchedMp3 = dir.GetFilePath("stitched.mp3");
+
+        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+
+        var keptInfo = await AudioProcessor.CutAsync(
+            inputMp3,
+            trimmedMp3,
+            new AudioCutSettings
+            {
+                StartSeconds = 1.0,
+                EndSeconds = 2.2,
+                Mode = AudioCutMode.KeepSelection,
+                FadeInSeconds = 0.1,
+                FadeOutSeconds = 0.1,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 128
+            },
+            cancellationToken: ct);
+
+        var removedInfo = await AudioProcessor.CutAsync(
+            inputMp3,
+            stitchedMp3,
+            new AudioCutSettings
+            {
+                StartSeconds = 1.0,
+                EndSeconds = 2.0,
+                Mode = AudioCutMode.RemoveSelection,
+                CrossfadeSeconds = 0.2,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 128
+            },
+            cancellationToken: ct);
+
+        Assert.InRange(keptInfo.Duration.TotalSeconds, 1.1, 1.35);
+        Assert.InRange(removedInfo.Duration.TotalSeconds, 1.65, 1.95);
+        Assert.True(File.Exists(trimmedMp3));
+        Assert.True(File.Exists(stitchedMp3));
+
+        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_ReadsWaveMetadata()
     {
         using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath, seconds: 2.0);
 
-        var duration = AudioMetadataProber.GetDuration(input);
+        var info = await MediaProbe.ProbeOrThrowAsync(input, ct);
 
-        Assert.InRange(duration.TotalSeconds, 1.9, 2.1);
+        Assert.InRange(info.Duration.TotalSeconds, 1.9, 2.1);
     }
 
     [Fact]
-    public void GetAudioInfo_ReadsAiffAtCustomSampleRate()
+    public async Task ProbeAsync_ReadsAiffAtCustomSampleRate()
     {
         using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteAiff(dir.RootPath, "custom48k.aiff", seconds: 1.0, sampleRate: 48_000);
 
-        var info = AudioMetadataProber.GetAudioInfo(input);
+        var info = await MediaProbe.ProbeOrThrowAsync(input, ct);
 
         Assert.Equal(48_000, info.SampleRateHz);
         Assert.Equal(1, info.Channels);
@@ -83,34 +181,107 @@ public class AudioProcessorTests
     public async Task CutAsync_KeepSelection_WritesSubSecondTrimmedWav()
     {
         using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath, "source.wav", seconds: 3.0);
         var output = dir.GetFilePath("trimmed.wav");
 
-        await AudioProcessor.CutAsync(
+        var rendered = await AudioProcessor.CutAsync(
             input,
             output,
             TestAudioData.WavCut(0.5, 1.75, AudioCutMode.KeepSelection, fadeInSeconds: 0.1, fadeOutSeconds: 0.1),
-            cancellationToken: TestContext.Current.CancellationToken);
+            cancellationToken: ct);
 
         Assert.True(File.Exists(output));
-        Assert.InRange(AudioMetadataProber.GetDuration(output).TotalSeconds, 1.2, 1.3);
+        Assert.InRange(rendered.Duration.TotalSeconds, 1.2, 1.3);
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.InRange(probed.Duration.TotalSeconds, 1.2, 1.3);
     }
 
     [Fact]
     public async Task CutAsync_RemoveSelection_WithCrossfade_WritesStitchedWav()
     {
         using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath, "source.wav", seconds: 3.0);
         var output = dir.GetFilePath("stitched.wav");
 
-        await AudioProcessor.CutAsync(
+        var rendered = await AudioProcessor.CutAsync(
             input,
             output,
             TestAudioData.WavCut(1.0, 2.0, AudioCutMode.RemoveSelection, crossfadeSeconds: 0.25),
-            cancellationToken: TestContext.Current.CancellationToken);
+            cancellationToken: ct);
 
         Assert.True(File.Exists(output));
-        Assert.InRange(AudioMetadataProber.GetDuration(output).TotalSeconds, 1.7, 1.8);
+        Assert.InRange(rendered.Duration.TotalSeconds, 1.7, 1.8);
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.InRange(probed.Duration.TotalSeconds, 1.7, 1.8);
+    }
+
+    [Fact]
+    public async Task CutAsync_RemoveSelection_CorrelatedFullScaleCrossfade_IsLimitedWithoutHardClipping()
+    {
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        const int sampleRate = 44100;
+        var inputPath = dir.GetFilePath("fullscale.wav");
+
+        // Write 3 seconds of a full-scale 0.95 amplitude 440 Hz sine wave.
+        // Removing [1.0s..2.0s] with a 0.25s equal-power crossfade mixes two in-phase
+        // sine tails (cos + sin = sqrt(2) * 0.95 = 1.34) which would flat-top clip without a limiter.
+        using (var writer = new WaveFileWriter(inputPath, WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1)))
+        {
+            var samples = new float[sampleRate * 3];
+            for (var i = 0; i < samples.Length; i++)
+            {
+                samples[i] = 0.95f * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
+            }
+
+            writer.WriteSamples(samples, 0, samples.Length);
+        }
+
+        var outputPath = dir.GetFilePath("limited-splice.wav");
+        await AudioProcessor.CutAsync(
+            inputPath,
+            outputPath,
+            TestAudioData.WavCut(1.0, 2.0, AudioCutMode.RemoveSelection, crossfadeSeconds: 0.25),
+            cancellationToken: ct);
+
+        using var reader = await AudioInput.OpenAsync(outputPath, ct);
+        var all = new List<float>();
+        var chunk = new float[4096];
+        int read;
+        while ((read = reader.Read(chunk)) > 0)
+        {
+            for (var i = 0; i < read; i++)
+            {
+                all.Add(chunk[i]);
+            }
+        }
+
+        Assert.All(all, sample => Assert.InRange(sample, -1.0f, 1.0f));
+
+        // Inspect the midpoint of the crossfade (around 0.875s): with soft-knee limiting there
+        // should be no flat-top runs of consecutive samples pegged at +/-0.999+.
+        var midStart = (int)(0.80 * sampleRate);
+        var midLength = (int)(0.15 * sampleRate);
+        var consecutiveClipped = 0;
+        var maxConsecutiveClipped = 0;
+        for (var i = midStart; i < midStart + midLength && i < all.Count; i++)
+        {
+            if (MathF.Abs(all[i]) >= 0.999f)
+            {
+                consecutiveClipped++;
+                maxConsecutiveClipped = Math.Max(maxConsecutiveClipped, consecutiveClipped);
+            }
+            else
+            {
+                consecutiveClipped = 0;
+            }
+        }
+
+        Assert.True(
+            maxConsecutiveClipped < 5,
+            $"Expected limiter to prevent flat-top hard clipping across correlated splice, got {maxConsecutiveClipped} consecutive clipped samples.");
     }
 
     [Fact]
@@ -125,5 +296,50 @@ public class AudioProcessorTests
                 dir.GetFilePath("out.ogg"),
                 new AudioCutSettings { StartSeconds = 0.2, EndSeconds = 1.0 },
                 cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_CancelledMidEncode_DeletesPartialOutputFile()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        // 15 s input slowed to 0.25x (~60 s output) takes long enough for FFmpeg to open
+        // and write to the output file before cancellation fires mid-encode.
+        var input = AudioTestFiles.WriteWave(dir.RootPath, "long.wav", seconds: 15.0);
+        var output = dir.GetFilePath("cancelled.mp3");
+        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var encodeTask = AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            new AudioEffectsSettings
+            {
+                Tempo = 0.25,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 192
+            },
+            cancellationToken: cts.Token);
+
+        // Wait until FFmpeg has actually created the partial output file on disk, then cancel mid-stream.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!encodeTask.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(output) && new FileInfo(output).Length > 0)
+            {
+                cts.Cancel();
+                break;
+            }
+
+            await Task.Delay(15, ct);
+        }
+
+        Assert.True(cts.IsCancellationRequested, "Expected FFmpeg to create partial output before finishing so cancellation runs mid-encode.");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => encodeTask);
+        Assert.False(File.Exists(output));
+        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
     }
 }

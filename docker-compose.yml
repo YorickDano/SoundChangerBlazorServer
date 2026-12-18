@@ -7,7 +7,11 @@ services:
     read_only: true
     tmpfs:
       # PyInstaller standalone yt-dlp extracts to /tmp at runtime, so /tmp requires exec.
-      - /tmp:size=1g,exec,nosuid,nodev
+      # Audio processing streams PCM over pipes (zero temp WAVs), so 256m is ample.
+      - /tmp:size=256m,exec,nosuid,nodev
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 256
     security_opt:
       - no-new-privileges:true
     cap_drop:

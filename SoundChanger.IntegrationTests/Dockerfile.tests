@@ -2,6 +2,7 @@ FROM mcr.microsoft.com/dotnet/sdk:11.0 AS test-runner
 WORKDIR /src
 
 COPY ["SoundChanger.IntegrationTests.csproj", "."]
+COPY ["Probe/HardenedPipelineProbe.csproj", "Probe/"]
 RUN dotnet restore "SoundChanger.IntegrationTests.csproj"
 
 COPY . .

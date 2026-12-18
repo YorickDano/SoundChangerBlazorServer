@@ -327,6 +327,41 @@ public class AudioServiceTests
         Assert.InRange(exported.Duration.TotalSeconds, 0.85, 1.25);
     }
 
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_AllowsReEditingProcessedMp3LongerThanMaxTrackDurationWithinMaxOutputDuration()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        // MaxTrackDuration = 1.8 s (0.03 min), MaxOutputDuration = 6 s (0.10 min).
+        // Slowing a 1.5 s source to 0.5x creates a legitimate ~3.0 s processed MP3 (> MaxTrackDuration).
+        // Re-editing that processed MP3 must succeed instead of failing with TrackTooLong.
+        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o =>
+        {
+            o.MaxTrackDurationMinutes = 0.03;
+            o.MaxOutputDurationMinutes = 0.10;
+        }));
+        var source = testWs.AddWaveTrack("source.wav", seconds: 1.5, populateDuration: true);
+
+        await testWs.AudioService.ApplyEffectsAsync(
+            source.Id,
+            new AudioEffectsSettings { Tempo = 0.5, OutputFormat = AudioOutputFormat.Mp3, Mp3BitrateKbps = 128 },
+            ct);
+
+        var processed = testWs.AudioService.GetCurrentTrack()!;
+        Assert.True(processed.IsProcessed);
+        Assert.True(processed.Duration > testWs.UserWorkspace.Limits.MaxTrackDuration);
+
+        await testWs.AudioService.ApplyEffectsAsync(
+            processed.Id,
+            new AudioEffectsSettings { Tempo = 1.0, Pitch = 1.1, OutputFormat = AudioOutputFormat.Mp3, Mp3BitrateKbps = 128 },
+            ct);
+
+        var reEdited = testWs.AudioService.GetCurrentTrack()!;
+        Assert.NotEqual(processed.Id, reEdited.Id);
+        Assert.InRange(reEdited.Duration.TotalSeconds, 2.5, 3.6);
+    }
+
     private static AudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null) =>
         new(new AudioStorageOptions { RootPath = dir.RootPath }, downloader ?? new FakeYoutubeDownloader());
 }

@@ -53,4 +53,35 @@ public class BassBoostSampleProviderTests
         var outputRms = MathF.Sqrt(output.Skip(1024).Average(s => s * s));
         Assert.True(outputRms < inputRms * 0.75f, $"Expected low-frequency cut, got {outputRms} vs {inputRms}.");
     }
+
+    [Fact]
+    public void Read_StereoSignal_FiltersEachChannelIndependentlyWithoutCrossTalk()
+    {
+        const int sampleRate = 44100;
+        const int frames = 4096;
+        var stereo = new float[frames * 2];
+        for (var i = 0; i < frames; i++)
+        {
+            stereo[i * 2] = 0.25f * MathF.Sin(2f * MathF.PI * 60f * i / sampleRate);
+            stereo[i * 2 + 1] = 0f; // Silent right channel
+        }
+
+        var source = new ArraySampleProvider(stereo, WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2));
+        var provider = new BassBoostSampleProvider(source, gainDb: 6f);
+        var output = new float[stereo.Length];
+
+        var read = provider.Read(output);
+
+        Assert.Equal(stereo.Length, read);
+        double leftEnergy = 0;
+        double rightEnergy = 0;
+        for (var i = 1024; i < frames; i++)
+        {
+            leftEnergy += output[i * 2] * output[i * 2];
+            rightEnergy += output[i * 2 + 1] * output[i * 2 + 1];
+        }
+
+        Assert.True(leftEnergy > 0.1);
+        Assert.Equal(0.0, rightEnergy, precision: 6);
+    }
 }

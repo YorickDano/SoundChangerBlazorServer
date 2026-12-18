@@ -7,7 +7,8 @@ public enum TestCategory
     Unit,
     Integration,
     Persistence,
-    AudioDsp
+    AudioDsp,
+    Perf
 }
 
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]

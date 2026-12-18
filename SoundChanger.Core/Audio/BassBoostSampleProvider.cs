@@ -43,10 +43,48 @@ public sealed class BassBoostSampleProvider : ISampleProvider
             return read;
         }
 
-        for (var i = 0; i < read; i++)
+        if (_channels == 2)
         {
-            var channel = i % _channels;
-            buffer[i] = _filters[channel].Transform(buffer[i]);
+            var left = _filters[0];
+            var right = _filters[1];
+            var fullLimit = read & ~1;
+            for (var i = 0; i < fullLimit; i += 2)
+            {
+                buffer[i] = left.Transform(buffer[i]);
+                buffer[i + 1] = right.Transform(buffer[i + 1]);
+            }
+
+            if (fullLimit < read)
+            {
+                buffer[fullLimit] = left.Transform(buffer[fullLimit]);
+            }
+
+            return read;
+        }
+
+        if (_channels == 1)
+        {
+            var filter = _filters[0];
+            for (var i = 0; i < read; i++)
+            {
+                buffer[i] = filter.Transform(buffer[i]);
+            }
+
+            return read;
+        }
+
+        var frameLimit = read - (read % _channels);
+        for (var offset = 0; offset < frameLimit; offset += _channels)
+        {
+            for (var ch = 0; ch < _channels; ch++)
+            {
+                buffer[offset + ch] = _filters[ch].Transform(buffer[offset + ch]);
+            }
+        }
+
+        for (var i = frameLimit; i < read; i++)
+        {
+            buffer[i] = _filters[i - frameLimit].Transform(buffer[i]);
         }
 
         return read;

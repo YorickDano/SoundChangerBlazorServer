@@ -124,7 +124,7 @@ public sealed class CutterService
         try
         {
             var cachedSourceInfo = new AudioMediaInfo(source.Duration, source.SampleRateHz, source.Channels);
-            var info = await AudioMetadataProber.GetOrProbeAsync(
+            var info = await MediaProbe.GetOrProbeAsync(
                 source.FullPath,
                 cachedSourceInfo,
                 normalized.OutputFormat,
@@ -142,23 +142,31 @@ public sealed class CutterService
             AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, normalized.OutputFormat);
             _workspace.EnsureSpaceAvailable(estimatedBytes);
 
-            await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
+            var maxInputDuration = source.IsProcessed
+                ? TimeSpan.FromTicks(Math.Max(_workspace.Limits.MaxTrackDuration.Ticks, _workspace.Limits.MaxOutputDuration.Ticks))
+                : _workspace.Limits.MaxTrackDuration;
+            var cutOptions = new AudioProcessingOptions(
+                MaxInputDuration: maxInputDuration,
+                MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
+                MaxOutputBytes: _workspace.QuotaBytes,
+                KnownSourceInfo: info);
+
+            var cutInfo = await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
             {
                 _workspace.EnsureSpaceAvailable(estimatedBytes);
 
-                await AudioProcessor.CutAsync(
+                var rendered = await AudioProcessor.CutAsync(
                     source.FullPath,
                     cutFile.FullPath,
                     normalized,
-                    ct).ConfigureAwait(false);
+                    cutOptions,
+                    cancellationToken: ct).ConfigureAwait(false);
 
                 _workspace.VerifyWithinQuota();
-                return true;
+                return rendered;
             }, cancellationToken).ConfigureAwait(false);
 
             cutFile.SizeBytes = new FileInfo(cutFile.FullPath).Length;
-            var cutInfo = await AudioMetadataProber.GetAudioInfoAsync(cutFile.FullPath, cancellationToken)
-                .ConfigureAwait(false);
             cutFile.Duration = cutInfo.Duration;
             cutFile.SampleRateHz = cutInfo.SampleRateHz;
             cutFile.Channels = cutInfo.Channels;
@@ -267,11 +275,14 @@ public sealed class CutterService
 
         try
         {
-            var info = await AudioMetadataProber.GetAudioInfoAsync(fileInfo.FullName, cancellationToken)
+            var info = await MediaProbe.ProbeAsync(fileInfo.FullName, cancellationToken)
                 .ConfigureAwait(false);
-            file.Duration = info.Duration;
-            file.SampleRateHz = info.SampleRateHz;
-            file.Channels = info.Channels;
+            if (info is { Duration.Ticks: > 0 } resolved)
+            {
+                file.Duration = resolved.Duration;
+                file.SampleRateHz = resolved.SampleRateHz;
+                file.Channels = resolved.Channels;
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -313,7 +324,7 @@ public sealed class CutterService
         {
             try
             {
-                var info = await AudioMetadataProber.GetAudioInfoAsync(snapshot.FullPath, cancellationToken)
+                var info = await MediaProbe.ProbeOrThrowAsync(snapshot.FullPath, cancellationToken)
                     .ConfigureAwait(false);
                 snapshot.Duration = info.Duration;
                 snapshot.SampleRateHz = info.SampleRateHz;

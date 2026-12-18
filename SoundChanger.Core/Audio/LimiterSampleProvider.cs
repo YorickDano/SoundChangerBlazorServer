@@ -23,6 +23,9 @@ public sealed class LimiterSampleProvider : ISampleProvider
     private readonly float _thresholdDb;
     private readonly float _kneeDb;
     private readonly float _halfKneeDb;
+    private readonly float _kneeStartDb;
+    private readonly float _kneeEndDb;
+    private readonly float _kneeStartLinear;
     private readonly float _slope;
     private readonly float _attackCoefficient;
     private readonly float _releaseCoefficient;
@@ -55,6 +58,9 @@ public sealed class LimiterSampleProvider : ISampleProvider
         _thresholdDb = thresholdDb;
         _kneeDb = Math.Max(0f, kneeDb);
         _halfKneeDb = _kneeDb * 0.5f;
+        _kneeStartDb = _thresholdDb - _halfKneeDb;
+        _kneeEndDb = _thresholdDb + _halfKneeDb;
+        _kneeStartLinear = MathF.Pow(10f, _kneeStartDb / 20f);
         var effectiveRatio = Math.Max(1f, ratio);
         _slope = 1f - 1f / effectiveRatio;
 
@@ -181,7 +187,7 @@ public sealed class LimiterSampleProvider : ISampleProvider
         var frameGain = ComputeSafeFrameGain(delayIndex);
         for (var channel = 0; channel < _channels; channel++)
         {
-            destination[channel] = _delayLine[delayIndex + channel] * frameGain;
+            destination[channel] = Math.Clamp(_delayLine[delayIndex + channel] * frameGain, -1f, 1f);
         }
 
         _delayReadFrame = (_delayReadFrame + 1) % _delayFrames;
@@ -204,23 +210,17 @@ public sealed class LimiterSampleProvider : ISampleProvider
 
     private float ComputeTargetGain(float level)
     {
-        if (level <= EnvelopeFloor)
+        if (level <= _kneeStartLinear || level <= EnvelopeFloor)
         {
             return 1.0f;
         }
 
         var levelDb = 20f * MathF.Log10(level);
-        var kneeStart = _thresholdDb - _halfKneeDb;
-
-        if (levelDb <= kneeStart)
-        {
-            return 1.0f;
-        }
 
         float gainReductionDb;
-        if (_kneeDb > 0f && levelDb < _thresholdDb + _halfKneeDb)
+        if (_kneeDb > 0f && levelDb < _kneeEndDb)
         {
-            var delta = levelDb - kneeStart;
+            var delta = levelDb - _kneeStartDb;
             gainReductionDb = _slope * (delta * delta) / (2f * _kneeDb);
         }
         else

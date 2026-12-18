@@ -26,6 +26,7 @@ public sealed class SoundChangerContainerBuilder
     private INetwork? _network;
     private string? _networkAlias;
     private bool _useContainerHealthcheckWait;
+    private string? _hardenedTmpfsOptions;
 
     public SoundChangerContainerBuilder(string imageName)
     {
@@ -115,6 +116,12 @@ public sealed class SoundChangerContainerBuilder
         return this;
     }
 
+    public SoundChangerContainerBuilder WithHardenedRuntime(string tmpfsOptions = "rw,size=64m,exec,nosuid,nodev")
+    {
+        _hardenedTmpfsOptions = tmpfsOptions;
+        return this;
+    }
+
     public IContainer Build()
     {
         var builder = new ContainerBuilder(_imageName)
@@ -137,6 +144,22 @@ public sealed class SoundChangerContainerBuilder
         foreach (var (volume, containerPath) in _volumeMounts)
         {
             builder = builder.WithVolumeMount(volume, containerPath);
+        }
+
+        if (_hardenedTmpfsOptions is not null)
+        {
+            var tmpfsOptions = _hardenedTmpfsOptions;
+            builder = builder.WithCreateParameterModifier(parameters =>
+            {
+                parameters.HostConfig ??= new();
+                parameters.HostConfig.ReadonlyRootfs = true;
+                parameters.HostConfig.CapDrop = ["ALL"];
+                parameters.HostConfig.SecurityOpt = ["no-new-privileges:true"];
+                parameters.HostConfig.Tmpfs = new Dictionary<string, string>
+                {
+                    ["/tmp"] = tmpfsOptions
+                };
+            });
         }
 
         builder = _useContainerHealthcheckWait

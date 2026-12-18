@@ -54,4 +54,24 @@ internal static class TestAudioData
             CrossfadeSeconds = crossfadeSeconds,
             OutputFormat = AudioOutputFormat.Wav
         };
+
+    public static AudioCutSettings Mp3Cut(
+        double startSeconds,
+        double endSeconds,
+        AudioCutMode mode = AudioCutMode.KeepSelection,
+        double fadeInSeconds = 0,
+        double fadeOutSeconds = 0,
+        double crossfadeSeconds = 0,
+        int bitrateKbps = 128) =>
+        new()
+        {
+            StartSeconds = startSeconds,
+            EndSeconds = endSeconds,
+            Mode = mode,
+            FadeInSeconds = fadeInSeconds,
+            FadeOutSeconds = fadeOutSeconds,
+            CrossfadeSeconds = crossfadeSeconds,
+            OutputFormat = AudioOutputFormat.Mp3,
+            Mp3BitrateKbps = bitrateKbps
+        };
 }

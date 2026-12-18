@@ -310,6 +310,7 @@ public sealed class AudioService : IAudioService
         var snapshot = settings.Normalized();
 
         string sourcePath;
+        bool sourceIsProcessed;
         AudioMediaInfo cachedSourceInfo;
         AudioFile outputTrack;
 
@@ -324,6 +325,7 @@ public sealed class AudioService : IAudioService
                          ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
 
             sourcePath = source.FullPath;
+            sourceIsProcessed = source.IsProcessed;
             cachedSourceInfo = new AudioMediaInfo(source.Duration, source.SampleRateHz, source.Channels);
             outputTrack = source.Clone();
 
@@ -336,7 +338,7 @@ public sealed class AudioService : IAudioService
         try
         {
             // Validate duration and quota before queueing so nobody waits in line just to be rejected.
-            var info = await AudioMetadataProber.GetOrProbeAsync(
+            var info = await MediaProbe.GetOrProbeAsync(
                 sourcePath,
                 cachedSourceInfo,
                 snapshot.OutputFormat,
@@ -360,26 +362,40 @@ public sealed class AudioService : IAudioService
             AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
             _workspace?.EnsureSpaceAvailable(estimatedBytes);
 
-            await RunJobAsync(AudioJobKind.Processing, async ct =>
+            // Processed tracks (e.g. a 30-min source slowed to 0.5x = 60 min) are legitimately
+            // allowed up to MaxOutputDuration when re-edited.
+            var maxInputDuration = sourceIsProcessed
+                ? TimeSpan.FromTicks(Math.Max(_limits.MaxTrackDuration.Ticks, _limits.MaxOutputDuration.Ticks))
+                : _limits.MaxTrackDuration;
+            var processingOptions = new AudioProcessingOptions(
+                MaxInputDuration: maxInputDuration,
+                MaxOutputDuration: _limits.MaxOutputDuration,
+                MaxOutputBytes: _workspace?.QuotaBytes,
+                KnownSourceInfo: info);
+
+            var renderedInfo = await RunJobAsync(AudioJobKind.Processing, async ct =>
             {
                 _workspace?.EnsureSpaceAvailable(estimatedBytes);
                 Directory.CreateDirectory(_workspaceRootPath);
 
-                await AudioProcessor.ApplyEffectsAsync(
+                var rendered = await AudioProcessor.ApplyEffectsAsync(
                     sourcePath,
                     outputTrack.FullPath,
                     snapshot,
+                    processingOptions,
                     cancellationToken: ct).ConfigureAwait(false);
 
                 EnsureWithinQuotaOrDelete(outputTrack.FullPath);
-                return true;
+                return rendered;
             }, cancellationToken).ConfigureAwait(false);
 
             outputTrack.Tempo = snapshot.Tempo;
             outputTrack.Pitch = snapshot.Pitch;
             outputTrack.SizeBytes = new FileInfo(outputTrack.FullPath).Length;
             outputTrack.IsProcessed = true;
-            await TrySetAudioInfoAsync(outputTrack, cancellationToken).ConfigureAwait(false);
+            outputTrack.Duration = renderedInfo.Duration;
+            outputTrack.SampleRateHz = renderedInfo.SampleRateHz;
+            outputTrack.Channels = renderedInfo.Channels;
 
             lock (_sync)
             {
@@ -532,13 +548,20 @@ public sealed class AudioService : IAudioService
 
         try
         {
-            var duration = sourceSnapshot.Duration > TimeSpan.Zero
-                ? sourceSnapshot.Duration
-                : (await AudioMetadataProber.ProbeOrThrowAsync(sourceSnapshot.FullPath, cancellationToken).ConfigureAwait(false)).Duration;
-            var estimatedBytes = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Mp3);
+            var sourceInfo = sourceSnapshot.Duration > TimeSpan.Zero
+                ? new AudioMediaInfo(sourceSnapshot.Duration, sourceSnapshot.SampleRateHz, sourceSnapshot.Channels)
+                : await MediaProbe.ProbeOrThrowAsync(sourceSnapshot.FullPath, cancellationToken).ConfigureAwait(false);
+            var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
 
             // Fail fast before waiting in queue, then re-verify once a slot is acquired.
             _workspace?.EnsureSpaceAvailable(estimatedBytes);
+
+            var targetChannels = FfmpegProcessHelper.ClampInternalChannels(sourceInfo.Channels);
+            var targetSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(sourceInfo.SampleRateHz);
+            var conversionOptions = new AudioProcessingOptions(
+                MaxOutputDuration: _limits.MaxOutputDuration,
+                MaxOutputBytes: _workspace?.QuotaBytes,
+                KnownSourceInfo: sourceInfo);
 
             await RunJobAsync(AudioJobKind.Processing, async ct =>
             {
@@ -549,7 +572,8 @@ public sealed class AudioService : IAudioService
                     sourceSnapshot.FullPath,
                     mp3Track.FullPath,
                     AudioProcessor.DefaultMp3BitrateKbps,
-                    sourceSnapshot.Channels > 0 ? sourceSnapshot.Channels : null,
+                    targetChannels,
+                    conversionOptions,
                     cancellationToken: ct).ConfigureAwait(false);
 
                 EnsureWithinQuotaOrDelete(mp3Track.FullPath);
@@ -557,7 +581,9 @@ public sealed class AudioService : IAudioService
             }, cancellationToken).ConfigureAwait(false);
 
             mp3Track.SizeBytes = new FileInfo(mp3Track.FullPath).Length;
-            await TrySetAudioInfoAsync(mp3Track, cancellationToken).ConfigureAwait(false);
+            mp3Track.Duration = sourceInfo.Duration;
+            mp3Track.SampleRateHz = targetSampleRate ?? sourceInfo.SampleRateHz;
+            mp3Track.Channels = targetChannels;
 
             var orphaned = false;
 
@@ -748,6 +774,11 @@ public sealed class AudioService : IAudioService
 
     private void PopulateFileMetadata(AudioFile file)
     {
+        if (file.Duration < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(file), "Track duration cannot be negative.");
+        }
+
         file.DirectoryPath = _workspaceRootPath;
         if (string.IsNullOrEmpty(file.FullPath) || !File.Exists(file.FullPath))
         {
@@ -758,40 +789,23 @@ public sealed class AudioService : IAudioService
         {
             file.SizeBytes = new FileInfo(file.FullPath).Length;
         }
-
-        if (file.Duration <= TimeSpan.Zero)
-        {
-            TrySetAudioInfo(file);
-        }
     }
 
     private static async Task TrySetAudioInfoAsync(AudioFile file, CancellationToken cancellationToken)
     {
         try
         {
-            var info = await AudioMetadataProber.GetAudioInfoAsync(file.FullPath, cancellationToken).ConfigureAwait(false);
-            file.Duration = info.Duration;
-            file.SampleRateHz = info.SampleRateHz;
-            file.Channels = info.Channels;
+            var info = await MediaProbe.ProbeAsync(file.FullPath, cancellationToken).ConfigureAwait(false);
+            if (info is { Duration.Ticks: > 0 } resolved)
+            {
+                file.Duration = resolved.Duration;
+                file.SampleRateHz = resolved.SampleRateHz;
+                file.Channels = resolved.Channels;
+            }
         }
         catch (OperationCanceledException)
         {
             throw;
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Could not read audio metadata for '{file.FullPath}': {ex.Message}");
-        }
-    }
-
-    private static void TrySetAudioInfo(AudioFile file)
-    {
-        try
-        {
-            var info = AudioMetadataProber.GetAudioInfo(file.FullPath);
-            file.Duration = info.Duration;
-            file.SampleRateHz = info.SampleRateHz;
-            file.Channels = info.Channels;
         }
         catch (Exception ex)
         {

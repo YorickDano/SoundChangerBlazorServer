@@ -60,7 +60,7 @@ jobs:
         run: dotnet build SoundChangerBlazorServer.sln --configuration Release --no-restore
 
       - name: Run tests
-        run: dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build --output Detailed
+        run: dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build --output Detailed -- --filter-not-trait Category=Perf
 
   docker-integration-tests:
     name: Docker Integration Tests
@@ -94,7 +94,7 @@ jobs:
         run: |
           docker run --rm \
             --read-only \
-            --tmpfs /tmp:size=1g,exec,nosuid,nodev \
+            --tmpfs /tmp:size=256m,exec,nosuid,nodev \
             --security-opt no-new-privileges:true \
             --cap-drop ALL \
             --entrypoint /bin/bash \

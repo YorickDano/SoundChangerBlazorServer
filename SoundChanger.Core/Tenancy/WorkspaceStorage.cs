@@ -17,6 +17,7 @@ internal sealed class WorkspaceStorage
     private readonly AudioLimitsOptions _limits;
     private readonly Func<IReadOnlySet<string>> _getReferencedPaths;
     private readonly Action<long>? _ensureGlobalCapacity;
+    private readonly Func<string, long?> _getAvailableFreeSpace;
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
@@ -29,7 +30,8 @@ internal sealed class WorkspaceStorage
         AudioLimitsOptions limits,
         TimeProvider timeProvider,
         Func<IReadOnlySet<string>> getReferencedPaths,
-        Action<long>? ensureGlobalCapacity = null)
+        Action<long>? ensureGlobalCapacity = null,
+        Func<string, long?>? getAvailableFreeSpace = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         ArgumentNullException.ThrowIfNull(limits);
@@ -42,6 +44,7 @@ internal sealed class WorkspaceStorage
         _timeProvider = timeProvider;
         _getReferencedPaths = getReferencedPaths;
         _ensureGlobalCapacity = ensureGlobalCapacity;
+        _getAvailableFreeSpace = getAvailableFreeSpace ?? TryGetDriveAvailableFreeSpace;
     }
 
     public string RootPath { get; }
@@ -204,11 +207,12 @@ internal sealed class WorkspaceStorage
             RaiseStorageChangedSafely();
         }
 
-        // Check global capacity strictly outside _quotaLock so cross-workspace cleanup
-        // can never invert lock ordering with another workspace's _quotaLock.
+        // Check global capacity and physical free disk space strictly outside _quotaLock so
+        // cross-workspace cleanup can never invert lock ordering with another workspace's _quotaLock.
         if (incoming > 0)
         {
             _ensureGlobalCapacity?.Invoke(incoming);
+            EnsureHostFreeDiskSpace(incoming);
         }
     }
 
@@ -231,13 +235,14 @@ internal sealed class WorkspaceStorage
             RaiseStorageChangedSafely();
         }
 
-        // Enforce global cap outside _quotaLock to keep lock ordering strictly one-way,
-        // and roll back the local reservation if the global check rejects the write.
-        if (reserve > 0 && _ensureGlobalCapacity is not null)
+        // Enforce global cap and physical free disk space outside _quotaLock to keep lock ordering
+        // strictly one-way, and roll back the local reservation if either check rejects the write.
+        if (reserve > 0)
         {
             try
             {
-                _ensureGlobalCapacity(reserve);
+                _ensureGlobalCapacity?.Invoke(reserve);
+                EnsureHostFreeDiskSpace(reserve);
             }
             catch
             {
@@ -379,6 +384,34 @@ internal sealed class WorkspaceStorage
         }
 
         return new FileCleanupResult(removed, freed);
+    }
+
+    private void EnsureHostFreeDiskSpace(long requiredBytes)
+    {
+        var freeBytes = _getAvailableFreeSpace(RootPath);
+        if (freeBytes.HasValue && freeBytes.Value < requiredBytes)
+        {
+            throw AudioLimitExceededException.GlobalStorageFull();
+        }
+    }
+
+    private static long? TryGetDriveAvailableFreeSpace(string path)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(path);
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                return null;
+            }
+
+            var drive = new DriveInfo(root);
+            return drive.IsReady ? drive.AvailableFreeSpace : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or DriveNotFoundException)
+        {
+            return null;
+        }
     }
 
     private void RaiseStorageChangedSafely()
