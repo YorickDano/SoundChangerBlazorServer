@@ -203,6 +203,24 @@ public sealed class StudioViewModel : IDisposable
         _navigationManager.NavigateTo("/", forceLoad: false);
     }
 
+    public Task HandleFileSelectionAsync(InputFileChangeEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+
+        if (e.FileCount == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (e.FileCount > 1)
+        {
+            UploadError = "Please upload one audio file at a time.";
+            return Task.CompletedTask;
+        }
+
+        return UploadFileAsync(e.File);
+    }
+
     public async Task UploadFileAsync(IBrowserFile file)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -406,8 +424,8 @@ public sealed class StudioViewModel : IDisposable
             }
 
             EnsureAllowed(RateLimitedAction.Process);
-            Settings.Normalize();
-            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, Settings, _lifetime.Token);
+            var snapshot = Settings.Normalized();
+            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _lifetime.Token);
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
             Settings.ResetEffects();

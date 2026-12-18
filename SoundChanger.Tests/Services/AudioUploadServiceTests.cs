@@ -55,8 +55,10 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_RejectsAndDeletesTracksLongerThanLimit()
     {
+        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.MaxTrackDurationMinutes = 0.01));
         var uploads = new AudioUploadService(testWs.UserWorkspace);
 
@@ -67,8 +69,10 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_AcceptsFileWithinLimitsAndRecordsDuration()
     {
+        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
         var uploads = new AudioUploadService(testWs.UserWorkspace);
 
@@ -83,20 +87,25 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_RejectsUnreadableAudioAndDeletesFile()
     {
+        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
         var uploads = new AudioUploadService(testWs.UserWorkspace);
 
-        await Assert.ThrowsAsync<UserFacingException>(() =>
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
             uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("corrupt.wav", 128, "audio/wav"), TestContext.Current.CancellationToken));
 
+        Assert.Equal(UserFacingException.UnreadableAudio().UserMessage, ex.UserMessage);
         Assert.Empty(testWs.Files);
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_NonMp3Wav_RejectsTooLongTrackBeforeQueueingConversion()
     {
+        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
         {
@@ -127,6 +136,7 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_RejectsM3u8PlaylistAndLeavesNoFiles()
     {
         FfmpegTestHelpers.SkipIfMissing();
@@ -145,6 +155,7 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_RejectsFfconcatAndLeavesNoFiles()
     {
         FfmpegTestHelpers.SkipIfMissing();
@@ -163,6 +174,7 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_RejectsTextFileNamedMp3AndLeavesNoFiles()
     {
         FfmpegTestHelpers.SkipIfMissing();
@@ -178,6 +190,7 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_RejectsVideoOnlyMp4WithoutQueueingAndLeavesNoFiles()
     {
         FfmpegTestHelpers.SkipIfMissing();
@@ -212,6 +225,7 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_MislabelledFlacAsMp3_TranscodesCleanlyToValidMp3()
     {
         FfmpegTestHelpers.SkipIfMissing();
@@ -237,6 +251,7 @@ public class AudioUploadServiceTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
     public async Task SaveUploadAsync_ValidMp3_KeepsDirectlyWithoutReencoding()
     {
         FfmpegTestHelpers.SkipIfMissing();

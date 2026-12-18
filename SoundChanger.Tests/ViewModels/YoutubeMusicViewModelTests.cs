@@ -3,6 +3,7 @@ using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
+using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.ViewModels;
 
@@ -196,11 +197,71 @@ public class YoutubeMusicViewModelTests
     }
 
     [Fact]
-    public void Greeting_UsesInjectedTimeProvider()
+    public async Task InitializeAsync_RefreshesPage1AndPrependsNewlyLikedTracksWhenCacheIsFull()
     {
-        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 9, 0, 0, TimeSpan.Zero));
-        using var harness = new YoutubeMusicTestHarness(clock).AsGuest();
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        var cachedTracks = Enumerable.Range(1, 50)
+            .Select(i => TestYoutubeData.Track($"old-{i}", $"Old {i}", duration: TimeSpan.FromMinutes(3)))
+            .ToList();
+        harness.YoutubeTracksStore.Seed(
+            DefaultUserId,
+            new CachedYoutubeTracks
+            {
+                NextPageToken = "page-2",
+                Tracks = cachedTracks
+            });
 
-        Assert.Equal("Good morning", harness.ViewModel.Greeting);
+        harness.YoutubeMusicService.LikedPages[string.Empty] = (
+            [
+                TestYoutubeData.Track("new-1", "Newest Like", duration: TimeSpan.FromMinutes(2)),
+                TestYoutubeData.Track("old-1", "Old 1", duration: TimeSpan.FromMinutes(3))
+            ],
+            "page-1-next");
+
+        await harness.ViewModel.InitializeAsync();
+
+        var saved = harness.YoutubeTracksStore.Get(DefaultUserId);
+        Assert.Equal(51, saved.Tracks.Count);
+        Assert.Equal("new-1", saved.Tracks[0].Id);
+        Assert.Equal("old-1", saved.Tracks[1].Id);
+        Assert.Equal("page-2", saved.NextPageToken);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_IgnoresConcurrentReentrancy_AndRetryEnforcesRateLimit()
+    {
+        var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        {
+            started.TrySetResult();
+            return gate.Task;
+        };
+
+        var vm = harness.ViewModel;
+        var first = vm.InitializeAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+        // Second concurrent InitializeAsync and RetryExploreAsync must be ignored while loading.
+        await vm.InitializeAsync();
+        await vm.RetryExploreAsync();
+        Assert.Equal(1, harness.YoutubeMusicService.GetLikedTracksCalls);
+
+        gate.SetResult(([], null));
+        await first;
+
+        // First retry consumes the single search permit; second retry is rate limited.
+        harness.YoutubeMusicService.OnGetLikedTracks = null;
+        await vm.RetryExploreAsync();
+        Assert.Null(vm.ExploreError);
+
+        await vm.RetryExploreAsync();
+        Assert.StartsWith("Too many requests", vm.ExploreError, StringComparison.Ordinal);
     }
 }

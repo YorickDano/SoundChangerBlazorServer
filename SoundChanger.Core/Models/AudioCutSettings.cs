@@ -29,4 +29,25 @@ public sealed class AudioCutSettings
             : 0;
         Mp3BitrateKbps = Math.Clamp(Mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
     }
+
+    /// <summary>
+    /// Returns a normalized snapshot copy so async cut jobs are isolated from
+    /// concurrent mutations to the caller's settings instance.
+    /// </summary>
+    public AudioCutSettings Normalized()
+    {
+        var copy = new AudioCutSettings
+        {
+            StartSeconds = StartSeconds,
+            EndSeconds = EndSeconds,
+            Mode = Mode,
+            FadeInSeconds = FadeInSeconds,
+            FadeOutSeconds = FadeOutSeconds,
+            CrossfadeSeconds = CrossfadeSeconds,
+            OutputFormat = OutputFormat,
+            Mp3BitrateKbps = Mp3BitrateKbps
+        };
+        copy.Normalize();
+        return copy;
+    }
 }

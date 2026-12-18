@@ -307,7 +307,7 @@ public sealed class AudioService : IAudioService
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        settings.Normalize();
+        var snapshot = settings.Normalized();
 
         string sourcePath;
         AudioMediaInfo cachedSourceInfo;
@@ -328,8 +328,8 @@ public sealed class AudioService : IAudioService
             outputTrack = source.Clone();
 
             outputTrack.DirectoryPath = _workspaceRootPath;
-            outputTrack.Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
-            outputTrack.FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, settings);
+            outputTrack.Extension = snapshot.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
+            outputTrack.FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, snapshot);
             ReserveUniqueFileName(outputTrack);
         }
 
@@ -339,11 +339,11 @@ public sealed class AudioService : IAudioService
             var info = await AudioMetadataProber.GetOrProbeAsync(
                 sourcePath,
                 cachedSourceInfo,
-                settings.OutputFormat,
+                snapshot.OutputFormat,
                 cancellationToken).ConfigureAwait(false);
 
             // Tempo stretches the output: 0.1x turns 6 minutes into an hour.
-            var outputDuration = info.Duration / settings.Tempo;
+            var outputDuration = info.Duration / snapshot.Tempo;
             if (outputDuration > _limits.MaxOutputDuration)
             {
                 throw AudioLimitExceededException.OutputTooLong(outputDuration, _limits.MaxOutputDuration);
@@ -351,13 +351,13 @@ public sealed class AudioService : IAudioService
 
             var estimatedBytes = AudioSizeEstimator.EstimateBytes(
                 outputDuration,
-                settings.OutputFormat,
-                settings.Mp3BitrateKbps,
-                settings.Quality,
+                snapshot.OutputFormat,
+                snapshot.Mp3BitrateKbps,
+                snapshot.Quality,
                 info.SampleRateHz,
                 info.Channels);
 
-            AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, settings.OutputFormat);
+            AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
             _workspace?.EnsureSpaceAvailable(estimatedBytes);
 
             await RunJobAsync(AudioJobKind.Processing, async ct =>
@@ -368,15 +368,15 @@ public sealed class AudioService : IAudioService
                 await AudioProcessor.ApplyEffectsAsync(
                     sourcePath,
                     outputTrack.FullPath,
-                    settings,
+                    snapshot,
                     cancellationToken: ct).ConfigureAwait(false);
 
                 EnsureWithinQuotaOrDelete(outputTrack.FullPath);
                 return true;
             }, cancellationToken).ConfigureAwait(false);
 
-            outputTrack.Tempo = settings.Tempo;
-            outputTrack.Pitch = settings.Pitch;
+            outputTrack.Tempo = snapshot.Tempo;
+            outputTrack.Pitch = snapshot.Pitch;
             outputTrack.SizeBytes = new FileInfo(outputTrack.FullPath).Length;
             outputTrack.IsProcessed = true;
             await TrySetAudioInfoAsync(outputTrack, cancellationToken).ConfigureAwait(false);

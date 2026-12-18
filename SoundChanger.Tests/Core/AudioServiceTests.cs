@@ -1,6 +1,8 @@
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
@@ -268,6 +270,61 @@ public class AudioServiceTests
         Assert.Empty(testWs.Files);
         Assert.Empty(testWs.AudioService.GetTracks());
         Assert.Empty(testWs.UserWorkspace.GetReservedPaths());
+    }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_SnapshotsSettingsBeforeQueueingAndIgnoresSubsequentMutations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
+        {
+            MaxConcurrentProcessingJobs = 1,
+            MaxQueuedJobs = 5
+        });
+        var blockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBlocker = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker = scheduler.RunAsync(
+            WorkspaceKey.CreateGuest(),
+            AudioJobKind.Processing,
+            async _ =>
+            {
+                blockerStarted.TrySetResult();
+                return await releaseBlocker.Task;
+            },
+            cancellationToken: ct);
+
+        await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+
+        using var testWs = new TestWorkspace(jobScheduler: scheduler);
+        var source = testWs.AddWaveTrack("source.wav", seconds: 1.0);
+        var liveSettings = TestAudioData.WavEffects(tempo: 1.0, pitch: 1.0);
+
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        testWs.UserWorkspace.JobStateChanged += () =>
+        {
+            if (testWs.UserWorkspace.JobState == AudioJobState.Queued)
+            {
+                queued.TrySetResult();
+            }
+        };
+
+        var exportTask = testWs.AudioService.ApplyEffectsAsync(source.Id, liveSettings, ct);
+        await queued.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+
+        // Mutate the caller's live slider settings while the job is queued.
+        liveSettings.Tempo = 0.1;
+        liveSettings.Pitch = 2.0;
+        liveSettings.OutputFormat = AudioOutputFormat.Mp3;
+
+        releaseBlocker.SetResult(true);
+        await blocker;
+        await exportTask;
+
+        var exported = testWs.AudioService.GetCurrentTrack()!;
+        Assert.Equal(".wav", exported.Extension);
+        Assert.Equal(1.0, exported.Tempo);
+        Assert.Equal(1.0, exported.Pitch);
+        Assert.InRange(exported.Duration.TotalSeconds, 0.85, 1.25);
     }
 
     private static AudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null) =>

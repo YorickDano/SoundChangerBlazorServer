@@ -25,11 +25,12 @@ public static class YoutubeOAuthEndpoints
                 return Results.Redirect(loginUrl);
             }
 
+            var callbackUri = BuildCallbackUri(httpContext.Request);
             YoutubeOAuthChallenge challenge;
             try
             {
                 challenge = await flowService
-                    .CreateConnectChallengeAsync(user.UserId, user.Email, cancellationToken)
+                    .CreateConnectChallengeAsync(user.UserId, user.Email, callbackUri, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (InvalidOperationException)
@@ -68,7 +69,13 @@ public static class YoutubeOAuthEndpoints
             var currentUserId = user is { IsAuthenticated: true } ? user.UserId : null;
 
             var redirectUrl = await flowService.HandleCallbackAsync(
-                new YoutubeOAuthCallbackRequest(currentUserId, protectedCookie, code, state, error),
+                new YoutubeOAuthCallbackRequest(
+                    currentUserId,
+                    protectedCookie,
+                    code,
+                    state,
+                    error,
+                    BuildCallbackUri(httpContext.Request)),
                 cancellationToken).ConfigureAwait(false);
 
             return Results.Redirect(redirectUrl);
@@ -103,6 +110,9 @@ public static class YoutubeOAuthEndpoints
 
         return endpoints;
     }
+
+    private static string BuildCallbackUri(HttpRequest request) =>
+        $"{request.Scheme}://{request.Host}{request.PathBase}{CallbackPath}";
 
     private static CookieOptions CreateFlowCookieOptions(HttpContext httpContext, TimeSpan? maxAge = null) =>
         new()

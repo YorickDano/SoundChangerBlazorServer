@@ -43,13 +43,21 @@ function normalizeState(state) {
   };
 }
 
-function updateGraphRouting(graph, needsPitchShift) {
+function resetWorkletBuffers(graph) {
+  try {
+    graph?.soundTouchNode?.port?.postMessage('reset');
+  } catch {
+    // Ignore port messaging errors on torn-down nodes.
+  }
+}
+
+function updateGraphRouting(graph, shouldUseWorklet) {
   if (!graph || !graph.sourceNode || !graph.bassFilter) {
     return;
   }
 
-  const shouldUseWorklet = Boolean(graph.soundTouchNode && needsPitchShift);
-  if (shouldUseWorklet === graph.soundTouchRouted) {
+  const routeWorklet = Boolean(graph.soundTouchNode && shouldUseWorklet);
+  if (routeWorklet === graph.soundTouchRouted) {
     return;
   }
 
@@ -60,7 +68,8 @@ function updateGraphRouting(graph, needsPitchShift) {
     // Ignore disconnect errors while re-routing.
   }
 
-  if (shouldUseWorklet) {
+  if (routeWorklet) {
+    resetWorkletBuffers(graph);
     graph.sourceNode.connect(graph.soundTouchNode);
     graph.soundTouchNode.connect(graph.bassFilter);
     graph.soundTouchRouted = true;
@@ -70,7 +79,7 @@ function updateGraphRouting(graph, needsPitchShift) {
   }
 }
 
-function applyGraphValues(graph, tempo, pitch, volume, bassDb, element) {
+function applyGraphValues(graph, tempo, pitch, volume, bassDb, element, previewEnabled) {
   if (element) {
     element.playbackRate = tempo;
     if ('preservesPitch' in element) {
@@ -89,7 +98,16 @@ function applyGraphValues(graph, tempo, pitch, volume, bassDb, element) {
   }
 
   const needsPitchShift = Math.abs(pitch - 1.0) > 0.001;
-  updateGraphRouting(graph, needsPitchShift);
+  if (!previewEnabled) {
+    graph.pitchShiftActivated = false;
+  } else if (needsPitchShift) {
+    graph.pitchShiftActivated = true;
+  }
+
+  // Keep the worklet routed for the remainder of the preview session once pitch
+  // shift has been activated to avoid a ~100 ms discontinuity when crossing 1.00x.
+  const shouldUseWorklet = previewEnabled && (needsPitchShift || graph.pitchShiftActivated);
+  updateGraphRouting(graph, shouldUseWorklet);
 
   const now = graph.audioContext.currentTime;
 
@@ -110,7 +128,8 @@ function applyState() {
     active ? latestState.pitch : 1.0,
     active ? latestState.volume : 1.0,
     active ? latestState.bassGainDb : 0.0,
-    connectedElement
+    connectedElement,
+    active
   );
 }
 
@@ -137,7 +156,11 @@ async function ensureWorkletLoaded(graph, signal) {
       return;
     }
 
-    graph.soundTouchNode = new AudioWorkletNode(graph.audioContext, 'soundtouch-processor');
+    graph.soundTouchNode = new AudioWorkletNode(graph.audioContext, 'soundtouch-processor', {
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      outputChannelCount: [2]
+    });
     if (activeGraph === graph) {
       applyState();
     }
@@ -194,6 +217,7 @@ async function ensureAudioGraphAsync(audioElement) {
       limiterNode,
       soundTouchNode: undefined,
       soundTouchRouted: false,
+      pitchShiftActivated: false,
       workletModuleLoaded: false,
       workletLoading: false
     };
@@ -219,7 +243,7 @@ export function detach() {
 
   // Reset the element and graph to neutral passthrough without closing the cached
   // AudioContext, so playback and future attach() calls on the same element stay audible.
-  applyGraphValues(activeGraph, 1.0, 1.0, 1.0, 0.0, connectedElement);
+  applyGraphValues(activeGraph, 1.0, 1.0, 1.0, 0.0, connectedElement, false);
 
   connectedElement = undefined;
   activeGraph = undefined;
@@ -249,7 +273,12 @@ export async function attach(elementId, state) {
       applyState();
     }, { signal });
 
+    audioElement.addEventListener('seeking', () => {
+      resetWorkletBuffers(activeGraph);
+    }, { signal });
+
     audioElement.addEventListener('loadedmetadata', () => {
+      resetWorkletBuffers(activeGraph);
       applyState();
     }, { signal });
   }

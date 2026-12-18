@@ -4,8 +4,9 @@
 @implements IDisposable
 
 @using System.Globalization
+@using Microsoft.Extensions.DependencyInjection
 
-@inject StudioViewModel ViewModel
+@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
 
 <PageTitle>Studio · SoundChanger</PageTitle>
@@ -89,7 +90,7 @@
                     <span class="dropzone-title">Drop your file here</span>
                     <span class="dropzone-hint">or click to browse</span>
                     <span class="dropzone-meta">MP3, WAV or other audio · up to @AudioFormatting.Number(ViewModel.MaxUploadMegabytes) MB</span>
-                    <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="e => ViewModel.UploadFileAsync(e.File)" />
+                    <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="ViewModel.HandleFileSelectionAsync" />
                 </label>
 
                 <InlineErrorBanner Message="@ViewModel.UploadError"
@@ -217,7 +218,7 @@
                             <span class="live-toggle-state">@(ViewModel.IsLivePreviewEnabled ? "ON" : "OFF")</span>
                         </span>
                     </button>
-                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ViewModel.ResetEffects">
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ViewModel.ResetEffects" disabled="@ViewModel.IsBusy">
                         Reset effects
                     </button>
                     <button type="button"
@@ -299,6 +300,7 @@
                            step="0.01"
                            value="@AudioFormatting.Number(ViewModel.Settings.Tempo)"
                            style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Tempo, ViewModel.MinTempo, ViewModel.MaxTempo);"
+                           disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetTempo(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@(AudioFormatting.Number(ViewModel.MinTempo))x</span><span>@(AudioFormatting.Number(ViewModel.MaxTempo))x</span></div>
                     @if (ViewModel.ShowTempoPreviewClampHint)
@@ -320,6 +322,7 @@
                            step="0.01"
                            value="@AudioFormatting.Number(ViewModel.Settings.Pitch)"
                            style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
+                           disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@(AudioFormatting.Number(ViewModel.MinPitch))x</span><span>@(AudioFormatting.Number(ViewModel.MaxPitch))x</span></div>
                     @if (ViewModel.ShowPitchPreviewClampHint)
@@ -341,6 +344,7 @@
                            step="0.01"
                            value="@AudioFormatting.Number(ViewModel.Settings.Volume)"
                            style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Volume, 0, 10);"
+                           disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetVolume(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>0</span><span>10</span></div>
                 </div>
@@ -358,6 +362,7 @@
                            step="0.5"
                            value="@AudioFormatting.Number(ViewModel.Settings.BassGainDb)"
                            style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.BassGainDb, ViewModel.MinBassGainDb, ViewModel.MaxBassGainDb);"
+                           disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetBassGainDb(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>-10 dB</span><span>+10 dB</span></div>
                 </div>
@@ -375,6 +380,7 @@
                            step="0.01"
                            value="@AudioFormatting.Number(ViewModel.Settings.Quality)"
                            style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Quality, 0.25, 1);"
+                           disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetQuality(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>0.25x</span><span>Export</span></div>
                 </div>
@@ -388,7 +394,7 @@
             <div class="settings-footer">
                 <div class="field">
                     <label class="field-label" for="output-format">Output format</label>
-                    <select id="output-format" @bind="ViewModel.Settings.OutputFormat" class="select">
+                    <select id="output-format" @bind="ViewModel.Settings.OutputFormat" class="select" disabled="@ViewModel.IsBusy">
                         <option value="@AudioOutputFormat.Mp3">MP3 · compact</option>
                         <option value="@AudioOutputFormat.Wav">WAV · lossless</option>
                     </select>
@@ -398,7 +404,7 @@
                 {
                     <div class="field">
                         <label class="field-label" for="mp3-bitrate">MP3 bitrate</label>
-                        <select id="mp3-bitrate" @bind="ViewModel.Settings.Mp3BitrateKbps" class="select">
+                        <select id="mp3-bitrate" @bind="ViewModel.Settings.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
                             <option value="128">128 kbps</option>
                             <option value="192">192 kbps</option>
                             <option value="256">256 kbps</option>
@@ -526,6 +532,9 @@
         74, 56, 86, 48, 68, 36, 80, 60, 46, 70, 54, 88, 42
     };
 
+    private StudioViewModel? _viewModel;
+    private StudioViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<StudioViewModel>(Services);
+
     private bool _initialized;
     private string? _lastProcessedId;
 
@@ -575,5 +584,5 @@
             ? value
             : null;
 
-    public void Dispose() => ViewModel.Dispose();
+    public void Dispose() => _viewModel?.Dispose();
 }

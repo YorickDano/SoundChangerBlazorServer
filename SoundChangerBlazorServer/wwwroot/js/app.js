@@ -14,8 +14,18 @@
 
     dragAndDropInitialized = true;
 
+    const isFileDrag = (event) =>
+      Array.from(event.dataTransfer?.types ?? []).includes('Files');
+
     const dragOver = (event) => {
       const label = event.target?.closest?.('.file-input-label');
+      if (isFileDrag(event)) {
+        event.preventDefault();
+        if (event.dataTransfer) {
+          event.dataTransfer.dropEffect = label ? 'copy' : 'none';
+        }
+      }
+
       if (!label) {
         return;
       }
@@ -39,6 +49,10 @@
 
     const drop = (event) => {
       const label = event.target?.closest?.('.file-input-label');
+      if (isFileDrag(event)) {
+        event.preventDefault();
+      }
+
       if (!label) {
         return;
       }
@@ -51,7 +65,9 @@
         return;
       }
 
-      input.files = event.dataTransfer.files;
+      const dt = new DataTransfer();
+      dt.items.add(event.dataTransfer.files[0]);
+      input.files = dt.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     };
 

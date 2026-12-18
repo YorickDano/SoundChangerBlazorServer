@@ -4,6 +4,7 @@ using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.Interfaces;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
@@ -11,6 +12,8 @@ public static class WebApplicationExtensions
 {
     public static async Task InitializeSoundChangerAsync(this WebApplication app)
     {
+        JsRuntimeExtensions.ConfigureLoggerFactory(app.Services.GetRequiredService<ILoggerFactory>());
+
         var audioCleaner = app.Services.GetRequiredService<IAudioCleaner>();
         await audioCleaner.CleanOnStartupAsync();
 

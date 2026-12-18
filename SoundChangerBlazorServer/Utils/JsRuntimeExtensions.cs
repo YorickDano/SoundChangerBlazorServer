@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 
 namespace SoundChangerBlazorServer.Utils;
@@ -5,10 +7,19 @@ namespace SoundChangerBlazorServer.Utils;
 /// <summary>
 /// Safe JS interop wrappers that swallow circuit-teardown exceptions
 /// (<see cref="JSDisconnectedException"/>, <see cref="TaskCanceledException"/>,
-/// <see cref="ObjectDisposedException"/>) consistently across Blazor components.
+/// <see cref="ObjectDisposedException"/>) and log/contain <see cref="JSException"/>
+/// so rejected browser promises do not terminate the Blazor Server circuit.
 /// </summary>
 public static class JsRuntimeExtensions
 {
+    private static ILogger _logger = NullLogger.Instance;
+
+    public static void ConfigureLoggerFactory(ILoggerFactory loggerFactory)
+    {
+        ArgumentNullException.ThrowIfNull(loggerFactory);
+        _logger = loggerFactory.CreateLogger(typeof(JsRuntimeExtensions).FullName!);
+    }
+
     public static async ValueTask<IJSObjectReference?> TryImportModuleAsync(
         this IJSRuntime jsRuntime,
         string modulePath)
@@ -19,6 +30,11 @@ public static class JsRuntimeExtensions
         }
         catch (Exception ex) when (IsCircuitTeardownException(ex))
         {
+            return null;
+        }
+        catch (JSException ex)
+        {
+            LogJsException(ex, $"import '{modulePath}'");
             return null;
         }
     }
@@ -35,6 +51,11 @@ public static class JsRuntimeExtensions
         }
         catch (Exception ex) when (IsCircuitTeardownException(ex))
         {
+            return false;
+        }
+        catch (JSException ex)
+        {
+            LogJsException(ex, identifier);
             return false;
         }
     }
@@ -58,6 +79,11 @@ public static class JsRuntimeExtensions
         {
             return false;
         }
+        catch (JSException ex)
+        {
+            LogJsException(ex, identifier);
+            return false;
+        }
     }
 
     public static async ValueTask<T> TryInvokeAsync<T>(
@@ -79,6 +105,11 @@ public static class JsRuntimeExtensions
         {
             return fallback;
         }
+        catch (JSException ex)
+        {
+            LogJsException(ex, identifier);
+            return fallback;
+        }
     }
 
     public static async ValueTask TryDisposeAsync(this IJSObjectReference? module)
@@ -95,11 +126,17 @@ public static class JsRuntimeExtensions
         catch (Exception ex) when (IsCircuitTeardownException(ex))
         {
         }
+        catch (JSException ex)
+        {
+            LogJsException(ex, "module.dispose");
+        }
     }
+
+    private static void LogJsException(JSException ex, string operation) =>
+        _logger.LogWarning(ex, "JS interop operation '{Operation}' failed.", operation);
 
     private static bool IsCircuitTeardownException(Exception ex) =>
         ex is JSDisconnectedException
             or TaskCanceledException
-            or ObjectDisposedException
-            or InvalidOperationException;
+            or ObjectDisposedException;
 }

@@ -15,6 +15,7 @@ internal sealed class FakeGoogleOAuthClient : IGoogleOAuthClient
 
     public string? LastCode { get; private set; }
     public string? LastCodeVerifier { get; private set; }
+    public string? LastRedirectUri { get; private set; }
     public string? LastRefreshToken { get; private set; }
     public string? LastRevokedToken { get; private set; }
 
@@ -26,11 +27,19 @@ internal sealed class FakeGoogleOAuthClient : IGoogleOAuthClient
     public Task<GoogleTokenResponse> ExchangeCodeAsync(
         string code,
         string codeVerifier,
+        CancellationToken cancellationToken = default) =>
+        ExchangeCodeAsync(code, codeVerifier, redirectUri: null, cancellationToken);
+
+    public Task<GoogleTokenResponse> ExchangeCodeAsync(
+        string code,
+        string codeVerifier,
+        string? redirectUri,
         CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _exchangeCalls);
         LastCode = code;
         LastCodeVerifier = codeVerifier;
+        LastRedirectUri = redirectUri;
         return Task.FromResult(ExchangeResult ?? new GoogleTokenResponse
         {
             AccessToken = $"exchange-{code}",

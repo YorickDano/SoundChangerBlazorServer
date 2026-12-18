@@ -118,4 +118,34 @@ public class UserWorkspaceManagerTests
         Assert.True(File.Exists(adopted.FullPath));
         Assert.Equal("streaming-audio", File.ReadAllText(adopted.FullPath));
     }
+
+    [Fact]
+    public async Task DeleteOrphanedDirectoriesAsync_DeletesOnlyValidWorkspaceDirectoriesAndPreservesOthers()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var orphanWsDir = Path.Combine(workspaces.Directory.RootPath, WorkspaceKey.CreateGuest());
+        Directory.CreateDirectory(orphanWsDir);
+        var orphanFile = Path.Combine(orphanWsDir, "stale.wav");
+        File.WriteAllText(orphanFile, "stale");
+        File.SetLastWriteTimeUtc(orphanFile, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
+        Directory.SetLastWriteTimeUtc(orphanWsDir, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
+
+        var keysDir = Path.Combine(workspaces.Directory.RootPath, "DataProtectionKeys");
+        Directory.CreateDirectory(keysDir);
+        var keyFile = Path.Combine(keysDir, "key.xml");
+        File.WriteAllText(keyFile, "<key />");
+        File.SetLastWriteTimeUtc(keyFile, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
+        Directory.SetLastWriteTimeUtc(keysDir, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
+
+        var deleted = await workspaces.Instance.DeleteOrphanedDirectoriesAsync(
+            TimeSpan.FromHours(2),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, deleted);
+        Assert.False(Directory.Exists(orphanWsDir));
+        Assert.True(Directory.Exists(keysDir));
+        Assert.True(File.Exists(keyFile));
+    }
 }

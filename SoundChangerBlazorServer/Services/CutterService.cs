@@ -195,7 +195,29 @@ public sealed class CutterService
             return false;
         }
 
-        var deleted = await Task.Run(() =>
+        // If this cut was also added to the Studio library (via "Studio" or "Cut again"),
+        // remove it through IAudioService so library metadata stays in sync with disk.
+        var matchingTrackIds = _workspace.AudioService
+            .GetTracks()
+            .Where(track => !string.IsNullOrWhiteSpace(track.FullPath)
+                            && string.Equals(Path.GetFullPath(track.FullPath), fullTarget, StringComparison.OrdinalIgnoreCase))
+            .Select(track => track.Id)
+            .ToArray();
+
+        var deletedFromLibrary = false;
+        foreach (var trackId in matchingTrackIds)
+        {
+            try
+            {
+                _workspace.AudioService.DeleteTrack(trackId);
+                deletedFromLibrary = true;
+            }
+            catch (KeyNotFoundException)
+            {
+            }
+        }
+
+        var deletedFromDisk = await Task.Run(() =>
         {
             if (!File.Exists(fullTarget))
             {
@@ -206,12 +228,12 @@ public sealed class CutterService
             return true;
         }, cancellationToken).ConfigureAwait(false);
 
-        if (deleted)
+        if (deletedFromDisk)
         {
             _workspace.NotifyStorageChanged();
         }
 
-        return deleted;
+        return deletedFromLibrary || deletedFromDisk;
     }
 
     private async Task<List<AudioFile>> LoadSavedCutsAsync(CancellationToken cancellationToken)
@@ -223,7 +245,7 @@ public sealed class CutterService
 
         var entries = new DirectoryInfo(_workspace.RootPath)
             .EnumerateFiles()
-            .Where(info => info.Name.Contains(AudioFileName.CutMarker, StringComparison.OrdinalIgnoreCase)
+            .Where(info => AudioFileName.IsGeneratedCutFileName(info.Name)
                            && SupportedAudioExtensions.Contains(info.Extension))
             .OrderByDescending(info => info.LastWriteTimeUtc)
             .ToList();

@@ -93,12 +93,14 @@ public static class AudioProcessor
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentNullException.ThrowIfNull(settings);
 
+        var snapshot = settings.Normalized();
+
         return RenderToOutputAsync(
             inputPath,
             outputPath,
             tempPrefix: "soundchanger",
-            mp3BitrateKbps: settings.Mp3BitrateKbps,
-            (reader, wavPath, ct) => WriteEffectsWav(reader, wavPath, settings, ct),
+            mp3BitrateKbps: snapshot.Mp3BitrateKbps,
+            (reader, wavPath, ct) => WriteEffectsWav(reader, wavPath, snapshot, ct),
             cancellationToken);
     }
 
@@ -160,10 +162,12 @@ public static class AudioProcessor
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentNullException.ThrowIfNull(settings);
 
-        if (!double.IsFinite(settings.StartSeconds)
-            || !double.IsFinite(settings.EndSeconds)
-            || settings.StartSeconds < 0
-            || settings.EndSeconds <= settings.StartSeconds)
+        var snapshot = settings.Normalized();
+
+        if (!double.IsFinite(snapshot.StartSeconds)
+            || !double.IsFinite(snapshot.EndSeconds)
+            || snapshot.StartSeconds < 0
+            || snapshot.EndSeconds <= snapshot.StartSeconds)
         {
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
@@ -172,8 +176,8 @@ public static class AudioProcessor
             inputPath,
             outputPath,
             tempPrefix: "soundchanger-cut",
-            mp3BitrateKbps: settings.Mp3BitrateKbps,
-            (reader, wavPath, ct) => WriteCutWav(reader, wavPath, settings, ct),
+            mp3BitrateKbps: snapshot.Mp3BitrateKbps,
+            (reader, wavPath, ct) => WriteCutWav(reader, wavPath, snapshot, ct),
             cancellationToken);
     }
 

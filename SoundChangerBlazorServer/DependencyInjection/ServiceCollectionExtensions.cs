@@ -49,13 +49,22 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration,
         IWebHostEnvironment environment)
     {
+        var audioStoragePath = ResolveAudioPath(configuration, environment);
+        var databasePath = ResolveDatabasePath(configuration, environment);
+        var keysDirectory = ResolveDataProtectionKeysPath(configuration, environment);
+        StoragePathValidator.ValidateAudioPath(
+            audioStoragePath,
+            environment.ContentRootPath,
+            databasePath,
+            keysDirectory);
+
         AddSoundChangerOptions(services, configuration);
-        AddSoundChangerStorageAndTools(services, configuration, environment);
-        AddSoundChangerPersistence(services, configuration, environment);
+        AddSoundChangerStorageAndTools(services, configuration, environment, audioStoragePath);
+        AddSoundChangerPersistence(services, databasePath);
         AddSoundChangerYoutubeAndOAuth(services);
         AddSoundChangerWorkspacesAndViewModels(services);
         AddSoundChangerAuth(services, configuration);
-        AddSoundChangerDataProtection(services, configuration, environment);
+        AddSoundChangerDataProtection(services, configuration, environment, keysDirectory);
 
         return services;
     }
@@ -94,7 +103,8 @@ public static class ServiceCollectionExtensions
     private static void AddSoundChangerStorageAndTools(
         IServiceCollection services,
         IConfiguration configuration,
-        IWebHostEnvironment environment)
+        IWebHostEnvironment environment,
+        string audioStoragePath)
     {
         services.AddMemoryCache();
         services.AddHttpClient(GoogleOAuthClient.HttpClientName, client =>
@@ -102,10 +112,6 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(30);
         });
 
-        var configuredAudioPath = configuration["Storage:AudioPath"];
-        var audioStoragePath = string.IsNullOrWhiteSpace(configuredAudioPath)
-            ? Path.Combine(environment.ContentRootPath, "App_Data", "Audio")
-            : Path.GetFullPath(configuredAudioPath, environment.ContentRootPath);
         Directory.CreateDirectory(audioStoragePath);
 
         var externalTools = (configuration.GetSection(ExternalToolsOptions.SectionName).Get<ExternalToolsOptions>()
@@ -124,19 +130,8 @@ public static class ServiceCollectionExtensions
 
     private static void AddSoundChangerPersistence(
         IServiceCollection services,
-        IConfiguration configuration,
-        IWebHostEnvironment environment)
+        string databasePath)
     {
-        var configuredDatabasePath = configuration["Storage:DatabasePath"];
-        if (string.IsNullOrWhiteSpace(configuredDatabasePath))
-        {
-            configuredDatabasePath = configuration["YoutubeCache:DatabasePath"];
-        }
-
-        var databasePath = string.IsNullOrWhiteSpace(configuredDatabasePath)
-            ? Path.Combine(environment.ContentRootPath, "App_Data", "youtube-cache.db")
-            : Path.GetFullPath(configuredDatabasePath, environment.ContentRootPath);
-
         services.AddSingleton(sp =>
             new SqliteDatabase(
                 databasePath,
@@ -188,11 +183,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IAudioCleaner, AudioCleaner>();
         services.AddHostedService<StorageCleanupWorker>();
 
+        // LayoutViewModel is non-disposable; IDisposable page/component ViewModels
+        // (StudioViewModel, CutterViewModel, YoutubeMusicViewModel, StudioPlayerDockViewModel)
+        // are instantiated via ActivatorUtilities.CreateInstance in their owning components
+        // so the circuit DI scope does not retain disposed instances across navigations.
         services.AddTransient<LayoutViewModel>();
-        services.AddTransient<StudioViewModel>();
-        services.AddTransient<YoutubeMusicViewModel>();
-        services.AddTransient<CutterViewModel>();
-        services.AddTransient<StudioPlayerDockViewModel>();
     }
 
     private static void AddSoundChangerAuth(IServiceCollection services, IConfiguration configuration)
@@ -273,13 +268,9 @@ public static class ServiceCollectionExtensions
     private static void AddSoundChangerDataProtection(
         IServiceCollection services,
         IConfiguration configuration,
-        IWebHostEnvironment environment)
+        IWebHostEnvironment environment,
+        string keysDirectory)
     {
-        var configuredKeysPath = configuration["DataProtection:KeysPath"];
-        var keysDirectory = string.IsNullOrWhiteSpace(configuredKeysPath)
-            ? Path.Combine(environment.ContentRootPath, "DataProtectionKeys")
-            : Path.GetFullPath(configuredKeysPath, environment.ContentRootPath);
-
         Directory.CreateDirectory(keysDirectory);
 
         var dpBuilder = services.AddDataProtection()
@@ -303,4 +294,26 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton(new DataProtectionDiagnostics(dataProtectionKeysUnencrypted));
     }
+
+    private static string ResolveAudioPath(IConfiguration configuration, IWebHostEnvironment environment) =>
+        ResolvePath(configuration["Storage:AudioPath"], environment.ContentRootPath, "App_Data", "Audio");
+
+    private static string ResolveDatabasePath(IConfiguration configuration, IWebHostEnvironment environment)
+    {
+        var configured = configuration["Storage:DatabasePath"];
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            configured = configuration["YoutubeCache:DatabasePath"];
+        }
+
+        return ResolvePath(configured, environment.ContentRootPath, "App_Data", "youtube-cache.db");
+    }
+
+    private static string ResolveDataProtectionKeysPath(IConfiguration configuration, IWebHostEnvironment environment) =>
+        ResolvePath(configuration["DataProtection:KeysPath"], environment.ContentRootPath, "DataProtectionKeys");
+
+    private static string ResolvePath(string? configuredPath, string contentRootPath, params string[] defaultSegments) =>
+        string.IsNullOrWhiteSpace(configuredPath)
+            ? Path.Combine([contentRootPath, .. defaultSegments])
+            : Path.GetFullPath(configuredPath, contentRootPath);
 }

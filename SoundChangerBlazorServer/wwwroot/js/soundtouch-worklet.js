@@ -545,7 +545,8 @@ var Stretch = function (_AbstractFifoSamplePi2) {
     _this3.autoSeqSetting = true;
     _this3.autoSeekSetting = true;
     _this3._tempo = 1;
-    _this3.setParameters(44100, DEFAULT_SEQUENCE_MS, DEFAULT_SEEKWINDOW_MS, DEFAULT_OVERLAP_MS);
+    var effectiveSampleRate = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 44100;
+    _this3.setParameters(effectiveSampleRate, DEFAULT_SEQUENCE_MS, DEFAULT_SEEKWINDOW_MS, DEFAULT_OVERLAP_MS);
     return _this3;
   }
   _inherits(Stretch, _AbstractFifoSamplePi2);
@@ -558,10 +559,8 @@ var Stretch = function (_AbstractFifoSamplePi2) {
   }, {
     key: "clearMidBuffer",
     value: function clearMidBuffer() {
-      if (this.midBufferDirty) {
-        this.midBufferDirty = false;
-        this.midBuffer = null;
-      }
+      this.midBufferDirty = false;
+      this.midBuffer = null;
     }
   }, {
     key: "setParameters",
@@ -1131,6 +1130,17 @@ var SoundTouchWorklet = function (_AudioWorkletProcesso) {
     _this._samples = new Float32Array(_this.bufferSize * 2);
     _this._processedSamples = new Float32Array(_this.bufferSize * 2);
     _this._pipe = new SoundTouch();
+    if (typeof sampleRate === 'number' && sampleRate > 0) {
+      _this._pipe.stretch.setParameters(sampleRate, 0, 0, 8);
+    }
+    _this.port.onmessage = function (e) {
+      if (e.data === 'reset') {
+        _this._pipe.clear();
+        _this._pipe._inputBuffer.clear();
+        _this._pipe._intermediateBuffer.clear();
+        _this._pipe._outputBuffer.clear();
+      }
+    };
     return _this;
   }
   _inherits(SoundTouchWorklet, _AudioWorkletProcesso);
@@ -1166,7 +1176,13 @@ var SoundTouchWorklet = function (_AudioWorkletProcesso) {
       this._pipe.inputBuffer.putSamples(samples, 0, leftInput.length);
       this._pipe.process();
       var processedSamples = this._processedSamples;
-      this._pipe.outputBuffer.receiveSamples(processedSamples, leftOutput.length);
+      var availableFrames = Math.min(this._pipe.outputBuffer.frameCount, leftOutput.length);
+      if (availableFrames > 0) {
+        this._pipe.outputBuffer.receiveSamples(processedSamples, availableFrames);
+      }
+      if (availableFrames < leftOutput.length) {
+        processedSamples.fill(0, availableFrames * 2, leftOutput.length * 2);
+      }
       for (var _i = 0; _i < leftInput.length; _i++) {
         leftOutput[_i] = processedSamples[_i * 2];
         rightOutput[_i] = processedSamples[_i * 2 + 1];

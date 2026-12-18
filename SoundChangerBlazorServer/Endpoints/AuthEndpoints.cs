@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Security;
@@ -107,30 +108,12 @@ public static class AuthEndpoints
         return endpoints;
     }
 
-    public static string NormalizeLocalReturnUrl(string? returnUrl)
-    {
-        if (string.IsNullOrWhiteSpace(returnUrl))
-        {
-            return "/";
-        }
-
-        var trimmed = returnUrl.Trim();
-        if (trimmed.Length == 1 && trimmed[0] == '/')
-        {
-            return "/";
-        }
-
-        if (trimmed[0] == '/'
-            && trimmed[1] != '/'
-            && trimmed[1] != '\\'
-            && !trimmed.Contains('\r')
-            && !trimmed.Contains('\n'))
-        {
-            return trimmed;
-        }
-
-        return "/";
-    }
+    public static string NormalizeLocalReturnUrl(string? returnUrl) =>
+        !string.IsNullOrEmpty(returnUrl)
+        && returnUrl[0] == '/'
+        && RedirectHttpResult.IsLocalUrl(returnUrl)
+            ? returnUrl
+            : "/";
 
     private static string? TryGetCurrentGuestWorkspaceKey(
         HttpContext httpContext,

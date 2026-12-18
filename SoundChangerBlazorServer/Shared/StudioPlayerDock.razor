@@ -1,6 +1,7 @@
 @implements IAsyncDisposable
+@using Microsoft.Extensions.DependencyInjection
 
-@inject StudioPlayerDockViewModel ViewModel
+@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
 
 <aside class="player-dock @(LiveSettings is not null && LivePreviewEnabled ? "is-live" : string.Empty)" aria-label="Current track player">
@@ -69,6 +70,9 @@
 </aside>
 
 @code {
+    private StudioPlayerDockViewModel? _viewModel;
+    private StudioPlayerDockViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<StudioPlayerDockViewModel>(Services);
+
     private int _lastFileId;
     private IJSObjectReference? _realtimeAudioModule;
     private bool _audioAttached;
@@ -124,7 +128,7 @@
 
     public async ValueTask DisposeAsync()
     {
-        ViewModel.Dispose();
+        _viewModel?.Dispose();
 
         if (_audioAttached)
         {

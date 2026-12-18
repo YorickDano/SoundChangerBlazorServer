@@ -178,7 +178,7 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
-    public void Dispose()
+    internal void Close()
     {
         _audioService.LibraryChanged -= _storage.NotifyStorageChanged;
         if (_ownsJobScheduler)

@@ -12,6 +12,10 @@ internal sealed class FakeYoutubeMusicService : IYoutubeMusicService
 
     public Func<string, CancellationToken, Task<(IReadOnlyList<YoutubeTrack>, string?)>>? OnSearch { get; set; }
 
+    public Func<int, string?, CancellationToken, Task<(IReadOnlyList<YoutubeTrack>, string?)>>? OnGetLikedTracks { get; set; }
+
+    public int GetLikedTracksCalls { get; private set; }
+
     public Task<IReadOnlyList<YoutubeTrack>> GetChannelTracksAsync(
         string channelId,
         int maxResults = 20,
@@ -43,7 +47,15 @@ internal sealed class FakeYoutubeMusicService : IYoutubeMusicService
         string? pageToken = null,
         CancellationToken cancellationToken = default)
     {
-        if (pageToken is not null && LikedPages.TryGetValue(pageToken, out var page))
+        GetLikedTracksCalls++;
+
+        if (OnGetLikedTracks is not null)
+        {
+            return OnGetLikedTracks(maxResults, pageToken, cancellationToken);
+        }
+
+        var key = pageToken ?? string.Empty;
+        if (LikedPages.TryGetValue(key, out var page))
         {
             return Task.FromResult(page);
         }

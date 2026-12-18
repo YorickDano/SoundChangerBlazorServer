@@ -4,4 +4,5 @@ public sealed record OAuthFlowTicket(
     string State,
     string CodeVerifier,
     string UserId,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    string? RedirectUri = null);

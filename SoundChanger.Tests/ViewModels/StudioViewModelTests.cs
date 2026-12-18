@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Components.Forms;
 using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.ViewModels;
@@ -252,5 +254,23 @@ public class StudioViewModelTests
         vm.ToggleLivePreview();
         Assert.False(vm.ShowTempoPreviewClampHint);
         Assert.False(vm.ShowPitchPreviewClampHint);
+    }
+
+    [Fact]
+    public async Task HandleFileSelectionAsync_MultipleFiles_SetsInlineUploadErrorWithoutThrowing()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+        var args = new InputFileChangeEventArgs(
+            [
+                FakeBrowserFile.FromBytes("first.mp3", 128),
+                FakeBrowserFile.FromBytes("second.mp3", 128)
+            ]);
+
+        await vm.HandleFileSelectionAsync(args);
+
+        Assert.NotNull(vm.UploadError);
+        Assert.Contains("one audio file", vm.UploadError, StringComparison.OrdinalIgnoreCase);
+        Assert.False(vm.IsBusy);
     }
 }

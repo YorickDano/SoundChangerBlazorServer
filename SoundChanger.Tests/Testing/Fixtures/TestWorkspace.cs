@@ -122,7 +122,7 @@ internal sealed class TestWorkspace : IDisposable
 
     public void Dispose()
     {
-        UserWorkspace.Dispose();
+        UserWorkspace.Close();
         _ownedScheduler?.Dispose();
         Directory.Dispose();
     }

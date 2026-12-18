@@ -2,7 +2,13 @@ namespace SoundChanger.Core.Utils;
 
 public static class WorkspacePathGuard
 {
-    public static bool IsWithinRoot(string rootPath, string candidatePath)
+    public static bool IsWithinRoot(string rootPath, string candidatePath) =>
+        IsRelativeToRoot(rootPath, candidatePath, allowSamePath: false);
+
+    public static bool IsSameOrWithinRoot(string rootPath, string candidatePath) =>
+        IsRelativeToRoot(rootPath, candidatePath, allowSamePath: true);
+
+    private static bool IsRelativeToRoot(string rootPath, string candidatePath, bool allowSamePath)
     {
         if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(candidatePath))
         {
@@ -13,9 +19,17 @@ public static class WorkspacePathGuard
         var fullCandidate = Path.GetFullPath(candidatePath);
         var relative = Path.GetRelativePath(fullRoot, fullCandidate);
 
-        if (string.IsNullOrEmpty(relative)
-            || relative == "."
-            || Path.IsPathRooted(relative)
+        if (string.IsNullOrEmpty(relative))
+        {
+            return false;
+        }
+
+        if (relative == ".")
+        {
+            return allowSamePath;
+        }
+
+        if (Path.IsPathRooted(relative)
             || relative == ".."
             || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
             || relative.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal))

@@ -29,20 +29,23 @@ public sealed class GoogleAuthorizationUrlBuilder
         string state,
         string codeChallenge,
         string? loginHint = null,
-        string? prompt = "consent")
+        string? prompt = "consent",
+        string? redirectUri = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(state);
         ArgumentException.ThrowIfNullOrWhiteSpace(codeChallenge);
 
         var authUrl = GoogleOAuthOptions.RequireSetting(_options.AuthUrl, nameof(GoogleOAuthOptions.AuthUrl));
         var clientId = GoogleOAuthOptions.RequireSetting(_options.ClientId, nameof(GoogleOAuthOptions.ClientId));
-        var redirectUri = GoogleOAuthOptions.RequireSetting(_options.RedirectUri, nameof(GoogleOAuthOptions.RedirectUri));
+        var effectiveRedirectUri = GoogleOAuthOptions.RequireSetting(
+            string.IsNullOrWhiteSpace(redirectUri) ? _options.RedirectUri : redirectUri,
+            nameof(GoogleOAuthOptions.RedirectUri));
         var scope = GoogleOAuthOptions.RequireSetting(_options.Scope, nameof(GoogleOAuthOptions.Scope));
 
         var parameters = new Dictionary<string, string>
         {
             ["client_id"] = clientId,
-            ["redirect_uri"] = redirectUri,
+            ["redirect_uri"] = effectiveRedirectUri,
             ["scope"] = scope,
             ["response_type"] = "code",
             ["access_type"] = "offline",

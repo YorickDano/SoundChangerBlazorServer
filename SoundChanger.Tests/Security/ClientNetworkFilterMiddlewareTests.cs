@@ -64,6 +64,38 @@ public class ClientNetworkFilterMiddlewareTests
         Assert.True(called);
     }
 
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    public async Task InvokeAsync_AlwaysAllowsLoopbackHealthCheckEvenWhenNotInAllowlist(string ipText)
+    {
+        var called = false;
+        var middleware = CreateMiddleware(["203.0.113.0/24"], () => called = true);
+        var context = CreateContext(IPAddress.Parse(ipText), "/health");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(called);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_BlocksLoopbackToNonHealthPathsAndNonLoopbackToHealth()
+    {
+        var called = false;
+        var middleware = CreateMiddleware(["203.0.113.0/24"], () => called = true);
+
+        var loopbackHome = CreateContext(IPAddress.Loopback, "/");
+        await middleware.InvokeAsync(loopbackHome);
+        Assert.False(called);
+        Assert.Equal(StatusCodes.Status403Forbidden, loopbackHome.Response.StatusCode);
+
+        var externalHealth = CreateContext(IPAddress.Parse("198.51.100.10"), "/health");
+        await middleware.InvokeAsync(externalHealth);
+        Assert.False(called);
+        Assert.Equal(StatusCodes.Status403Forbidden, externalHealth.Response.StatusCode);
+    }
+
     private static ClientNetworkFilterMiddleware CreateMiddleware(string[] allowedNetworks, Action onNext) =>
         new(
             _ =>
@@ -74,10 +106,11 @@ public class ClientNetworkFilterMiddlewareTests
             Options.Create(TestOptions.Access(o => o.AllowedNetworks = allowedNetworks)),
             NullLogger<ClientNetworkFilterMiddleware>.Instance);
 
-    private static DefaultHttpContext CreateContext(IPAddress remoteIp)
+    private static DefaultHttpContext CreateContext(IPAddress remoteIp, string path = "/")
     {
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = remoteIp;
+        context.Request.Path = path;
         return context;
     }
 }

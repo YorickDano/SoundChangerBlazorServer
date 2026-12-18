@@ -20,10 +20,12 @@ public sealed record YoutubeOAuthCallbackRequest(
     string? ProtectedCookie,
     string? Code,
     string? State,
-    string? Error);
+    string? Error,
+    string? RedirectUri = null);
 
 public sealed class YoutubeOAuthFlowService
 {
+    private readonly GoogleOAuthOptions _googleOptions;
     private readonly GoogleAuthorizationUrlBuilder _urlBuilder;
     private readonly IOAuthFlowProtector _flowProtector;
     private readonly IGoogleOAuthClient _oauthClient;
@@ -42,7 +44,8 @@ public sealed class YoutubeOAuthFlowService
         ILogger<YoutubeOAuthFlowService>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(googleOptions);
-        _urlBuilder = new GoogleAuthorizationUrlBuilder(googleOptions.Value);
+        _googleOptions = googleOptions.Value;
+        _urlBuilder = new GoogleAuthorizationUrlBuilder(_googleOptions);
         _flowProtector = flowProtector ?? throw new ArgumentNullException(nameof(flowProtector));
         _oauthClient = oauthClient ?? throw new ArgumentNullException(nameof(oauthClient));
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
@@ -51,9 +54,16 @@ public sealed class YoutubeOAuthFlowService
         _logger = logger ?? NullLogger<YoutubeOAuthFlowService>.Instance;
     }
 
+    public Task<YoutubeOAuthChallenge> CreateConnectChallengeAsync(
+        string userId,
+        string? userEmail,
+        CancellationToken cancellationToken = default) =>
+        CreateConnectChallengeAsync(userId, userEmail, redirectUri: null, cancellationToken);
+
     public async Task<YoutubeOAuthChallenge> CreateConnectChallengeAsync(
         string userId,
         string? userEmail,
+        string? redirectUri,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
@@ -67,15 +77,25 @@ public sealed class YoutubeOAuthFlowService
             .ConfigureAwait(false);
         var prompt = string.IsNullOrWhiteSpace(existingTokens?.RefreshToken) ? "consent" : null;
 
+        var effectiveRedirectUri = !string.IsNullOrWhiteSpace(_googleOptions.RedirectUri)
+            ? _googleOptions.RedirectUri
+            : redirectUri;
+
         var lifetime = _flowProtector.DefaultLifetime;
         var ticket = new OAuthFlowTicket(
             state,
             codeVerifier,
             userId,
-            _timeProvider.GetUtcNow().Add(lifetime));
+            _timeProvider.GetUtcNow().Add(lifetime),
+            effectiveRedirectUri);
 
         var protectedTicket = _flowProtector.Protect(ticket);
-        var url = _urlBuilder.Build(state, codeChallenge, loginHint: userEmail, prompt: prompt);
+        var url = _urlBuilder.Build(
+            state,
+            codeChallenge,
+            loginHint: userEmail,
+            prompt: prompt,
+            redirectUri: effectiveRedirectUri);
 
         return new YoutubeOAuthChallenge(url, protectedTicket, lifetime);
     }
@@ -125,8 +145,14 @@ public sealed class YoutubeOAuthFlowService
 
         try
         {
+            var effectiveRedirectUri = !string.IsNullOrWhiteSpace(ticket.RedirectUri)
+                ? ticket.RedirectUri
+                : !string.IsNullOrWhiteSpace(_googleOptions.RedirectUri)
+                    ? _googleOptions.RedirectUri
+                    : request.RedirectUri;
+
             var token = await _oauthClient
-                .ExchangeCodeAsync(request.Code, ticket.CodeVerifier, cancellationToken)
+                .ExchangeCodeAsync(request.Code, ticket.CodeVerifier, effectiveRedirectUri, cancellationToken)
                 .ConfigureAwait(false);
 
             if (string.IsNullOrWhiteSpace(token.AccessToken))

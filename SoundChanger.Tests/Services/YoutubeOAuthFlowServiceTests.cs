@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Options;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -108,5 +109,36 @@ public class YoutubeOAuthFlowServiceTests
         var bobTracks = await harness.ActiveTracksStore.LoadAsync("google:bob", ct);
         Assert.Empty(aliceTracks.Tracks);
         Assert.Single(bobTracks.Tracks);
+    }
+
+    [Fact]
+    public async Task CreateAndHandleCallback_UsesRequestDerivedRedirectUriWhenConfiguredRedirectUriIsEmpty()
+    {
+        using var harness = new OAuthTestHarness(useSqliteTracksStore: true);
+        harness.Replace(Options.Create(TestOptions.GoogleOAuth(o => o.RedirectUri = string.Empty)));
+        var service = harness.FlowService;
+        var ct = TestContext.Current.CancellationToken;
+
+        const string proxyRedirectUri = "https://music.example.com/oauthcallback";
+        var challenge = await service.CreateConnectChallengeAsync(
+            "google:alice",
+            "alice@example.com",
+            proxyRedirectUri,
+            ct);
+        var query = QueryHelpers.ParseQuery(new Uri(challenge.AuthorizationUrl).Query);
+        Assert.Equal(proxyRedirectUri, query["redirect_uri"]);
+
+        var redirect = await service.HandleCallbackAsync(
+            new YoutubeOAuthCallbackRequest(
+                CurrentUserId: "google:alice",
+                ProtectedCookie: challenge.ProtectedTicket,
+                Code: "proxy-code",
+                State: query["state"].ToString(),
+                Error: null,
+                RedirectUri: proxyRedirectUri),
+            ct);
+
+        Assert.Equal("/youtubemusic?auth=ok", redirect);
+        Assert.Equal(proxyRedirectUri, harness.GoogleOAuthClient.LastRedirectUri);
     }
 }

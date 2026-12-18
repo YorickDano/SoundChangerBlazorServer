@@ -39,7 +39,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
     private readonly IUserContext _userContext;
     private readonly NavigationManager _navigationManager;
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
-    private readonly TimeProvider _timeProvider;
     private readonly ILogger<YoutubeMusicViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly ViewModelCancellation _lifetime = new();
@@ -66,7 +65,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
         ActionRateLimiter rateLimiter,
         IOptions<GoogleOAuthOptions>? googleOptions = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
-        TimeProvider? timeProvider = null,
         ILogger<YoutubeMusicViewModel>? logger = null)
     {
         _musicService = musicService ?? throw new ArgumentNullException(nameof(musicService));
@@ -76,7 +74,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
         _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
         _antiforgeryToken = antiforgeryToken;
-        _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<YoutubeMusicViewModel>.Instance;
 
         IsGoogleAuthConfigured = googleOptions?.Value.IsSignInConfigured == true;
@@ -133,13 +130,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
     public IReadOnlyList<YoutubeMusicShelf> Shelves => _shelves;
 
     public YoutubeTrack? HeroTrack { get; private set; }
-
-    public string Greeting => _timeProvider.GetLocalNow().Hour switch
-    {
-        < 12 => "Good morning",
-        < 18 => "Good afternoon",
-        _ => "Good evening"
-    };
 
     public string HeaderMessage => !IsGoogleAuthConfigured
         ? "Search YouTube Music below. Google sign-in is not configured on this server."
@@ -205,8 +195,33 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
     }
 
+    public async Task RetryExploreAsync()
+    {
+        if (IsExploreLoading)
+        {
+            return;
+        }
+
+        try
+        {
+            _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
+        }
+        catch (UserFacingException ex)
+        {
+            ExploreError = ex.UserMessage;
+            return;
+        }
+
+        await InitializeAsync();
+    }
+
     public async Task InitializeAsync(string? auth = null, string? reason = null)
     {
+        if (IsExploreLoading)
+        {
+            return;
+        }
+
         IsExploreLoading = true;
         ExploreError = null;
         StatusMessage = null;
@@ -557,26 +572,49 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
         _likedNextPageToken = saved.NextPageToken;
 
-        var needsSave = false;
+        // Always refresh page 1 (1 quota unit) so newly liked tracks appear without waiting
+        // for cache eviction, prepending any unseen IDs ahead of cached tracks.
+        var cachedCount = _likedTracks.Count;
+        var (firstPageTracks, firstPageNextToken) = await _musicService.GetLikedTracksAsync(
+            LikedBatchSize,
+            pageToken: null,
+            cancellationToken);
 
-        if (_likedTracks.Count < LikedBatchSize)
+        var prependedCount = 0;
+        foreach (var track in firstPageTracks)
         {
-            var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(LikedBatchSize - _likedTracks.Count, cancellationToken);
-
-            foreach (var track in tracks)
+            if (string.IsNullOrWhiteSpace(track.Id))
             {
-                AddLikedTrack(track);
+                continue;
             }
 
-            _likedNextPageToken = string.IsNullOrWhiteSpace(nextPageToken)
-                ? null
-                : nextPageToken;
-
-            if (tracks.Count > 0 || !string.Equals(saved.NextPageToken, _likedNextPageToken, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(track.CategoryId)
+                && !string.Equals(track.CategoryId, MusicCategoryId, StringComparison.Ordinal))
             {
-                needsSave = true;
+                continue;
+            }
+
+            if (_likedTrackIds.Add(track.Id))
+            {
+                _likedTracks.Insert(prependedCount++, track);
             }
         }
+
+        var normalizedFirstPageNextToken = string.IsNullOrWhiteSpace(firstPageNextToken)
+            ? null
+            : firstPageNextToken;
+
+        var allFirstPageNew = prependedCount > 0 && prependedCount >= firstPageTracks.Count;
+        if (cachedCount == 0
+            || (string.IsNullOrEmpty(_likedNextPageToken)
+                && normalizedFirstPageNextToken is not null
+                && (cachedCount < LikedBatchSize || allFirstPageNew)))
+        {
+            _likedNextPageToken = normalizedFirstPageNextToken;
+        }
+
+        var needsSave = prependedCount > 0
+                        || !string.Equals(saved.NextPageToken, _likedNextPageToken, StringComparison.Ordinal);
 
         var enriched = await EnrichLikedTracksAsync(cancellationToken);
         if (needsSave || enriched)

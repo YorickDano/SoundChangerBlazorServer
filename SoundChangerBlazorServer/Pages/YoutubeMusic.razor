@@ -1,7 +1,8 @@
 ﻿@page "/youtubemusic"
 @implements IDisposable
+@using Microsoft.Extensions.DependencyInjection
 
-@inject YoutubeMusicViewModel ViewModel
+@inject IServiceProvider Services
 @inject NavigationManager NavigationManager
 
 <PageTitle>YouTube Music · SoundChanger</PageTitle>
@@ -10,7 +11,7 @@
     <header class="yt-page-head">
         <div class="yt-page-copy">
             <span class="eyebrow"><span class="eyebrow-dot"></span> YouTube Music</span>
-            <h1>@ViewModel.Greeting</h1>
+            <h1>Listen now</h1>
             <p>@ViewModel.HeaderMessage</p>
         </div>
 
@@ -128,7 +129,7 @@
                 <strong>YouTube Music</strong>
                 <span>@ViewModel.ExploreError</span>
             </div>
-            <button class="btn btn-ghost btn-sm" @onclick="() => ViewModel.InitializeAsync()">Retry</button>
+            <button class="btn btn-ghost btn-sm" @onclick="ViewModel.RetryExploreAsync" disabled="@ViewModel.IsExploreLoading">Retry</button>
         </div>
     }
 
@@ -374,7 +375,7 @@
                 </p>
                 @if (!ViewModel.NeedsAuthorization || ViewModel.IsGoogleAuthConfigured)
                 {
-                    <button class="btn btn-primary" @onclick="HandleEmptyActionAsync">
+                    <button class="btn btn-primary" @onclick="HandleEmptyActionAsync" disabled="@ViewModel.IsExploreLoading">
                         @(ViewModel.NeedsAuthorization ? ViewModel.ConnectButtonLabel : "Try again")
                     </button>
                 }
@@ -384,6 +385,9 @@
 </div>
 
 @code {
+    private YoutubeMusicViewModel? _viewModel;
+    private YoutubeMusicViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<YoutubeMusicViewModel>(Services);
+
     protected override Task OnInitializedAsync()
     {
         var uri = NavigationManager.ToAbsoluteUri(NavigationManager.Uri);
@@ -403,7 +407,7 @@
     }
 
     private Task HandleEmptyActionAsync() =>
-        ViewModel.NeedsAuthorization ? ViewModel.ConnectAccountAsync() : ViewModel.InitializeAsync();
+        ViewModel.NeedsAuthorization ? ViewModel.ConnectAccountAsync() : ViewModel.RetryExploreAsync();
 
-    public void Dispose() => ViewModel.Dispose();
+    public void Dispose() => _viewModel?.Dispose();
 }

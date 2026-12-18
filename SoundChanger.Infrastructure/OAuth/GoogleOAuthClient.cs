@@ -26,10 +26,21 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
     public Task<GoogleTokenResponse> ExchangeCodeAsync(
         string code,
         string codeVerifier,
+        CancellationToken cancellationToken = default) =>
+        ExchangeCodeAsync(code, codeVerifier, redirectUri: null, cancellationToken);
+
+    public Task<GoogleTokenResponse> ExchangeCodeAsync(
+        string code,
+        string codeVerifier,
+        string? redirectUri,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
         ArgumentException.ThrowIfNullOrWhiteSpace(codeVerifier);
+
+        var effectiveRedirectUri = GoogleOAuthOptions.RequireSetting(
+            string.IsNullOrWhiteSpace(redirectUri) ? _options.RedirectUri : redirectUri,
+            nameof(GoogleOAuthOptions.RedirectUri));
 
         return RequestTokenAsync(new Dictionary<string, string>
         {
@@ -37,7 +48,7 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
             ["code_verifier"] = codeVerifier,
             ["client_id"] = GoogleOAuthOptions.RequireSetting(_options.ClientId, nameof(GoogleOAuthOptions.ClientId)),
             ["client_secret"] = GoogleOAuthOptions.RequireSetting(_options.ClientSecret, nameof(GoogleOAuthOptions.ClientSecret)),
-            ["redirect_uri"] = GoogleOAuthOptions.RequireSetting(_options.RedirectUri, nameof(GoogleOAuthOptions.RedirectUri)),
+            ["redirect_uri"] = effectiveRedirectUri,
             ["grant_type"] = "authorization_code"
         }, cancellationToken);
     }

@@ -4,7 +4,7 @@ using SoundChanger.Core.Services.Interfaces;
 
 namespace SoundChanger.Core.Tenancy;
 
-public interface IUserWorkspace : IDisposable
+public interface IUserWorkspace
 {
     string WorkspaceKey { get; }
 

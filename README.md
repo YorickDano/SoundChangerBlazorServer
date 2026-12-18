@@ -47,14 +47,14 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `AllowedHosts` – defaults to `localhost;127.0.0.1;[::1]` (set to your domain(s) in production)
 - `Access:RequireSignIn` – require Google Sign-In before accessing the app (default `false`)
 - `Access:AllowedEmails` – optional email allowlist (empty = any Google account; non-empty = invite-only)
-- `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`)
+- `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`). Loopback requests to `/health` are always allowed so Docker `HEALTHCHECK` remains healthy.
 - `Workspace` – idle timeouts (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CleanupIntervalMinutes`, `CookieLifetimeDays`)
 - `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxPlaylistItems` (200)
 - `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `Download`, `Upload`, `Process`). Guests are keyed by client IP (IPv6 by /64), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
 - `ReverseProxy` – opt-in forwarded headers (`Enabled`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured.
 - `YoutubeApiSettings:ApiKey` – YouTube Data API key
 - `YoutubeDownloaderSettings` – YouTube video/playlist base URLs
-- `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, `RedirectUri`, `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
+- `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, optional `RedirectUri` (derived automatically from `Request.Scheme`/`Host` after forwarded headers when empty), `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
 - `YoutubeCache:DatabasePath` (or `Storage:DatabasePath`) – SQLite database path (default `App_Data/youtube-cache.db`)
 - `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
 - `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) for encrypting keys at rest. To generate a self-signed `.pfx` for production:
@@ -101,7 +101,7 @@ When hosting behind a reverse proxy, pass environment variables such as:
 - `AllowedHosts=audio.example.com`
 - `ReverseProxy__Enabled=true`
 - `ReverseProxy__KnownProxies__0=172.18.0.2` (or `ReverseProxy__KnownNetworks__0=172.16.0.0/12`)
-- `Google__ClientId`, `Google__ClientSecret`, `Google__RedirectUri=https://audio.example.com/oauthcallback`
+- `Google__ClientId`, `Google__ClientSecret` (`Google__RedirectUri` is derived automatically from the forwarded host/scheme unless explicitly overridden)
 - `YoutubeApiSettings__ApiKey`
 - `DataProtection__CertificatePath` and `DataProtection__CertificatePassword`
 

@@ -31,6 +31,26 @@ public sealed class AudioEffectsSettings
         Mp3BitrateKbps = Math.Clamp(Mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
     }
 
+    /// <summary>
+    /// Returns a normalized snapshot copy so async processing is isolated from
+    /// concurrent UI slider mutations.
+    /// </summary>
+    public AudioEffectsSettings Normalized()
+    {
+        var copy = new AudioEffectsSettings
+        {
+            Tempo = Tempo,
+            Pitch = Pitch,
+            Volume = Volume,
+            BassGainDb = BassGainDb,
+            Quality = Quality,
+            OutputFormat = OutputFormat,
+            Mp3BitrateKbps = Mp3BitrateKbps
+        };
+        copy.Normalize();
+        return copy;
+    }
+
     public void ResetEffects()
     {
         Tempo = 1.0;

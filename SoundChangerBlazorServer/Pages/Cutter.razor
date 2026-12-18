@@ -1,9 +1,10 @@
 ﻿@page "/cutter"
 @implements IAsyncDisposable
 @using System.Globalization
+@using Microsoft.Extensions.DependencyInjection
 @using SoundChanger.Core.Utils
 
-@inject CutterViewModel ViewModel
+@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
 
 <PageTitle>Cutter · SoundChanger</PageTitle>
@@ -426,6 +427,9 @@
 </div>
 
 @code {
+    private CutterViewModel? _viewModel;
+    private CutterViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<CutterViewModel>(Services);
+
     private DotNetObjectReference<Cutter>? _dotNetReference;
     private IJSObjectReference? _cutterModule;
     private bool _jsInitialized;
@@ -637,8 +641,11 @@
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
-        ViewModel.StateChanged -= HandleViewModelStateChanged;
-        ViewModel.Dispose();
+        if (_viewModel is not null)
+        {
+            _viewModel.StateChanged -= HandleViewModelStateChanged;
+            _viewModel.Dispose();
+        }
 
         if (_jsInitialized)
         {

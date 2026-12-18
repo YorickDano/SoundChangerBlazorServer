@@ -163,4 +163,32 @@ public class CutterViewModelTests
         Assert.False(harness.Navigation.LastForceLoad);
         Assert.Equal(2, harness.Workspace.AudioService.GetTracks().Count);
     }
+
+    [Fact]
+    public async Task SelectTrackAsync_AndOpenCutInStudio_HandleDeletedTracksWithoutThrowing()
+    {
+        using var harness = new CutterTestHarness();
+        var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 2.0);
+        var second = harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
+
+        await vm.InitializeAsync(ct);
+        vm.SetOutputFormat(AudioOutputFormat.Wav);
+        await vm.CutAsync(0.2, 1.0, ct);
+        var cut = vm.SavedCuts[0];
+
+        // Delete track from another tab before selecting it in Cutter.
+        harness.Workspace.AudioService.DeleteTrack(first.Id);
+        var selected = await vm.SelectTrackAsync(first.Id, ct);
+        Assert.False(selected);
+        Assert.NotNull(vm.ActionError);
+
+        // Delete the cut file on disk before opening in Studio.
+        File.Delete(cut.FullPath);
+        vm.OpenCutInStudio(cut.FileNameWithoutExtension);
+        Assert.NotNull(vm.ActionError);
+        Assert.Null(harness.Navigation.LastNavigatedUri);
+        Assert.Equal(second.Id, harness.Workspace.AudioService.GetCurrentTrack()!.Id);
+    }
 }

@@ -11,10 +11,14 @@ namespace SoundChanger.Tests.Services;
 public class AudioCleanerTests
 {
     [Fact]
-    public async Task CleanOnStartupAsync_DeletesTopLevelFilesAndWorkspaceSubdirectories()
+    public async Task CleanOnStartupAsync_DeletesOnlyWorkspaceSubdirectoriesAndPreservesOtherEntries()
     {
         using var dir = new TestDirectory();
-        var topLevelFile = dir.WriteText("legacy.mp3", "legacy");
+        var dbFile = dir.WriteText("youtube-cache.db", "sqlite-db");
+        var keysDir = dir.SubDirectory("DataProtectionKeys");
+        var keyFile = Path.Combine(keysDir, "key.xml");
+        File.WriteAllText(keyFile, "<key />");
+
         var workspaceDir = dir.SubDirectory("g_testworkspace12345");
         File.WriteAllText(Path.Combine(workspaceDir, "track.wav"), "nested");
 
@@ -22,9 +26,9 @@ public class AudioCleanerTests
         await cleaner.CleanOnStartupAsync(TestContext.Current.CancellationToken);
 
         Assert.True(Directory.Exists(dir.RootPath));
-        Assert.False(File.Exists(topLevelFile));
         Assert.False(Directory.Exists(workspaceDir));
-        Assert.Empty(Directory.EnumerateFileSystemEntries(dir.RootPath));
+        Assert.True(File.Exists(dbFile));
+        Assert.True(File.Exists(keyFile));
     }
 
     [Fact]

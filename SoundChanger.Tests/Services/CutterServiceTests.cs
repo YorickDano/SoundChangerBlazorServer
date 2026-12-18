@@ -75,4 +75,38 @@ public class CutterServiceTests
 
         Assert.Single(testWs.Files);
     }
+
+    [Fact]
+    public async Task LoadAsync_IgnoresUploadedFilesContainingWordCutterInTitle()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        testWs.AddWaveTrack("Pizza Cutter.wav", seconds: 1.5, populateDuration: true);
+        var cutter = new CutterService(testWs.UserWorkspace);
+
+        var state = await cutter.LoadAsync(ct);
+
+        Assert.NotNull(state.CurrentFile);
+        Assert.Empty(state.SavedCuts);
+    }
+
+    [Fact]
+    public async Task DeleteCutAsync_RemovesCutReferencedInStudioLibraryViaAudioService()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var source = testWs.AddWaveTrack("source.wav", seconds: 2.0, populateDuration: true);
+        var cutter = new CutterService(testWs.UserWorkspace);
+
+        var cut = await cutter.CutAsync(source, TestAudioData.WavCut(0.2, 1.0), ct);
+        testWs.AudioService.AddTrack(cut.Clone());
+        Assert.Equal(2, testWs.AudioService.GetTracks().Count);
+
+        var deleted = await cutter.DeleteCutAsync(cut, ct);
+
+        Assert.True(deleted);
+        Assert.False(File.Exists(cut.FullPath));
+        Assert.Single(testWs.AudioService.GetTracks());
+        Assert.Equal(source.Id, testWs.AudioService.GetCurrentTrack()!.Id);
+    }
 }

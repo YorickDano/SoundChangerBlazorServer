@@ -34,7 +34,7 @@ public sealed class ClientNetworkFilterMiddleware
         }
 
         var remoteIp = context.Connection.RemoteIpAddress;
-        if (remoteIp is not null && IsAllowed(remoteIp))
+        if (remoteIp is not null && (IsAllowed(remoteIp) || IsLoopbackHealthCheck(remoteIp, context.Request.Path)))
         {
             return _next(context);
         }
@@ -45,6 +45,17 @@ public sealed class ClientNetworkFilterMiddleware
 
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return Task.CompletedTask;
+    }
+
+    private static bool IsLoopbackHealthCheck(IPAddress remoteIp, PathString path)
+    {
+        if (!path.Equals("/health", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var normalized = remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp;
+        return IPAddress.IsLoopback(normalized);
     }
 
     private bool IsAllowed(IPAddress remoteIp)

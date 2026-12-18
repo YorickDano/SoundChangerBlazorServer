@@ -162,7 +162,17 @@ public sealed class CutterViewModel : IDisposable
             return false;
         }
 
-        _audioService.SelectTrack(trackId);
+        try
+        {
+            _audioService.SelectTrack(trackId);
+        }
+        catch (KeyNotFoundException)
+        {
+            ActionError = "The selected track could not be found in the library.";
+            StateChanged?.Invoke();
+            return false;
+        }
+
         return await LoadSourceSnapshotAsync(
             target,
             failureMessage: "Could not load the selected track into the cutter.",
@@ -345,7 +355,13 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        EnsureInLibraryAndSelect(cut);
+        if (EnsureInLibraryAndSelect(cut) is null)
+        {
+            ActionError = "The selected cut could not be found.";
+            StateChanged?.Invoke();
+            return;
+        }
+
         _navigationManager.NavigateTo("/", forceLoad: false);
     }
 
@@ -365,6 +381,13 @@ public sealed class CutterViewModel : IDisposable
         }
 
         var selected = EnsureInLibraryAndSelect(cut);
+        if (selected is null)
+        {
+            ActionError = "The selected cut could not be found.";
+            StateChanged?.Invoke();
+            return false;
+        }
+
         return await LoadSourceSnapshotAsync(
             selected,
             failureMessage: "Could not load the selected cut into the cutter.",
@@ -479,15 +502,30 @@ public sealed class CutterViewModel : IDisposable
         return true;
     }
 
-    private AudioFile EnsureInLibraryAndSelect(AudioFile cut)
+    private AudioFile? EnsureInLibraryAndSelect(AudioFile cut)
     {
         var existing = _audioService.GetTracks()
             .FirstOrDefault(f => PathComparer.Equals(f.FullPath, cut.FullPath));
 
         if (existing is not null)
         {
-            _audioService.SelectTrack(existing.Id);
-            return existing;
+            var current = _audioService.TryGetById(existing.Id);
+            if (current is not null)
+            {
+                try
+                {
+                    _audioService.SelectTrack(current.Id);
+                    return current;
+                }
+                catch (KeyNotFoundException)
+                {
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(cut.FullPath) || !File.Exists(cut.FullPath))
+        {
+            return null;
         }
 
         return _audioService.AddTrack(cut.Clone());

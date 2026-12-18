@@ -25,7 +25,7 @@ public sealed class SoundChangerContainerBuilder
     private readonly List<(IVolume Volume, string ContainerPath)> _volumeMounts = [];
     private INetwork? _network;
     private string? _networkAlias;
-    private HttpStatusCode _expectedHealthStatus = HttpStatusCode.OK;
+    private bool _useContainerHealthcheckWait;
 
     public SoundChangerContainerBuilder(string imageName)
     {
@@ -109,9 +109,9 @@ public sealed class SoundChangerContainerBuilder
         return this;
     }
 
-    public SoundChangerContainerBuilder WithExpectedHealthStatus(HttpStatusCode statusCode)
+    public SoundChangerContainerBuilder WithContainerHealthcheckWait()
     {
-        _expectedHealthStatus = statusCode;
+        _useContainerHealthcheckWait = true;
         return this;
     }
 
@@ -139,12 +139,16 @@ public sealed class SoundChangerContainerBuilder
             builder = builder.WithVolumeMount(volume, containerPath);
         }
 
-        builder = builder.WithWaitStrategy(
-            Wait.ForUnixContainer()
-                .UntilHttpRequestIsSucceeded(r => r
-                    .ForPort(ContainerHttpPort)
-                    .ForPath("/health")
-                    .ForStatusCode(_expectedHealthStatus)));
+        builder = _useContainerHealthcheckWait
+            ? builder.WithWaitStrategy(
+                Wait.ForUnixContainer()
+                    .UntilCommandIsCompleted("/usr/local/bin/healthcheck"))
+            : builder.WithWaitStrategy(
+                Wait.ForUnixContainer()
+                    .UntilHttpRequestIsSucceeded(r => r
+                        .ForPort(ContainerHttpPort)
+                        .ForPath("/health")
+                        .ForStatusCode(HttpStatusCode.OK)));
 
         return builder.Build();
     }

@@ -137,7 +137,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 }
                 finally
                 {
-                    guestWorkspace?.Dispose();
+                    guestWorkspace?.Close();
                     if (shouldDeleteGuestDirectory)
                     {
                         TryDeleteDirectory(guestRootPath);
@@ -182,7 +182,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                     if (_workspaces.TryRemove(key, out var removed))
                     {
-                        removed.Dispose();
+                        removed.Close();
                         TryDeleteDirectory(removed.RootPath);
                         removedCount++;
                     }
@@ -212,31 +212,28 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var name = directory.Name;
-                if (WorkspaceKey.IsValid(name))
+                if (!WorkspaceKey.IsValid(name))
                 {
-                    var keyLock = GetKeyLock(name);
-                    lock (keyLock)
-                    {
-                        if (_workspaces.ContainsKey(name) || !Directory.Exists(directory.FullName))
-                        {
-                            continue;
-                        }
-
-                        if (GetLastActivityUtc(directory) > cutoffUtc)
-                        {
-                            continue;
-                        }
-
-                        if (TryDeleteDirectory(directory.FullName))
-                        {
-                            deletedCount++;
-                        }
-                    }
+                    continue;
                 }
-                else if (GetLastActivityUtc(directory) <= cutoffUtc
-                         && TryDeleteDirectory(directory.FullName))
+
+                var keyLock = GetKeyLock(name);
+                lock (keyLock)
                 {
-                    deletedCount++;
+                    if (_workspaces.ContainsKey(name) || !Directory.Exists(directory.FullName))
+                    {
+                        continue;
+                    }
+
+                    if (GetLastActivityUtc(directory) > cutoffUtc)
+                    {
+                        continue;
+                    }
+
+                    if (TryDeleteDirectory(directory.FullName))
+                    {
+                        deletedCount++;
+                    }
                 }
             }
 
@@ -258,7 +255,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             {
                 if (_workspaces.TryRemove(workspaceKey, out var removed))
                 {
-                    removed.Dispose();
+                    removed.Close();
                 }
 
                 TryDeleteDirectory(Path.Combine(_baseRootPath, workspaceKey));
@@ -302,7 +299,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             {
                 if (_workspaces.TryRemove(key, out var workspace))
                 {
-                    workspace.Dispose();
+                    workspace.Close();
                 }
             }
         }

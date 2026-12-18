@@ -30,38 +30,7 @@ public class DependencyInjectionSmokeTests
     public void AddSoundChanger_BuildsValidContainerAndResolvesAllViewModelsAndCoreServices()
     {
         using var dir = new TestDirectory();
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Storage:AudioPath"] = dir.SubDirectory("audio"),
-                ["Storage:DatabasePath"] = dir.GetFilePath("di-smoke.db"),
-                ["DataProtection:KeysPath"] = dir.SubDirectory("dp-keys"),
-                ["Google:ClientId"] = "test-id",
-                ["Google:ClientSecret"] = "test-secret"
-            })
-            .Build();
-
-        var env = Substitute.For<IWebHostEnvironment>();
-        env.ContentRootPath.Returns(dir.RootPath);
-        env.EnvironmentName.Returns(Environments.Development);
-        env.ContentRootFileProvider.Returns(new NullFileProvider());
-
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddRouting();
-        services.AddSoundChanger(config, env);
-
-        // Provide Blazor circuit services normally registered by AddServerSideBlazor.
-        services.Replace(ServiceDescriptor.Scoped<AuthenticationStateProvider>(_ =>
-            FakeAuthStateProvider.ForPrincipal(TestUsers.Guest())));
-        services.Replace(ServiceDescriptor.Scoped<NavigationManager>(_ => new FakeNavigationManager()));
-        services.Replace(ServiceDescriptor.Scoped<IJSRuntime>(_ => new FakeJsRuntime()));
-
-        using var provider = services.BuildServiceProvider(new ServiceProviderOptions
-        {
-            ValidateScopes = true,
-            ValidateOnBuild = true
-        });
+        using var provider = BuildProvider(dir, dbFileName: "di-smoke.db", includeGoogleCredentials: true);
 
         using var scope = provider.CreateScope();
         var sp = scope.ServiceProvider;
@@ -82,12 +51,90 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<CutterService>());
         Assert.NotNull(sp.GetRequiredService<IAudioCleaner>());
 
-        // All ViewModels must resolve cleanly.
+        // Non-disposable LayoutViewModel resolves from DI; IDisposable page/component ViewModels
+        // are instantiated via ActivatorUtilities so the circuit scope does not retain them.
         Assert.NotNull(sp.GetRequiredService<LayoutViewModel>());
-        Assert.NotNull(sp.GetRequiredService<StudioViewModel>());
-        Assert.NotNull(sp.GetRequiredService<CutterViewModel>());
-        Assert.NotNull(sp.GetRequiredService<StudioPlayerDockViewModel>());
-        using var ytVm = sp.GetRequiredService<YoutubeMusicViewModel>();
+        Assert.Null(sp.GetService<StudioViewModel>());
+        Assert.Null(sp.GetService<CutterViewModel>());
+        Assert.Null(sp.GetService<StudioPlayerDockViewModel>());
+        Assert.Null(sp.GetService<YoutubeMusicViewModel>());
+
+        using var studioVm = ActivatorUtilities.CreateInstance<StudioViewModel>(sp);
+        using var cutterVm = ActivatorUtilities.CreateInstance<CutterViewModel>(sp);
+        using var dockVm = ActivatorUtilities.CreateInstance<StudioPlayerDockViewModel>(sp);
+        using var ytVm = ActivatorUtilities.CreateInstance<YoutubeMusicViewModel>(sp);
+        Assert.NotNull(studioVm);
+        Assert.NotNull(cutterVm);
+        Assert.NotNull(dockVm);
         Assert.NotNull(ytVm);
+    }
+
+    [Fact]
+    public void DisposingCircuitScope_DoesNotDisposeSharedUserWorkspaceOrUnsubscribeStorageChanged()
+    {
+        using var dir = new TestDirectory();
+        using var provider = BuildProvider(dir, dbFileName: "di-workspace.db", includeGoogleCredentials: false);
+
+        IUserWorkspace sharedWorkspace;
+        using (var firstScope = provider.CreateScope())
+        {
+            sharedWorkspace = firstScope.ServiceProvider.GetRequiredService<IUserWorkspace>();
+            Assert.False(sharedWorkspace is IDisposable);
+        }
+
+        var storageNotifications = 0;
+        sharedWorkspace.StorageChanged += () => Interlocked.Increment(ref storageNotifications);
+
+        var track = sharedWorkspace.AudioService.AddTrack(TestAudioData.Metadata("after-reload", sizeBytes: 1024));
+        Assert.True(storageNotifications >= 1);
+
+        var beforeDelete = storageNotifications;
+        sharedWorkspace.AudioService.DeleteTrack(track.Id);
+        Assert.True(storageNotifications > beforeDelete);
+    }
+
+    private static ServiceProvider BuildProvider(
+        TestDirectory dir,
+        string dbFileName,
+        bool includeGoogleCredentials)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["Storage:AudioPath"] = dir.SubDirectory("audio"),
+            ["Storage:DatabasePath"] = dir.GetFilePath(dbFileName),
+            ["DataProtection:KeysPath"] = dir.SubDirectory("dp-keys")
+        };
+
+        if (includeGoogleCredentials)
+        {
+            values["Google:ClientId"] = "test-id";
+            values["Google:ClientSecret"] = "test-secret";
+        }
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(values)
+            .Build();
+
+        var env = Substitute.For<IWebHostEnvironment>();
+        env.ContentRootPath.Returns(dir.RootPath);
+        env.EnvironmentName.Returns(Environments.Development);
+        env.ContentRootFileProvider.Returns(new NullFileProvider());
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRouting();
+        services.AddSoundChanger(config, env);
+
+        var guestPrincipal = TestUsers.Guest();
+        services.Replace(ServiceDescriptor.Scoped<AuthenticationStateProvider>(_ =>
+            FakeAuthStateProvider.ForPrincipal(guestPrincipal)));
+        services.Replace(ServiceDescriptor.Scoped<NavigationManager>(_ => new FakeNavigationManager()));
+        services.Replace(ServiceDescriptor.Scoped<IJSRuntime>(_ => new FakeJsRuntime()));
+
+        return services.BuildServiceProvider(new ServiceProviderOptions
+        {
+            ValidateScopes = true,
+            ValidateOnBuild = true
+        });
     }
 }

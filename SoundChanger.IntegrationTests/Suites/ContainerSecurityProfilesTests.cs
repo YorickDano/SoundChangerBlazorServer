@@ -56,12 +56,15 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
 
         await using var container = new SoundChangerContainerBuilder(imageName)
             .WithAllowedNetworks("203.0.113.0/24")
-            .WithExpectedHealthStatus(HttpStatusCode.Forbidden)
+            .WithContainerHealthcheckWait()
             .Build();
 
         await container.StartAsync(ct);
         await container.RunWithFailureLogsAsync(async () =>
         {
+            var probe = await container.ExecAsync(["/usr/local/bin/healthcheck"], ct);
+            Assert.Equal(0, probe.ExitCode);
+
             using var client = ContainerClientFactory.Create(container, handleCookies: false);
             using var response = await client.GetAsync("/health", ct);
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -81,12 +84,15 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
         await using var container = new SoundChangerContainerBuilder(imageName)
             .WithReverseProxy("0.0.0.0/0", "::/0")
             .WithAllowedNetworks("198.51.100.0/24")
-            .WithExpectedHealthStatus(HttpStatusCode.Forbidden)
+            .WithContainerHealthcheckWait()
             .Build();
 
         await container.StartAsync(ct);
         await container.RunWithFailureLogsAsync(async () =>
         {
+            var probe = await container.ExecAsync(["/usr/local/bin/healthcheck"], ct);
+            Assert.Equal(0, probe.ExitCode);
+
             using var client = ContainerClientFactory.Create(container, handleCookies: false);
 
             using var direct = await client.GetAsync("/health", ct);

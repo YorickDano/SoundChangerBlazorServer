@@ -42,27 +42,14 @@ public sealed class AudioCleaner : IAudioCleaner
 
             var directoryInfo = new DirectoryInfo(_storageOptions.RootPath);
 
-            foreach (var file in directoryInfo.EnumerateFiles())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                try
-                {
-                    file.Delete();
-                }
-                catch (IOException ex)
-                {
-                    _logger.LogDebug(ex, "Could not remove audio workspace file '{FilePath}'.", file.FullName);
-                }
-                catch (UnauthorizedAccessException ex)
-                {
-                    _logger.LogWarning(ex, "Permission denied while removing audio workspace file '{FilePath}'.", file.FullName);
-                }
-            }
-
             foreach (var subdirectory in directoryInfo.EnumerateDirectories())
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (!WorkspaceKey.IsValid(subdirectory.Name))
+                {
+                    continue;
+                }
 
                 try
                 {
