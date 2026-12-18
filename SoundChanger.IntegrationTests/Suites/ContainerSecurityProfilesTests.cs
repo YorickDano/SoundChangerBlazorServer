@@ -132,23 +132,20 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
         {
             var probeDllPath = Path.Combine(AppContext.BaseDirectory, "HardenedPipelineProbe.dll");
             Assert.True(File.Exists(probeDllPath), $"Expected probe assembly at '{probeDllPath}'.");
-            var probeBytes = await File.ReadAllBytesAsync(probeDllPath, ct);
+            var probeBase64 = Convert.ToBase64String(await File.ReadAllBytesAsync(probeDllPath, ct));
 
-            const string workDir = "/app/App_Data/Audio/g_hardened_stream_test";
-            var prep = await container.ExecAsync(["/bin/bash", "-c", $"mkdir -p '{workDir}'"], ct);
-            Assert.Equal(0, prep.ExitCode);
-
-            await container.CopyAsync(probeBytes, $"{workDir}/HardenedPipelineProbe.dll", ct: ct);
-
-            // Generate a 120-second stereo MP3 (~1.9 MB) inside App_Data, then execute the real
-            // SoundChanger.Core.Audio.AudioProcessor streaming pipeline (AudioInput -> FfmpegPcmReader ->
-            // SoundTouch -> Limiter -> Counting -> SampleProviderPipeSource -> libmp3lame) under a
-            // 32 MiB /tmp tmpfs. A temp-WAV pipeline would require >42 MiB for the decoded f32 WAV
-            // alone and fail with ENOSPC.
+            // Docker Engine rejects `docker cp` / CopyAsync whenever ReadonlyRootfs=true even
+            // when the target path is a writable volume, so write the small probe assembly into
+            // the mounted App_Data volume via exec + base64, then execute the real
+            // SoundChanger.Core.Audio.AudioProcessor streaming pipeline under a 32 MiB /tmp tmpfs.
+            // A temp-WAV pipeline would require >42 MiB for the decoded f32 WAV alone and fail with ENOSPC.
             const string script = """
                 set -euo pipefail
                 out_dir="/app/App_Data/Audio/g_hardened_stream_test"
+                mkdir -p "$out_dir"
                 trap 'rm -rf "$out_dir"' EXIT
+
+                printf '%s' "$1" | base64 -d > "$out_dir/HardenedPipelineProbe.dll"
 
                 ffmpeg -hide_banner -nostdin -v error -y \
                     -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=120" \
@@ -165,7 +162,7 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
                 test -z "$(find /tmp -maxdepth 1 -name 'soundchanger-*.wav')"
                 """;
 
-            var result = await container.ExecAsync(["/bin/bash", "-c", script], ct);
+            var result = await container.ExecAsync(["/bin/bash", "-c", script, "--", probeBase64], ct);
             Assert.True(
                 result.ExitCode == 0,
                 $"Hardened app pipeline streaming export failed (exit {result.ExitCode}). STDOUT: {result.Stdout} STDERR: {result.Stderr}");
