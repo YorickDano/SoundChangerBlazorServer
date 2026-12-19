@@ -99,15 +99,15 @@ public class ExternalToolsOptionsTests
         var probed = new ConcurrentBag<(string Executable, string Arg, TimeSpan Timeout)>();
         var timeout = TimeSpan.FromSeconds(2);
 
-        var missing = await ExternalToolsStartupCheck.FindMissingToolsAsync(
+        var missing = await ExternalToolsStartupCheck.CheckAsync(
             new ExternalToolsOptions { BinaryFolder = binDir },
-            timeout,
-            (executable, arg, t, _) =>
+            probeTimeout: timeout,
+            probe: (executable, arg, t, _) =>
             {
                 probed.Add((executable, arg, t));
                 return Task.FromResult(!executable.EndsWith("yt-dlp", StringComparison.Ordinal));
             },
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["yt-dlp"], missing);
         Assert.Contains((Path.Combine(binDir, "ffmpeg"), "-version", timeout), probed);
@@ -121,10 +121,10 @@ public class ExternalToolsOptionsTests
         using var dir = new TestDirectory();
         var emptyDir = dir.SubDirectory("empty");
 
-        var missing = await ExternalToolsStartupCheck.FindMissingToolsAsync(
+        var missing = await ExternalToolsStartupCheck.CheckAsync(
             new ExternalToolsOptions { BinaryFolder = emptyDir },
             probeTimeout: TimeSpan.FromSeconds(2),
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["ffmpeg", "ffprobe", "yt-dlp"], missing);
     }
@@ -145,10 +145,10 @@ public class ExternalToolsOptionsTests
     public async Task StartupCheck_InvalidTimeout_Throws()
     {
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            ExternalToolsStartupCheck.FindMissingToolsAsync(
+            ExternalToolsStartupCheck.CheckAsync(
                 new ExternalToolsOptions(),
-                TimeSpan.Zero,
-                TestContext.Current.CancellationToken));
+                probeTimeout: TimeSpan.Zero,
+                cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -157,7 +157,7 @@ public class ExternalToolsOptionsTests
         var logger = Substitute.For<ILogger>();
         var ct = TestContext.Current.CancellationToken;
 
-        await ExternalToolsStartupCheck.LogMissingToolsAsync(
+        await ExternalToolsStartupCheck.CheckAsync(
             new ExternalToolsOptions(),
             logger,
             ExternalToolsStartupCheck.DefaultProbeTimeout,
@@ -171,7 +171,7 @@ public class ExternalToolsOptionsTests
             default,
             Arg.Any<Func<object, Exception?, string>>());
 
-        await ExternalToolsStartupCheck.LogMissingToolsAsync(
+        await ExternalToolsStartupCheck.CheckAsync(
             new ExternalToolsOptions(),
             logger,
             ExternalToolsStartupCheck.DefaultProbeTimeout,

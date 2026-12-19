@@ -30,7 +30,7 @@ public static class ExternalToolsStartupCheck
         {
             try
             {
-                await LogMissingToolsAsync(options, logger, DefaultProbeTimeout, ProbeExecutableAsync, stoppingToken)
+                await CheckAsync(options, logger, DefaultProbeTimeout, ProbeExecutableAsync, stoppingToken)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -43,40 +43,17 @@ public static class ExternalToolsStartupCheck
         }, CancellationToken.None);
     }
 
-    public static Task<IReadOnlyList<string>> FindMissingToolsAsync(
+    internal static async Task<IReadOnlyList<string>> CheckAsync(
         ExternalToolsOptions options,
+        ILogger? logger = null,
         TimeSpan? probeTimeout = null,
-        CancellationToken cancellationToken = default) =>
-        FindMissingToolsAsync(options, probeTimeout ?? DefaultProbeTimeout, ProbeExecutableAsync, cancellationToken);
-
-    internal static async Task LogMissingToolsAsync(
-        ExternalToolsOptions options,
-        ILogger logger,
-        TimeSpan probeTimeout,
-        AsyncToolProbe probe,
-        CancellationToken cancellationToken = default)
-    {
-        var missing = await FindMissingToolsAsync(options, probeTimeout, probe, cancellationToken)
-            .ConfigureAwait(false);
-        if (missing.Count == 0)
-        {
-            return;
-        }
-
-        logger.LogWarning(
-            "External audio tools unavailable: {MissingTools}. Audio conversion/MP3 decoding or YouTube downloads may fail until they are installed on PATH or configured under ExternalTools:BinaryFolder.",
-            string.Join(", ", missing));
-    }
-
-    internal static async Task<IReadOnlyList<string>> FindMissingToolsAsync(
-        ExternalToolsOptions options,
-        TimeSpan probeTimeout,
-        AsyncToolProbe probe,
+        AsyncToolProbe? probe = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(probe);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(probeTimeout, TimeSpan.Zero);
+        var effectiveTimeout = probeTimeout ?? DefaultProbeTimeout;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(effectiveTimeout, TimeSpan.Zero);
+        var effectiveProbe = probe ?? ProbeExecutableAsync;
 
         var targets = new (string Name, string Executable, string VersionArgument)[]
         {
@@ -86,7 +63,7 @@ public static class ExternalToolsStartupCheck
         };
 
         var results = await Task.WhenAll(
-            targets.Select(t => probe(t.Executable, t.VersionArgument, probeTimeout, cancellationToken)))
+            targets.Select(t => effectiveProbe(t.Executable, t.VersionArgument, effectiveTimeout, cancellationToken)))
             .ConfigureAwait(false);
 
         var missing = new List<string>(targets.Length);
@@ -96,6 +73,13 @@ public static class ExternalToolsStartupCheck
             {
                 missing.Add(targets[i].Name);
             }
+        }
+
+        if (logger is not null && missing.Count > 0)
+        {
+            logger.LogWarning(
+                "External audio tools unavailable: {MissingTools}. Audio conversion/MP3 decoding or YouTube downloads may fail until they are installed on PATH or configured under ExternalTools:BinaryFolder.",
+                string.Join(", ", missing));
         }
 
         return missing;

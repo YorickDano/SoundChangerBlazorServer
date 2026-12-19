@@ -58,8 +58,7 @@ public sealed class GoogleAccessTokenProvider
             {
                 var token = await _oauthClient.RefreshTokenAsync(refreshToken!, cancellationToken)
                                               .ConfigureAwait(false);
-                var accessTokenValue = token.AccessToken
-                    ?? throw new InvalidOperationException("Google did not return an access token.");
+                var accessTokenValue = token.GetValidatedAccessToken();
 
                 await _tokenStore.StoreTokensAsync(
                     userId,

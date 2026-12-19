@@ -398,4 +398,21 @@ public class StudioViewModelTests
         Assert.Contains("sign in", harness.ViewModel.DownloadError, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, harness.JsRuntime.DownloadCalls);
     }
+
+    [Fact]
+    public async Task Dispose_BeforeOrDuringAsyncOperation_ExitsCleanlyWithoutError()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+        vm.Dispose();
+
+        vm.YoutubeSearchQuery = "test query";
+        await vm.SearchYoutubeAsync();
+        await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
+        await vm.DownloadTrackAsync();
+
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.Null(vm.DownloadError);
+        Assert.Equal(0, harness.Downloader.SearchCalls);
+    }
 }

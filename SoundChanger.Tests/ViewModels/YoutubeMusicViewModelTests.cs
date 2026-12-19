@@ -5,6 +5,7 @@ using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.ViewModels;
 
@@ -246,5 +247,55 @@ public class YoutubeMusicViewModelTests
         Assert.True(harness.ViewModel.NeedsYoutubeConnection);
         Assert.False(harness.ViewModel.IsConnected);
         Assert.Null(harness.ViewModel.ExploreError);
+    }
+
+    [Fact]
+    public async Task LoadMoreLikedAsync_AppendsToExistingLikesShelfInPlace()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        var track1 = TestYoutubeData.Track("t1", "Song 1");
+        var track2 = TestYoutubeData.Track("t2", "Song 2");
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, pageToken, _) =>
+            Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(
+                pageToken is null ? ([track1], "page-2") : ([track2], null));
+
+        var vm = harness.ViewModel;
+        await vm.InitializeAsync();
+        var shelfBefore = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
+        Assert.True(shelfBefore.CanLoadMore);
+        Assert.Single(shelfBefore.Tracks);
+
+        await vm.LoadMoreLikedAsync();
+
+        var shelfAfter = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
+        Assert.Same(shelfBefore, shelfAfter);
+        Assert.Equal(["t1", "t2"], shelfAfter.Tracks.Select(t => t.Id));
+        Assert.False(shelfAfter.CanLoadMore);
+    }
+
+    [Fact]
+    public async Task Dispose_MidInitialize_ExitsCleanlyWithoutSpuriousError()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        {
+            started.TrySetResult();
+            return gate.Task;
+        };
+
+        var vm = harness.ViewModel;
+        var initTask = vm.InitializeAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+        vm.Dispose();
+        gate.SetResult(([TestYoutubeData.Track("t1", "Song 1")], null));
+
+        await initTask;
+
+        Assert.Null(vm.ExploreError);
     }
 }

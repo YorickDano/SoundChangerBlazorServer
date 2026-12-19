@@ -11,7 +11,7 @@ public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
 {
     private readonly CircuitUserContext _userContext;
     private readonly IUserWorkspaceManager _workspaceManager;
-    private readonly GuestCircuitLimiter? _circuitLimiter;
+    private readonly GuestCircuitLimiter _circuitLimiter;
     private IUserWorkspace? _workspace;
     private IDisposable? _circuitLease;
     private int _released;
@@ -19,11 +19,11 @@ public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
     public WorkspaceTabTracker(
         CircuitUserContext userContext,
         IUserWorkspaceManager workspaceManager,
-        GuestCircuitLimiter? circuitLimiter = null)
+        GuestCircuitLimiter circuitLimiter)
     {
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
-        _circuitLimiter = circuitLimiter;
+        _circuitLimiter = circuitLimiter ?? throw new ArgumentNullException(nameof(circuitLimiter));
     }
 
     public override async Task OnCircuitOpenedAsync(Circuit circuit, CancellationToken cancellationToken)
@@ -34,11 +34,9 @@ public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
             return;
         }
 
-        IDisposable? lease = null;
-        if (!user.IsAuthenticated && _circuitLimiter is not null)
+        if (!user.IsAuthenticated)
         {
-            lease = _circuitLimiter.Acquire(user.ClientIp);
-            Volatile.Write(ref _circuitLease, lease);
+            Volatile.Write(ref _circuitLease, _circuitLimiter.Acquire(user.ClientIp));
         }
 
         try
@@ -57,8 +55,7 @@ public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
         // release the increment and circuit lease immediately so counts can never leak.
         if (Volatile.Read(ref _released) != 0)
         {
-            Interlocked.Exchange(ref _workspace, null)?.OnTabClosed();
-            Interlocked.Exchange(ref _circuitLease, null)?.Dispose();
+            ReleaseTab();
         }
     }
 

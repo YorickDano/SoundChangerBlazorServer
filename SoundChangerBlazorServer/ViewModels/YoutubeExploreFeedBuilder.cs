@@ -54,6 +54,11 @@ internal static class YoutubeExploreFeedBuilder
         };
     }
 
+    public static string FormatLikesSubtitle(int trackCount) =>
+        trackCount == 1
+            ? "1 track you liked on YouTube Music"
+            : $"{trackCount} tracks you liked on YouTube Music";
+
     public static YoutubeMusicShelf CreateLikesShelf(
         IReadOnlyList<YoutubeTrack> likedTracks,
         bool canLoadMore) =>
@@ -62,10 +67,8 @@ internal static class YoutubeExploreFeedBuilder
             Key = LikesShelfKey,
             Kicker = "Your library",
             Title = "Your likes",
-            Subtitle = likedTracks.Count == 1
-                ? "1 track you liked on YouTube Music"
-                : $"{likedTracks.Count} tracks you liked on YouTube Music",
-            Tracks = [.. likedTracks],
+            Subtitle = FormatLikesSubtitle(likedTracks.Count),
+            Tracks = likedTracks,
             CanLoadMore = canLoadMore
         };
 

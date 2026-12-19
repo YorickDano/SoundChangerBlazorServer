@@ -254,7 +254,6 @@ const AUTOSEEK_C = AUTOSEEK_AT_MIN - AUTOSEEK_K * AUTOSEQ_TEMPO_LOW;
 class Stretch extends AbstractFifoSamplePipe {
   constructor(createBuffers) {
     super(createBuffers);
-    this.midBufferDirty = false;
     this.midBuffer = null;
     this.overlapLength = 0;
     this.autoSeqSetting = true;
@@ -270,7 +269,6 @@ class Stretch extends AbstractFifoSamplePipe {
   }
 
   clearMidBuffer() {
-    this.midBufferDirty = false;
     this.midBuffer = null;
   }
 
@@ -527,9 +525,6 @@ class SoundTouchWorklet extends AudioWorkletProcessor {
     this._samples = new Float32Array(this.bufferSize * 2);
     this._processedSamples = new Float32Array(this.bufferSize * 2);
     this._pipe = new SoundTouch();
-    if (typeof sampleRate === 'number' && sampleRate > 0) {
-      this._pipe.stretch.setParameters(sampleRate, USE_AUTO_SEQUENCE_LEN, USE_AUTO_SEEKWINDOW_LEN, DEFAULT_OVERLAP_MS);
-    }
     this.port.onmessage = (e) => {
       if (e.data === 'reset') {
         this._pipe.clear();

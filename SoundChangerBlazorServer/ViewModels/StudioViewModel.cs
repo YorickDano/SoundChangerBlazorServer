@@ -49,6 +49,7 @@ public sealed class StudioViewModel : IDisposable
     private readonly AudioLimitsOptions _limits;
     private readonly AccessOptions _accessOptions;
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _disposedToken;
 
     private string? _youtubeSearchQuery;
     private bool _disposed;
@@ -75,6 +76,7 @@ public sealed class StudioViewModel : IDisposable
         _logger = logger ?? NullLogger<StudioViewModel>.Instance;
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
         _jsRuntime = jsRuntime;
+        _disposedToken = _cts.Token;
     }
 
     public AudioFile? CurrentTrack { get; private set; }
@@ -184,6 +186,11 @@ public sealed class StudioViewModel : IDisposable
 
     public async Task InitializeAsync(string? videoId)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         RefreshLibrary();
 
         if (!YoutubeIds.IsValidVideoId(videoId))
@@ -216,7 +223,7 @@ public sealed class StudioViewModel : IDisposable
             await LoadYoutubeTrackAsync(videoId!);
         }
 
-        if (_cts.IsCancellationRequested)
+        if (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -246,7 +253,7 @@ public sealed class StudioViewModel : IDisposable
     {
         ArgumentNullException.ThrowIfNull(file);
 
-        if (IsBusy)
+        if (IsBusy || _disposed)
         {
             return;
         }
@@ -257,11 +264,11 @@ public sealed class StudioViewModel : IDisposable
         try
         {
             EnsureAllowed(RateLimitedAction.Upload);
-            var audioFile = await _audioUploadService.SaveUploadAsync(file, _cts.Token);
+            var audioFile = await _audioUploadService.SaveUploadAsync(file, _disposedToken);
             _audioService.AddTrack(audioFile);
             PendingScrollToEditor = true;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -292,7 +299,7 @@ public sealed class StudioViewModel : IDisposable
 
     public async Task SearchYoutubeAsync()
     {
-        if (IsBusy)
+        if (IsBusy || _disposed)
         {
             return;
         }
@@ -332,19 +339,19 @@ public sealed class StudioViewModel : IDisposable
             EnsureAllowed(RateLimitedAction.Search);
             if (isDirectVideoUrl)
             {
-                var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, _cts.Token);
+                var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, _disposedToken);
                 YoutubeSearchResults = video is not null ? [video] : [];
             }
             else
             {
                 YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
-                    ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, _cts.Token)
-                    : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, _cts.Token)).Videos;
+                    ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, _disposedToken)
+                    : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, _disposedToken)).Videos;
             }
 
             AreSearchResultsVisible = true;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -367,7 +374,7 @@ public sealed class StudioViewModel : IDisposable
 
     public async Task LoadYoutubeTrackAsync(string videoId)
     {
-        if (IsBusy)
+        if (IsBusy || _disposed)
         {
             return;
         }
@@ -383,7 +390,7 @@ public sealed class StudioViewModel : IDisposable
                 EnsureAllowed(RateLimitedAction.Download);
             }
 
-            var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, _cts.Token);
+            var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, _disposedToken);
 
             if (loaded)
             {
@@ -394,7 +401,7 @@ public sealed class StudioViewModel : IDisposable
                 YoutubeSearchError = "Could not download this track. It may be unavailable or blocked by YouTube.";
             }
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -457,7 +464,7 @@ public sealed class StudioViewModel : IDisposable
 
     public async Task ApplyEffectsAsync()
     {
-        if (IsBusy || CurrentTrack is null)
+        if (IsBusy || _disposed || CurrentTrack is null)
         {
             return;
         }
@@ -470,12 +477,12 @@ public sealed class StudioViewModel : IDisposable
             EnsureSignedInForDownloadsIfRequired();
             EnsureAllowed(RateLimitedAction.Process);
             var snapshot = Settings.Normalized();
-            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _cts.Token);
+            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _disposedToken);
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
             Settings.ResetEffects();
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -594,15 +601,15 @@ public sealed class StudioViewModel : IDisposable
             }
 
             var mp3File = sourceId is > 0
-                ? await _audioService.ConvertToMp3Async(sourceId.Value, _cts.Token)
-                : await _audioService.ConvertCurrentToMp3Async(_cts.Token);
+                ? await _audioService.ConvertToMp3Async(sourceId.Value, _disposedToken)
+                : await _audioService.ConvertCurrentToMp3Async(_disposedToken);
 
-            if (_jsRuntime is not null)
+            if (_jsRuntime is not null && !_disposedToken.IsCancellationRequested)
             {
-                await _jsRuntime.TryTriggerDownloadAsync(mp3File, _cts.Token);
+                await _jsRuntime.TryTriggerDownloadAsync(mp3File, _disposedToken);
             }
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }

@@ -131,10 +131,7 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
             throw new GoogleOAuthException("Google returned an empty token response.");
         }
 
-        if (string.IsNullOrWhiteSpace(token.AccessToken))
-        {
-            throw new GoogleOAuthException("Google did not return an access token.");
-        }
+        _ = token.GetValidatedAccessToken();
 
         return token;
     }

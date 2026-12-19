@@ -153,16 +153,11 @@ public sealed class YoutubeOAuthFlowService
                 .ExchangeCodeAsync(request.Code, ticket.CodeVerifier, effectiveRedirectUri, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (string.IsNullOrWhiteSpace(token.AccessToken))
-            {
-                return OAuthCallbackFeedback.BuildRedirect(
-                    OAuthCallbackFeedback.StatusFailed,
-                    OAuthCallbackFeedback.ReasonExchange);
-            }
+            var accessToken = token.GetValidatedAccessToken();
 
             await _tokenStore.StoreTokensAsync(
                 request.CurrentUserId,
-                token.AccessToken,
+                accessToken,
                 token.RefreshToken,
                 token.GetExpiresAtUtc(_timeProvider.GetUtcNow()),
                 token.Scope,

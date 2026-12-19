@@ -21,6 +21,16 @@ public sealed class GoogleTokenResponse
     [JsonPropertyName("token_type")]
     public string? TokenType { get; set; }
 
+    public string GetValidatedAccessToken()
+    {
+        if (string.IsNullOrWhiteSpace(AccessToken))
+        {
+            throw new GoogleOAuthException("Google did not return an access token.");
+        }
+
+        return AccessToken;
+    }
+
     public DateTimeOffset GetExpiresAtUtc(DateTimeOffset nowUtc)
     {
         var lifetimeSeconds = ExpiresInSeconds > 0

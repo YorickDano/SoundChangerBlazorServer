@@ -34,6 +34,7 @@ public sealed class CutterViewModel : IDisposable
     private readonly AccessOptions _accessOptions;
     private readonly List<AudioFile> _savedCuts = [];
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _disposedToken;
     private bool _disposed;
 
     public CutterViewModel(
@@ -52,6 +53,7 @@ public sealed class CutterViewModel : IDisposable
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<CutterViewModel>.Instance;
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
+        _disposedToken = _cts.Token;
     }
 
     public AudioFile? CurrentFile { get; private set; }
@@ -131,7 +133,7 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
         CutterWorkspaceState state;
         try
         {
@@ -141,7 +143,7 @@ public sealed class CutterViewModel : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -290,7 +292,7 @@ public sealed class CutterViewModel : IDisposable
         ActionError = null;
         StatusMessage = null;
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
 
         try
         {
@@ -318,7 +320,7 @@ public sealed class CutterViewModel : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -399,7 +401,7 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
 
         try
         {
@@ -421,7 +423,7 @@ public sealed class CutterViewModel : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -463,7 +465,7 @@ public sealed class CutterViewModel : IDisposable
             return false;
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
         AudioFile? snapshot;
         try
         {
@@ -473,7 +475,7 @@ public sealed class CutterViewModel : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return false;
         }

@@ -18,8 +18,8 @@ public class AudioServiceTests
     [Fact]
     public void AddTrack_AssignsIdsAndTracksCurrentTrack()
     {
-        using var dir = new TestDirectory();
-        var service = CreateService(dir);
+        using var testWs = new TestWorkspace();
+        var service = testWs.AudioService;
 
         service.AddTrack(TestAudioData.Metadata("one", sizeBytes: 1024));
         service.AddTrack(TestAudioData.Metadata("two", sizeBytes: 2048));
@@ -33,13 +33,13 @@ public class AudioServiceTests
     [Fact]
     public void DeleteTrack_RemovesFileAndFallsBackToPrevious()
     {
-        using var dir = new TestDirectory();
+        using var testWs = new TestWorkspace();
         var first = TestAudioData.Metadata("one");
         var second = TestAudioData.Metadata("two");
-        dir.WriteText("one.wav", "one");
-        dir.WriteText("two.wav", "two");
+        File.WriteAllText(Path.Combine(testWs.RootPath, "one.wav"), "one");
+        File.WriteAllText(Path.Combine(testWs.RootPath, "two.wav"), "two");
 
-        var service = CreateService(dir);
+        var service = testWs.AudioService;
         service.AddTrack(first);
         service.AddTrack(second);
 
@@ -53,27 +53,27 @@ public class AudioServiceTests
     [Fact]
     public void SelectTrack_UnknownId_Throws()
     {
-        using var dir = new TestDirectory();
-        var service = CreateService(dir);
+        using var testWs = new TestWorkspace();
 
-        Assert.Throws<KeyNotFoundException>(() => service.SelectTrack(42));
+        Assert.Throws<KeyNotFoundException>(() => testWs.AudioService.SelectTrack(42));
     }
 
     [Fact]
     public async Task LoadYoutubeVideoAsync_AddsDownloadedFileToWorkspaceDirectory()
     {
-        using var dir = new TestDirectory();
-        var path = AudioTestFiles.WriteWave(dir.RootPath, "downloaded.wav");
-        var downloader = new FakeYoutubeDownloader().WithDownloadResult(
+        var downloader = new FakeYoutubeDownloader();
+        using var testWs = new TestWorkspace(downloader: downloader);
+        var path = AudioTestFiles.WriteWave(testWs.RootPath, "downloaded.wav");
+        downloader.WithDownloadResult(
             TestYoutubeData.Video(title: "Downloaded title", channelTitle: "Artist - Topic"),
             path);
-        var service = CreateService(dir, downloader);
+        var service = testWs.AudioService;
 
         var loaded = await service.LoadYoutubeVideoAsync("video-id", TestContext.Current.CancellationToken);
 
         Assert.True(loaded);
         Assert.StartsWith(
-            Path.Combine(Path.GetFullPath(dir.RootPath), ".dl") + Path.DirectorySeparatorChar,
+            Path.Combine(Path.GetFullPath(testWs.RootPath), ".dl") + Path.DirectorySeparatorChar,
             downloader.LastOutputDirectory,
             StringComparison.OrdinalIgnoreCase);
         Assert.Single(service.GetTracks());
@@ -88,12 +88,11 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadYoutubeVideoAsync_ReusesExistingOriginalTrack()
     {
-        using var dir = new TestDirectory();
-        var path = AudioTestFiles.WriteWave(dir.RootPath, "downloaded.wav");
-        var downloader = new FakeYoutubeDownloader().WithDownloadResult(
-            new YoutubeVideo { Title = "Downloaded" },
-            path);
-        var service = CreateService(dir, downloader);
+        var downloader = new FakeYoutubeDownloader();
+        using var testWs = new TestWorkspace(downloader: downloader);
+        var path = AudioTestFiles.WriteWave(testWs.RootPath, "downloaded.wav");
+        downloader.WithDownloadResult(new YoutubeVideo { Title = "Downloaded" }, path);
+        var service = testWs.AudioService;
         var ct = TestContext.Current.CancellationToken;
 
         await service.LoadYoutubeVideoAsync("video-id", ct);
@@ -106,13 +105,12 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadYoutubeVideoAsync_SkipsProcessedVersionAndDownloadsOriginal()
     {
-        using var dir = new TestDirectory();
-        var changedPath = AudioTestFiles.WriteWave(dir.RootPath, "changed.wav");
-        var originalPath = AudioTestFiles.WriteWave(dir.RootPath, "original.wav");
-        var downloader = new FakeYoutubeDownloader().WithDownloadResult(
-            new YoutubeVideo { Title = "Original" },
-            originalPath);
-        var service = CreateService(dir, downloader);
+        var downloader = new FakeYoutubeDownloader();
+        using var testWs = new TestWorkspace(downloader: downloader);
+        var changedPath = AudioTestFiles.WriteWave(testWs.RootPath, "changed.wav");
+        var originalPath = AudioTestFiles.WriteWave(testWs.RootPath, "original.wav");
+        downloader.WithDownloadResult(new YoutubeVideo { Title = "Original" }, originalPath);
+        var service = testWs.AudioService;
         service.AddTrack(TestAudioData.Metadata(
             fileNameWithoutExtension: "changed",
             title: "Changed",
@@ -133,11 +131,10 @@ public class AudioServiceTests
     [Fact]
     public async Task LoadYoutubeVideoAsync_ReturnsFalseWhenDownloadFails()
     {
-        using var dir = new TestDirectory();
-        var service = CreateService(dir, new FakeYoutubeDownloader());
+        using var testWs = new TestWorkspace(downloader: new FakeYoutubeDownloader());
 
-        Assert.False(await service.LoadYoutubeVideoAsync("missing", TestContext.Current.CancellationToken));
-        Assert.Empty(service.GetTracks());
+        Assert.False(await testWs.AudioService.LoadYoutubeVideoAsync("missing", TestContext.Current.CancellationToken));
+        Assert.Empty(testWs.AudioService.GetTracks());
     }
 
     [Fact]
@@ -406,17 +403,5 @@ public class AudioServiceTests
         Assert.Equal("dQw4w9WgXcQ_2", current.FileNameWithoutExtension);
         Assert.True(File.Exists(current.FullPath));
         Assert.Equal(1024, new FileInfo(userUpload.FullPath).Length);
-    }
-
-    private static IAudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null)
-    {
-        var limits = new AudioLimitsOptions();
-        var workspace = new UserWorkspace(
-            WorkspaceKey.CreateGuest(),
-            dir.RootPath,
-            downloader ?? new FakeYoutubeDownloader(),
-            new AudioJobScheduler(limits),
-            limits: limits);
-        return workspace.AudioService;
     }
 }

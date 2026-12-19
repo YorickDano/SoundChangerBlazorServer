@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components.Authorization;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
@@ -20,7 +21,7 @@ public class WorkspaceTabTrackerTests
         var userContext = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(principal));
         var ct = TestContext.Current.CancellationToken;
 
-        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance);
+        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance, new GuestCircuitLimiter(new AudioLimitsOptions()));
 
         await tracker.OnCircuitOpenedAsync(null!, ct);
         Assert.Equal(1, workspace.ActiveTabs);
@@ -43,7 +44,7 @@ public class WorkspaceTabTrackerTests
         var userContext = new CircuitUserContext(new DeferredAuthStateProvider(gate.Task));
         var ct = TestContext.Current.CancellationToken;
 
-        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance);
+        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance, new GuestCircuitLimiter(new AudioLimitsOptions()));
 
         var openTask = tracker.OnCircuitOpenedAsync(null!, ct);
         await tracker.OnCircuitClosedAsync(null!, ct);

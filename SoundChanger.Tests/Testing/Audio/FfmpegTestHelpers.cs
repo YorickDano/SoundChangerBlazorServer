@@ -24,7 +24,7 @@ internal static class FfmpegTestHelpers
 
     public static void SkipIfMissing()
     {
-        var missing = ExternalToolsStartupCheck.FindMissingToolsAsync(new ExternalToolsOptions())
+        var missing = ExternalToolsStartupCheck.CheckAsync(new ExternalToolsOptions())
             .GetAwaiter()
             .GetResult();
         if (missing.Contains("ffmpeg") || missing.Contains("ffprobe"))
