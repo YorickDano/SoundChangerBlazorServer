@@ -42,4 +42,18 @@ public class StudioPlayerDockViewModelTests
         Assert.Null(harness.ViewModel.ErrorMessage);
         Assert.Equal(1, harness.JsRuntime.DownloadCalls);
     }
+
+    [Fact]
+    public async Task DownloadAsync_BlocksGuestWhenRequireSignInForDownloadsEnabled()
+    {
+        using var harness = new StudioPlayerDockTestHarness();
+        harness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        harness.Workspace.AddMp3StubTrack("ready.mp3");
+
+        await harness.ViewModel.DownloadAsync();
+
+        Assert.NotNull(harness.ViewModel.ErrorMessage);
+        Assert.Contains("sign in", harness.ViewModel.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, harness.JsRuntime.DownloadCalls);
+    }
 }

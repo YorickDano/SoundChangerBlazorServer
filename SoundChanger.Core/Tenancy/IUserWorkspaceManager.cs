@@ -2,13 +2,13 @@ namespace SoundChanger.Core.Tenancy;
 
 public interface IUserWorkspaceManager
 {
-    IUserWorkspace GetOrCreate(string workspaceKey);
+    IUserWorkspace GetOrCreate(string workspaceKey, string? clientIp = null);
 
     bool TryGet(string workspaceKey, out IUserWorkspace? workspace);
 
     IReadOnlyCollection<string> GetActiveWorkspaceKeys();
 
-    Task MoveGuestWorkspaceToUserAsync(
+    Task<GuestAdoptionResult> MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,
         CancellationToken cancellationToken = default);

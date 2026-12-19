@@ -57,6 +57,26 @@ public sealed class AudioLimitsOptions
     /// <summary>Interval between periodic storage cleanup passes, in minutes.</summary>
     public int StorageCleanupIntervalMinutes { get; set; } = 15;
 
+    /// <summary>Maximum number of concurrent live guest workspaces across the instance.</summary>
+    public int MaxLiveGuestWorkspaces { get; set; } = 200;
+
+    /// <summary>Maximum number of live guest workspaces owned by a single client IP.</summary>
+    public int MaxGuestWorkspacesPerIp { get; set; } = 5;
+
+    /// <summary>Maximum number of concurrent Blazor circuits open for guests from a single client IP.</summary>
+    public int MaxGuestCircuitsPerIp { get; set; } = 5;
+
+    /// <summary>
+    /// Absolute maximum lifetime of a guest workspace regardless of open tabs, in minutes.
+    /// </summary>
+    public int GuestMaxLifetimeMinutes { get; set; } = 360;
+
+    /// <summary>
+    /// Maximum share of <see cref="MaxGlobalStorageMegabytes"/> that guest workspaces combined
+    /// may occupy (1–100%). Remaining capacity is reserved for signed-in users.
+    /// </summary>
+    public int MaxGuestStoragePercent { get; set; } = 50;
+
     private const double MaxSafeMegabytes = 1_000_000_000; // ~1 PB, well below long.MaxValue bytes.
     private const double MaxSafeDurationMinutes = 525_600; // 1 year, well below TimeSpan.MaxValue.
     private const int MaxSafeTimeoutSeconds = 86_400; // 24 hours.
@@ -64,6 +84,8 @@ public sealed class AudioLimitsOptions
     private const int MaxSafeConcurrency = 10_000;
     private const int MaxSafeQueuedJobs = 100_000;
     private const int MaxSafePlaylistItems = 10_000;
+    private const int MaxSafeGuestWorkspaces = 100_000;
+    private const int MaxSafePerIpGuests = 10_000;
 
     public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
 
@@ -74,6 +96,12 @@ public sealed class AudioLimitsOptions
     public long MaxDownloadBytes => MegabytesToBytes(MaxDownloadMegabytes);
 
     public long MaxGlobalStorageBytes => MegabytesToBytes(MaxGlobalStorageMegabytes);
+
+    public long MaxGuestStorageBytes =>
+        (long)(MaxGlobalStorageBytes * (Math.Clamp(MaxGuestStoragePercent, 1, 100) / 100.0));
+
+    public TimeSpan GuestMaxLifetime =>
+        TimeSpan.FromMinutes(Math.Clamp(GuestMaxLifetimeMinutes, 1, MaxSafeMaintenanceMinutes));
 
     public TimeSpan MaxTrackDuration => TimeSpan.FromMinutes(Math.Clamp(MaxTrackDurationMinutes, 0.01, MaxSafeDurationMinutes));
 
@@ -122,6 +150,11 @@ public sealed class AudioLimitsOptions
         ValidateIntRange(ProcessingTimeoutSeconds, nameof(ProcessingTimeoutSeconds), 1, MaxSafeTimeoutSeconds);
         ValidateIntRange(UnreferencedFileTtlMinutes, nameof(UnreferencedFileTtlMinutes), 1, MaxSafeMaintenanceMinutes);
         ValidateIntRange(StorageCleanupIntervalMinutes, nameof(StorageCleanupIntervalMinutes), 1, MaxSafeMaintenanceMinutes);
+        ValidateIntRange(MaxLiveGuestWorkspaces, nameof(MaxLiveGuestWorkspaces), 1, MaxSafeGuestWorkspaces);
+        ValidateIntRange(MaxGuestWorkspacesPerIp, nameof(MaxGuestWorkspacesPerIp), 1, MaxSafePerIpGuests);
+        ValidateIntRange(MaxGuestCircuitsPerIp, nameof(MaxGuestCircuitsPerIp), 1, MaxSafePerIpGuests);
+        ValidateIntRange(GuestMaxLifetimeMinutes, nameof(GuestMaxLifetimeMinutes), 1, MaxSafeMaintenanceMinutes);
+        ValidateIntRange(MaxGuestStoragePercent, nameof(MaxGuestStoragePercent), 1, 100);
     }
 
     private static void ValidateRange(double value, string name, double max)

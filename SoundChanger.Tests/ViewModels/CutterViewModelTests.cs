@@ -191,4 +191,25 @@ public class CutterViewModelTests
         Assert.Null(harness.Navigation.LastNavigatedUri);
         Assert.Equal(second.Id, harness.Workspace.AudioService.GetCurrentTrack()!.Id);
     }
+
+    [Fact]
+    public async Task CutAsync_BlocksGuestWhenRequireSignInForDownloadsEnabled()
+    {
+        using var harness = new CutterTestHarness();
+        harness.Replace(Microsoft.Extensions.Options.Options.Create(new SoundChangerBlazorServer.Security.AccessOptions
+        {
+            RequireSignInForDownloads = true
+        }));
+        harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
+
+        await vm.InitializeAsync(ct);
+        vm.SetOutputFormat(AudioOutputFormat.Wav);
+        await vm.CutAsync(0.2, 1.0, ct);
+
+        Assert.NotNull(vm.ActionError);
+        Assert.Contains("sign in", vm.ActionError, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(vm.SavedCuts);
+    }
 }

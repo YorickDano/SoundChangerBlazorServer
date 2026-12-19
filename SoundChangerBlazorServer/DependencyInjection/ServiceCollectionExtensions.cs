@@ -167,12 +167,15 @@ public static class ServiceCollectionExtensions
     private static void AddSoundChangerWorkspacesAndViewModels(IServiceCollection services)
     {
         services.AddSingleton<IUserWorkspaceManager, UserWorkspaceManager>();
+        services.AddSingleton<GuestCircuitLimiter>();
         services.AddScoped<CircuitUserContext>();
         services.AddScoped<IUserContext>(sp => sp.GetRequiredService<CircuitUserContext>());
         services.AddScoped<IUserWorkspace>(sp =>
         {
             var userContext = sp.GetRequiredService<IUserContext>();
-            return sp.GetRequiredService<IUserWorkspaceManager>().GetOrCreate(userContext.WorkspaceKey);
+            return sp.GetRequiredService<IUserWorkspaceManager>().GetOrCreate(
+                userContext.WorkspaceKey,
+                userContext.Current.ClientIp);
         });
         services.AddScoped<IAudioService>(sp => sp.GetRequiredService<IUserWorkspace>().AudioService);
         services.AddScoped<CircuitAntiforgeryToken>();

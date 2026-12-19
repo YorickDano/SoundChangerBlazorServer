@@ -82,10 +82,23 @@ public static class GoogleSignInHandler
             var workspaceManager = context.HttpContext.RequestServices
                 .GetRequiredService<IUserWorkspaceManager>();
 
-            await workspaceManager.MoveGuestWorkspaceToUserAsync(
+            var adoption = await workspaceManager.MoveGuestWorkspaceToUserAsync(
                 guestWorkspaceKey!,
                 userWorkspaceKey,
                 cancellationToken).ConfigureAwait(false);
+
+            if (adoption.FilesDroppedForQuota > 0)
+            {
+                var logger = context.HttpContext.RequestServices
+                    .GetService<ILoggerFactory>()
+                    ?.CreateLogger(typeof(GoogleSignInHandler));
+
+                logger?.LogInformation(
+                    "Guest workspace adoption dropped {DroppedFiles} file(s) ({DroppedMegabytes:F2} MB) due to user storage quota; moved {MovedFiles} file(s).",
+                    adoption.FilesDroppedForQuota,
+                    adoption.BytesDroppedForQuota / 1024.0 / 1024.0,
+                    adoption.FilesMoved);
+            }
         }
 
         // Always delete sc_ws on sign-in so the browser cleanly switches to sc_auth

@@ -25,7 +25,8 @@ public sealed class UserWorkspace : IUserWorkspace
         TimeProvider? timeProvider = null,
         AudioLimitsOptions? limits = null,
         AudioJobScheduler? jobScheduler = null,
-        Action<long>? ensureGlobalCapacity = null)
+        Action<long>? ensureGlobalCapacity = null,
+        string? ownerClientIp = null)
     {
         Tenancy.WorkspaceKey.ThrowIfInvalid(workspaceKey);
 
@@ -34,8 +35,10 @@ public sealed class UserWorkspace : IUserWorkspace
 
         WorkspaceKey = workspaceKey;
         IsGuest = Tenancy.WorkspaceKey.IsGuest(workspaceKey);
+        OwnerClientIp = string.IsNullOrWhiteSpace(ownerClientIp) ? null : ownerClientIp.Trim();
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _lastAccessedUtcTicks = _timeProvider.GetUtcNow().UtcTicks;
+        CreatedUtc = _timeProvider.GetUtcNow();
+        _lastAccessedUtcTicks = CreatedUtc.UtcTicks;
         Limits = limits ?? new AudioLimitsOptions();
         _ownsJobScheduler = jobScheduler is null;
         _jobScheduler = jobScheduler ?? new AudioJobScheduler(Limits);
@@ -60,6 +63,10 @@ public sealed class UserWorkspace : IUserWorkspace
     public IAudioService AudioService => _audioService;
 
     public bool IsGuest { get; }
+
+    public DateTimeOffset CreatedUtc { get; }
+
+    internal string? OwnerClientIp { get; }
 
     public DateTimeOffset LastAccessedUtc =>
         new(Interlocked.Read(ref _lastAccessedUtcTicks), TimeSpan.Zero);

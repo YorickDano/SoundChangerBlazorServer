@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -30,6 +31,7 @@ public sealed class CutterViewModel : IDisposable
     private readonly ILogger<CutterViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
+    private readonly AccessOptions _accessOptions;
     private readonly List<AudioFile> _savedCuts = [];
     private readonly ViewModelCancellation _lifetime = new();
 
@@ -39,7 +41,8 @@ public sealed class CutterViewModel : IDisposable
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
-        ILogger<CutterViewModel>? logger = null)
+        ILogger<CutterViewModel>? logger = null,
+        IOptions<AccessOptions>? accessOptions = null)
     {
         _cutterService = cutterService ?? throw new ArgumentNullException(nameof(cutterService));
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
@@ -47,6 +50,7 @@ public sealed class CutterViewModel : IDisposable
         _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<CutterViewModel>.Instance;
+        _accessOptions = accessOptions?.Value ?? new AccessOptions();
     }
 
     public event Action? StateChanged;
@@ -310,6 +314,11 @@ public sealed class CutterViewModel : IDisposable
                 OutputFormat = OutputFormat,
                 Mp3BitrateKbps = Mp3BitrateKbps
             };
+
+            if (_accessOptions.RequireSignInForDownloads && !_userContext.Current.IsAuthenticated)
+            {
+                throw SignInRequiredException.ForDownloadsAndExports();
+            }
 
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 

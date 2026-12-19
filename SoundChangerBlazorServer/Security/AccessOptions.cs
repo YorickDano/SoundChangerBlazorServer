@@ -9,6 +9,8 @@ public sealed class AccessOptions
 
     public bool RequireSignIn { get; set; }
 
+    public bool RequireSignInForDownloads { get; set; }
+
     public string[] AllowedEmails { get; set; } = [];
 
     public string[] AllowedNetworks { get; set; } = [];

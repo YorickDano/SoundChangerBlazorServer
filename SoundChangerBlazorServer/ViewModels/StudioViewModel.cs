@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -44,6 +45,7 @@ public sealed class StudioViewModel : IDisposable
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
     private readonly AudioLimitsOptions _limits;
+    private readonly AccessOptions _accessOptions;
     private readonly ViewModelCancellation _lifetime = new();
 
     private string? _youtubeSearchQuery;
@@ -56,7 +58,8 @@ public sealed class StudioViewModel : IDisposable
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
         AudioLimitsOptions? limits = null,
-        ILogger<StudioViewModel>? logger = null)
+        ILogger<StudioViewModel>? logger = null,
+        IOptions<AccessOptions>? accessOptions = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _audioUploadService = audioUploadService ?? throw new ArgumentNullException(nameof(audioUploadService));
@@ -66,6 +69,7 @@ public sealed class StudioViewModel : IDisposable
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _limits = limits ?? new AudioLimitsOptions();
         _logger = logger ?? NullLogger<StudioViewModel>.Instance;
+        _accessOptions = accessOptions?.Value ?? new AccessOptions();
     }
 
     public AudioFile? CurrentTrack { get; private set; }
@@ -331,6 +335,7 @@ public sealed class StudioViewModel : IDisposable
         {
             if (!_audioService.HasLoadedVideo(videoId))
             {
+                EnsureSignedInForDownloadsIfRequired();
                 EnsureAllowed(RateLimitedAction.Download);
             }
 
@@ -423,6 +428,7 @@ public sealed class StudioViewModel : IDisposable
                 throw new InvalidOperationException("No audio file is loaded.");
             }
 
+            EnsureSignedInForDownloadsIfRequired();
             EnsureAllowed(RateLimitedAction.Process);
             var snapshot = Settings.Normalized();
             await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _lifetime.Token);
@@ -531,6 +537,14 @@ public sealed class StudioViewModel : IDisposable
 
     private void EnsureAllowed(RateLimitedAction action) =>
         _rateLimiter.EnsureAllowed(action, _userContext.Current);
+
+    private void EnsureSignedInForDownloadsIfRequired()
+    {
+        if (_accessOptions.RequireSignInForDownloads && !_userContext.Current.IsAuthenticated)
+        {
+            throw SignInRequiredException.ForDownloadsAndExports();
+        }
+    }
 
     private void RefreshLibrary()
     {

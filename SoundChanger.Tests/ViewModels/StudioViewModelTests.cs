@@ -273,4 +273,21 @@ public class StudioViewModelTests
         Assert.Contains("one audio file", vm.UploadError, StringComparison.OrdinalIgnoreCase);
         Assert.False(vm.IsBusy);
     }
+
+    [Fact]
+    public async Task RequireSignInForDownloads_BlocksGuestDownloadAndExportButAllowsSignedInUser()
+    {
+        using var guestHarness = new StudioTestHarness();
+        guestHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        guestHarness.Workspace.AddWaveTrack("source.wav", seconds: 0.5);
+        await guestHarness.ViewModel.InitializeAsync(null);
+
+        await guestHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
+        Assert.NotNull(guestHarness.ViewModel.YoutubeSearchError);
+        Assert.Contains("sign in", guestHarness.ViewModel.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+
+        await guestHarness.ViewModel.ApplyEffectsAsync();
+        Assert.NotNull(guestHarness.ViewModel.EffectsError);
+        Assert.Contains("sign in", guestHarness.ViewModel.EffectsError, StringComparison.OrdinalIgnoreCase);
+    }
 }

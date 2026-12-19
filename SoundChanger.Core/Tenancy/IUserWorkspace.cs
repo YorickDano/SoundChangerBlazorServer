@@ -14,6 +14,8 @@ public interface IUserWorkspace
 
     bool IsGuest { get; }
 
+    DateTimeOffset CreatedUtc { get; }
+
     DateTimeOffset LastAccessedUtc { get; }
 
     int ActiveTabs { get; }

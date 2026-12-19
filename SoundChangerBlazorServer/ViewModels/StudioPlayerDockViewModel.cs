@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
@@ -20,6 +21,7 @@ public sealed class StudioPlayerDockViewModel : IDisposable
     private readonly IJSRuntime _jsRuntime;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
+    private readonly AccessOptions _accessOptions;
     private readonly ILogger<StudioPlayerDockViewModel> _logger;
     private readonly ViewModelCancellation _lifetime = new();
 
@@ -28,13 +30,15 @@ public sealed class StudioPlayerDockViewModel : IDisposable
         IJSRuntime jsRuntime,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
-        ILogger<StudioPlayerDockViewModel>? logger = null)
+        ILogger<StudioPlayerDockViewModel>? logger = null,
+        IOptions<AccessOptions>? accessOptions = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _jsRuntime = jsRuntime ?? throw new ArgumentNullException(nameof(jsRuntime));
         _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<StudioPlayerDockViewModel>.Instance;
+        _accessOptions = accessOptions?.Value ?? new AccessOptions();
     }
 
     public string? ErrorMessage { get; private set; }
@@ -55,6 +59,11 @@ public sealed class StudioPlayerDockViewModel : IDisposable
 
         try
         {
+            if (_accessOptions.RequireSignInForDownloads && !_userContext.Current.IsAuthenticated)
+            {
+                throw SignInRequiredException.ForDownloadsAndExports();
+            }
+
             if (_audioService.NeedsMp3Conversion(sourceId))
             {
                 _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
