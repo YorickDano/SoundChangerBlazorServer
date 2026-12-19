@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.Persistence;
@@ -17,17 +18,24 @@ internal sealed class GoogleSignInTestHarness : IDisposable
     private readonly DisposableBag _disposables = new();
     private readonly ServiceProvider _services;
 
-    public GoogleSignInTestHarness(Action<AccessOptions>? configureAccess = null)
+    public GoogleSignInTestHarness(
+        Action<AccessOptions>? configureAccess = null,
+        ILoggerFactory? loggerFactory = null)
     {
         Database = Track(new TestSqliteDatabase("users.db"));
         UserStore = Database.CreateUserStore();
         WorkspaceManager = Track(new TestWorkspaceManager());
 
-        _services = Track(new ServiceCollection()
+        var services = new ServiceCollection()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
             .AddSingleton<IUserStore>(UserStore)
-            .AddSingleton<IUserWorkspaceManager>(WorkspaceManager.Instance)
-            .BuildServiceProvider());
+            .AddSingleton<IUserWorkspaceManager>(WorkspaceManager.Instance);
+        if (loggerFactory is not null)
+        {
+            services.AddSingleton(loggerFactory);
+        }
+
+        _services = Track(services.BuildServiceProvider());
     }
 
     public TestSqliteDatabase Database { get; }

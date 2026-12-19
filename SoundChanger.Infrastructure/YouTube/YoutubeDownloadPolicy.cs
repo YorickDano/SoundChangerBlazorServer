@@ -30,18 +30,24 @@ public static class YoutubeDownloadPolicy
             MaxFilesize = $"{maxFilesizeMb}M",
             MatchFilters = $"duration <=? {maxDurationSeconds} & !is_live",
             NoPlaylist = true,
-            SocketTimeout = DefaultSocketTimeoutSeconds
+            SocketTimeout = DefaultSocketTimeoutSeconds,
+            IgnoreConfig = true
         };
     }
 
     /// <summary>
     /// Builds yt-dlp <see cref="OptionSet"/> overrides for playlist metadata fetches.
     /// </summary>
-    public static OptionSet BuildPlaylistOptions() =>
-        new()
+    public static OptionSet BuildPlaylistOptions(AudioLimitsOptions? limits = null)
+    {
+        var effectiveLimits = limits ?? new AudioLimitsOptions();
+        return new OptionSet
         {
-            SocketTimeout = DefaultSocketTimeoutSeconds
+            SocketTimeout = DefaultSocketTimeoutSeconds,
+            PlaylistItems = $"1:{Math.Max(1, effectiveLimits.MaxPlaylistItems)}",
+            IgnoreConfig = true
         };
+    }
 
     /// <summary>
     /// Parses an ISO 8601 duration such as <c>PT4M13S</c>; returns

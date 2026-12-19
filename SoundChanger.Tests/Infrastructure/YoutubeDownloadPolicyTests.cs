@@ -64,13 +64,17 @@ public class YoutubeDownloadPolicyTests
         Assert.Equal(["duration <=? 1500 & !is_live"], options.MatchFilters.Values);
         Assert.True(options.NoPlaylist);
         Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
+        Assert.True(options.IgnoreConfig);
     }
 
     [Fact]
-    public void BuildPlaylistOptions_SetsSocketTimeout()
+    public void BuildPlaylistOptions_SetsSocketTimeoutPlaylistEndAndIgnoreConfig()
     {
-        var options = YoutubeDownloadPolicy.BuildPlaylistOptions();
+        var limits = new AudioLimitsOptions { MaxPlaylistItems = 75 };
+        var options = YoutubeDownloadPolicy.BuildPlaylistOptions(limits);
 
         Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
+        Assert.Equal("1:75", options.PlaylistItems);
+        Assert.True(options.IgnoreConfig);
     }
 }

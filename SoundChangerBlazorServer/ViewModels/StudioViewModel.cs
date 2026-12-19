@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -44,6 +45,7 @@ public sealed class StudioViewModel : IDisposable
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
     private readonly AudioLimitsOptions _limits;
+    private readonly AccessOptions _accessOptions;
     private readonly ViewModelCancellation _lifetime = new();
 
     private string? _youtubeSearchQuery;
@@ -56,7 +58,8 @@ public sealed class StudioViewModel : IDisposable
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
         AudioLimitsOptions? limits = null,
-        ILogger<StudioViewModel>? logger = null)
+        ILogger<StudioViewModel>? logger = null,
+        IOptions<AccessOptions>? accessOptions = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _audioUploadService = audioUploadService ?? throw new ArgumentNullException(nameof(audioUploadService));
@@ -66,6 +69,7 @@ public sealed class StudioViewModel : IDisposable
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _limits = limits ?? new AudioLimitsOptions();
         _logger = logger ?? NullLogger<StudioViewModel>.Instance;
+        _accessOptions = accessOptions?.Value ?? new AccessOptions();
     }
 
     public AudioFile? CurrentTrack { get; private set; }
@@ -165,7 +169,7 @@ public sealed class StudioViewModel : IDisposable
     {
         RefreshLibrary();
 
-        if (!YoutubeIdValidator.IsValidVideoId(videoId))
+        if (!YoutubeIds.IsValidVideoId(videoId))
         {
             return;
         }
@@ -253,14 +257,14 @@ public sealed class StudioViewModel : IDisposable
             UploadError = UiErrorFormatting.WithCorrelationId(
                 "Could not read the selected file. Make sure it is within the size limit and accessible.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Upload failed for '{FileName}' (ref: {CorrelationId}).", file.Name, correlationId);
+            _logger.LogWarning(ex, "Upload failed ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(file.Name), correlationId);
         }
         catch (Exception ex)
         {
             UploadError = UiErrorFormatting.WithCorrelationId(
                 "Could not open the selected file. Please choose a valid audio file.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Failed to upload or convert '{FileName}' (ref: {CorrelationId}).", file.Name, correlationId);
+            _logger.LogWarning(ex, "Failed to upload or convert file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(file.Name), correlationId);
         }
         finally
         {
@@ -284,15 +288,42 @@ public sealed class StudioViewModel : IDisposable
             return;
         }
 
+        var trimmedQuery = YoutubeSearchQuery.Trim();
+        var directVideoId = string.Empty;
+        var isDirectVideoUrl = YoutubeSearchKind == YoutubeSearchKind.Video
+            && YoutubeIds.TryParseVideoId(trimmedQuery, out directVideoId);
+        var isDirectPlaylistUrl = YoutubeSearchKind == YoutubeSearchKind.Playlist
+            && YoutubeIds.TryParsePlaylistId(trimmedQuery, out _);
+
+        if (!isDirectVideoUrl && !isDirectPlaylistUrl)
+        {
+            try
+            {
+                YoutubeApiOptions.EnsureValidSearchQueryLength(trimmedQuery);
+            }
+            catch (UserFacingException ex)
+            {
+                YoutubeSearchError = ex.UserMessage;
+                return;
+            }
+        }
+
         ActiveOperation = StudioOperation.SearchingYoutube;
 
         try
         {
             EnsureAllowed(RateLimitedAction.Search);
-            var query = YoutubeSearchQuery.Trim();
-            YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
-                ? await _youtubeDownloader.SearchVideosAsync(query, _lifetime.Token)
-                : (await _youtubeDownloader.GetPlaylistAsync(query, _lifetime.Token)).Videos;
+            if (isDirectVideoUrl)
+            {
+                var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, _lifetime.Token);
+                YoutubeSearchResults = video is not null ? [video] : [];
+            }
+            else
+            {
+                YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
+                    ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, _lifetime.Token)
+                    : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, _lifetime.Token)).Videos;
+            }
 
             AreSearchResultsVisible = true;
         }
@@ -309,7 +340,7 @@ public sealed class StudioViewModel : IDisposable
             YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
                 "YouTube search failed. Please try again.",
                 out var correlationId);
-            _logger.LogWarning(ex, "YouTube search failed for query '{Query}' (ref: {CorrelationId}).", YoutubeSearchQuery, correlationId);
+            _logger.LogWarning(ex, "YouTube search failed ({QuerySummary}, ref: {CorrelationId}).", LogRedaction.Summarize(YoutubeSearchQuery), correlationId);
         }
         finally
         {
@@ -331,6 +362,7 @@ public sealed class StudioViewModel : IDisposable
         {
             if (!_audioService.HasLoadedVideo(videoId))
             {
+                EnsureSignedInForDownloadsIfRequired();
                 EnsureAllowed(RateLimitedAction.Download);
             }
 
@@ -423,6 +455,7 @@ public sealed class StudioViewModel : IDisposable
                 throw new InvalidOperationException("No audio file is loaded.");
             }
 
+            EnsureSignedInForDownloadsIfRequired();
             EnsureAllowed(RateLimitedAction.Process);
             var snapshot = Settings.Normalized();
             await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _lifetime.Token);
@@ -531,6 +564,9 @@ public sealed class StudioViewModel : IDisposable
 
     private void EnsureAllowed(RateLimitedAction action) =>
         _rateLimiter.EnsureAllowed(action, _userContext.Current);
+
+    private void EnsureSignedInForDownloadsIfRequired() =>
+        _accessOptions.EnsureDownloadAllowed(_userContext.Current);
 
     private void RefreshLibrary()
     {

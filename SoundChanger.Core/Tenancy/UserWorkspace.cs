@@ -15,6 +15,7 @@ public sealed class UserWorkspace : IUserWorkspace
     private readonly bool _ownsJobScheduler;
     private long _lastAccessedUtcTicks;
     private int _activeTabs;
+    private int _closed;
     private int _processingJobState;
     private int _downloadJobState;
 
@@ -25,7 +26,8 @@ public sealed class UserWorkspace : IUserWorkspace
         TimeProvider? timeProvider = null,
         AudioLimitsOptions? limits = null,
         AudioJobScheduler? jobScheduler = null,
-        Action<long>? ensureGlobalCapacity = null)
+        Action<long, bool>? ensureGlobalCapacity = null,
+        string? ownerClientIp = null)
     {
         Tenancy.WorkspaceKey.ThrowIfInvalid(workspaceKey);
 
@@ -34,8 +36,10 @@ public sealed class UserWorkspace : IUserWorkspace
 
         WorkspaceKey = workspaceKey;
         IsGuest = Tenancy.WorkspaceKey.IsGuest(workspaceKey);
+        OwnerClientIp = string.IsNullOrWhiteSpace(ownerClientIp) ? null : ownerClientIp.Trim();
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _lastAccessedUtcTicks = _timeProvider.GetUtcNow().UtcTicks;
+        CreatedUtc = _timeProvider.GetUtcNow();
+        _lastAccessedUtcTicks = CreatedUtc.UtcTicks;
         Limits = limits ?? new AudioLimitsOptions();
         _ownsJobScheduler = jobScheduler is null;
         _jobScheduler = jobScheduler ?? new AudioJobScheduler(Limits);
@@ -61,16 +65,24 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public bool IsGuest { get; }
 
+    public DateTimeOffset CreatedUtc { get; }
+
+    internal string? OwnerClientIp { get; }
+
     public DateTimeOffset LastAccessedUtc =>
         new(Interlocked.Read(ref _lastAccessedUtcTicks), TimeSpan.Zero);
 
     public int ActiveTabs => Volatile.Read(ref _activeTabs);
+
+    public bool IsClosed => Volatile.Read(ref _closed) != 0;
 
     public AudioLimitsOptions Limits { get; }
 
     public long QuotaBytes => _storage.QuotaBytes;
 
     public long CachedUsedBytes => _storage.CachedUsedBytes;
+
+    internal long ReservedBytes => _storage.ReservedBytes;
 
     internal long CachedCommittedBytes => _storage.CachedCommittedBytes;
 
@@ -133,10 +145,17 @@ public sealed class UserWorkspace : IUserWorkspace
     public string ReserveUniqueFileName(
         string baseName,
         Func<string, bool>? isPathInUse,
-        params string[] extensions) =>
-        _storage.ReserveUniqueFileName(baseName, isPathInUse, extensions);
+        params string[] extensions)
+    {
+        EnsureOpen();
+        return _storage.ReserveUniqueFileName(baseName, isPathInUse, extensions);
+    }
 
-    public void ReservePaths(params string[] paths) => _storage.ReservePaths(paths);
+    public void ReservePaths(params string[] paths)
+    {
+        EnsureOpen();
+        _storage.ReservePaths(paths);
+    }
 
     public void ReleaseReservedPaths(params string[] paths) => _storage.ReleaseReservedPaths(paths);
 
@@ -147,11 +166,23 @@ public sealed class UserWorkspace : IUserWorkspace
     public FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null) =>
         _storage.DeleteUnusedFiles(minAge, bytesToFree);
 
-    public void EnsureSpaceAvailable(long requiredBytes) => _storage.EnsureSpaceAvailable(requiredBytes);
+    public void EnsureSpaceAvailable(long requiredBytes)
+    {
+        EnsureOpen();
+        _storage.EnsureSpaceAvailable(requiredBytes);
+    }
 
-    public void VerifyWithinQuota() => _storage.VerifyWithinQuota();
+    public void VerifyWithinQuota()
+    {
+        EnsureOpen();
+        _storage.VerifyWithinQuota();
+    }
 
-    public SpaceReservation ReserveSpace(long bytes) => _storage.ReserveSpace(bytes);
+    public SpaceReservation ReserveSpace(long bytes)
+    {
+        EnsureOpen();
+        return _storage.ReserveSpace(bytes);
+    }
 
     public void NotifyStorageChanged() => _storage.NotifyStorageChanged();
 
@@ -161,6 +192,7 @@ public sealed class UserWorkspace : IUserWorkspace
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(job);
+        EnsureOpen();
         MarkActive();
 
         Func<CancellationToken, Task<T>> timedJob = ct =>
@@ -180,10 +212,19 @@ public sealed class UserWorkspace : IUserWorkspace
 
     internal void Close()
     {
+        Interlocked.Exchange(ref _closed, 1);
         _audioService.LibraryChanged -= _storage.NotifyStorageChanged;
         if (_ownsJobScheduler)
         {
             _jobScheduler.Dispose();
+        }
+    }
+
+    private void EnsureOpen()
+    {
+        if (IsClosed)
+        {
+            throw AudioLimitExceededException.WorkspaceExpired();
         }
     }
 

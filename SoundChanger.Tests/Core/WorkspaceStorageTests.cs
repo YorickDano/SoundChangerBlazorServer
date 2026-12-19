@@ -117,10 +117,12 @@ public class WorkspaceStorageTests
         {
             o.GuestQuotaMegabytes = 2;
             o.MaxGlobalStorageMegabytes = 1;
+            o.MaxGuestStoragePercent = 100;
         });
         using var manager = new TestWorkspaceManager(limits: limits);
 
         var wsA = manager.CreateGuestWorkspace(out _);
+        wsA.OnTabOpened();
         var wsB = manager.CreateGuestWorkspace(out _);
         Directory.CreateDirectory(wsA.RootPath);
         var trackA = Path.Combine(wsA.RootPath, "a.mp3");
@@ -129,6 +131,122 @@ public class WorkspaceStorageTests
 
         var ex = Assert.Throws<AudioLimitExceededException>(() => wsB.EnsureSpaceAvailable(300 * 1024));
         Assert.Contains("temporary audio storage is full", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void GlobalStorageCap_EvictsOldestIdleGuestWorkspaceFirst()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 1;
+            o.MaxGuestStoragePercent = 100;
+        });
+        using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
+
+        var oldestIdle = manager.CreateGuestWorkspace(out var oldestKey);
+        Directory.CreateDirectory(oldestIdle.RootPath);
+        var trackOld = Path.Combine(oldestIdle.RootPath, "old.mp3");
+        File.WriteAllBytes(trackOld, new byte[600 * 1024]);
+        oldestIdle.AudioService.AddTrack(AudioFile.FromFilePath(trackOld, oldestIdle.RootPath));
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var newerIdle = manager.CreateGuestWorkspace(out var newerKey);
+        Directory.CreateDirectory(newerIdle.RootPath);
+        var trackNew = Path.Combine(newerIdle.RootPath, "new.mp3");
+        File.WriteAllBytes(trackNew, new byte[300 * 1024]);
+        newerIdle.AudioService.AddTrack(AudioFile.FromFilePath(trackNew, newerIdle.RootPath));
+
+        var requester = manager.CreateGuestWorkspace(out _);
+        requester.EnsureSpaceAvailable(400 * 1024);
+
+        Assert.False(manager.Instance.TryGet(oldestKey, out _));
+        Assert.False(Directory.Exists(oldestIdle.RootPath));
+        Assert.True(manager.Instance.TryGet(newerKey, out _));
+    }
+
+    [Fact]
+    public void GlobalStorageCap_EvictsExpiredActiveGuestWhenNoIdleGuestsAvailable()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 1;
+            o.MaxGuestStoragePercent = 100;
+            o.GuestMaxLifetimeMinutes = 360;
+        });
+        using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
+
+        var expiredActive = manager.CreateGuestWorkspace(out var expiredKey);
+        expiredActive.OnTabOpened();
+        Directory.CreateDirectory(expiredActive.RootPath);
+        var track = Path.Combine(expiredActive.RootPath, "old.mp3");
+        File.WriteAllBytes(track, new byte[800 * 1024]);
+        expiredActive.AudioService.AddTrack(AudioFile.FromFilePath(track, expiredActive.RootPath));
+
+        clock.Advance(TimeSpan.FromHours(7));
+
+        var requester = manager.CreateGuestWorkspace(out _);
+        requester.EnsureSpaceAvailable(400 * 1024);
+
+        Assert.False(manager.Instance.TryGet(expiredKey, out _));
+        Assert.False(Directory.Exists(expiredActive.RootPath));
+    }
+
+    [Fact]
+    public void GlobalStorageCap_NeverEvictsSignedInUserWorkspace()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.UserQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 1;
+            o.MaxGuestStoragePercent = 100;
+        });
+        using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
+
+        var userWs = manager.CreateUserWorkspace("google:keep", out var userKey);
+        Directory.CreateDirectory(userWs.RootPath);
+        var track = Path.Combine(userWs.RootPath, "user.mp3");
+        File.WriteAllBytes(track, new byte[900 * 1024]);
+        userWs.AudioService.AddTrack(AudioFile.FromFilePath(track, userWs.RootPath));
+
+        clock.Advance(TimeSpan.FromHours(12));
+
+        var guestWs = manager.CreateGuestWorkspace(out _);
+        Assert.Throws<AudioLimitExceededException>(() => guestWs.EnsureSpaceAvailable(300 * 1024));
+        Assert.True(manager.Instance.TryGet(userKey, out _));
+        Assert.True(File.Exists(track));
+    }
+
+    [Fact]
+    public void GuestStorageBudget_CapsTotalGuestBytesWhileAllowingSignedInUserWrites()
+    {
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.UserQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 2;
+            o.MaxGuestStoragePercent = 50; // 1 MB for guests, 2 MB global
+        });
+        using var manager = new TestWorkspaceManager(limits: limits);
+
+        var activeGuest = manager.CreateGuestWorkspace(out _);
+        activeGuest.OnTabOpened();
+        Directory.CreateDirectory(activeGuest.RootPath);
+        var guestTrack = Path.Combine(activeGuest.RootPath, "g.mp3");
+        File.WriteAllBytes(guestTrack, new byte[800 * 1024]);
+        activeGuest.AudioService.AddTrack(AudioFile.FromFilePath(guestTrack, activeGuest.RootPath));
+
+        var secondGuest = manager.CreateGuestWorkspace(out _);
+        Assert.Throws<AudioLimitExceededException>(() => secondGuest.EnsureSpaceAvailable(400 * 1024));
+
+        // Signed-in users can still use the remaining global capacity reserved beyond the guest share.
+        var userWs = manager.CreateUserWorkspace("google:alice", out _);
+        userWs.EnsureSpaceAvailable(900 * 1024);
     }
 
     [Fact]
@@ -187,5 +305,62 @@ public class WorkspaceStorageTests
         // Smaller write that fits in available free disk space succeeds.
         using var reservation = storage.ReserveSpace(2048);
         Assert.Equal(2048, storage.CachedCommittedBytes);
+    }
+
+    [Fact]
+    public void DeleteUnusedFiles_ProtectsAllFilesUnderReservedDirectoryPrefix()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        using var testWs = new TestWorkspace(clock: clock);
+        var stagingDir = Path.Combine(testWs.RootPath, ".dl", "job-1");
+        Directory.CreateDirectory(stagingDir);
+
+        var webm = Path.Combine(stagingDir, "vid.webm");
+        var tempMp3 = Path.Combine(stagingDir, "vid.temp.mp3");
+        File.WriteAllBytes(webm, new byte[4096]);
+        File.WriteAllBytes(tempMp3, new byte[4096]);
+        var oldTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(10);
+        File.SetLastWriteTimeUtc(webm, oldTime);
+        File.SetLastWriteTimeUtc(tempMp3, oldTime);
+
+        testWs.UserWorkspace.ReservePaths(stagingDir);
+        var whileReserved = testWs.UserWorkspace.DeleteUnusedFiles(minAge: TimeSpan.Zero);
+        Assert.Equal(0, whileReserved.FilesRemoved);
+        Assert.True(File.Exists(webm));
+        Assert.True(File.Exists(tempMp3));
+
+        testWs.UserWorkspace.ReleaseReservedPaths(stagingDir);
+        var afterRelease = testWs.UserWorkspace.DeleteUnusedFiles(minAge: TimeSpan.Zero);
+        Assert.Equal(2, afterRelease.FilesRemoved);
+        Assert.False(File.Exists(webm));
+        Assert.False(File.Exists(tempMp3));
+        Assert.False(Directory.Exists(stagingDir));
+    }
+
+    [Fact]
+    public void GuestStorageBudget_AccountsForInFlightReservationsAcrossGuests()
+    {
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 2;
+            o.MaxGuestStoragePercent = 50; // 1 MB guest budget
+        });
+        using var manager = new TestWorkspaceManager(limits: limits);
+
+        var guestA = manager.CreateGuestWorkspace(out _);
+        guestA.OnTabOpened();
+        var guestB = manager.CreateGuestWorkspace(out _);
+        guestB.OnTabOpened();
+
+        // Guest A holds an in-flight 700 KB reservation with 0 bytes written to disk yet.
+        using var resA = guestA.ReserveSpace(700 * 1024);
+
+        // Guest B's 500 KB reservation would push combined guest reservations to 1200 KB > 1024 KB.
+        Assert.Throws<AudioLimitExceededException>(() => guestB.ReserveSpace(500 * 1024));
+
+        // After Guest A releases its reservation, Guest B succeeds.
+        resA.Dispose();
+        using var resB = guestB.ReserveSpace(500 * 1024);
     }
 }

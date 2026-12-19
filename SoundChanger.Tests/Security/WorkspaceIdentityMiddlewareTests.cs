@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -95,16 +96,79 @@ public class WorkspaceIdentityMiddlewareTests
             Arg.Any<Func<object, Exception?, string>>());
     }
 
+    [Fact]
+    public async Task InvokeAsync_UnconfiguredProxyWithRejectFlag_RejectsGuestRequestsWith403()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        using var container = CreateContainer(
+            workspaces,
+            reverseProxyEnabled: false,
+            rejectUnconfiguredForwardedHeaders: true);
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+        context.Connection.RemoteIpAddress = IPAddress.Parse("10.0.0.1");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_UnconfiguredProxyWithRejectFlag_AllowsAuthRoutesAndDevelopmentEnv()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        using var prodContainer = CreateContainer(
+            workspaces,
+            reverseProxyEnabled: false,
+            rejectUnconfiguredForwardedHeaders: true,
+            environmentName: Environments.Production);
+        var prodMiddleware = CreateMiddleware(prodContainer);
+
+        var loginContext = new DefaultHttpContext();
+        loginContext.Request.Path = "/auth/google/login";
+        loginContext.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+        await prodMiddleware.InvokeAsync(loginContext);
+        Assert.Equal(StatusCodes.Status200OK, loginContext.Response.StatusCode);
+
+        var callbackContext = new DefaultHttpContext();
+        callbackContext.Request.Path = "/signin-google";
+        callbackContext.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+        await prodMiddleware.InvokeAsync(callbackContext);
+        Assert.Equal(StatusCodes.Status200OK, callbackContext.Response.StatusCode);
+
+        using var devContainer = CreateContainer(
+            workspaces,
+            reverseProxyEnabled: false,
+            rejectUnconfiguredForwardedHeaders: true,
+            environmentName: Environments.Development);
+        var devMiddleware = CreateMiddleware(devContainer);
+        var devContext = new DefaultHttpContext();
+        devContext.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+        await devMiddleware.InvokeAsync(devContext);
+        Assert.Equal(StatusCodes.Status200OK, devContext.Response.StatusCode);
+    }
+
     private static TestServiceContainer CreateContainer(
         TestWorkspaceManager workspaces,
         ILogger<WorkspaceIdentityMiddleware>? logger = null,
-        bool reverseProxyEnabled = false)
+        bool reverseProxyEnabled = false,
+        bool rejectUnconfiguredForwardedHeaders = false,
+        string environmentName = "Production")
     {
+        var env = Substitute.For<IHostEnvironment>();
+        env.EnvironmentName.Returns(environmentName);
+
         var container = new TestServiceContainer()
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IUserWorkspaceManager>(workspaces.Instance);
-                services.AddSingleton(Options.Create(new ReverseProxyOptions { Enabled = reverseProxyEnabled }));
+                services.AddSingleton(env);
+                services.AddSingleton(Options.Create(new ReverseProxyOptions
+                {
+                    Enabled = reverseProxyEnabled,
+                    RejectUnconfiguredForwardedHeaders = rejectUnconfiguredForwardedHeaders
+                }));
             });
 
         if (logger is not null)

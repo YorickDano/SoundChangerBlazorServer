@@ -13,8 +13,11 @@ public sealed class RateLimitOptions
 
     public bool Enabled { get; set; } = true;
 
-    /// <summary>YouTube searches and playlist lookups (YouTube Data API quota).</summary>
+    /// <summary>YouTube searches and playlist lookups for signed-in users (YouTube Data API quota).</summary>
     public RateLimitRule Search { get; set; } = new() { PermitLimit = 30, WindowSeconds = 600 };
+
+    /// <summary>Stricter YouTube search and playlist lookup limit for anonymous guests.</summary>
+    public RateLimitRule GuestSearch { get; set; } = new() { PermitLimit = 10, WindowSeconds = 600 };
 
     /// <summary>YouTube audio downloads.</summary>
     public RateLimitRule Download { get; set; } = new() { PermitLimit = 15, WindowSeconds = 600 };
@@ -25,6 +28,18 @@ public sealed class RateLimitOptions
     /// <summary>Effect exports and cuts.</summary>
     public RateLimitRule Process { get; set; } = new() { PermitLimit = 40, WindowSeconds = 600 };
 
+    /// <summary>Process-wide cap for YouTube searches across all callers.</summary>
+    public RateLimitRule GlobalSearch { get; set; } = new() { PermitLimit = 200, WindowSeconds = 600 };
+
+    /// <summary>Process-wide cap for YouTube downloads across all callers.</summary>
+    public RateLimitRule GlobalDownload { get; set; } = new() { PermitLimit = 60, WindowSeconds = 600 };
+
+    /// <summary>Process-wide cap for file uploads across all callers.</summary>
+    public RateLimitRule GlobalUpload { get; set; } = new() { PermitLimit = 60, WindowSeconds = 600 };
+
+    /// <summary>Process-wide cap for audio processing/cut exports across all callers.</summary>
+    public RateLimitRule GlobalProcess { get; set; } = new() { PermitLimit = 150, WindowSeconds = 600 };
+
     public bool IsValid(out string? error)
     {
         if (!Enabled)
@@ -34,9 +49,14 @@ public sealed class RateLimitOptions
         }
 
         if (!ValidateRule(Search, nameof(Search), out error)
+            || !ValidateRule(GuestSearch, nameof(GuestSearch), out error)
             || !ValidateRule(Download, nameof(Download), out error)
             || !ValidateRule(Upload, nameof(Upload), out error)
-            || !ValidateRule(Process, nameof(Process), out error))
+            || !ValidateRule(Process, nameof(Process), out error)
+            || !ValidateRule(GlobalSearch, nameof(GlobalSearch), out error)
+            || !ValidateRule(GlobalDownload, nameof(GlobalDownload), out error)
+            || !ValidateRule(GlobalUpload, nameof(GlobalUpload), out error)
+            || !ValidateRule(GlobalProcess, nameof(GlobalProcess), out error))
         {
             return false;
         }

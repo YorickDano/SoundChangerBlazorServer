@@ -9,10 +9,12 @@ namespace SoundChanger.Tests.Testing.Fakes;
 internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
 {
     private int _downloadCalls;
+    private int _getVideoCalls;
     private int _searchCalls;
     private int _playlistCalls;
 
     public int DownloadCalls => Volatile.Read(ref _downloadCalls);
+    public int GetVideoCalls => Volatile.Read(ref _getVideoCalls);
     public int SearchCalls => Volatile.Read(ref _searchCalls);
     public int PlaylistCalls => Volatile.Read(ref _playlistCalls);
 
@@ -21,10 +23,12 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
     public string? LastSearchQuery { get; private set; }
 
     public (YoutubeVideo Video, string FilePath) DownloadResult { get; set; } = (new YoutubeVideo(), string.Empty);
+    public YoutubeVideo? VideoResult { get; set; }
     public IReadOnlyList<YoutubeVideo> SearchResults { get; set; } = [];
     public YoutubePlaylist PlaylistResult { get; set; } = new();
 
     public Func<string, string, CancellationToken, Task<(YoutubeVideo Video, string FilePath)>>? OnDownload { get; set; }
+    public Func<string, CancellationToken, Task<YoutubeVideo?>>? OnGetVideo { get; set; }
     public Func<string, CancellationToken, Task<IReadOnlyList<YoutubeVideo>>>? OnSearch { get; set; }
     public Func<string, CancellationToken, Task<YoutubePlaylist>>? OnGetPlaylist { get; set; }
 
@@ -65,6 +69,18 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
         return OnDownload is not null
             ? OnDownload(videoId, outputDirectory, cancellationToken)
             : Task.FromResult(DownloadResult);
+    }
+
+    public Task<YoutubeVideo?> GetVideoAsync(
+        string videoId,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _getVideoCalls);
+        LastVideoId = videoId;
+
+        return OnGetVideo is not null
+            ? OnGetVideo(videoId, cancellationToken)
+            : Task.FromResult(VideoResult);
     }
 
     public Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(

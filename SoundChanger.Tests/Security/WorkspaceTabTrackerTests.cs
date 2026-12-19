@@ -53,6 +53,46 @@ public class WorkspaceTabTrackerTests
         Assert.Equal(0, workspace.ActiveTabs);
     }
 
+    [Fact]
+    public async Task GuestCircuitLimiter_RejectsExcessGuestCircuitsPerIpAndReleasesOnClose()
+    {
+        var limits = TestOptions.AudioLimits(o => o.MaxGuestCircuitsPerIp = 2);
+        using var workspaces = new TestWorkspaceManager(limits: limits);
+        var limiter = new GuestCircuitLimiter(limits);
+        var ct = TestContext.Current.CancellationToken;
+
+        var guestKey = SoundChanger.Core.Tenancy.WorkspaceKey.CreateGuest();
+        var guestPrincipal = TestUsers.Guest(guestKey, clientIp: "203.0.113.10");
+
+        using var ctx1 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
+        using var ctx2 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
+        using var ctx3 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
+        using var tracker1 = new WorkspaceTabTracker(ctx1, workspaces.Instance, limiter);
+        using var tracker2 = new WorkspaceTabTracker(ctx2, workspaces.Instance, limiter);
+        using var tracker3 = new WorkspaceTabTracker(ctx3, workspaces.Instance, limiter);
+
+        await tracker1.OnCircuitOpenedAsync(null!, ct);
+        await tracker2.OnCircuitOpenedAsync(null!, ct);
+        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+
+        await Assert.ThrowsAsync<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+            tracker3.OnCircuitOpenedAsync(null!, ct));
+        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+
+        // Closing one circuit frees a slot for the next guest circuit.
+        await tracker1.OnCircuitClosedAsync(null!, ct);
+        Assert.Equal(1, limiter.GetActiveCount("203.0.113.10"));
+        await tracker3.OnCircuitOpenedAsync(null!, ct);
+        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+
+        // Signed-in users are never blocked by the guest circuit cap.
+        var userPrincipal = TestUsers.Authenticated("google:1", clientIp: "203.0.113.10");
+        using var userCtx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(userPrincipal));
+        using var userTracker = new WorkspaceTabTracker(userCtx, workspaces.Instance, limiter);
+        await userTracker.OnCircuitOpenedAsync(null!, ct);
+        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+    }
+
     private sealed class DeferredAuthStateProvider(Task<AuthenticationState> task) : AuthenticationStateProvider
     {
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => task;

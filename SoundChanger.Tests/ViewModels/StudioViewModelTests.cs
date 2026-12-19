@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Components.Forms;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -156,7 +158,11 @@ public class StudioViewModelTests
     public async Task SearchYoutubeAsync_ShowsInlineErrorWhenRateLimited()
     {
         using var harness = new StudioTestHarness()
-            .WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+            .WithRateLimit(o =>
+            {
+                o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
+                o.GuestSearch = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
+            });
         var vm = harness.ViewModel;
 
         vm.YoutubeSearchQuery = "synthwave";
@@ -272,5 +278,74 @@ public class StudioViewModelTests
         Assert.NotNull(vm.UploadError);
         Assert.Contains("one audio file", vm.UploadError, StringComparison.OrdinalIgnoreCase);
         Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task RequireSignInForDownloads_BlocksGuestDownloadAndExportButAllowsSignedInUser()
+    {
+        using var guestHarness = new StudioTestHarness();
+        guestHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        guestHarness.Workspace.AddWaveTrack("source.wav", seconds: 0.5);
+        await guestHarness.ViewModel.InitializeAsync(null);
+
+        await guestHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
+        Assert.NotNull(guestHarness.ViewModel.YoutubeSearchError);
+        Assert.Contains("sign in", guestHarness.ViewModel.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+
+        await guestHarness.ViewModel.ApplyEffectsAsync();
+        Assert.NotNull(guestHarness.ViewModel.EffectsError);
+        Assert.Contains("sign in", guestHarness.ViewModel.EffectsError, StringComparison.OrdinalIgnoreCase);
+
+        using var userHarness = new StudioTestHarness().WithUser(FakeUserContext.Authenticated("google:member-1"));
+        userHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        var downloadedPath = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(userHarness.Workspace.RootPath, "yt.wav", seconds: 0.5);
+        userHarness.Downloader.WithDownloadResult(new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Allowed Song" }, downloadedPath);
+
+        await userHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
+        Assert.Null(userHarness.ViewModel.YoutubeSearchError);
+        Assert.Equal(1, userHarness.Downloader.DownloadCalls);
+
+        userHarness.ViewModel.Settings.OutputFormat = AudioOutputFormat.Wav;
+        await userHarness.ViewModel.ApplyEffectsAsync();
+        Assert.Null(userHarness.ViewModel.EffectsError);
+        Assert.Equal(2, userHarness.Workspace.AudioService.GetTracks().Count);
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_ResolvesDirectVideoUrlViaGetVideoWithoutCallingSearch()
+    {
+        using var harness = new StudioTestHarness();
+        harness.Downloader.VideoResult = new YoutubeVideo
+        {
+            Id = "dQw4w9WgXcQ",
+            Title = "Direct Video",
+            Url = YoutubeIds.VideoUrl("dQw4w9WgXcQ")
+        };
+
+        var vm = harness.ViewModel;
+        vm.YoutubeSearchQuery = "https://youtu.be/dQw4w9WgXcQ?si=" + new string('x', 180);
+        await vm.SearchYoutubeAsync();
+
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.Equal(1, harness.Downloader.GetVideoCalls);
+        Assert.Equal(0, harness.Downloader.SearchCalls);
+        Assert.Equal("dQw4w9WgXcQ", harness.Downloader.LastVideoId);
+        var result = Assert.Single(vm.YoutubeSearchResults!);
+        Assert.Equal("Direct Video", result.Title);
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_RejectsOverlongFreeTextQuery()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+        vm.YoutubeSearchQuery = new string('a', YoutubeApiOptions.MaxSearchQueryLength + 1);
+
+        await vm.SearchYoutubeAsync();
+
+        Assert.NotNull(vm.YoutubeSearchError);
+        Assert.Contains("too long", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, harness.Downloader.SearchCalls);
+        Assert.Equal(0, harness.Downloader.GetVideoCalls);
     }
 }

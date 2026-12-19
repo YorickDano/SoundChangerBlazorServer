@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -30,6 +31,7 @@ public sealed class CutterViewModel : IDisposable
     private readonly ILogger<CutterViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
+    private readonly AccessOptions _accessOptions;
     private readonly List<AudioFile> _savedCuts = [];
     private readonly ViewModelCancellation _lifetime = new();
 
@@ -39,7 +41,8 @@ public sealed class CutterViewModel : IDisposable
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
-        ILogger<CutterViewModel>? logger = null)
+        ILogger<CutterViewModel>? logger = null,
+        IOptions<AccessOptions>? accessOptions = null)
     {
         _cutterService = cutterService ?? throw new ArgumentNullException(nameof(cutterService));
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
@@ -47,6 +50,7 @@ public sealed class CutterViewModel : IDisposable
         _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<CutterViewModel>.Instance;
+        _accessOptions = accessOptions?.Value ?? new AccessOptions();
     }
 
     public event Action? StateChanged;
@@ -311,6 +315,8 @@ public sealed class CutterViewModel : IDisposable
                 Mp3BitrateKbps = Mp3BitrateKbps
             };
 
+            _accessOptions.EnsureDownloadAllowed(_userContext.Current);
+
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 
             var cut = await _cutterService.CutAsync(CurrentFile, settings, linkedCts.Token);
@@ -335,7 +341,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not cut the audio file.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not cut audio file '{FilePath}' (ref: {CorrelationId}).", CurrentFile.FullPath, correlationId);
+            _logger.LogWarning(ex, "Could not cut audio file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(CurrentFile.FileName), correlationId);
         }
         finally
         {
@@ -448,7 +454,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not delete the selected cut.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not delete cut file '{FilePath}' (ref: {CorrelationId}).", cut.FullPath, correlationId);
+            _logger.LogWarning(ex, "Could not delete cut file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(cut.FileName), correlationId);
             StateChanged?.Invoke();
         }
     }

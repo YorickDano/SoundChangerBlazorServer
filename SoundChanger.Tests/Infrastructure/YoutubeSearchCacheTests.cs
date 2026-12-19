@@ -171,4 +171,91 @@ public class YoutubeSearchCacheTests
         Assert.Equal(["track-1"], third);
         Assert.Equal(2, calls);
     }
+
+    [Fact]
+    public void BuildMusicSearchCacheKey_NormalizesQueryAndPreservesCaseSensitivePageToken()
+    {
+        var k1 = YoutubeSearchCache.BuildMusicSearchCacheKey("  LoFi  Mix ", 25, "AbC123");
+        var k2 = YoutubeSearchCache.BuildMusicSearchCacheKey("lofi mix", 25, "AbC123");
+        var k3 = YoutubeSearchCache.BuildMusicSearchCacheKey("lofi mix", 25, "abc123");
+        var k4 = YoutubeSearchCache.BuildMusicSearchCacheKey("lofi mix", 25, null);
+
+        Assert.Equal(k1, k2);
+        Assert.NotEqual(k1, k3);
+        Assert.NotEqual(k1, k4);
+    }
+
+    [Fact]
+    public async Task GetOrCreateAsync_CachesEmptyResultsUsingGetCacheDuration()
+    {
+        using var cache = new YoutubeSearchCache(
+            duration: TimeSpan.FromMinutes(30),
+            emptyDuration: TimeSpan.FromMinutes(5));
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+
+        var first = await cache.GetOrCreateAsync(
+            "yt:search:video:empty",
+            () =>
+            {
+                calls++;
+                return Task.FromResult(Array.Empty<string>());
+            },
+            ct,
+            getCacheDuration: items => items.Length > 0 ? cache.DefaultCacheDuration : cache.EmptyCacheDuration);
+
+        var second = await cache.GetOrCreateAsync(
+            "yt:search:video:empty",
+            () =>
+            {
+                calls++;
+                return Task.FromResult(new[] { "reloaded" });
+            },
+            ct,
+            getCacheDuration: items => items.Length > 0 ? cache.DefaultCacheDuration : cache.EmptyCacheDuration);
+
+        Assert.Empty(first);
+        Assert.Empty(second);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task GetOrCreateCancellableAsync_CancelsUnderlyingWorkOnlyWhenZeroWaitersRemain()
+    {
+        using var cache = new YoutubeSearchCache();
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var underlyingCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var waiter1Cts = new CancellationTokenSource();
+        using var waiter2Cts = new CancellationTokenSource();
+
+        Task<string> Factory(CancellationToken flightCt)
+        {
+            started.TrySetResult();
+            flightCt.Register(() => underlyingCancelled.TrySetResult());
+            return Task.Delay(Timeout.InfiniteTimeSpan, flightCt).ContinueWith(_ => "done", TaskScheduler.Default);
+        }
+
+        var task1 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter1Cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+        var task2 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter2Cts.Token);
+
+        // Cancelling waiter 1 must NOT cancel the shared flight while waiter 2 is still waiting.
+        await waiter1Cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task1);
+        Assert.False(underlyingCancelled.Task.IsCompleted);
+
+        // Cancelling the last remaining waiter cancels the underlying flight immediately.
+        await waiter2Cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task2);
+        await underlyingCancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+
+        // Subsequent caller starts a fresh flight cleanly.
+        var recovered = await cache.GetOrCreateCancellableAsync(
+            "yt:search:playlist:id:PLcancel",
+            _ => Task.FromResult("fresh"),
+            ct);
+        Assert.Equal("fresh", recovered);
+    }
 }

@@ -123,7 +123,7 @@ public sealed class AudioUploadService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to process uploaded audio file '{FileName}'.", originalName);
+            _logger.LogWarning(ex, "Failed to process uploaded audio file ({FileSummary}).", LogRedaction.Summarize(originalName));
             CleanupOutputFiles(mp3Path, wavPath);
             throw;
         }

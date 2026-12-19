@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
+using NSubstitute;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Harnesses;
@@ -103,5 +104,49 @@ public class GoogleSignInHandlerTests
 
         Assert.True(failureContext.Result?.Handled == true);
         Assert.Equal(expectedLocation, httpContext.Response.Headers.Location.ToString());
+    }
+
+    [Fact]
+    public async Task HandleCreatingTicketAsync_AndRemoteFailure_LogWarningsWithoutRawEmail()
+    {
+        var messages = new List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)>();
+        var logger = new RecordingLogger(messages);
+        var loggerFactory = NSubstitute.Substitute.For<Microsoft.Extensions.Logging.ILoggerFactory>();
+        loggerFactory.CreateLogger(NSubstitute.Arg.Any<string>()).Returns(logger);
+
+        using var harness = new GoogleSignInTestHarness(
+            o => o.AllowedEmails = ["owner@example.com"],
+            loggerFactory);
+        var httpContext = harness.CreateHttpContext();
+        const string deniedEmail = "intruder@example.com";
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "blocked-sub"),
+            new Claim(ClaimTypes.Email, deniedEmail)
+        ], "Google");
+
+        var ticketContext = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub"}""");
+        await GoogleSignInHandler.HandleCreatingTicketAsync(ticketContext);
+
+        var failureContext = harness.CreateRemoteFailureContext(httpContext);
+        await GoogleSignInHandler.HandleRemoteFailureAsync(failureContext);
+
+        Assert.Equal(2, messages.Count(m => m.Level == Microsoft.Extensions.Logging.LogLevel.Warning));
+        Assert.All(messages, m => Assert.DoesNotContain(deniedEmail, m.Message, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(messages, m => m.Message.Contains("sha256=", StringComparison.Ordinal));
+    }
+
+    private sealed class RecordingLogger(List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> entries)
+        : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            entries.Add((logLevel, formatter(state, exception)));
     }
 }

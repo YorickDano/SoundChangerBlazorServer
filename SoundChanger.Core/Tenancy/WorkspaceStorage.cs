@@ -16,7 +16,7 @@ internal sealed class WorkspaceStorage
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;
     private readonly Func<IReadOnlySet<string>> _getReferencedPaths;
-    private readonly Action<long>? _ensureGlobalCapacity;
+    private readonly Action<long, bool>? _ensureGlobalCapacity;
     private readonly Func<string, long?> _getAvailableFreeSpace;
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
@@ -30,7 +30,7 @@ internal sealed class WorkspaceStorage
         AudioLimitsOptions limits,
         TimeProvider timeProvider,
         Func<IReadOnlySet<string>> getReferencedPaths,
-        Action<long>? ensureGlobalCapacity = null,
+        Action<long, bool>? ensureGlobalCapacity = null,
         Func<string, long?>? getAvailableFreeSpace = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
@@ -60,7 +60,9 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public long CachedCommittedBytes => CachedUsedBytes + Interlocked.Read(ref _reservedBytes);
+    public long ReservedBytes => Interlocked.Read(ref _reservedBytes);
+
+    public long CachedCommittedBytes => CachedUsedBytes + ReservedBytes;
 
     public event Action? StorageChanged;
 
@@ -211,7 +213,7 @@ internal sealed class WorkspaceStorage
         // cross-workspace cleanup can never invert lock ordering with another workspace's _quotaLock.
         if (incoming > 0)
         {
-            _ensureGlobalCapacity?.Invoke(incoming);
+            _ensureGlobalCapacity?.Invoke(incoming, false);
             EnsureHostFreeDiskSpace(incoming);
         }
     }
@@ -241,7 +243,7 @@ internal sealed class WorkspaceStorage
         {
             try
             {
-                _ensureGlobalCapacity?.Invoke(reserve);
+                _ensureGlobalCapacity?.Invoke(reserve, true);
                 EnsureHostFreeDiskSpace(reserve);
             }
             catch
@@ -351,7 +353,7 @@ internal sealed class WorkspaceStorage
 
             var fullPath = Path.GetFullPath(file.FullName);
 
-            if (referenced.Contains(fullPath) || reserved.Contains(fullPath))
+            if (referenced.Contains(fullPath) || IsPathReserved(fullPath, reserved))
             {
                 continue;
             }
@@ -383,7 +385,62 @@ internal sealed class WorkspaceStorage
             }
         }
 
+        PruneEmptyStagingDirectories(reserved);
+
         return new FileCleanupResult(removed, freed);
+    }
+
+    private void PruneEmptyStagingDirectories(IReadOnlySet<string> reserved)
+    {
+        var stagingRoot = Path.Combine(RootPath, ".dl");
+        if (!Directory.Exists(stagingRoot))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var subDir in new DirectoryInfo(stagingRoot).EnumerateDirectories())
+            {
+                var fullSubDir = Path.GetFullPath(subDir.FullName);
+                if (IsPathReserved(fullSubDir, reserved))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (!subDir.EnumerateFileSystemInfos().Any())
+                    {
+                        subDir.Delete(recursive: false);
+                    }
+                }
+                catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static bool IsPathReserved(string fullPath, IReadOnlySet<string> reserved)
+    {
+        if (reserved.Contains(fullPath))
+        {
+            return true;
+        }
+
+        foreach (var entry in reserved)
+        {
+            if (WorkspacePathGuard.IsWithinRoot(entry, fullPath))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void EnsureHostFreeDiskSpace(long requiredBytes)

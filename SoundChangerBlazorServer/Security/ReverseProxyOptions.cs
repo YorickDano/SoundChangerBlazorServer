@@ -10,13 +10,20 @@ public sealed class ReverseProxyOptions
 
     public bool Enabled { get; set; }
 
+    /// <summary>
+    /// Opt-in fail-fast guard: when true and <see cref="Enabled"/> is false,
+    /// anonymous guest requests carrying <c>X-Forwarded-For</c> are rejected with HTTP 403
+    /// instead of only logging a warning.
+    /// </summary>
+    public bool RejectUnconfiguredForwardedHeaders { get; set; }
+
     public int ForwardLimit { get; set; } = 1;
 
     public string[] KnownProxies { get; set; } = [];
 
     public string[] KnownNetworks { get; set; } = [];
 
-    public ForwardedHeadersOptions? BuildForwardedHeadersOptions()
+    public ForwardedHeadersOptions? BuildForwardedHeadersOptions(string? allowedHostsConfig = null)
     {
         if (!Enabled)
         {
@@ -28,16 +35,27 @@ public sealed class ReverseProxyOptions
             throw new InvalidOperationException(error);
         }
 
+        var allowedHosts = ParseAllowedHosts(allowedHostsConfig);
+        var headers = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        if (allowedHosts.Count > 0)
+        {
+            headers |= ForwardedHeaders.XForwardedHost;
+        }
+
         var options = new ForwardedHeadersOptions
         {
-            ForwardedHeaders = ForwardedHeaders.XForwardedFor
-                | ForwardedHeaders.XForwardedProto
-                | ForwardedHeaders.XForwardedHost,
+            ForwardedHeaders = headers,
             ForwardLimit = Math.Max(1, ForwardLimit)
         };
 
         options.KnownProxies.Clear();
         options.KnownIPNetworks.Clear();
+        options.AllowedHosts.Clear();
+
+        foreach (var host in allowedHosts)
+        {
+            options.AllowedHosts.Add(host);
+        }
 
         foreach (var proxy in proxies)
         {
@@ -50,6 +68,28 @@ public sealed class ReverseProxyOptions
         }
 
         return options;
+    }
+
+    private static List<string> ParseAllowedHosts(string? allowedHostsConfig)
+    {
+        if (string.IsNullOrWhiteSpace(allowedHostsConfig))
+        {
+            return [];
+        }
+
+        var result = new List<string>();
+        foreach (var raw in allowedHostsConfig.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (raw == "*")
+            {
+                // Wildcard AllowedHosts must never authorize arbitrary X-Forwarded-Host spoofing.
+                return [];
+            }
+
+            result.Add(raw);
+        }
+
+        return result;
     }
 
     internal bool TryParseEndpoints(
