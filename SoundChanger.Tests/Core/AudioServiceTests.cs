@@ -72,7 +72,10 @@ public class AudioServiceTests
         var loaded = await service.LoadYoutubeVideoAsync("video-id", TestContext.Current.CancellationToken);
 
         Assert.True(loaded);
-        Assert.Equal(Path.GetFullPath(dir.RootPath), downloader.LastOutputDirectory);
+        Assert.StartsWith(
+            Path.Combine(Path.GetFullPath(dir.RootPath), ".dl") + Path.DirectorySeparatorChar,
+            downloader.LastOutputDirectory,
+            StringComparison.OrdinalIgnoreCase);
         Assert.Single(service.GetTracks());
         var current = service.GetCurrentTrack()!;
         Assert.Equal("video-id", current.VideoId);
@@ -360,6 +363,49 @@ public class AudioServiceTests
         var reEdited = testWs.AudioService.GetCurrentTrack()!;
         Assert.NotEqual(processed.Id, reEdited.Id);
         Assert.InRange(reEdited.Duration.TotalSeconds, 2.5, 3.6);
+    }
+
+    [Fact]
+    public async Task LoadYoutubeVideoAsync_CleansStagingOnFailureAndAvoidsRootFilenameCollision()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var userUpload = testWs.AddMp3StubTrack("dQw4w9WgXcQ.mp3", sizeBytes: 1024);
+
+        string? capturedStagingDir = null;
+        testWs.Downloader.OnDownload = (_, stagingDir, _) =>
+        {
+            capturedStagingDir = stagingDir;
+            File.WriteAllBytes(Path.Combine(stagingDir, "dQw4w9WgXcQ.webm"), new byte[2048]);
+            File.WriteAllBytes(Path.Combine(stagingDir, "dQw4w9WgXcQ.mp3.part"), new byte[512]);
+            throw new OperationCanceledException("Simulated cancel");
+        };
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            testWs.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct));
+
+        Assert.NotNull(capturedStagingDir);
+        Assert.False(Directory.Exists(capturedStagingDir));
+        Assert.Empty(testWs.UserWorkspace.GetReservedPaths());
+        Assert.True(File.Exists(userUpload.FullPath));
+
+        // Now simulate a successful download into staging when <id>.mp3 already exists in workspace root.
+        testWs.Downloader.OnDownload = (videoId, stagingDir, _) =>
+        {
+            capturedStagingDir = stagingDir;
+            var path = Path.Combine(stagingDir, $"{videoId}.mp3");
+            File.WriteAllBytes(path, new byte[4096]);
+            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Downloaded Song" }, path));
+        };
+
+        var loaded = await testWs.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
+        Assert.True(loaded);
+        Assert.False(Directory.Exists(capturedStagingDir));
+        Assert.Equal(2, testWs.AudioService.GetTracks().Count);
+        var current = testWs.AudioService.GetCurrentTrack()!;
+        Assert.Equal("dQw4w9WgXcQ_2", current.FileNameWithoutExtension);
+        Assert.True(File.Exists(current.FullPath));
+        Assert.Equal(1024, new FileInfo(userUpload.FullPath).Length);
     }
 
     private static AudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null) =>

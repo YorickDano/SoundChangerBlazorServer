@@ -19,6 +19,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeSearchCache _searchCache;
     private readonly YoutubeQuotaBudget? _quotaBudget;
+    private readonly AudioJobScheduler? _jobScheduler;
     private readonly YoutubeApiOptions _apiOptions;
     private readonly AudioLimitsOptions _limits;
     private readonly string _ytDlpPath;
@@ -35,7 +36,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         AudioLimitsOptions? limits = null,
         ExternalToolsOptions? externalTools = null,
         ILogger<YoutubeDownloader>? logger = null,
-        YoutubeQuotaBudget? quotaBudget = null)
+        YoutubeQuotaBudget? quotaBudget = null,
+        AudioJobScheduler? jobScheduler = null)
     {
         ArgumentNullException.ThrowIfNull(youtubeApiOptions);
         ArgumentNullException.ThrowIfNull(youtubeDownloaderOptions);
@@ -44,6 +46,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         _youtubeService = youtubeService ?? throw new ArgumentNullException(nameof(youtubeService));
         _searchCache = searchCache ?? throw new ArgumentNullException(nameof(searchCache));
         _quotaBudget = quotaBudget;
+        _jobScheduler = jobScheduler;
         _baseVideoUrl = youtubeDownloaderOptions.Value.BaseVideoUrl;
         _basePlaylistUrl = youtubeDownloaderOptions.Value.BasePlaylistUrl;
         _limits = limits ?? new AudioLimitsOptions();
@@ -80,25 +83,36 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         YoutubeDownloadPolicy.EnsureDownloadAllowed(duration, liveBroadcastContent, _limits);
 
         Directory.CreateDirectory(outputDirectory);
-        var youtubeDl = CreateYoutubeDl(outputDirectory);
-        var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
+        var stagingDir = Path.Combine(outputDirectory, ".dl", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stagingDir);
 
-        var result = await youtubeDl.RunAudioDownload(
-            YoutubeIds.VideoUrl(videoId, _baseVideoUrl),
-            audioFormat,
-            cancellationToken,
-            overrideOptions: overrides).ConfigureAwait(false);
-
-        if (!result.Success || string.IsNullOrWhiteSpace(result.Data) || !File.Exists(result.Data))
+        try
         {
-            _logger.LogWarning(
-                "yt-dlp failed to download YouTube video '{VideoId}': {ErrorOutput}",
-                videoId,
-                FormatErrorOutput(result.ErrorOutput));
-            throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
-        }
+            var youtubeDl = CreateYoutubeDl(stagingDir);
+            var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
 
-        return (video, result.Data);
+            var result = await youtubeDl.RunAudioDownload(
+                YoutubeIds.VideoUrl(videoId, _baseVideoUrl),
+                audioFormat,
+                cancellationToken,
+                overrideOptions: overrides).ConfigureAwait(false);
+
+            if (!result.Success || string.IsNullOrWhiteSpace(result.Data) || !File.Exists(result.Data))
+            {
+                _logger.LogWarning(
+                    "yt-dlp failed to download YouTube video '{VideoId}': {ErrorOutput}",
+                    videoId,
+                    FormatErrorOutput(result.ErrorOutput));
+                throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
+            }
+
+            var finalPath = MoveToOutputDirectory(result.Data, outputDirectory);
+            return (video, finalPath);
+        }
+        finally
+        {
+            TryDeleteDirectory(stagingDir);
+        }
     }
 
     public async Task<YoutubeVideo?> GetVideoAsync(
@@ -173,9 +187,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 cancellationToken).ConfigureAwait(false);
         }
 
-        return await _searchCache.GetOrCreateAsync(
+        return await _searchCache.GetOrCreateCancellableAsync(
             YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
-            () => FetchPlaylistByIdAsync(playlistId, CancellationToken.None),
+            ct => FetchPlaylistByIdAsync(playlistId, ct),
             cancellationToken,
             shouldCache: static playlist => playlist.Videos.Count > 0).ConfigureAwait(false);
     }
@@ -299,21 +313,26 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         string playlistId,
         CancellationToken cancellationToken)
     {
-        var youtubeDl = CreateYoutubeDl(outputDirectory: null);
-        var result = await AsyncTimeout.RunAsync(
-            _limits.DownloadTimeout,
-            ct => youtubeDl.RunVideoDataFetch(
-                _basePlaylistUrl + Uri.EscapeDataString(playlistId),
-                ct,
-                overrideOptions: YoutubeDownloadPolicy.BuildPlaylistOptions()),
-            timeout =>
-            {
-                _logger.LogWarning(
-                    "yt-dlp timed out trying to fetch YouTube playlist '{PlaylistId}' after {Timeout}.",
-                    playlistId,
-                    timeout);
-                return AudioLimitExceededException.DownloadTimedOut(timeout);
-            },
+        var result = await RunDownloadLaneAsync(
+            ct => AsyncTimeout.RunAsync(
+                _limits.DownloadTimeout,
+                timeoutCt =>
+                {
+                    var youtubeDl = CreateYoutubeDl(outputDirectory: null);
+                    return youtubeDl.RunVideoDataFetch(
+                        _basePlaylistUrl + Uri.EscapeDataString(playlistId),
+                        timeoutCt,
+                        overrideOptions: YoutubeDownloadPolicy.BuildPlaylistOptions(_limits));
+                },
+                timeout =>
+                {
+                    _logger.LogWarning(
+                        "yt-dlp timed out trying to fetch YouTube playlist '{PlaylistId}' after {Timeout}.",
+                        playlistId,
+                        timeout);
+                    return AudioLimitExceededException.DownloadTimedOut(timeout);
+                },
+                ct),
             cancellationToken).ConfigureAwait(false);
 
         if (!result.Success || result.Data?.Entries is null)
@@ -345,6 +364,52 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 .ToList()
                 .AsReadOnly()
         };
+    }
+
+    private Task<T> RunDownloadLaneAsync<T>(
+        Func<CancellationToken, Task<T>> job,
+        CancellationToken cancellationToken) =>
+        _jobScheduler is not null
+            ? _jobScheduler.RunUnscopedAsync(AudioJobKind.Download, job, cancellationToken)
+            : job(cancellationToken);
+
+    private static string MoveToOutputDirectory(string sourcePath, string outputDirectory)
+    {
+        var baseName = Path.GetFileNameWithoutExtension(sourcePath);
+        var extension = Path.GetExtension(sourcePath);
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            baseName = "download";
+        }
+
+        var candidate = Path.Combine(outputDirectory, baseName + extension);
+        var suffix = 1;
+        while (File.Exists(candidate))
+        {
+            candidate = Path.Combine(outputDirectory, $"{baseName}_{++suffix}{extension}");
+        }
+
+        File.Move(sourcePath, candidate);
+        return candidate;
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private YoutubeDL CreateYoutubeDl(string? outputDirectory)

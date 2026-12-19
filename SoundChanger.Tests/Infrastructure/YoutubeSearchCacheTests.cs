@@ -218,4 +218,44 @@ public class YoutubeSearchCacheTests
         Assert.Empty(second);
         Assert.Equal(1, calls);
     }
+
+    [Fact]
+    public async Task GetOrCreateCancellableAsync_CancelsUnderlyingWorkOnlyWhenZeroWaitersRemain()
+    {
+        using var cache = new YoutubeSearchCache();
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var underlyingCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var waiter1Cts = new CancellationTokenSource();
+        using var waiter2Cts = new CancellationTokenSource();
+
+        Task<string> Factory(CancellationToken flightCt)
+        {
+            started.TrySetResult();
+            flightCt.Register(() => underlyingCancelled.TrySetResult());
+            return Task.Delay(Timeout.InfiniteTimeSpan, flightCt).ContinueWith(_ => "done", TaskScheduler.Default);
+        }
+
+        var task1 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter1Cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+        var task2 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter2Cts.Token);
+
+        // Cancelling waiter 1 must NOT cancel the shared flight while waiter 2 is still waiting.
+        await waiter1Cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task1);
+        Assert.False(underlyingCancelled.Task.IsCompleted);
+
+        // Cancelling the last remaining waiter cancels the underlying flight immediately.
+        await waiter2Cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task2);
+        await underlyingCancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+
+        // Subsequent caller starts a fresh flight cleanly.
+        var recovered = await cache.GetOrCreateCancellableAsync(
+            "yt:search:playlist:id:PLcancel",
+            _ => Task.FromResult("fresh"),
+            ct);
+        Assert.Equal("fresh", recovered);
+    }
 }

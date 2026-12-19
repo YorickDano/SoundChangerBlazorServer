@@ -21,6 +21,7 @@ public sealed class YoutubeSearchCache : IDisposable
     private readonly TimeSpan _duration;
     private readonly TimeSpan _emptyDuration;
     private readonly ConcurrentDictionary<string, Lazy<Task<object>>> _inFlight = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CancellableFlight> _cancellableInFlight = new(StringComparer.Ordinal);
 
     public YoutubeSearchCache(
         int sizeLimit = DefaultSizeLimit,
@@ -144,7 +145,190 @@ public sealed class YoutubeSearchCache : IDisposable
         return (T)result;
     }
 
+    /// <summary>
+    /// Coalesces concurrent requests like <see cref="GetOrCreateAsync{T}"/> while tracking
+    /// active waiters: if every caller cancels before the load completes, the shared
+    /// <see cref="CancellationToken"/> passed to <paramref name="factory"/> is cancelled immediately.
+    /// </summary>
+    public async Task<T> GetOrCreateCancellableAsync<T>(
+        string key,
+        Func<CancellationToken, Task<T>> factory,
+        CancellationToken cancellationToken = default,
+        Func<T, bool>? shouldCache = null,
+        Func<T, TimeSpan?>? getCacheDuration = null)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(factory);
+
+        if (key.Length > MaxCacheableKeyLength)
+        {
+            return await factory(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
+        {
+            return cached;
+        }
+
+        CancellableFlight flight;
+        while (true)
+        {
+            flight = _cancellableInFlight.GetOrAdd(key, static _ => new CancellableFlight());
+            if (flight.TryAttachWaiter())
+            {
+                break;
+            }
+
+            // A preceding flight just transitioned to zero-waiter cancellation; replace it cleanly.
+            _cancellableInFlight.TryRemove(KeyValuePair.Create(key, flight));
+        }
+
+        try
+        {
+            var task = flight.StartOrGetTask(ct =>
+            {
+                var running = LoadAndCacheCancellableAsync(key, flight, factory, shouldCache, getCacheDuration, ct);
+                ObserveFault(running);
+                return running;
+            });
+
+            var result = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return (T)result;
+        }
+        finally
+        {
+            flight.ReleaseWaiter(() => _cancellableInFlight.TryRemove(KeyValuePair.Create(key, flight)));
+        }
+    }
+
     public void Dispose() => _cache.Dispose();
+
+    private async Task<object> LoadAndCacheCancellableAsync<T>(
+        string key,
+        CancellableFlight flight,
+        Func<CancellationToken, Task<T>> factory,
+        Func<T, bool>? shouldCache,
+        Func<T, TimeSpan?>? getCacheDuration,
+        CancellationToken cancellationToken)
+        where T : class
+    {
+        try
+        {
+            if (_cache.TryGetValue(key, out T? cached) && cached is not null)
+            {
+                return cached;
+            }
+
+            var value = await factory(cancellationToken).ConfigureAwait(false);
+            TimeSpan? ttl = getCacheDuration is not null
+                ? getCacheDuration(value)
+                : (shouldCache is null || shouldCache(value) ? _duration : null);
+
+            if (ttl is { Ticks: > 0 } effectiveTtl)
+            {
+                _cache.Set(key, value, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = effectiveTtl,
+                    Size = 1
+                });
+            }
+
+            return value;
+        }
+        finally
+        {
+            _cancellableInFlight.TryRemove(KeyValuePair.Create(key, flight));
+            flight.MarkCompleted();
+        }
+    }
+
+    private sealed class CancellableFlight
+    {
+        private readonly Lock _sync = new();
+        private readonly CancellationTokenSource _cts = new();
+        private Task<object>? _task;
+        private int _waiters;
+        private bool _completed;
+        private bool _cancelled;
+        private bool _disposed;
+
+        public bool TryAttachWaiter()
+        {
+            lock (_sync)
+            {
+                if (_cancelled || _disposed)
+                {
+                    return false;
+                }
+
+                _waiters++;
+                return true;
+            }
+        }
+
+        public Task<object> StartOrGetTask(Func<CancellationToken, Task<object>> starter)
+        {
+            lock (_sync)
+            {
+                return _task ??= starter(_cts.Token);
+            }
+        }
+
+        public void ReleaseWaiter(Action removeFromRegistry)
+        {
+            var shouldCancel = false;
+            var shouldDispose = false;
+
+            lock (_sync)
+            {
+                _waiters = Math.Max(0, _waiters - 1);
+                if (_waiters == 0)
+                {
+                    if (!_completed && !_cancelled)
+                    {
+                        _cancelled = true;
+                        shouldCancel = true;
+                    }
+                    else if (_completed && !_disposed)
+                    {
+                        _disposed = true;
+                        shouldDispose = true;
+                    }
+                }
+            }
+
+            if (shouldCancel)
+            {
+                removeFromRegistry();
+                _cts.Cancel();
+            }
+
+            if (shouldDispose)
+            {
+                _cts.Dispose();
+            }
+        }
+
+        public void MarkCompleted()
+        {
+            var shouldDispose = false;
+            lock (_sync)
+            {
+                _completed = true;
+                if (_waiters == 0 && !_disposed)
+                {
+                    _disposed = true;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                _cts.Dispose();
+            }
+        }
+    }
 
     private async Task<object> LoadAndCacheAsync<T>(
         string key,

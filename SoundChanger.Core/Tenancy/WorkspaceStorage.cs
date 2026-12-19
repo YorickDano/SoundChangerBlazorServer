@@ -351,7 +351,7 @@ internal sealed class WorkspaceStorage
 
             var fullPath = Path.GetFullPath(file.FullName);
 
-            if (referenced.Contains(fullPath) || reserved.Contains(fullPath))
+            if (referenced.Contains(fullPath) || IsPathReserved(fullPath, reserved))
             {
                 continue;
             }
@@ -384,6 +384,24 @@ internal sealed class WorkspaceStorage
         }
 
         return new FileCleanupResult(removed, freed);
+    }
+
+    private static bool IsPathReserved(string fullPath, IReadOnlySet<string> reserved)
+    {
+        if (reserved.Contains(fullPath))
+        {
+            return true;
+        }
+
+        foreach (var entry in reserved)
+        {
+            if (WorkspacePathGuard.IsWithinRoot(entry, fullPath))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void EnsureHostFreeDiskSpace(long requiredBytes)

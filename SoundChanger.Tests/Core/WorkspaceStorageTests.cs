@@ -306,4 +306,33 @@ public class WorkspaceStorageTests
         using var reservation = storage.ReserveSpace(2048);
         Assert.Equal(2048, storage.CachedCommittedBytes);
     }
+
+    [Fact]
+    public void DeleteUnusedFiles_ProtectsAllFilesUnderReservedDirectoryPrefix()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        using var testWs = new TestWorkspace(clock: clock);
+        var stagingDir = Path.Combine(testWs.RootPath, ".dl", "job-1");
+        Directory.CreateDirectory(stagingDir);
+
+        var webm = Path.Combine(stagingDir, "vid.webm");
+        var tempMp3 = Path.Combine(stagingDir, "vid.temp.mp3");
+        File.WriteAllBytes(webm, new byte[4096]);
+        File.WriteAllBytes(tempMp3, new byte[4096]);
+        var oldTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(10);
+        File.SetLastWriteTimeUtc(webm, oldTime);
+        File.SetLastWriteTimeUtc(tempMp3, oldTime);
+
+        testWs.UserWorkspace.ReservePaths(stagingDir);
+        var whileReserved = testWs.UserWorkspace.DeleteUnusedFiles(minAge: TimeSpan.Zero);
+        Assert.Equal(0, whileReserved.FilesRemoved);
+        Assert.True(File.Exists(webm));
+        Assert.True(File.Exists(tempMp3));
+
+        testWs.UserWorkspace.ReleaseReservedPaths(stagingDir);
+        var afterRelease = testWs.UserWorkspace.DeleteUnusedFiles(minAge: TimeSpan.Zero);
+        Assert.Equal(2, afterRelease.FilesRemoved);
+        Assert.False(File.Exists(webm));
+        Assert.False(File.Exists(tempMp3));
+    }
 }

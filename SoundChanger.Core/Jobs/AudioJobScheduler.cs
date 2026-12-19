@@ -69,6 +69,29 @@ public sealed class AudioJobScheduler : IDisposable
             throw AudioJobRejectedException.WorkspaceBusy();
         }
 
+        return await RunOnLaneAsync(kind, job, onStateChanged, cancellationToken, slot).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a shared/process-wide job (such as a cached playlist metadata fetch) on
+    /// <paramref name="kind"/>'s concurrency lane without occupying a single workspace's slot.
+    /// </summary>
+    public Task<T> RunUnscopedAsync<T>(
+        AudioJobKind kind,
+        Func<CancellationToken, Task<T>> job,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return RunOnLaneAsync(kind, job, onStateChanged: null, cancellationToken, slot: null);
+    }
+
+    private async Task<T> RunOnLaneAsync<T>(
+        AudioJobKind kind,
+        Func<CancellationToken, Task<T>> job,
+        Action<AudioJobState>? onStateChanged,
+        CancellationToken cancellationToken,
+        WorkspaceJobSlot? slot)
+    {
         var lane = GetLane(kind);
         var capacityReserved = false;
         var stateReported = false;
@@ -127,7 +150,10 @@ public sealed class AudioJobScheduler : IDisposable
             }
             finally
             {
-                _busySlots.TryRemove(slot, out _);
+                if (slot.HasValue)
+                {
+                    _busySlots.TryRemove(slot.Value, out _);
+                }
             }
         }
     }

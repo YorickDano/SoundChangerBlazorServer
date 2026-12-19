@@ -621,7 +621,8 @@ public sealed class AudioService : IAudioService
     private async Task<bool> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
     {
         // Fail fast before waiting in the download queue using MaxDownloadBytes as the estimate,
-        // then re-verify inside the slot and protect the downloaded file from eviction until registered.
+        // then reserve space + staging prefix inside the slot so concurrent cleanup cannot evict
+        // intermediate yt-dlp files and partial artifacts are always cleaned up in finally.
         var reserveEstimate = _limits.MaxDownloadBytes;
         _workspace?.EnsureSpaceAvailable(reserveEstimate);
 
@@ -630,30 +631,55 @@ public sealed class AudioService : IAudioService
         {
             var downloaded = await RunJobAsync<(YoutubeVideo Video, string FilePath)>(AudioJobKind.Download, async ct =>
             {
-                _workspace?.EnsureSpaceAvailable(reserveEstimate);
+                using var spaceReservation = _workspace?.ReserveSpace(reserveEstimate);
                 Directory.CreateDirectory(_workspaceRootPath);
 
-                var result = await _youtubeDownloader
-                    .DownloadAudioAsync(videoId, _workspaceRootPath, ct)
-                    .ConfigureAwait(false);
+                var stagingDir = Path.Combine(_workspaceRootPath, ".dl", Guid.NewGuid().ToString("N"));
+                _workspace?.ReservePaths(stagingDir);
 
-                if (!string.IsNullOrEmpty(result.FilePath))
+                try
                 {
-                    _workspace?.ReservePaths(result.FilePath);
+                    Directory.CreateDirectory(stagingDir);
+
+                    var result = await _youtubeDownloader
+                        .DownloadAudioAsync(videoId, stagingDir, ct)
+                        .ConfigureAwait(false);
+
+                    if (string.IsNullOrEmpty(result.FilePath))
+                    {
+                        return result;
+                    }
+
+                    var finalPath = MoveDownloadedFileToRoot(result.FilePath, stagingDir);
+                    Volatile.Write(ref reservedDownloadPath, finalPath);
+
+                    // Clean up staging remnants and release the upfront byte estimate before
+                    // verifying actual on-disk usage against the workspace quota.
+                    TryDeleteDirectory(stagingDir);
+                    spaceReservation?.Dispose();
+
                     try
                     {
-                        EnsureWithinQuotaOrDelete(result.FilePath);
+                        EnsureWithinQuotaOrDelete(finalPath);
                     }
                     catch
                     {
-                        ReleaseReservedPath(result.FilePath);
+                        var failedPath = Interlocked.Exchange(ref reservedDownloadPath, null);
+                        if (!string.IsNullOrEmpty(failedPath))
+                        {
+                            ReleaseReservedPath(failedPath);
+                        }
+
                         throw;
                     }
 
-                    Volatile.Write(ref reservedDownloadPath, result.FilePath);
+                    return (result.Video, finalPath);
                 }
-
-                return result;
+                finally
+                {
+                    TryDeleteDirectory(stagingDir);
+                    _workspace?.ReleaseReservedPaths(stagingDir);
+                }
             }, cancellationToken).ConfigureAwait(false);
 
             if (string.IsNullOrEmpty(downloaded.FilePath))
@@ -697,6 +723,69 @@ public sealed class AudioService : IAudioService
             {
                 ReleaseReservedPath(pathToRelease);
             }
+        }
+    }
+
+    private string MoveDownloadedFileToRoot(string downloadedFilePath, string stagingDir)
+    {
+        var fullDownloadedPath = Path.GetFullPath(downloadedFilePath);
+        if (!WorkspacePathGuard.IsWithinRoot(stagingDir, fullDownloadedPath))
+        {
+            // Already outside the staging folder (e.g., pre-populated test double path).
+            _workspace?.ReservePaths(fullDownloadedPath);
+            return fullDownloadedPath;
+        }
+
+        var baseName = Path.GetFileNameWithoutExtension(fullDownloadedPath);
+        var extension = Path.GetExtension(fullDownloadedPath);
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            baseName = "download";
+        }
+
+        var candidate = new AudioFile
+        {
+            DirectoryPath = _workspaceRootPath,
+            FileNameWithoutExtension = baseName,
+            Extension = extension
+        };
+
+        lock (_sync)
+        {
+            ReserveUniqueFileName(candidate);
+        }
+
+        var destinationPath = candidate.FullPath;
+
+        try
+        {
+            File.Move(fullDownloadedPath, destinationPath);
+            return destinationPath;
+        }
+        catch
+        {
+            StorageFileHelper.TryDeleteFile(destinationPath);
+            ReleaseReservedPath(destinationPath);
+            throw;
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 
