@@ -315,10 +315,7 @@ public sealed class CutterViewModel : IDisposable
                 Mp3BitrateKbps = Mp3BitrateKbps
             };
 
-            if (_accessOptions.RequireSignInForDownloads && !_userContext.Current.IsAuthenticated)
-            {
-                throw SignInRequiredException.ForDownloadsAndExports();
-            }
+            _accessOptions.EnsureDownloadAllowed(_userContext.Current);
 
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 

@@ -334,5 +334,33 @@ public class WorkspaceStorageTests
         Assert.Equal(2, afterRelease.FilesRemoved);
         Assert.False(File.Exists(webm));
         Assert.False(File.Exists(tempMp3));
+        Assert.False(Directory.Exists(stagingDir));
+    }
+
+    [Fact]
+    public void GuestStorageBudget_AccountsForInFlightReservationsAcrossGuests()
+    {
+        var limits = TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 2;
+            o.MaxGlobalStorageMegabytes = 2;
+            o.MaxGuestStoragePercent = 50; // 1 MB guest budget
+        });
+        using var manager = new TestWorkspaceManager(limits: limits);
+
+        var guestA = manager.CreateGuestWorkspace(out _);
+        guestA.OnTabOpened();
+        var guestB = manager.CreateGuestWorkspace(out _);
+        guestB.OnTabOpened();
+
+        // Guest A holds an in-flight 700 KB reservation with 0 bytes written to disk yet.
+        using var resA = guestA.ReserveSpace(700 * 1024);
+
+        // Guest B's 500 KB reservation would push combined guest reservations to 1200 KB > 1024 KB.
+        Assert.Throws<AudioLimitExceededException>(() => guestB.ReserveSpace(500 * 1024));
+
+        // After Guest A releases its reservation, Guest B succeeds.
+        resA.Dispose();
+        using var resB = guestB.ReserveSpace(500 * 1024);
     }
 }

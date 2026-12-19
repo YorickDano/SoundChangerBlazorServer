@@ -262,4 +262,23 @@ public class UserWorkspaceManagerTests
         Assert.DoesNotContain(userTracks, t => t.FileNameWithoutExtension == "older");
         Assert.True(userWs.GetUsedBytes() <= userWs.QuotaBytes);
     }
+
+    [Fact]
+    public void GetOrCreate_CollapsesNullClientIpIntoSharedPerIpLimit()
+    {
+        var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o =>
+        {
+            o.MaxGuestWorkspacesPerIp = 2;
+            o.MaxLiveGuestWorkspaces = 10;
+        });
+        using var workspaces = new TestWorkspaceManager(limits: limits);
+
+        var ws1 = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: null);
+        ws1.OnTabOpened();
+        var ws2 = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: "  ");
+        ws2.OnTabOpened();
+
+        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+            workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: null));
+    }
 }

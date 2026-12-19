@@ -135,6 +135,20 @@ public sealed class ActionRateLimiter : IDisposable
 
     private static TokenBucketRateLimiter CreateTokenBucket(RateLimitRule? rule)
     {
+        var schedule = ComputeBucketSchedule(rule);
+        return new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = schedule.TokenLimit,
+            TokensPerPeriod = schedule.TokensPerPeriod,
+            ReplenishmentPeriod = schedule.ReplenishmentPeriod,
+            QueueLimit = 0,
+            AutoReplenishment = false
+        });
+    }
+
+    private static (int TokenLimit, int TokensPerPeriod, TimeSpan ReplenishmentPeriod, TimeSpan SlidingExpiration)
+        ComputeBucketSchedule(RateLimitRule? rule)
+    {
         var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
         var windowSeconds = Math.Max(1, effectiveRule.WindowSeconds);
         var tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
@@ -156,14 +170,7 @@ public sealed class ActionRateLimiter : IDisposable
             tokensPerPeriod = Math.Max(1, (int)Math.Ceiling(tokenLimit / (window.TotalMilliseconds / 50.0)));
         }
 
-        return new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
-        {
-            TokenLimit = tokenLimit,
-            TokensPerPeriod = tokensPerPeriod,
-            ReplenishmentPeriod = replenishmentPeriod,
-            QueueLimit = 0,
-            AutoReplenishment = false
-        });
+        return (tokenLimit, tokensPerPeriod, replenishmentPeriod, window + TimeSpan.FromMinutes(1));
     }
 
     private sealed class CallerBucketCache : IDisposable
@@ -171,35 +178,14 @@ public sealed class ActionRateLimiter : IDisposable
         private readonly Lock _createLock = new();
         private readonly MemoryCache _cache;
         private readonly int _maxCallers;
-        private readonly int _tokenLimit;
-        private readonly int _tokensPerPeriod;
-        private readonly TimeSpan _replenishmentPeriod;
+        private readonly RateLimitRule? _rule;
         private readonly TimeSpan _slidingExpiration;
 
         public CallerBucketCache(RateLimitRule? rule, int maxCallers)
         {
-            var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
-            var windowSeconds = Math.Max(1, effectiveRule.WindowSeconds);
-
+            _rule = rule;
             _maxCallers = maxCallers;
-            _tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
-            var window = TimeSpan.FromSeconds(windowSeconds);
-
-            // Spread replenishment smoothly across the window (1 token per Window/PermitLimit,
-            // floored at 50 ms for high-rate rules) so callers cannot double-burst at window boundaries.
-            var periodMs = window.TotalMilliseconds / _tokenLimit;
-            if (periodMs >= 50)
-            {
-                _tokensPerPeriod = 1;
-                _replenishmentPeriod = TimeSpan.FromMilliseconds(periodMs);
-            }
-            else
-            {
-                _replenishmentPeriod = TimeSpan.FromMilliseconds(50);
-                _tokensPerPeriod = Math.Max(1, (int)Math.Ceiling(_tokenLimit / (window.TotalMilliseconds / 50.0)));
-            }
-
-            _slidingExpiration = window + TimeSpan.FromMinutes(1);
+            _slidingExpiration = ComputeBucketSchedule(rule).SlidingExpiration;
             _cache = new MemoryCache(new MemoryCacheOptions
             {
                 SizeLimit = maxCallers
@@ -229,14 +215,7 @@ public sealed class ActionRateLimiter : IDisposable
 
                 // AutoReplenishment = false avoids allocating a Timer per caller and lets us
                 // replenish on demand without disposal races when entries are evicted.
-                var created = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
-                {
-                    TokenLimit = _tokenLimit,
-                    TokensPerPeriod = _tokensPerPeriod,
-                    ReplenishmentPeriod = _replenishmentPeriod,
-                    QueueLimit = 0,
-                    AutoReplenishment = false
-                });
+                var created = CreateTokenBucket(_rule);
 
                 var entryOptions = new MemoryCacheEntryOptions
                 {

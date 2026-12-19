@@ -199,7 +199,9 @@ public sealed class CutterService
         var fullTarget = Path.GetFullPath(cut.FullPath);
         if (!WorkspacePathGuard.IsWithinRoot(_workspace.RootPath, fullTarget))
         {
-            _logger.LogWarning("Refused to delete file outside workspace audio root: '{FilePath}'.", fullTarget);
+            _logger.LogWarning(
+                "Refused to delete file outside workspace audio root ({FileSummary}).",
+                LogRedaction.Summarize(cut.FileName));
             return false;
         }
 
@@ -336,7 +338,10 @@ public sealed class CutterService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not read duration of '{FilePath}' for cutter.", snapshot.FullPath);
+                _logger.LogWarning(
+                    ex,
+                    "Could not read duration of audio file ({FileSummary}) for cutter.",
+                    LogRedaction.Summarize(snapshot.FileName));
                 return null;
             }
         }

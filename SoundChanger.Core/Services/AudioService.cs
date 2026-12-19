@@ -655,7 +655,7 @@ public sealed class AudioService : IAudioService
 
                     // Clean up staging remnants and release the upfront byte estimate before
                     // verifying actual on-disk usage against the workspace quota.
-                    TryDeleteDirectory(stagingDir);
+                    StorageFileHelper.TryDeleteDirectory(stagingDir);
                     spaceReservation?.Dispose();
 
                     try
@@ -677,7 +677,7 @@ public sealed class AudioService : IAudioService
                 }
                 finally
                 {
-                    TryDeleteDirectory(stagingDir);
+                    StorageFileHelper.TryDeleteDirectory(stagingDir);
                     _workspace?.ReleaseReservedPaths(stagingDir);
                 }
             }, cancellationToken).ConfigureAwait(false);
@@ -767,25 +767,6 @@ public sealed class AudioService : IAudioService
             StorageFileHelper.TryDeleteFile(destinationPath);
             ReleaseReservedPath(destinationPath);
             throw;
-        }
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
-        {
-            return;
-        }
-
-        try
-        {
-            Directory.Delete(path, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
         }
     }
 

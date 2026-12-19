@@ -25,7 +25,7 @@ public sealed class UserWorkspace : IUserWorkspace
         TimeProvider? timeProvider = null,
         AudioLimitsOptions? limits = null,
         AudioJobScheduler? jobScheduler = null,
-        Action<long>? ensureGlobalCapacity = null,
+        Action<long, bool>? ensureGlobalCapacity = null,
         string? ownerClientIp = null)
     {
         Tenancy.WorkspaceKey.ThrowIfInvalid(workspaceKey);
@@ -78,6 +78,8 @@ public sealed class UserWorkspace : IUserWorkspace
     public long QuotaBytes => _storage.QuotaBytes;
 
     public long CachedUsedBytes => _storage.CachedUsedBytes;
+
+    internal long ReservedBytes => _storage.ReservedBytes;
 
     internal long CachedCommittedBytes => _storage.CachedCommittedBytes;
 

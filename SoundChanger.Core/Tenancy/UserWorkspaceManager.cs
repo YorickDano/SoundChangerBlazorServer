@@ -13,6 +13,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
     private const int KeyLockStripeCount = 64;
+    public const string UnknownClientIpKey = "unknown";
 
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
@@ -63,7 +64,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
 
-        var normalizedIp = string.IsNullOrWhiteSpace(clientIp) ? null : clientIp.Trim();
+        // Collapse missing/whitespace IPs into one shared bucket matching GuestCircuitLimiter
+        // and ActionRateLimiter so null-IP callers cannot bypass MaxGuestWorkspacesPerIp.
+        var normalizedIp = string.IsNullOrWhiteSpace(clientIp) ? UnknownClientIpKey : clientIp.Trim();
 
         // Enforce live guest and per-IP workspace caps outside individual key locks so
         // evicting older guest workspaces preserves strict lock ordering (_guestCreationLock -> _keyLocks).
@@ -359,8 +362,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             _timeProvider,
             _limits,
             _jobScheduler,
-            additionalBytes => EnsureGlobalCapacity(workspaceKey, additionalBytes, isGuest),
-            ownerClientIp);
+            ensureGlobalCapacity: (additionalBytes, alreadyReserved) =>
+                EnsureGlobalCapacity(workspaceKey, additionalBytes, isGuest, alreadyReserved),
+            ownerClientIp: ownerClientIp);
     }
 
     private void EnsureGuestWorkspaceCapacityLocked(string incomingWorkspaceKey, string? clientIp)
@@ -558,7 +562,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return total;
     }
 
-    private void EnsureGlobalCapacity(string requestingWorkspaceKey, long additionalBytes, bool isGuest)
+    private void EnsureGlobalCapacity(
+        string requestingWorkspaceKey,
+        long additionalBytes,
+        bool isGuest,
+        bool alreadyReservedLocally)
     {
         var maxGlobalBytes = _limits.MaxGlobalStorageBytes;
         if (maxGlobalBytes <= 0)
@@ -567,41 +575,67 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
 
         var incoming = Math.Max(0, additionalBytes);
+        var uncountedIncoming = alreadyReservedLocally ? 0 : incoming;
 
         // Enforce the aggregate guest storage budget first so guests cannot crowd out signed-in users.
-        if (isGuest)
+        if (isGuest && _limits.MaxGuestStorageBytes > 0)
         {
-            EnsureGuestStorageCapacity(requestingWorkspaceKey, incoming);
+            EnsureCapacityBudget(
+                requestingWorkspaceKey,
+                uncountedIncoming,
+                _limits.MaxGuestStorageBytes,
+                guestsOnly: true);
         }
 
+        EnsureCapacityBudget(
+            requestingWorkspaceKey,
+            uncountedIncoming,
+            maxGlobalBytes,
+            guestsOnly: false);
+    }
+
+    private void EnsureCapacityBudget(
+        string requestingWorkspaceKey,
+        long uncountedIncoming,
+        long maxBytes,
+        bool guestsOnly)
+    {
         // Fast O(workspaces) in-memory check avoids walking the filesystem on the hot path
-        // while still accounting for in-flight space reservations across concurrent uploads.
+        // while accounting for in-flight space reservations across concurrent uploads.
         long cachedTotal = 0;
         foreach (var workspace in _workspaces.Values)
         {
+            if (guestsOnly && !workspace.IsGuest)
+            {
+                continue;
+            }
+
             cachedTotal += Math.Max(0, workspace.CachedCommittedBytes);
         }
 
-        if (cachedTotal + incoming <= maxGlobalBytes)
+        if (cachedTotal + uncountedIncoming <= maxBytes)
         {
             return;
         }
 
-        // Only verify from disk and reclaim unreferenced files / evict eligible guests when approaching the global cap.
+        // Only verify from disk and reclaim unreferenced files / evict eligible guests when approaching the cap.
         // Called strictly outside any workspace _quotaLock, so _globalCapacityLock cannot deadlock.
         lock (_globalCapacityLock)
         {
-            var totalUsed = StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
-            if (totalUsed + incoming <= maxGlobalBytes)
+            var committed = GetAuthoritativeCommittedBytes(guestsOnly);
+            if (committed + uncountedIncoming <= maxBytes)
             {
                 return;
             }
 
-            var needed = totalUsed + incoming - maxGlobalBytes;
+            var needed = committed + uncountedIncoming - maxBytes;
             long reclaimed = 0;
 
-            // Reclaim unreferenced files from guests first, then signed-in users.
-            foreach (var workspace in _workspaces.Values.OrderByDescending(static w => w.IsGuest))
+            var cleanupTargets = guestsOnly
+                ? _workspaces.Values.Where(static w => w.IsGuest)
+                : _workspaces.Values.OrderByDescending(static w => w.IsGuest);
+
+            foreach (var workspace in cleanupTargets)
             {
                 if (reclaimed >= needed)
                 {
@@ -612,88 +646,43 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 reclaimed += cleaned.BytesFreed;
             }
 
-            totalUsed = StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
-            if (totalUsed + incoming <= maxGlobalBytes)
+            committed = GetAuthoritativeCommittedBytes(guestsOnly);
+            if (committed + uncountedIncoming <= maxBytes)
             {
                 return;
             }
 
             // Still over cap: evict oldest idle guest workspaces first, then TTL-expired guests.
             // Signed-in user workspaces are never evicted.
-            needed = totalUsed + incoming - maxGlobalBytes;
+            needed = committed + uncountedIncoming - maxBytes;
             EvictEligibleGuestWorkspacesForBytes(requestingWorkspaceKey, needed);
 
-            totalUsed = StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
-            if (totalUsed + incoming > maxGlobalBytes)
+            committed = GetAuthoritativeCommittedBytes(guestsOnly);
+            if (committed + uncountedIncoming > maxBytes)
             {
                 throw AudioLimitExceededException.GlobalStorageFull();
             }
         }
     }
 
-    private void EnsureGuestStorageCapacity(string requestingWorkspaceKey, long incoming)
+    private long GetAuthoritativeCommittedBytes(bool guestsOnly)
     {
-        var maxGuestBytes = _limits.MaxGuestStorageBytes;
-        if (maxGuestBytes <= 0)
-        {
-            return;
-        }
+        var diskBytes = guestsOnly
+            ? GetGuestDiskUsageBytes()
+            : StorageFileHelper.GetDirectorySizeBytes(_baseRootPath);
 
-        long cachedGuestTotal = 0;
+        long reservedBytes = 0;
         foreach (var workspace in _workspaces.Values)
         {
-            if (workspace.IsGuest)
+            if (guestsOnly && !workspace.IsGuest)
             {
-                cachedGuestTotal += Math.Max(0, workspace.CachedCommittedBytes);
+                continue;
             }
+
+            reservedBytes += Math.Max(0, workspace.ReservedBytes);
         }
 
-        if (cachedGuestTotal + incoming <= maxGuestBytes)
-        {
-            return;
-        }
-
-        lock (_globalCapacityLock)
-        {
-            var guestUsed = GetGuestDiskUsageBytes();
-            if (guestUsed + incoming <= maxGuestBytes)
-            {
-                return;
-            }
-
-            var needed = guestUsed + incoming - maxGuestBytes;
-            long reclaimed = 0;
-            foreach (var workspace in _workspaces.Values)
-            {
-                if (!workspace.IsGuest)
-                {
-                    continue;
-                }
-
-                if (reclaimed >= needed)
-                {
-                    break;
-                }
-
-                var cleaned = workspace.DeleteUnusedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
-                reclaimed += cleaned.BytesFreed;
-            }
-
-            guestUsed = GetGuestDiskUsageBytes();
-            if (guestUsed + incoming <= maxGuestBytes)
-            {
-                return;
-            }
-
-            needed = guestUsed + incoming - maxGuestBytes;
-            EvictEligibleGuestWorkspacesForBytes(requestingWorkspaceKey, needed);
-
-            guestUsed = GetGuestDiskUsageBytes();
-            if (guestUsed + incoming > maxGuestBytes)
-            {
-                throw AudioLimitExceededException.GlobalStorageFull();
-            }
-        }
+        return diskBytes + reservedBytes;
     }
 
     private Lock GetKeyLock(string workspaceKey) =>
@@ -895,27 +884,5 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
     }
 
-    private static bool TryDeleteDirectory(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            Directory.Delete(path, recursive: true);
-            return true;
-        }
-        catch (IOException ex)
-        {
-            Debug.WriteLine($"Could not delete workspace directory '{path}': {ex.Message}");
-            return false;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Debug.WriteLine($"Permission denied deleting workspace directory '{path}': {ex.Message}");
-            return false;
-        }
-    }
+    private static bool TryDeleteDirectory(string path) => StorageFileHelper.TryDeleteDirectory(path);
 }

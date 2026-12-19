@@ -83,12 +83,15 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         YoutubeDownloadPolicy.EnsureDownloadAllowed(duration, liveBroadcastContent, _limits);
 
         Directory.CreateDirectory(outputDirectory);
-        var stagingDir = Path.Combine(outputDirectory, ".dl", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(stagingDir);
+        var callerProvidedStaging = IsStagingDirectory(outputDirectory);
+        var workDir = callerProvidedStaging
+            ? outputDirectory
+            : Path.Combine(outputDirectory, ".dl", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workDir);
 
         try
         {
-            var youtubeDl = CreateYoutubeDl(stagingDir);
+            var youtubeDl = CreateYoutubeDl(workDir);
             var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
 
             var result = await youtubeDl.RunAudioDownload(
@@ -106,12 +109,17 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
             }
 
-            var finalPath = MoveToOutputDirectory(result.Data, outputDirectory);
+            var finalPath = callerProvidedStaging
+                ? result.Data
+                : MoveToOutputDirectory(result.Data, outputDirectory);
             return (video, finalPath);
         }
         finally
         {
-            TryDeleteDirectory(stagingDir);
+            if (!callerProvidedStaging)
+            {
+                StorageFileHelper.TryDeleteDirectory(workDir);
+            }
         }
     }
 
@@ -179,19 +187,30 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var (key, playlistId) = YoutubeSearchCache.ResolvePlaylistCacheKey(playlistUrlOrQuery);
         if (string.IsNullOrEmpty(playlistId))
         {
-            // Cache only the resolved playlist ID under the free-text query key so the
-            // full YoutubePlaylist payload lives exclusively under the canonical ID key.
-            playlistId = await _searchCache.GetOrCreateAsync(
+            // Cache both hits (30 min) and misses (5 min) under the free-text query key so
+            // repeated empty playlist searches do not repeatedly burn 100 search.list quota units.
+            var resolved = await _searchCache.GetOrCreateAsync(
                 key,
                 () => ResolvePlaylistIdAsync(playlistUrlOrQuery, CancellationToken.None),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                getCacheDuration: lookup => !string.IsNullOrEmpty(lookup.PlaylistId)
+                    ? _searchCache.DefaultCacheDuration
+                    : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
+
+            playlistId = resolved.PlaylistId;
+            if (string.IsNullOrEmpty(playlistId))
+            {
+                throw new UserFacingException("No matching YouTube playlist was found.");
+            }
         }
 
         return await _searchCache.GetOrCreateCancellableAsync(
             YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
             ct => FetchPlaylistByIdAsync(playlistId, ct),
             cancellationToken,
-            shouldCache: static playlist => playlist.Videos.Count > 0).ConfigureAwait(false);
+            getCacheDuration: playlist => playlist.Videos.Count > 0
+                ? _searchCache.DefaultCacheDuration
+                : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
     }
 
     private async Task<CachedVideoLookup> FetchVideoSummaryByIdAsync(
@@ -219,6 +238,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
     }
 
     private sealed record CachedVideoLookup(YoutubeVideo? Video);
+
+    private sealed record CachedPlaylistIdLookup(string? PlaylistId);
 
     private async Task<(YoutubeVideo Video, TimeSpan Duration, string? LiveBroadcastContent)> GetVideoDetailsAsync(
         string id,
@@ -277,7 +298,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                     .AsReadOnly();
     }
 
-    private async Task<string> ResolvePlaylistIdAsync(
+    private async Task<CachedPlaylistIdLookup> ResolvePlaylistIdAsync(
         string query,
         CancellationToken cancellationToken)
     {
@@ -301,12 +322,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             .FirstOrDefault(x => !string.IsNullOrEmpty(x.Id?.PlaylistId))?
             .Id.PlaylistId;
 
-        if (string.IsNullOrEmpty(playlistId))
-        {
-            throw new UserFacingException("No matching YouTube playlist was found.");
-        }
-
-        return playlistId;
+        return new CachedPlaylistIdLookup(string.IsNullOrEmpty(playlistId) ? null : playlistId);
     }
 
     private async Task<YoutubePlaylist> FetchPlaylistByIdAsync(
@@ -393,23 +409,12 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         return candidate;
     }
 
-    private static void TryDeleteDirectory(string path)
+    private static bool IsStagingDirectory(string directory)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
-        {
-            return;
-        }
-
-        try
-        {
-            Directory.Delete(path, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
+        var trimmed = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var parent = Path.GetDirectoryName(trimmed);
+        return !string.IsNullOrEmpty(parent)
+            && string.Equals(Path.GetFileName(parent), ".dl", StringComparison.OrdinalIgnoreCase);
     }
 
     private YoutubeDL CreateYoutubeDl(string? outputDirectory)

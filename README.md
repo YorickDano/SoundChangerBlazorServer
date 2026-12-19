@@ -50,7 +50,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`). Loopback requests to `/health` are always allowed so Docker `HEALTHCHECK` remains healthy.
 - `Workspace` – idle timeouts (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CleanupIntervalMinutes`, `CookieLifetimeDays`)
 - `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxPlaylistItems` (200)
-- `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `Download`, `Upload`, `Process`). Guests are keyed by client IP (IPv6 by /64), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
+- `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
 - `ReverseProxy` – opt-in forwarded headers (`Enabled`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured.
 - `YoutubeApiSettings:ApiKey` – YouTube Data API key
 - `YoutubeDownloaderSettings` – YouTube video/playlist base URLs

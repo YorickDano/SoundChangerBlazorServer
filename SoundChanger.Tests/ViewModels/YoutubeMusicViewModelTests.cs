@@ -284,4 +284,19 @@ public class YoutubeMusicViewModelTests
         Assert.NotNull(harness.ViewModel.SearchError);
         Assert.Contains("too long", harness.ViewModel.SearchError, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public async Task InitializeAsync_RateLimitedWithoutYoutubeTokens_PreservesNeedsYoutubeConnection()
+    {
+        using var harness = new YoutubeMusicTestHarness()
+            .AsAuthenticated(DefaultUserId)
+            .WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        harness.ExhaustRateLimit(RateLimitedAction.Search);
+
+        await harness.ViewModel.InitializeAsync();
+
+        Assert.True(harness.ViewModel.NeedsYoutubeConnection);
+        Assert.False(harness.ViewModel.IsConnected);
+        Assert.StartsWith("Too many requests", harness.ViewModel.ExploreError, StringComparison.Ordinal);
+    }
 }

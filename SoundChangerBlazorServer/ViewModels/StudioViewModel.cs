@@ -560,13 +560,8 @@ public sealed class StudioViewModel : IDisposable
     private void EnsureAllowed(RateLimitedAction action) =>
         _rateLimiter.EnsureAllowed(action, _userContext.Current);
 
-    private void EnsureSignedInForDownloadsIfRequired()
-    {
-        if (_accessOptions.RequireSignInForDownloads && !_userContext.Current.IsAuthenticated)
-        {
-            throw SignInRequiredException.ForDownloadsAndExports();
-        }
-    }
+    private void EnsureSignedInForDownloadsIfRequired() =>
+        _accessOptions.EnsureDownloadAllowed(_userContext.Current);
 
     private void RefreshLibrary()
     {

@@ -59,10 +59,7 @@ public sealed class StudioPlayerDockViewModel : IDisposable
 
         try
         {
-            if (_accessOptions.RequireSignInForDownloads && !_userContext.Current.IsAuthenticated)
-            {
-                throw SignInRequiredException.ForDownloadsAndExports();
-            }
+            _accessOptions.EnsureDownloadAllowed(_userContext.Current);
 
             if (_audioService.NeedsMp3Conversion(sourceId))
             {

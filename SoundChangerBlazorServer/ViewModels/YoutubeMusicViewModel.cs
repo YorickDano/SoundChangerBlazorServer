@@ -242,7 +242,10 @@ public sealed class YoutubeMusicViewModel : IDisposable
             }
             catch (UserFacingException ex)
             {
-                ConnectionState = YoutubeConnectionState.Connected;
+                var hasTokens = await _tokenStore.GetTokensAsync(_userContext.UserId, _lifetime.Token) is not null;
+                ConnectionState = hasTokens
+                    ? YoutubeConnectionState.Connected
+                    : YoutubeConnectionState.NeedsYoutubeConnection;
                 ExploreError = CombineErrors(ExploreError, ex.UserMessage);
                 return;
             }

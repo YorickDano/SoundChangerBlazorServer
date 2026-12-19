@@ -1,7 +1,4 @@
 using System.Net;
-using System.Text;
-using Google.Apis.Http;
-using Google.Apis.Services;
 using Google.Apis.YouTube.v3;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -21,13 +18,13 @@ public class YoutubeMusicServiceTests
     public async Task SearchTracksAsync_CachesByNormalizedQueryAndPageToken_AndConsumesQuotaOnlyOnMiss()
     {
         var requests = new List<Uri>();
-        var handler = new StubHttpMessageHandler(req =>
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
         {
             requests.Add(req.RequestUri!);
             var path = req.RequestUri!.AbsolutePath;
             if (path.EndsWith("/search", StringComparison.Ordinal))
             {
-                return JsonResponse("""
+                return StubYoutubeApiHttpFactory.JsonResponse("""
                 {
                   "nextPageToken": "PAGE_2",
                   "items": [
@@ -39,7 +36,7 @@ public class YoutubeMusicServiceTests
 
             if (path.EndsWith("/videos", StringComparison.Ordinal))
             {
-                return JsonResponse("""
+                return StubYoutubeApiHttpFactory.JsonResponse("""
                 {
                   "items": [
                     { "id": "vid11111111", "snippet": { "title": "Synth Track", "channelId": "UC123456", "channelTitle": "Artist", "categoryId": "10" }, "contentDetails": { "duration": "PT3M10S" }, "statistics": { "viewCount": "5000" } }
@@ -51,7 +48,6 @@ public class YoutubeMusicServiceTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var ytService = CreateYouTubeService(handler);
         using var cache = new YoutubeSearchCache();
         var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 500, TestClock.Create());
         var service = CreateService(ytService, cache, budget);
@@ -76,18 +72,17 @@ public class YoutubeMusicServiceTests
     public async Task SearchTracksAsync_CachesEmptyResultsAndRejectsOverlongQueries()
     {
         var searchCalls = 0;
-        var handler = new StubHttpMessageHandler(req =>
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
         {
             if (req.RequestUri!.AbsolutePath.EndsWith("/search", StringComparison.Ordinal))
             {
                 searchCalls++;
-                return JsonResponse("""{ "items": [] }""");
+                return StubYoutubeApiHttpFactory.JsonResponse("""{ "items": [] }""");
             }
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var ytService = CreateYouTubeService(handler);
         using var cache = new YoutubeSearchCache();
         var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 500, TestClock.Create());
         var service = CreateService(ytService, cache, budget);
@@ -111,14 +106,14 @@ public class YoutubeMusicServiceTests
     public async Task GetChannelTracksAsync_UsesUploadsPlaylistAndVideosListWithoutSearchList()
     {
         var requests = new List<Uri>();
-        var handler = new StubHttpMessageHandler(req =>
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
         {
             requests.Add(req.RequestUri!);
             var path = req.RequestUri!.AbsolutePath;
             if (path.EndsWith("/playlistItems", StringComparison.Ordinal))
             {
                 Assert.Contains("playlistId=UU_TEST_CHANNEL", req.RequestUri.Query, StringComparison.Ordinal);
-                return JsonResponse("""
+                return StubYoutubeApiHttpFactory.JsonResponse("""
                 {
                   "items": [
                     { "contentDetails": { "videoId": "musicLow111" } },
@@ -131,7 +126,7 @@ public class YoutubeMusicServiceTests
 
             if (path.EndsWith("/videos", StringComparison.Ordinal))
             {
-                return JsonResponse("""
+                return StubYoutubeApiHttpFactory.JsonResponse("""
                 {
                   "items": [
                     { "id": "musicLow111", "snippet": { "title": "Low Views", "channelId": "UC_TEST_CHANNEL", "channelTitle": "Band", "categoryId": "10" }, "contentDetails": { "duration": "PT3M00S" }, "statistics": { "viewCount": "100" } },
@@ -145,7 +140,6 @@ public class YoutubeMusicServiceTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var ytService = CreateYouTubeService(handler);
         using var cache = new YoutubeSearchCache();
         var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 100, TestClock.Create());
         var service = CreateService(ytService, cache, budget);
@@ -177,31 +171,5 @@ public class YoutubeMusicServiceTests
             ytService,
             cache,
             budget);
-    }
-
-    private static YouTubeService CreateYouTubeService(HttpMessageHandler handler) =>
-        new(new BaseClientService.Initializer
-        {
-            ApiKey = "test-api-key",
-            ApplicationName = "SoundChanger.Tests",
-            HttpClientFactory = new SingleHandlerHttpClientFactory(handler)
-        });
-
-    private static HttpResponseMessage JsonResponse(string json) =>
-        new(HttpStatusCode.OK)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
-
-    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(responder(request));
-    }
-
-    private sealed class SingleHandlerHttpClientFactory(HttpMessageHandler handler) : Google.Apis.Http.IHttpClientFactory
-    {
-        public ConfigurableHttpClient CreateHttpClient(CreateHttpClientArgs args) =>
-            new(new ConfigurableMessageHandler(handler));
     }
 }

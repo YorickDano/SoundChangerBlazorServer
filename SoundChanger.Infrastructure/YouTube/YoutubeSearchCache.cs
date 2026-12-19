@@ -221,19 +221,7 @@ public sealed class YoutubeSearchCache : IDisposable
             }
 
             var value = await factory(cancellationToken).ConfigureAwait(false);
-            TimeSpan? ttl = getCacheDuration is not null
-                ? getCacheDuration(value)
-                : (shouldCache is null || shouldCache(value) ? _duration : null);
-
-            if (ttl is { Ticks: > 0 } effectiveTtl)
-            {
-                _cache.Set(key, value, new MemoryCacheEntryOptions
-                {
-                    AbsoluteExpirationRelativeToNow = effectiveTtl,
-                    Size = 1
-                });
-            }
-
+            StoreIfCacheable(key, value, shouldCache, getCacheDuration);
             return value;
         }
         finally
@@ -251,6 +239,7 @@ public sealed class YoutubeSearchCache : IDisposable
         private int _waiters;
         private bool _completed;
         private bool _cancelled;
+        private bool _cancelling;
         private bool _disposed;
 
         public bool TryAttachWaiter()
@@ -288,9 +277,10 @@ public sealed class YoutubeSearchCache : IDisposable
                     if (!_completed && !_cancelled)
                     {
                         _cancelled = true;
+                        _cancelling = true;
                         shouldCancel = true;
                     }
-                    else if (_completed && !_disposed)
+                    else if (_completed && !_cancelling && !_disposed)
                     {
                         _disposed = true;
                         shouldDispose = true;
@@ -301,7 +291,28 @@ public sealed class YoutubeSearchCache : IDisposable
             if (shouldCancel)
             {
                 removeFromRegistry();
-                _cts.Cancel();
+                try
+                {
+                    _cts.Cancel();
+                }
+                finally
+                {
+                    var disposeAfterCancel = false;
+                    lock (_sync)
+                    {
+                        _cancelling = false;
+                        if (_completed && _waiters == 0 && !_disposed)
+                        {
+                            _disposed = true;
+                            disposeAfterCancel = true;
+                        }
+                    }
+
+                    if (disposeAfterCancel)
+                    {
+                        _cts.Dispose();
+                    }
+                }
             }
 
             if (shouldDispose)
@@ -316,7 +327,7 @@ public sealed class YoutubeSearchCache : IDisposable
             lock (_sync)
             {
                 _completed = true;
-                if (_waiters == 0 && !_disposed)
+                if (_waiters == 0 && !_cancelling && !_disposed)
                 {
                     _disposed = true;
                     shouldDispose = true;
@@ -347,24 +358,33 @@ public sealed class YoutubeSearchCache : IDisposable
             }
 
             var value = await factory().ConfigureAwait(false);
-            TimeSpan? ttl = getCacheDuration is not null
-                ? getCacheDuration(value)
-                : (shouldCache is null || shouldCache(value) ? _duration : null);
-
-            if (ttl is { Ticks: > 0 } effectiveTtl)
-            {
-                _cache.Set(key, value, new MemoryCacheEntryOptions
-                {
-                    AbsoluteExpirationRelativeToNow = effectiveTtl,
-                    Size = 1
-                });
-            }
-
+            StoreIfCacheable(key, value, shouldCache, getCacheDuration);
             return value;
         }
         finally
         {
             _inFlight.TryRemove(KeyValuePair.Create(key, entry));
+        }
+    }
+
+    private void StoreIfCacheable<T>(
+        string key,
+        T value,
+        Func<T, bool>? shouldCache,
+        Func<T, TimeSpan?>? getCacheDuration)
+        where T : class
+    {
+        TimeSpan? ttl = getCacheDuration is not null
+            ? getCacheDuration(value)
+            : (shouldCache is null || shouldCache(value) ? _duration : null);
+
+        if (ttl is { Ticks: > 0 } effectiveTtl)
+        {
+            _cache.Set(key, value, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = effectiveTtl,
+                Size = 1
+            });
         }
     }
 
