@@ -6,7 +6,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 
 - **Guest workspaces + optional Google Sign-In:** Visitors receive an isolated, server-signed HttpOnly cookie workspace (`sc_ws`) for Studio and Cutter with no sign-in required. Signing in with Google (`openid email profile`) seamlessly adopts any existing guest tracks into the user's account workspace.
 - **Tenant-isolated audio & media serving:** Audio files, version histories, and cuts live under per-workspace subdirectories (`App_Data/Audio/<workspaceKey>/`) and are served exclusively through `/media/{fileName}` with tenant verification, `Cache-Control: private, no-store`, and HTTP Range (`206`) support.
-- **Ephemeral audio, persistent account state:** Audio workspaces are cleared on server startup and evicted automatically when idle (without touching active tabs). User profiles, DataProtection-encrypted Google OAuth tokens, and per-user YouTube Music liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v4).
+- **Ephemeral audio, persistent account state:** Audio workspaces are cleared on server startup and evicted automatically when idle (without touching active tabs). DataProtection-encrypted Google OAuth tokens and per-user YouTube Music liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v5).
 - **Fair use of shared resources:** Per-workspace disk quotas (guest 500 MB / signed-in 2 GB), maximum track length (30 min) and rendered output length (60 min), a shared audio job queue (bounded concurrent effects/cuts/conversions and YouTube downloads, up to one download and one processing job per workspace, "server busy" when a lane queue is full), and per-caller rate limits for YouTube search, downloads, uploads, and processing (per account for signed-in users, per client IP for guests). Public YouTube search results are cached in a bounded memory cache to protect the Data API quota.
 - **Hardened YouTube OAuth:** YouTube Music authorization uses PKCE (`S256`), a single-use cookie-bound state ticket tied to the signed-in user, per-user refresh locking, and one-click token revocation + local cache clearing (**Disconnect YouTube**).
 
@@ -30,7 +30,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 - **Backend:** .NET 11, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
 - **Audio:** NAudio.Core, SoundTouch.Net, FFMpegCore
 - **YouTube:** Google.Apis.YouTube.v3, YoutubeDLSharp (`yt-dlp`)
-- **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v4)
+- **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v5)
 - **UI:** Custom Sumi-e Ink Noir dark CSS design system (`main.css`), Web Audio real-time preview
 
 ## Prerequisites
@@ -53,9 +53,8 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
 - `ReverseProxy` – opt-in forwarded headers (`Enabled`, `RejectUnconfiguredForwardedHeaders`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured; `X-Forwarded-Host` is only accepted against explicit `AllowedHosts`.
 - `YoutubeApiSettings:ApiKey` – YouTube Data API key; `DailySearchQuotaUnits` – instance-wide daily `search.list` unit budget (default `8000`, resets midnight Pacific)
-- `YoutubeDownloaderSettings` – YouTube video/playlist base URLs
 - `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, optional `RedirectUri` (derived automatically from `Request.Scheme`/`Host` after forwarded headers when empty), `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
-- `YoutubeCache:DatabasePath` (or `Storage:DatabasePath`) – SQLite database path (default `App_Data/youtube-cache.db`)
+- `Storage:DatabasePath` – SQLite database path (default `App_Data/youtube-cache.db`)
 - `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
 - `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) and opt-in `RequireCertificate` (`false`) for encrypting keys at rest. To generate a self-signed `.pfx` for production:
   ```bash
@@ -138,8 +137,8 @@ docker compose up -d --build
 
 ## Project structure
 
-- `SoundChanger.Core` – framework-free domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), OAuth URL/PKCE builder, and per-workspace `AudioService`.
-- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token exchange/refresh/revoke, `OAuthFlowProtector`, and SQLite v4 persistence (`SqliteDatabase`, `SqliteUserStore`, `SqliteOAuthTokenStore`, `SqliteYoutubeTracksStore`).
+- `SoundChanger.Core` – framework-free audio domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), job scheduler, and per-workspace `AudioService`.
+- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth URL/PKCE builder, token exchange/refresh/revoke, `OAuthFlowProtector`, and SQLite v5 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteYoutubeTracksStore`).
 - `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Minimal API endpoints (`/media`, `/auth/*`, `/oauthcallback`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit and `WebApplicationFactory` HTTP integration tests.
 

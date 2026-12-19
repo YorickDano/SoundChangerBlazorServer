@@ -1,5 +1,5 @@
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 
 namespace SoundChangerBlazorServer.Security;
 

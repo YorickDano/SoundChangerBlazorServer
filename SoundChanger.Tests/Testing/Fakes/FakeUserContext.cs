@@ -24,13 +24,11 @@ internal sealed class FakeUserContext : IUserContext
             email,
             displayName,
             avatarUrl,
-            CookiesUnavailable: false,
             ClientIp: clientIp));
 
     public static FakeUserContext Guest(
         string? workspaceKey = null,
-        string? clientIp = null,
-        bool cookiesUnavailable = false) =>
+        string? clientIp = null) =>
         new(new CurrentUser(
             workspaceKey ?? WorkspaceKey.CreateGuest(),
             UserId: null,
@@ -38,6 +36,5 @@ internal sealed class FakeUserContext : IUserContext
             Email: null,
             DisplayName: null,
             AvatarUrl: null,
-            CookiesUnavailable: cookiesUnavailable,
             ClientIp: clientIp));
 }

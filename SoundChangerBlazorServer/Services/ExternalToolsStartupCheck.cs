@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using Microsoft.Extensions.Logging;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 
 namespace SoundChangerBlazorServer.Services;
 
@@ -11,45 +10,50 @@ namespace SoundChangerBlazorServer.Services;
 /// </summary>
 public static class ExternalToolsStartupCheck
 {
-    internal delegate bool ToolProbe(string executable, string versionArgument, TimeSpan timeout);
+    internal delegate Task<bool> AsyncToolProbe(
+        string executable,
+        string versionArgument,
+        TimeSpan timeout,
+        CancellationToken cancellationToken);
 
     internal static readonly TimeSpan DefaultProbeTimeout = TimeSpan.FromSeconds(5);
 
-    public static void LogMissingTools(ExternalToolsOptions options, ILogger logger) =>
-        LogMissingTools(options, logger, ProbeExecutable);
-
-    internal static void LogMissingTools(
+    public static void StartBackgroundCheck(
         ExternalToolsOptions options,
         ILogger logger,
-        ToolProbe probe)
+        CancellationToken stoppingToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
 
-        var missing = FindMissingTools(options, DefaultProbeTimeout, probe);
-        if (missing.Count == 0)
+        _ = Task.Run(async () =>
         {
-            return;
-        }
-
-        logger.LogWarning(
-            "External audio tools unavailable: {MissingTools}. Audio conversion/MP3 decoding or YouTube downloads may fail until they are installed on PATH or configured under ExternalTools:BinaryFolder.",
-            string.Join(", ", missing));
+            try
+            {
+                await CheckAsync(options, logger, DefaultProbeTimeout, ProbeExecutableAsync, stoppingToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "External tools startup probe failed unexpectedly.");
+            }
+        }, CancellationToken.None);
     }
 
-    public static IReadOnlyList<string> FindMissingTools(
+    internal static async Task<IReadOnlyList<string>> CheckAsync(
         ExternalToolsOptions options,
-        TimeSpan? probeTimeout = null) =>
-        FindMissingTools(options, probeTimeout ?? DefaultProbeTimeout, ProbeExecutable);
-
-    internal static IReadOnlyList<string> FindMissingTools(
-        ExternalToolsOptions options,
-        TimeSpan probeTimeout,
-        ToolProbe probe)
+        ILogger? logger = null,
+        TimeSpan? probeTimeout = null,
+        AsyncToolProbe? probe = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(probe);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(probeTimeout, TimeSpan.Zero);
+        var effectiveTimeout = probeTimeout ?? DefaultProbeTimeout;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(effectiveTimeout, TimeSpan.Zero);
+        var effectiveProbe = probe ?? ProbeExecutableAsync;
 
         var targets = new (string Name, string Executable, string VersionArgument)[]
         {
@@ -58,26 +62,34 @@ public static class ExternalToolsStartupCheck
             ("yt-dlp", options.ResolveYtDlpPath("yt-dlp"), "--version")
         };
 
-        var available = new bool[targets.Length];
-        Parallel.For(0, targets.Length, i =>
-        {
-            var target = targets[i];
-            available[i] = probe(target.Executable, target.VersionArgument, probeTimeout);
-        });
+        var results = await Task.WhenAll(
+            targets.Select(t => effectiveProbe(t.Executable, t.VersionArgument, effectiveTimeout, cancellationToken)))
+            .ConfigureAwait(false);
 
         var missing = new List<string>(targets.Length);
         for (var i = 0; i < targets.Length; i++)
         {
-            if (!available[i])
+            if (!results[i])
             {
                 missing.Add(targets[i].Name);
             }
         }
 
+        if (logger is not null && missing.Count > 0)
+        {
+            logger.LogWarning(
+                "External audio tools unavailable: {MissingTools}. Audio conversion/MP3 decoding or YouTube downloads may fail until they are installed on PATH or configured under ExternalTools:BinaryFolder.",
+                string.Join(", ", missing));
+        }
+
         return missing;
     }
 
-    internal static bool ProbeExecutable(string executable, string versionArgument, TimeSpan timeout)
+    internal static async Task<bool> ProbeExecutableAsync(
+        string executable,
+        string versionArgument,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(executable))
         {
@@ -109,10 +121,21 @@ public static class ExternalToolsStartupCheck
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
-            var timeoutMs = (int)Math.Clamp(timeout.TotalMilliseconds, 1, int.MaxValue);
-            if (!process.WaitForExit(timeoutMs))
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(timeout);
+
+            try
+            {
+                await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
             {
                 TryKill(process);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+
                 return false;
             }
 
@@ -132,7 +155,6 @@ public static class ExternalToolsStartupCheck
         }
         catch (Exception)
         {
-            // Best-effort cleanup if the process already exited or cannot be terminated.
         }
     }
 }

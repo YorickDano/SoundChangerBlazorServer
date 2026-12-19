@@ -1,7 +1,5 @@
 @implements IAsyncDisposable
-@using Microsoft.Extensions.DependencyInjection
 
-@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
 
 <aside class="player-dock @(LiveSettings is not null && LivePreviewEnabled ? "is-live" : string.Empty)" aria-label="Current track player">
@@ -26,16 +24,16 @@
             </span>
             <strong class="player-title">@AudioFile.Title</strong>
             <div class="player-stats">
-                <span>Tempo @AudioFormatting.Number(DisplayedTempo)x</span>
-                <span>Pitch @AudioFormatting.Number(DisplayedPitch)x</span>
+                <span>Tempo @Format.Number(DisplayedTempo)x</span>
+                <span>Pitch @Format.Number(DisplayedPitch)x</span>
                 @if (LiveSettings is not null && LivePreviewEnabled && Math.Abs(LiveSettings.BassGainDb) > 0.05)
                 {
-                    <span>Bass @AudioFormatting.BassDecibels(LiveSettings.BassGainDb)</span>
+                    <span>Bass @Format.BassDecibels(LiveSettings.BassGainDb)</span>
                 }
             </div>
-            @if (!string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+            @if (!string.IsNullOrWhiteSpace(DownloadError))
             {
-                <span class="player-error" role="alert">@ViewModel.ErrorMessage</span>
+                <span class="player-error" role="alert">@DownloadError</span>
             }
         </div>
     </div>
@@ -59,20 +57,17 @@
             Cut
         </a>
         <button class="btn btn-primary btn-sm"
-                @onclick="() => ViewModel.DownloadAsync(AudioFile.Id)"
-                disabled="@ViewModel.IsDownloading">
+                @onclick="() => OnDownload.InvokeAsync(AudioFile.Id)"
+                disabled="@IsDownloading">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            @(ViewModel.IsDownloading ? "Preparing…" : "Download")
+            @(IsDownloading ? "Preparing…" : "Download")
         </button>
     </div>
 </aside>
 
 @code {
-    private StudioPlayerDockViewModel? _viewModel;
-    private StudioPlayerDockViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<StudioPlayerDockViewModel>(Services);
-
     private int _lastFileId;
     private IJSObjectReference? _realtimeAudioModule;
     private bool _audioAttached;
@@ -87,18 +82,33 @@
     [Parameter]
     public bool LivePreviewEnabled { get; set; }
 
+    [Parameter]
+    public bool IsDownloading { get; set; }
+
+    [Parameter]
+    public string? DownloadError { get; set; }
+
+    [Parameter]
+    public EventCallback<int> OnDownload { get; set; }
+
+    [Parameter]
+    public EventCallback OnClearDownloadError { get; set; }
+
     private double DisplayedTempo =>
         LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Tempo : AudioFile.Tempo;
 
     private double DisplayedPitch =>
         LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Pitch : AudioFile.Pitch;
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
         if (_lastFileId != AudioFile.Id)
         {
             _lastFileId = AudioFile.Id;
-            ViewModel.ClearError();
+            if (OnClearDownloadError.HasDelegate)
+            {
+                await OnClearDownloadError.InvokeAsync();
+            }
         }
     }
 
@@ -128,8 +138,6 @@
 
     public async ValueTask DisposeAsync()
     {
-        _viewModel?.Dispose();
-
         if (_audioAttached)
         {
             _audioAttached = false;
@@ -142,18 +150,20 @@
 
     private LiveAudioState BuildLiveState() =>
         LiveSettings is null
-            ? new LiveAudioState(false, 1.0, 1.0, 1.0, 0.0)
+            ? new LiveAudioState(false, 1.0, 1.0, 1.0, 0.0, AudioProcessor.MinLivePreviewFactor)
             : new LiveAudioState(
                 LivePreviewEnabled,
                 LiveSettings.Tempo,
                 LiveSettings.Pitch,
                 LiveSettings.Volume,
-                LiveSettings.BassGainDb);
+                LiveSettings.BassGainDb,
+                AudioProcessor.MinLivePreviewFactor);
 
     private sealed record LiveAudioState(
         bool Enabled,
         double Tempo,
         double Pitch,
         double Volume,
-        double BassGainDb);
+        double BassGainDb,
+        double MinPreviewFactor);
 }

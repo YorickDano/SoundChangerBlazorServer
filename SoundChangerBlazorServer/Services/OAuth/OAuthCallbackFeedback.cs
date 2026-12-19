@@ -1,4 +1,4 @@
-namespace SoundChanger.Core.OAuth;
+namespace SoundChangerBlazorServer.Services.OAuth;
 
 public static class OAuthCallbackFeedback
 {

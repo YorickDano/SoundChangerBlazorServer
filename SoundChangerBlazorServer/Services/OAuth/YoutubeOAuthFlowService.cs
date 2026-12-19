@@ -1,12 +1,10 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
+using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChangerBlazorServer.Services.OAuth;
 
@@ -27,7 +25,7 @@ public sealed class YoutubeOAuthFlowService
 {
     private readonly GoogleOAuthOptions _googleOptions;
     private readonly GoogleAuthorizationUrlBuilder _urlBuilder;
-    private readonly IOAuthFlowProtector _flowProtector;
+    private readonly OAuthFlowProtector _flowProtector;
     private readonly IGoogleOAuthClient _oauthClient;
     private readonly IOAuthTokenStore _tokenStore;
     private readonly IYoutubeTracksStore _tracksStore;
@@ -36,12 +34,12 @@ public sealed class YoutubeOAuthFlowService
 
     public YoutubeOAuthFlowService(
         IOptions<GoogleOAuthOptions> googleOptions,
-        IOAuthFlowProtector flowProtector,
+        OAuthFlowProtector flowProtector,
         IGoogleOAuthClient oauthClient,
         IOAuthTokenStore tokenStore,
         IYoutubeTracksStore tracksStore,
-        TimeProvider? timeProvider = null,
-        ILogger<YoutubeOAuthFlowService>? logger = null)
+        TimeProvider timeProvider,
+        ILogger<YoutubeOAuthFlowService> logger)
     {
         ArgumentNullException.ThrowIfNull(googleOptions);
         _googleOptions = googleOptions.Value;
@@ -50,8 +48,8 @@ public sealed class YoutubeOAuthFlowService
         _oauthClient = oauthClient ?? throw new ArgumentNullException(nameof(oauthClient));
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
         _tracksStore = tracksStore ?? throw new ArgumentNullException(nameof(tracksStore));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _logger = logger ?? NullLogger<YoutubeOAuthFlowService>.Instance;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public Task<YoutubeOAuthChallenge> CreateConnectChallengeAsync(
@@ -155,23 +153,13 @@ public sealed class YoutubeOAuthFlowService
                 .ExchangeCodeAsync(request.Code, ticket.CodeVerifier, effectiveRedirectUri, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (string.IsNullOrWhiteSpace(token.AccessToken))
-            {
-                return OAuthCallbackFeedback.BuildRedirect(
-                    OAuthCallbackFeedback.StatusFailed,
-                    OAuthCallbackFeedback.ReasonExchange);
-            }
-
-            var lifetimeSeconds = token.ExpiresInSeconds > 0
-                ? token.ExpiresInSeconds
-                : GoogleTokenResponse.DefaultExpiresInSeconds;
-            var expiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(lifetimeSeconds);
+            var accessToken = token.GetValidatedAccessToken();
 
             await _tokenStore.StoreTokensAsync(
                 request.CurrentUserId,
-                token.AccessToken,
+                accessToken,
                 token.RefreshToken,
-                expiresAtUtc,
+                token.GetExpiresAtUtc(_timeProvider.GetUtcNow()),
                 token.Scope,
                 cancellationToken).ConfigureAwait(false);
 

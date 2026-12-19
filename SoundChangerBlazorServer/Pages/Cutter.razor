@@ -54,17 +54,20 @@
                         <span class="section-kicker">Step 01 · Source track</span>
                         <h2 class="section-title">@currentFile.Title</h2>
                         <div class="cutter-meta-pills">
-                            <span class="badge">@AudioFormatting.Duration(currentFile.Duration)</span>
+                            <span class="badge">@Format.Duration(currentFile.Duration)</span>
                             <span class="badge">@currentFile.Extension.TrimStart('.').ToUpperInvariant()</span>
                             @if (currentFile.SizeBytes > 0)
                             {
-                                <span class="badge">@AudioFormatting.Size(currentFile.SizeBytes)</span>
+                                <span class="badge">@Format.Size(currentFile.SizeBytes)</span>
                             }
                         </div>
                     </div>
                 </div>
 
-                @if (ViewModel.LibraryTracks.Count > 1)
+                @{
+                    var libraryTracks = ViewModel.LibraryTracks;
+                }
+                @if (libraryTracks.Count > 1)
                 {
                     <div class="cutter-track-switcher">
                         <select id="cutterTrackSelect"
@@ -72,7 +75,7 @@
                                 aria-label="Source track"
                                 value="@currentFile.Id"
                                 @onchange="OnTrackSelectedAsync">
-                            @foreach (var track in ViewModel.LibraryTracks)
+                            @foreach (var track in libraryTracks)
                             {
                                 <option value="@track.Id">@track.Title</option>
                             }
@@ -151,7 +154,7 @@
                             <div class="cutter-timecode" aria-live="off">
                                 <span id="cutterCurrentTime">00:00.0</span>
                                 <span class="cutter-timecode-sep">/</span>
-                                <span id="cutterTotalTime" class="cutter-timecode-total">@AudioFormatting.ClockWithTenths(ViewModel.DurationSeconds)</span>
+                                <span id="cutterTotalTime" class="cutter-timecode-total">@Format.ClockWithTenths(ViewModel.DurationSeconds)</span>
                             </div>
                             <button type="button" class="btn btn-secondary btn-sm" title="Set start at playhead ([ or I)" @onclick="SetStartAtPlayheadAsync">[ Start</button>
                             <button type="button" class="btn btn-secondary btn-sm" title="Set end at playhead (] or O)" @onclick="SetEndAtPlayheadAsync">End ]</button>
@@ -185,10 +188,10 @@
                             <span class="cutter-subpanel-title">Precision range</span>
                             <div class="cutter-meta-pills">
                                 <span class="badge @(ViewModel.Mode == AudioCutMode.KeepSelection ? "badge-accent" : "badge-danger")">
-                                    Sel <strong id="cutterSelectionDur">@AudioFormatting.ClockWithTenths(ViewModel.SelectionDurationSeconds)</strong>
+                                    Sel <strong id="cutterSelectionDur">@Format.ClockWithTenths(ViewModel.SelectionDurationSeconds)</strong>
                                 </span>
                                 <span class="badge badge-success">
-                                    Out <strong id="cutterOutputDur">@AudioFormatting.ClockWithTenths(ViewModel.EstimatedOutputSeconds)</strong>
+                                    Out <strong id="cutterOutputDur">@Format.ClockWithTenths(ViewModel.EstimatedOutputSeconds)</strong>
                                 </span>
                             </div>
                         </div>
@@ -237,7 +240,7 @@
                                        class="range range-static cutter-range-fade-in"
                                        type="range"
                                        min="0"
-                                       max="@AudioFormatting.Number(CutterViewModel.MaxFadeSeconds)"
+                                       max="@Format.Number(CutterViewModel.MaxFadeSeconds)"
                                        step="0.1"
                                        value="@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
                                        @oninput="OnFadeInChangedAsync" />
@@ -252,7 +255,7 @@
                                        class="range range-static cutter-range-fade-out"
                                        type="range"
                                        min="0"
-                                       max="@AudioFormatting.Number(CutterViewModel.MaxFadeSeconds)"
+                                       max="@Format.Number(CutterViewModel.MaxFadeSeconds)"
                                        step="0.1"
                                        value="@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
                                        @oninput="OnFadeOutChangedAsync" />
@@ -269,7 +272,7 @@
                                            class="range range-static"
                                            type="range"
                                            min="0"
-                                           max="@AudioFormatting.Number(CutterViewModel.MaxCrossfadeSeconds)"
+                                           max="@Format.Number(CutterViewModel.MaxCrossfadeSeconds)"
                                            step="0.05"
                                            value="@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)"
                                            @oninput="OnCrossfadeChangedAsync" />
@@ -303,10 +306,10 @@
                                     aria-label="MP3 bitrate"
                                     value="@ViewModel.Mp3BitrateKbps"
                                     @onchange="OnBitrateChanged">
-                                <option value="128">128 kbps</option>
-                                <option value="192">192 kbps</option>
-                                <option value="256">256 kbps</option>
-                                <option value="320">320 kbps</option>
+                                @foreach (var bitrate in AudioProcessor.SupportedMp3BitratesKbps)
+                                {
+                                    <option value="@bitrate">@bitrate kbps</option>
+                                }
                             </select>
                         }
                     </div>
@@ -389,12 +392,12 @@
                                         }
                                         @if (cut.Duration > TimeSpan.Zero)
                                         {
-                                            <span class="badge">@AudioFormatting.ShortDuration(cut.Duration)</span>
+                                            <span class="badge">@Format.Duration(cut.Duration)</span>
                                         }
                                         <span class="badge">@cut.Extension.TrimStart('.').ToUpperInvariant()</span>
                                         @if (cut.SizeBytes > 0)
                                         {
-                                            <span class="badge">@AudioFormatting.Size(cut.SizeBytes)</span>
+                                            <span class="badge">@Format.Size(cut.SizeBytes)</span>
                                         }
                                     </div>
                                 </div>
@@ -434,19 +437,15 @@
     private IJSObjectReference? _cutterModule;
     private bool _jsInitialized;
     private bool _jsInitializing;
-    private bool _disposed;
 
-    protected override async Task OnInitializedAsync()
-    {
-        ViewModel.StateChanged += HandleViewModelStateChanged;
+    protected override async Task OnInitializedAsync() =>
         await ViewModel.InitializeAsync();
-    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // Wait until ViewModel.IsReady is true (which may happen on a later render
         // after LoadAsync completes asynchronously) before wiring JS controls.
-        if (_jsInitialized || _jsInitializing || _disposed || !ViewModel.IsReady)
+        if (_jsInitialized || _jsInitializing || !ViewModel.IsReady)
         {
             return;
         }
@@ -466,6 +465,7 @@
         catch (Exception)
         {
             ViewModel.ReportInteropError();
+            StateHasChanged();
         }
         finally
         {
@@ -593,14 +593,13 @@
             }
         }
 
-        await ViewModel.CutAsync(start, end);
+        var cutTask = ViewModel.CutAsync(start, end);
+        StateHasChanged();
+        await cutTask;
     }
 
-    private async Task DownloadCutAsync(AudioFile cut)
-    {
-        var downloadName = $"{AudioFileName.Sanitize(cut.Title)}{cut.Extension}";
-        await JSRuntime.TryInvokeVoidAsync("soundChanger.triggerDownload", downloadName, cut.AudioUrl);
-    }
+    private async Task DownloadCutAsync(AudioFile cut) =>
+        await JSRuntime.TryTriggerDownloadAsync(cut);
 
     private async Task PlayPauseAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("playPause"); }
     private async Task PreviewSelectionAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("previewSelection"); }
@@ -622,30 +621,9 @@
         }
     }
 
-    private void HandleViewModelStateChanged()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        try
-        {
-            _ = InvokeAsync(StateHasChanged);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
-
     public async ValueTask DisposeAsync()
     {
-        _disposed = true;
-        if (_viewModel is not null)
-        {
-            _viewModel.StateChanged -= HandleViewModelStateChanged;
-            _viewModel.Dispose();
-        }
+        _viewModel?.Dispose();
 
         if (_jsInitialized)
         {

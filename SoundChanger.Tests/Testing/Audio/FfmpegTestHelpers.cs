@@ -1,6 +1,6 @@
 using FFMpegCore;
 using SoundChanger.Core.Audio;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Testing.Audio;
@@ -24,7 +24,9 @@ internal static class FfmpegTestHelpers
 
     public static void SkipIfMissing()
     {
-        var missing = ExternalToolsStartupCheck.FindMissingTools(new ExternalToolsOptions());
+        var missing = ExternalToolsStartupCheck.CheckAsync(new ExternalToolsOptions())
+            .GetAwaiter()
+            .GetResult();
         if (missing.Contains("ffmpeg") || missing.Contains("ffprobe"))
         {
             Assert.Skip("ffmpeg/ffprobe are not available on PATH in this environment.");

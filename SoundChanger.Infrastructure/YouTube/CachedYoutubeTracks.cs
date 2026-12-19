@@ -1,4 +1,4 @@
-namespace SoundChanger.Core.Models;
+namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
 /// Per-user cached snapshot of liked YouTube Music tracks and pagination cursor.

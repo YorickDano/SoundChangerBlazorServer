@@ -41,7 +41,7 @@ public sealed class AudioUploadService
         var maxUploadBytes = _workspace.Limits.MaxUploadBytes;
         if (file.Size > maxUploadBytes)
         {
-            throw AudioLimitExceededException.UploadTooLarge(maxUploadBytes);
+            throw UserFacingException.UploadTooLarge(maxUploadBytes);
         }
 
         var originalName = Path.GetFileName(file.Name);
@@ -74,7 +74,7 @@ public sealed class AudioUploadService
                 .ConfigureAwait(false);
             if (inspection.MediaInfo.Duration > _workspace.Limits.MaxTrackDuration)
             {
-                throw AudioLimitExceededException.TrackTooLong(
+                throw UserFacingException.TrackTooLong(
                     inspection.MediaInfo.Duration,
                     _workspace.Limits.MaxTrackDuration);
             }
@@ -111,12 +111,7 @@ public sealed class AudioUploadService
                     .ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            CleanupOutputFiles(mp3Path, wavPath);
-            throw;
-        }
-        catch (UserFacingException)
+        catch (Exception ex) when (ex is UserFacingException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             CleanupOutputFiles(mp3Path, wavPath);
             throw;
@@ -229,7 +224,7 @@ public sealed class AudioUploadService
 
         if (info.Duration > _workspace.Limits.MaxTrackDuration)
         {
-            throw AudioLimitExceededException.TrackTooLong(info.Duration, _workspace.Limits.MaxTrackDuration);
+            throw UserFacingException.TrackTooLong(info.Duration, _workspace.Limits.MaxTrackDuration);
         }
 
         audioFile.Duration = info.Duration;

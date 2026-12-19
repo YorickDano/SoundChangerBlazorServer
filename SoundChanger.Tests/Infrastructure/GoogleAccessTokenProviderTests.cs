@@ -1,4 +1,4 @@
-using SoundChanger.Core.OAuth;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;

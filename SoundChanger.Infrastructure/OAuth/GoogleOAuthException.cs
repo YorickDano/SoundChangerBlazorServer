@@ -1,4 +1,4 @@
-namespace SoundChanger.Core.OAuth;
+namespace SoundChanger.Infrastructure.OAuth;
 
 /// <summary>
 /// Thrown when Google's OAuth 2.0 token or revocation endpoint returns an error response.

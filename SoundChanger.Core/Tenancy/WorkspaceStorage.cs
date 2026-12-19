@@ -305,7 +305,7 @@ internal sealed class WorkspaceStorage
 
         if (committed + incoming > QuotaBytes)
         {
-            throw AudioLimitExceededException.Quota(committed, QuotaBytes);
+            throw UserFacingException.Quota(committed, QuotaBytes);
         }
 
         return Math.Max(0, QuotaBytes - committed);
@@ -448,7 +448,7 @@ internal sealed class WorkspaceStorage
         var freeBytes = _getAvailableFreeSpace(RootPath);
         if (freeBytes.HasValue && freeBytes.Value < requiredBytes)
         {
-            throw AudioLimitExceededException.GlobalStorageFull();
+            throw UserFacingException.GlobalStorageFull();
         }
     }
 

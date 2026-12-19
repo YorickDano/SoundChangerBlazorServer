@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
+using SoundChanger.Infrastructure.Options;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
@@ -23,17 +23,17 @@ public sealed class YoutubeQuotaBudget
 
     public YoutubeQuotaBudget(
         IOptions<YoutubeApiOptions> apiOptions,
-        TimeProvider? timeProvider = null)
+        TimeProvider timeProvider)
         : this(
             (apiOptions ?? throw new ArgumentNullException(nameof(apiOptions))).Value.DailySearchQuotaUnits,
             timeProvider)
     {
     }
 
-    public YoutubeQuotaBudget(int dailyBudgetUnits, TimeProvider? timeProvider = null)
+    public YoutubeQuotaBudget(int dailyBudgetUnits, TimeProvider timeProvider)
     {
         _dailyBudgetUnits = Math.Max(0, dailyBudgetUnits);
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _currentPacificDate = GetCurrentPacificDate();
     }
 

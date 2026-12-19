@@ -34,10 +34,11 @@ function clamp(value, min, max, fallback) {
 }
 
 function normalizeState(state) {
+  const minFactor = clamp(state?.minPreviewFactor, 0.1, 1.0, 0.25);
   return {
     enabled: state?.enabled === true,
-    tempo: clamp(state?.tempo, 0.25, 2.0, 1.0),
-    pitch: clamp(state?.pitch, 0.25, 2.0, 1.0),
+    tempo: clamp(state?.tempo, minFactor, 2.0, 1.0),
+    pitch: clamp(state?.pitch, minFactor, 2.0, 1.0),
     volume: clamp(state?.volume, 0.0, 10.0, 1.0),
     bassGainDb: clamp(state?.bassGainDb, -10.0, 10.0, 0.0)
   };

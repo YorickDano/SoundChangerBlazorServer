@@ -1,16 +1,15 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Models;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
+using SoundChanger.Infrastructure.YouTube;
 using SoundChangerBlazorServer.Models;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services.OAuth;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -42,17 +41,19 @@ public sealed class YoutubeMusicViewModel : IDisposable
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
     private readonly ILogger<YoutubeMusicViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
-    private readonly ViewModelCancellation _lifetime = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _disposedToken;
+    private bool _disposed;
 
     private readonly List<YoutubeTrack> _likedTracks = [];
     private readonly HashSet<string> _likedTrackIds = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _attemptedEnrichmentIds = new(StringComparer.Ordinal);
     private readonly List<YoutubeTrack> _quickPicks = [];
     private readonly List<YoutubeMusicShelf> _shelves = [];
     private readonly List<YoutubeMusicShelf> _recommendationShelves = [];
     private readonly List<YoutubeTrack> _searchResults = [];
 
     private CancellationTokenSource? _searchCancellation;
+    private CancellationToken _searchToken;
     private string? _likedNextPageToken;
     private string? _searchPageToken;
     private string? _lastSearchQuery;
@@ -78,6 +79,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
         _logger = logger ?? NullLogger<YoutubeMusicViewModel>.Instance;
 
         IsGoogleAuthConfigured = googleOptions?.Value.IsSignInConfigured == true;
+        _disposedToken = _cts.Token;
     }
 
     public static IReadOnlyList<string> Genres { get; } =
@@ -208,7 +210,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
     public async Task InitializeAsync(string? auth = null, string? reason = null)
     {
-        if (IsExploreLoading)
+        if (IsExploreLoading || _disposed)
         {
             return;
         }
@@ -223,7 +225,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
         _recommendationShelves.Clear();
         _likedTracks.Clear();
         _likedTrackIds.Clear();
-        _attemptedEnrichmentIds.Clear();
         _likedNextPageToken = null;
 
         ApplyAuthFeedback(auth, reason);
@@ -238,7 +239,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
             // Avoid burning a Search rate-limit permit when the user has not linked YouTube yet
             // (no YouTube Data API calls occur in that state).
-            var hasTokens = await _tokenStore.GetTokensAsync(_userContext.UserId, _lifetime.Token) is not null;
+            var hasTokens = await _tokenStore.GetTokensAsync(_userContext.UserId, _disposedToken) is not null;
             if (!hasTokens)
             {
                 ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
@@ -252,18 +253,18 @@ public sealed class YoutubeMusicViewModel : IDisposable
             catch (UserFacingException ex)
             {
                 ConnectionState = YoutubeConnectionState.Connected;
-                ExploreError = CombineErrors(ExploreError, ex.UserMessage);
+                ExploreError = CombineErrors(ExploreError, ex.Message);
                 return;
             }
 
             try
             {
-                var connected = await LoadLikedTracksAsync(_userContext.UserId, _lifetime.Token);
+                var connected = await LoadLikedTracksAsync(_userContext.UserId, _disposedToken);
                 ConnectionState = connected
                     ? YoutubeConnectionState.Connected
                     : YoutubeConnectionState.NeedsYoutubeConnection;
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
             {
                 return;
             }
@@ -281,15 +282,20 @@ public sealed class YoutubeMusicViewModel : IDisposable
                 ExploreError = CombineErrors(ExploreError, message);
             }
 
-            var recommendations = await BuildRecommendationShelvesAsync(_lifetime.Token);
-            if (_lifetime.IsCancellationRequested)
+            if (_disposedToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            var recommendations = await BuildRecommendationShelvesAsync(_disposedToken);
+            if (_disposedToken.IsCancellationRequested)
             {
                 return;
             }
 
             BuildExplore(recommendations);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -332,7 +338,12 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
-            SearchError = ex.UserMessage;
+            SearchError = ex.Message;
+            return;
+        }
+
+        if (_disposed)
+        {
             return;
         }
 
@@ -343,8 +354,10 @@ public sealed class YoutubeMusicViewModel : IDisposable
         SearchError = null;
 
         CancelActiveSearch();
-        var cancellation = _lifetime.CreateLinked(CancellationToken.None);
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken);
+        var searchToken = cancellation.Token;
         _searchCancellation = cancellation;
+        _searchToken = searchToken;
 
         IsSearching = true;
         IsLoadingMoreSearch = false;
@@ -355,9 +368,9 @@ public sealed class YoutubeMusicViewModel : IDisposable
             var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
                 query,
                 SearchPageSize,
-                cancellationToken: cancellation.Token);
+                cancellationToken: searchToken);
 
-            if (cancellation.IsCancellationRequested || !ReferenceEquals(_searchCancellation, cancellation))
+            if (searchToken.IsCancellationRequested || !ReferenceEquals(_searchCancellation, cancellation))
             {
                 return;
             }
@@ -371,11 +384,11 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
-            SearchError = ex.UserMessage;
+            SearchError = ex.Message;
         }
         catch (Exception ex)
         {
-            if (!cancellation.IsCancellationRequested && ReferenceEquals(_searchCancellation, cancellation))
+            if (!searchToken.IsCancellationRequested && ReferenceEquals(_searchCancellation, cancellation))
             {
                 SearchError = UiErrorFormatting.WithCorrelationId(
                     "Could not search YouTube Music right now. Please try again.",
@@ -406,6 +419,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
     public async Task LoadMoreSearchResultsAsync()
     {
         if (IsLoadingMoreSearch
+            || _disposed
             || string.IsNullOrWhiteSpace(_lastSearchQuery)
             || string.IsNullOrEmpty(_searchPageToken))
         {
@@ -415,6 +429,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
         var query = _lastSearchQuery;
         var pageToken = _searchPageToken;
         var cancellation = _searchCancellation;
+        var searchToken = cancellation is not null ? _searchToken : _disposedToken;
 
         IsLoadingMoreSearch = true;
         SearchError = null;
@@ -426,9 +441,9 @@ public sealed class YoutubeMusicViewModel : IDisposable
                 query,
                 SearchPageSize,
                 pageToken,
-                cancellation?.Token ?? _lifetime.Token);
+                searchToken);
 
-            if (cancellation?.IsCancellationRequested == true
+            if (searchToken.IsCancellationRequested
                 || !ReferenceEquals(_searchCancellation, cancellation))
             {
                 return;
@@ -451,7 +466,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
-            SearchError = ex.UserMessage;
+            SearchError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -487,6 +502,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
     public async Task LoadMoreLikedAsync()
     {
         if (IsLoadingMoreLiked
+            || _disposed
             || !IsConnected
             || !_userContext.IsAuthenticated
             || string.IsNullOrWhiteSpace(_userContext.UserId)
@@ -501,11 +517,15 @@ public sealed class YoutubeMusicViewModel : IDisposable
         try
         {
             _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
-            var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(LikedBatchSize, _lifetime.Token);
+            var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(LikedBatchSize, _disposedToken);
 
+            var addedTracks = new List<YoutubeTrack>(tracks.Count);
             foreach (var track in tracks)
             {
-                AddLikedTrack(track);
+                if (AddLikedTrack(track))
+                {
+                    addedTracks.Add(track);
+                }
             }
 
             // Always update the page token so reaching the final page clears CanLoadMore.
@@ -513,12 +533,11 @@ public sealed class YoutubeMusicViewModel : IDisposable
                 ? null
                 : nextPageToken;
 
-            await EnrichLikedTracksAsync(_lifetime.Token);
-            await SaveLikedTracksAsync(_userContext.UserId, _lifetime.Token);
+            await SaveLikedTracksAsync(_userContext.UserId, _disposedToken);
 
-            UpdateLikesShelfInPlace();
+            UpdateLikesShelfInPlace(addedTracks);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -528,7 +547,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
-            ExploreError = ex.UserMessage;
+            ExploreError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -545,14 +564,22 @@ public sealed class YoutubeMusicViewModel : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         CancelActiveSearch();
-        _lifetime.Dispose();
+        _cts.Cancel();
+        _cts.Dispose();
     }
 
     private void CancelActiveSearch()
     {
         var previous = _searchCancellation;
         _searchCancellation = null;
+        _searchToken = default;
 
         if (previous is null)
         {
@@ -637,8 +664,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
         var needsSave = prependedCount > 0
                         || !string.Equals(saved.NextPageToken, _likedNextPageToken, StringComparison.Ordinal);
 
-        var enriched = await EnrichLikedTracksAsync(cancellationToken);
-        if (needsSave || enriched)
+        if (needsSave)
         {
             await SaveLikedTracksAsync(userId, cancellationToken);
         }
@@ -650,64 +676,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
         int maxResults,
         CancellationToken cancellationToken) =>
         _musicService.GetLikedTracksAsync(maxResults, _likedNextPageToken, cancellationToken);
-
-    private async Task<bool> EnrichLikedTracksAsync(CancellationToken cancellationToken)
-    {
-        var missingDetails = _likedTracks
-            .Where(track =>
-                (track.Duration is null || string.IsNullOrWhiteSpace(track.ChannelId))
-                && !_attemptedEnrichmentIds.Contains(track.Id))
-            .ToList();
-
-        if (missingDetails.Count == 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            var details = await _musicService.GetTracksByIdsAsync(
-                missingDetails.Select(track => track.Id),
-                cancellationToken);
-
-            foreach (var track in missingDetails)
-            {
-                _attemptedEnrichmentIds.Add(track.Id);
-            }
-
-            if (details.Count == 0)
-            {
-                return false;
-            }
-
-            var byId = new Dictionary<string, YoutubeTrack>(details.Count, StringComparer.Ordinal);
-            foreach (var detail in details)
-            {
-                byId[detail.Id] = detail;
-            }
-
-            var updated = false;
-            for (var index = 0; index < _likedTracks.Count; index++)
-            {
-                if (byId.TryGetValue(_likedTracks[index].Id, out var detail))
-                {
-                    _likedTracks[index] = _likedTracks[index].MergeWith(detail);
-                    updated = true;
-                }
-            }
-
-            return updated;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not enrich liked tracks metadata.");
-            return false;
-        }
-    }
 
     private async Task<List<YoutubeMusicShelf>> BuildRecommendationShelvesAsync(CancellationToken cancellationToken)
     {
@@ -775,23 +743,24 @@ public sealed class YoutubeMusicViewModel : IDisposable
         _shelves.AddRange(_recommendationShelves);
     }
 
-    private void UpdateLikesShelfInPlace()
+    private void UpdateLikesShelfInPlace(IReadOnlyList<YoutubeTrack> addedTracks)
     {
         var likesIndex = _shelves.FindIndex(shelf =>
             string.Equals(shelf.Key, YoutubeExploreFeedBuilder.LikesShelfKey, StringComparison.Ordinal));
 
         if (_likedTracks.Count > 0)
         {
-            var likesShelf = YoutubeExploreFeedBuilder.CreateLikesShelf(
-                _likedTracks,
-                !string.IsNullOrEmpty(_likedNextPageToken));
+            var canLoadMore = !string.IsNullOrEmpty(_likedNextPageToken);
             if (likesIndex >= 0)
             {
-                _shelves[likesIndex] = likesShelf;
+                _shelves[likesIndex].AppendTracks(
+                    addedTracks,
+                    canLoadMore,
+                    YoutubeExploreFeedBuilder.FormatLikesSubtitle(_likedTracks.Count));
             }
             else
             {
-                _shelves.Insert(0, likesShelf);
+                _shelves.Insert(0, YoutubeExploreFeedBuilder.CreateLikesShelf(_likedTracks, canLoadMore));
             }
         }
         else if (likesIndex >= 0)
@@ -811,14 +780,15 @@ public sealed class YoutubeMusicViewModel : IDisposable
         }
     }
 
-    private void AddLikedTrack(YoutubeTrack track)
+    private bool AddLikedTrack(YoutubeTrack track)
     {
         if (string.IsNullOrWhiteSpace(track.Id) || !_likedTrackIds.Add(track.Id))
         {
-            return;
+            return false;
         }
 
         _likedTracks.Add(track);
+        return true;
     }
 
     private Task SaveLikedTracksAsync(string userId, CancellationToken cancellationToken) =>

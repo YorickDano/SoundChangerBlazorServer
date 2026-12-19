@@ -75,7 +75,6 @@ internal static class TestUsers
             Email: null,
             DisplayName: null,
             AvatarUrl: null,
-            CookiesUnavailable: false,
             ClientIp: clientIp);
 
     public static CurrentUser UserSnapshot(
@@ -89,6 +88,5 @@ internal static class TestUsers
             Email: email,
             DisplayName: null,
             AvatarUrl: null,
-            CookiesUnavailable: false,
             ClientIp: clientIp);
 }

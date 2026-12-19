@@ -17,26 +17,27 @@ public static partial class YoutubeIds
     public static bool IsValidPlaylistId(string? playlistId) =>
         !string.IsNullOrWhiteSpace(playlistId) && PlaylistIdRegex().IsMatch(playlistId);
 
-    public static string VideoUrl(string videoId, string? baseUrl = null)
+    public static string VideoUrl(string videoId)
     {
         if (!IsValidVideoId(videoId))
         {
             throw new ArgumentException($"'{videoId}' is not a valid YouTube video ID.", nameof(videoId));
         }
 
-        var prefix = string.IsNullOrWhiteSpace(baseUrl) ? DefaultVideoBaseUrl : baseUrl;
-        return prefix + videoId;
+        return DefaultVideoBaseUrl + videoId;
     }
 
-    public static string PlaylistUrl(string playlistId, string? baseUrl = null)
+    public static string? TryVideoUrl(string? videoId) =>
+        IsValidVideoId(videoId) ? DefaultVideoBaseUrl + videoId : null;
+
+    public static string PlaylistUrl(string playlistId)
     {
         if (!IsValidPlaylistId(playlistId))
         {
             throw new ArgumentException($"'{playlistId}' is not a valid YouTube playlist ID.", nameof(playlistId));
         }
 
-        var prefix = string.IsNullOrWhiteSpace(baseUrl) ? DefaultPlaylistBaseUrl : baseUrl;
-        return prefix + playlistId;
+        return DefaultPlaylistBaseUrl + playlistId;
     }
 
     /// <summary>

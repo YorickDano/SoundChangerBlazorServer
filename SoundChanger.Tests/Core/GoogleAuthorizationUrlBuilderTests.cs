@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.WebUtilities;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
 using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;

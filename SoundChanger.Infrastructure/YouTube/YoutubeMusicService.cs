@@ -3,12 +3,9 @@ using Google;
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Models;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
@@ -23,18 +20,18 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeApiOptions _apiOptions;
-    private readonly IGoogleAccessTokenProvider _tokenProvider;
+    private readonly GoogleAccessTokenProvider _tokenProvider;
     private readonly YoutubeSearchCache _publicCache;
-    private readonly YoutubeQuotaBudget? _quotaBudget;
+    private readonly YoutubeQuotaBudget _quotaBudget;
     private readonly ILogger<YoutubeMusicService> _logger;
 
     public YoutubeMusicService(
         IOptions<YoutubeApiOptions> youtubeApiOptions,
-        IGoogleAccessTokenProvider tokenProvider,
+        GoogleAccessTokenProvider tokenProvider,
         YouTubeService youtubeService,
         YoutubeSearchCache publicCache,
-        YoutubeQuotaBudget? quotaBudget = null,
-        ILogger<YoutubeMusicService>? logger = null)
+        YoutubeQuotaBudget quotaBudget,
+        ILogger<YoutubeMusicService> logger)
     {
         ArgumentNullException.ThrowIfNull(youtubeApiOptions);
 
@@ -42,8 +39,8 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
         _youtubeService = youtubeService ?? throw new ArgumentNullException(nameof(youtubeService));
         _publicCache = publicCache ?? throw new ArgumentNullException(nameof(publicCache));
-        _quotaBudget = quotaBudget;
-        _logger = logger ?? NullLogger<YoutubeMusicService>.Instance;
+        _quotaBudget = quotaBudget ?? throw new ArgumentNullException(nameof(quotaBudget));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async Task<IReadOnlyList<YoutubeTrack>> GetChannelTracksAsync(
@@ -99,7 +96,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         string? pageToken,
         CancellationToken cancellationToken)
     {
-        _quotaBudget?.EnsureSearchBudgetAndConsume();
+        _quotaBudget.EnsureSearchBudgetAndConsume();
 
         var request = _youtubeService.Search.List("snippet");
         request.Q = query;
@@ -126,7 +123,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         return new CachedSearchPage(tracks.AsReadOnly(), response.NextPageToken);
     }
 
-    public async Task<IReadOnlyList<YoutubeTrack>> GetTracksByIdsAsync(
+    private async Task<IReadOnlyList<YoutubeTrack>> GetTracksByIdsAsync(
         IEnumerable<string> ids,
         CancellationToken cancellationToken = default)
     {
@@ -292,7 +289,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
     private static YoutubeTrack ToTrack(Video video)
     {
         var snippet = video.Snippet;
-        var parsedDuration = YoutubeDownloadPolicy.ParseIsoDuration(video.ContentDetails?.Duration);
+        var parsedDuration = YoutubeDurationParser.ParseIsoDuration(video.ContentDetails?.Duration);
 
         return new YoutubeTrack
         {

@@ -5,9 +5,7 @@ using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;
 
@@ -22,13 +20,10 @@ internal sealed class GoogleSignInTestHarness : IDisposable
         Action<AccessOptions>? configureAccess = null,
         ILoggerFactory? loggerFactory = null)
     {
-        Database = Track(new TestSqliteDatabase("users.db"));
-        UserStore = Database.CreateUserStore();
         WorkspaceManager = Track(new TestWorkspaceManager());
 
         var services = new ServiceCollection()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
-            .AddSingleton<IUserStore>(UserStore)
             .AddSingleton<IUserWorkspaceManager>(WorkspaceManager.Instance);
         if (loggerFactory is not null)
         {
@@ -37,10 +32,6 @@ internal sealed class GoogleSignInTestHarness : IDisposable
 
         _services = Track(services.BuildServiceProvider());
     }
-
-    public TestSqliteDatabase Database { get; }
-
-    public SqliteUserStore UserStore { get; }
 
     public TestWorkspaceManager WorkspaceManager { get; }
 

@@ -23,7 +23,7 @@ public class WorkspaceStorageTests
         Assert.Equal(600 * 1024, testWs.UserWorkspace.GetUsedBytes());
         testWs.UserWorkspace.EnsureSpaceAvailable(300 * 1024);
 
-        var ex = Assert.Throws<AudioLimitExceededException>(() => testWs.UserWorkspace.EnsureSpaceAvailable(500 * 1024));
+        var ex = Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.EnsureSpaceAvailable(500 * 1024));
         Assert.Contains("storage limit", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -129,8 +129,8 @@ public class WorkspaceStorageTests
         File.WriteAllBytes(trackA, new byte[900 * 1024]);
         wsA.AudioService.AddTrack(AudioFile.FromFilePath(trackA, wsA.RootPath));
 
-        var ex = Assert.Throws<AudioLimitExceededException>(() => wsB.EnsureSpaceAvailable(300 * 1024));
-        Assert.Contains("temporary audio storage is full", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
+        var ex = Assert.Throws<UserFacingException>(() => wsB.EnsureSpaceAvailable(300 * 1024));
+        Assert.Contains("temporary audio storage is full", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -217,7 +217,7 @@ public class WorkspaceStorageTests
         clock.Advance(TimeSpan.FromHours(12));
 
         var guestWs = manager.CreateGuestWorkspace(out _);
-        Assert.Throws<AudioLimitExceededException>(() => guestWs.EnsureSpaceAvailable(300 * 1024));
+        Assert.Throws<UserFacingException>(() => guestWs.EnsureSpaceAvailable(300 * 1024));
         Assert.True(manager.Instance.TryGet(userKey, out _));
         Assert.True(File.Exists(track));
     }
@@ -242,7 +242,7 @@ public class WorkspaceStorageTests
         activeGuest.AudioService.AddTrack(AudioFile.FromFilePath(guestTrack, activeGuest.RootPath));
 
         var secondGuest = manager.CreateGuestWorkspace(out _);
-        Assert.Throws<AudioLimitExceededException>(() => secondGuest.EnsureSpaceAvailable(400 * 1024));
+        Assert.Throws<UserFacingException>(() => secondGuest.EnsureSpaceAvailable(400 * 1024));
 
         // Signed-in users can still use the remaining global capacity reserved beyond the guest share.
         var userWs = manager.CreateUserWorkspace("google:alice", out _);
@@ -254,7 +254,7 @@ public class WorkspaceStorageTests
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.ProcessingTimeoutSeconds = 1));
 
-        var ex = await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
             testWs.UserWorkspace.RunJobAsync(
                 AudioJobKind.Processing,
                 async ct =>
@@ -264,7 +264,7 @@ public class WorkspaceStorageTests
                 },
                 TestContext.Current.CancellationToken));
 
-        Assert.Contains("timed out", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("timed out", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -275,7 +275,7 @@ public class WorkspaceStorageTests
         using var first = testWs.UserWorkspace.ReserveSpace(700 * 1024);
         Assert.Equal(1024 * 1024, first.RemainingBytes);
 
-        Assert.Throws<AudioLimitExceededException>(() => testWs.UserWorkspace.ReserveSpace(400 * 1024));
+        Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.ReserveSpace(400 * 1024));
 
         first.Dispose();
 
@@ -296,8 +296,8 @@ public class WorkspaceStorageTests
             ensureGlobalCapacity: null,
             getAvailableFreeSpace: static _ => 4096);
 
-        Assert.Throws<AudioLimitExceededException>(() => storage.EnsureSpaceAvailable(8192));
-        Assert.Throws<AudioLimitExceededException>(() => storage.ReserveSpace(8192));
+        Assert.Throws<UserFacingException>(() => storage.EnsureSpaceAvailable(8192));
+        Assert.Throws<UserFacingException>(() => storage.ReserveSpace(8192));
 
         // Reservation must have rolled back on disk-full rejection.
         Assert.Equal(0, storage.CachedCommittedBytes);
@@ -357,7 +357,7 @@ public class WorkspaceStorageTests
         using var resA = guestA.ReserveSpace(700 * 1024);
 
         // Guest B's 500 KB reservation would push combined guest reservations to 1200 KB > 1024 KB.
-        Assert.Throws<AudioLimitExceededException>(() => guestB.ReserveSpace(500 * 1024));
+        Assert.Throws<UserFacingException>(() => guestB.ReserveSpace(500 * 1024));
 
         // After Guest A releases its reservation, Guest B succeeds.
         resA.Dispose();

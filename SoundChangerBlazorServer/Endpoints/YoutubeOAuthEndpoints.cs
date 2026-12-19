@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Antiforgery;
-using SoundChanger.Core.OAuth;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services.OAuth;
 
@@ -93,12 +92,11 @@ public static class YoutubeOAuthEndpoints
             }
 
             var user = CurrentUserClaims.TryRead(httpContext.User);
-            if (user is null || !user.IsAuthenticated || string.IsNullOrWhiteSpace(user.UserId))
+            if (!string.IsNullOrWhiteSpace(user?.UserId))
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                await flowService.DisconnectAsync(user.UserId, cancellationToken).ConfigureAwait(false);
             }
 
-            await flowService.DisconnectAsync(user.UserId, cancellationToken).ConfigureAwait(false);
             return Results.Redirect(OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusDisconnected));
         }).RequireAuthorization(AuthConstants.AppAccessPolicyName);
 

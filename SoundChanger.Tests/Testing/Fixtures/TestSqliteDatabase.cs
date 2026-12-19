@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Infrastructure.YouTube;
@@ -39,20 +40,23 @@ internal sealed class TestSqliteDatabase : IDisposable
         DataSource = DatabasePath
     }.ToString();
 
-    public SqliteDatabase Database => _database ??= Track(new SqliteDatabase(DatabasePath));
+    public SqliteDatabase Database => _database ??= Track(new SqliteDatabase(DatabasePath, NullLogger<SqliteDatabase>.Instance));
 
-    public SqliteDatabase Reopen() => Track(new SqliteDatabase(DatabasePath));
-
-    public SqliteUserStore CreateUserStore(TimeProvider? clock = null) =>
-        new(Database, clock);
+    public SqliteDatabase Reopen() => Track(new SqliteDatabase(DatabasePath, NullLogger<SqliteDatabase>.Instance));
 
     public SqliteOAuthTokenStore CreateOAuthTokenStore(
         IDataProtectionProvider? dataProtection = null,
-        IMemoryCache? cache = null) =>
-        new(Database, dataProtection ?? new EphemeralDataProtectionProvider(), cache);
+        IMemoryCache? cache = null,
+        TimeProvider? clock = null) =>
+        new(
+            Database,
+            dataProtection ?? new EphemeralDataProtectionProvider(),
+            clock ?? TimeProvider.System,
+            NullLogger<SqliteOAuthTokenStore>.Instance,
+            cache);
 
-    public SqliteYoutubeTracksStore CreateYoutubeTracksStore() =>
-        new(Database);
+    public SqliteYoutubeTracksStore CreateYoutubeTracksStore(TimeProvider? clock = null) =>
+        new(Database, clock ?? TimeProvider.System, NullLogger<SqliteYoutubeTracksStore>.Instance);
 
     public async Task ExecuteSqlAsync(string sql, CancellationToken cancellationToken = default)
     {

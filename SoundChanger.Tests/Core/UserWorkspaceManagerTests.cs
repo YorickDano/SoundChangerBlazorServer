@@ -198,7 +198,7 @@ public class UserWorkspaceManagerTests
         ws2.OnTabOpened();
 
         // Both workspaces for this IP have active tabs -> third workspace is rejected.
-        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.1"));
 
         // Closing one tab allows eviction of the idle guest so a new one from the same IP succeeds.
@@ -211,7 +211,7 @@ public class UserWorkspaceManagerTests
         // A different IP can occupy the 3rd global slot, then a 4th active guest hits MaxLiveGuestWorkspaces.
         var wsOther = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.2");
         wsOther.OnTabOpened();
-        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.3"));
     }
 
@@ -260,7 +260,7 @@ public class UserWorkspaceManagerTests
         Assert.Contains(userTracks, t => t.FileNameWithoutExtension == "existing");
         Assert.Contains(userTracks, t => t.FileNameWithoutExtension == "newer");
         Assert.DoesNotContain(userTracks, t => t.FileNameWithoutExtension == "older");
-        Assert.True(userWs.GetUsedBytes() <= userWs.QuotaBytes);
+        Assert.True(((UserWorkspace)userWs).GetUsedBytes() <= userWs.QuotaBytes);
     }
 
     [Fact]
@@ -278,7 +278,7 @@ public class UserWorkspaceManagerTests
         var ws2 = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: "  ");
         ws2.OnTabOpened();
 
-        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: null));
     }
 
@@ -303,9 +303,9 @@ public class UserWorkspaceManagerTests
         Assert.False(Directory.Exists(activeGuest.RootPath));
 
         // Open circuit still holding the evicted IUserWorkspace reference must not write or run jobs.
-        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() => activeGuest.EnsureSpaceAvailable(1024));
-        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() => activeGuest.ReserveSpace(1024));
-        await Assert.ThrowsAsync<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.EnsureSpaceAvailable(1024));
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.ReserveSpace(1024));
+        await Assert.ThrowsAsync<SoundChanger.Core.Services.UserFacingException>(() =>
             activeGuest.RunJobAsync(
                 SoundChanger.Core.Jobs.AudioJobKind.Processing,
                 _ => Task.FromResult(true),

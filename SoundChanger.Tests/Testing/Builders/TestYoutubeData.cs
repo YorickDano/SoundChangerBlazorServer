@@ -1,4 +1,5 @@
 using SoundChanger.Core.Models;
+using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChanger.Tests.Testing.Builders;
 

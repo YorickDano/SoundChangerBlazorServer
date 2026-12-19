@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.DataProtection;
-using SoundChanger.Core.OAuth;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;

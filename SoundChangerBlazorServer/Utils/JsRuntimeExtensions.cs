@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Utils;
 
@@ -36,6 +38,42 @@ public static class JsRuntimeExtensions
         {
             LogJsException(ex, $"import '{modulePath}'");
             return null;
+        }
+    }
+
+    public static ValueTask<bool> TryTriggerDownloadAsync(
+        this IJSRuntime jsRuntime,
+        AudioFile file,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var downloadName = $"{AudioFileName.Sanitize(file.Title)}{file.Extension}";
+        return jsRuntime.TryInvokeVoidAsync(
+            "soundChanger.triggerDownload",
+            cancellationToken,
+            downloadName,
+            file.AudioUrl);
+    }
+
+    public static async ValueTask<bool> TryInvokeVoidAsync(
+        this IJSRuntime jsRuntime,
+        string identifier,
+        CancellationToken cancellationToken,
+        params object?[] args)
+    {
+        try
+        {
+            await jsRuntime.InvokeVoidAsync(identifier, cancellationToken, args);
+            return true;
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return false;
+        }
+        catch (JSException ex)
+        {
+            LogJsException(ex, identifier);
+            return false;
         }
     }
 

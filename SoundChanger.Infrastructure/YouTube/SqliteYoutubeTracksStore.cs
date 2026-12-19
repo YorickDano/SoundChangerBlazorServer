@@ -1,15 +1,12 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
-using SoundChanger.Core.Models;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.Persistence;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
-/// Per-user SQLite-backed cache for liked YouTube Music tracks (schema v4).
+/// Per-user SQLite-backed cache for liked YouTube Music tracks (schema v5).
 /// </summary>
 public sealed class SqliteYoutubeTracksStore : IYoutubeTracksStore
 {
@@ -19,12 +16,12 @@ public sealed class SqliteYoutubeTracksStore : IYoutubeTracksStore
 
     public SqliteYoutubeTracksStore(
         SqliteDatabase database,
-        TimeProvider? timeProvider = null,
-        ILogger<SqliteYoutubeTracksStore>? logger = null)
+        TimeProvider timeProvider,
+        ILogger<SqliteYoutubeTracksStore> logger)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _logger = logger ?? NullLogger<SqliteYoutubeTracksStore>.Instance;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async Task<CachedYoutubeTracks> LoadAsync(

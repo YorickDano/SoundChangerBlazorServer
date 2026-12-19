@@ -1,21 +1,17 @@
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.Services.Interfaces;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
 public static class WebApplicationExtensions
 {
-    public static async Task InitializeSoundChangerAsync(this WebApplication app)
+    public static Task InitializeSoundChangerAsync(this WebApplication app)
     {
         JsRuntimeExtensions.ConfigureLoggerFactory(app.Services.GetRequiredService<ILoggerFactory>());
-
-        var audioCleaner = app.Services.GetRequiredService<IAudioCleaner>();
-        await audioCleaner.CleanOnStartupAsync();
 
         var dpDiagnostics = app.Services.GetRequiredService<DataProtectionDiagnostics>();
         if (dpDiagnostics.KeysUnencrypted && !app.Environment.IsDevelopment())
@@ -24,9 +20,13 @@ public static class WebApplicationExtensions
                 "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for non-Development deployments.");
         }
 
-        ExternalToolsStartupCheck.LogMissingTools(
-            app.Services.GetRequiredService<ExternalToolsOptions>(),
-            app.Logger);
+        app.Lifetime.ApplicationStarted.Register(() =>
+            ExternalToolsStartupCheck.StartBackgroundCheck(
+                app.Services.GetRequiredService<ExternalToolsOptions>(),
+                app.Logger,
+                app.Lifetime.ApplicationStopping));
+
+        return Task.CompletedTask;
     }
 
     public static WebApplication UseSoundChangerPipeline(this WebApplication app)

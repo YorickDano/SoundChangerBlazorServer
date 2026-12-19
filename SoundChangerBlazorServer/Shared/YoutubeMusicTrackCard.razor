@@ -1,8 +1,6 @@
-@using SoundChangerBlazorServer.Utils
-
 @{
-    var duration = YoutubeFormatting.Duration(Track.Duration);
-    var views = YoutubeFormatting.Views(Track.ViewCount);
+    var duration = Format.Duration(Track.Duration, string.Empty);
+    var views = Format.Views(Track.ViewCount);
 }
 
 <article class="yt-card @(IsLarge ? "yt-card-large" : string.Empty)">

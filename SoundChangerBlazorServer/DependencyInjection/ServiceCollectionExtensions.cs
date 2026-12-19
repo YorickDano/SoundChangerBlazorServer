@@ -12,18 +12,16 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
-using SoundChanger.Core.OAuth;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.Services.Interfaces;
 using SoundChangerBlazorServer.Services.OAuth;
-using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
@@ -75,7 +73,6 @@ public static class ServiceCollectionExtensions
         services.AddOptions<YoutubeApiOptions>()
             .Bind(configuration.GetSection(YoutubeApiOptions.SectionName))
             .ValidateOnStart();
-        services.Configure<YoutubeDownloaderOptions>(configuration.GetSection(YoutubeDownloaderOptions.SectionName));
         services.Configure<GoogleOAuthOptions>(configuration.GetSection(GoogleOAuthOptions.SectionName));
         services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
         services.Configure<SecurityHeadersOptions>(configuration.GetSection(SecurityHeadersOptions.SectionName));
@@ -139,18 +136,17 @@ public static class ServiceCollectionExtensions
             new SqliteDatabase(
                 databasePath,
                 sp.GetRequiredService<ILogger<SqliteDatabase>>()));
-        services.AddSingleton<IUserStore, SqliteUserStore>();
         services.AddSingleton<IOAuthTokenStore, SqliteOAuthTokenStore>();
         services.AddSingleton<IYoutubeTracksStore, SqliteYoutubeTracksStore>();
     }
 
     private static void AddSoundChangerYoutubeAndOAuth(IServiceCollection services)
     {
-        services.AddSingleton<IOAuthFlowProtector, OAuthFlowProtector>();
+        services.AddSingleton<OAuthFlowProtector>();
         services.AddSingleton<UserRefreshLockRegistry>();
         services.AddSingleton<IGoogleOAuthClient, GoogleOAuthClient>();
         services.AddSingleton<YoutubeOAuthFlowService>();
-        services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
+        services.AddScoped<GoogleAccessTokenProvider>();
 
         // Share one thread-safe YouTubeService and bounded public cache across downloader and music catalogue.
         services.AddSingleton(sp =>
@@ -187,14 +183,7 @@ public static class ServiceCollectionExtensions
 
         services.AddScoped<AudioUploadService>();
         services.AddScoped<CutterService>();
-        services.AddSingleton<IAudioCleaner, AudioCleaner>();
         services.AddHostedService<StorageCleanupWorker>();
-
-        // LayoutViewModel is non-disposable; IDisposable page/component ViewModels
-        // (StudioViewModel, CutterViewModel, YoutubeMusicViewModel, StudioPlayerDockViewModel)
-        // are instantiated via ActivatorUtilities.CreateInstance in their owning components
-        // so the circuit DI scope does not retain disposed instances across navigations.
-        services.AddTransient<LayoutViewModel>();
     }
 
     private static void AddSoundChangerAuth(IServiceCollection services, IConfiguration configuration)
@@ -318,16 +307,8 @@ public static class ServiceCollectionExtensions
     private static string ResolveAudioPath(IConfiguration configuration, IWebHostEnvironment environment) =>
         ResolvePath(configuration["Storage:AudioPath"], environment.ContentRootPath, "App_Data", "Audio");
 
-    private static string ResolveDatabasePath(IConfiguration configuration, IWebHostEnvironment environment)
-    {
-        var configured = configuration["Storage:DatabasePath"];
-        if (string.IsNullOrWhiteSpace(configured))
-        {
-            configured = configuration["YoutubeCache:DatabasePath"];
-        }
-
-        return ResolvePath(configured, environment.ContentRootPath, "App_Data", "youtube-cache.db");
-    }
+    private static string ResolveDatabasePath(IConfiguration configuration, IWebHostEnvironment environment) =>
+        ResolvePath(configuration["Storage:DatabasePath"], environment.ContentRootPath, "App_Data", "youtube-cache.db");
 
     private static string ResolveDataProtectionKeysPath(IConfiguration configuration, IWebHostEnvironment environment) =>
         ResolvePath(configuration["DataProtection:KeysPath"], environment.ContentRootPath, "DataProtectionKeys");

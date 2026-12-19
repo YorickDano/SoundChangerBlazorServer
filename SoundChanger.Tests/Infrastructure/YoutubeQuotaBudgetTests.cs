@@ -20,7 +20,7 @@ public class YoutubeQuotaBudgetTests
         Assert.Equal(0, budget.RemainingUnits);
 
         var ex = Assert.Throws<UserFacingException>(() => budget.EnsureSearchBudgetAndConsume());
-        Assert.Contains("daily YouTube search quota", ex.UserMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("daily YouTube search quota", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -45,7 +45,7 @@ public class YoutubeQuotaBudgetTests
     [Fact]
     public void EnsureSearchBudgetAndConsume_DisabledWhenZero()
     {
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 0);
+        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 0, TimeProvider.System);
 
         for (var i = 0; i < 20; i++)
         {

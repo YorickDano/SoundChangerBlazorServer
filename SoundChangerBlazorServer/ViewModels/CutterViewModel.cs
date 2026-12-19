@@ -20,8 +20,8 @@ namespace SoundChangerBlazorServer.ViewModels;
 public sealed class CutterViewModel : IDisposable
 {
     public const double MinSelectionSeconds = 0.1;
-    public const double MaxFadeSeconds = 5.0;
-    public const double MaxCrossfadeSeconds = 2.0;
+    public const double MaxFadeSeconds = AudioCutSampleProvider.MaxFadeSeconds;
+    public const double MaxCrossfadeSeconds = AudioCutSampleProvider.MaxCrossfadeSeconds;
 
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
@@ -33,7 +33,9 @@ public sealed class CutterViewModel : IDisposable
     private readonly IUserContext _userContext;
     private readonly AccessOptions _accessOptions;
     private readonly List<AudioFile> _savedCuts = [];
-    private readonly ViewModelCancellation _lifetime = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _disposedToken;
+    private bool _disposed;
 
     public CutterViewModel(
         CutterService cutterService,
@@ -51,9 +53,8 @@ public sealed class CutterViewModel : IDisposable
         _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _logger = logger ?? NullLogger<CutterViewModel>.Instance;
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
+        _disposedToken = _cts.Token;
     }
-
-    public event Action? StateChanged;
 
     public AudioFile? CurrentFile { get; private set; }
 
@@ -127,10 +128,22 @@ public sealed class CutterViewModel : IDisposable
         ActionError = null;
         StatusMessage = null;
 
-        var state = await _lifetime.RunLinkedAsync(
-            ct => _cutterService.LoadAsync(ct),
-            cancellationToken);
-        if (state is null)
+        if (_disposed)
+        {
+            return;
+        }
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
+        CutterWorkspaceState state;
+        try
+        {
+            state = await _cutterService.LoadAsync(linkedCts.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -148,7 +161,6 @@ public sealed class CutterViewModel : IDisposable
 
         _savedCuts.Clear();
         _savedCuts.AddRange(state.SavedCuts);
-        StateChanged?.Invoke();
     }
 
     public async Task<bool> SelectTrackAsync(int trackId, CancellationToken cancellationToken = default)
@@ -162,7 +174,6 @@ public sealed class CutterViewModel : IDisposable
         if (target is null)
         {
             ActionError = "The selected track could not be found in the library.";
-            StateChanged?.Invoke();
             return false;
         }
 
@@ -173,7 +184,6 @@ public sealed class CutterViewModel : IDisposable
         catch (KeyNotFoundException)
         {
             ActionError = "The selected track could not be found in the library.";
-            StateChanged?.Invoke();
             return false;
         }
 
@@ -203,17 +213,13 @@ public sealed class CutterViewModel : IDisposable
         EndSeconds = Math.Clamp(endSeconds, Math.Min(max, StartSeconds + MinSelectionSeconds), max);
     }
 
-    public void SetSelectionRange(double startSeconds, double endSeconds)
-    {
+    public void SetSelectionRange(double startSeconds, double endSeconds) =>
         SyncRangeFromTimeline(startSeconds, endSeconds);
-        StateChanged?.Invoke();
-    }
 
     public void SetMode(AudioCutMode mode)
     {
         Mode = mode;
         ActionError = null;
-        StateChanged?.Invoke();
     }
 
     public void SetFadeIn(double seconds)
@@ -224,7 +230,6 @@ public sealed class CutterViewModel : IDisposable
         }
 
         FadeInSeconds = Math.Round(Math.Clamp(seconds, 0, MaxFadeSeconds), 2);
-        StateChanged?.Invoke();
     }
 
     public void SetFadeOut(double seconds)
@@ -235,7 +240,6 @@ public sealed class CutterViewModel : IDisposable
         }
 
         FadeOutSeconds = Math.Round(Math.Clamp(seconds, 0, MaxFadeSeconds), 2);
-        StateChanged?.Invoke();
     }
 
     public void SetCrossfade(double seconds)
@@ -246,27 +250,19 @@ public sealed class CutterViewModel : IDisposable
         }
 
         CrossfadeSeconds = Math.Round(Math.Clamp(seconds, 0, MaxCrossfadeSeconds), 2);
-        StateChanged?.Invoke();
     }
 
-    public void SetOutputFormat(AudioOutputFormat format)
-    {
-        OutputFormat = format;
-        StateChanged?.Invoke();
-    }
+    public void SetOutputFormat(AudioOutputFormat format) => OutputFormat = format;
 
-    public void SetMp3BitrateKbps(int bitrateKbps)
-    {
+    public void SetMp3BitrateKbps(int bitrateKbps) =>
         Mp3BitrateKbps = Math.Clamp(bitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
-        StateChanged?.Invoke();
-    }
 
     public async Task CutAsync(
         double startSeconds,
         double endSeconds,
         CancellationToken cancellationToken = default)
     {
-        if (IsCutting)
+        if (IsCutting || _disposed)
         {
             return;
         }
@@ -278,7 +274,6 @@ public sealed class CutterViewModel : IDisposable
             || endSeconds <= startSeconds)
         {
             ActionError = "Select a valid cut range.";
-            StateChanged?.Invoke();
             return;
         }
 
@@ -288,7 +283,6 @@ public sealed class CutterViewModel : IDisposable
             && endSeconds >= DurationSeconds - 0.02)
         {
             ActionError = "Cannot remove the entire track — leave at least a small section to keep.";
-            StateChanged?.Invoke();
             return;
         }
 
@@ -297,9 +291,8 @@ public sealed class CutterViewModel : IDisposable
         IsCutting = true;
         ActionError = null;
         StatusMessage = null;
-        StateChanged?.Invoke();
 
-        using var linkedCts = _lifetime.CreateLinked(cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
 
         try
         {
@@ -316,7 +309,6 @@ public sealed class CutterViewModel : IDisposable
             };
 
             _accessOptions.EnsureDownloadAllowed(_userContext.Current);
-
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 
             var cut = await _cutterService.CutAsync(CurrentFile, settings, linkedCts.Token);
@@ -328,13 +320,13 @@ public sealed class CutterViewModel : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
         catch (UserFacingException ex)
         {
-            ActionError = ex.UserMessage;
+            ActionError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -346,7 +338,6 @@ public sealed class CutterViewModel : IDisposable
         finally
         {
             IsCutting = false;
-            StateChanged?.Invoke();
         }
     }
 
@@ -354,17 +345,9 @@ public sealed class CutterViewModel : IDisposable
     {
         var cut = _savedCuts.FirstOrDefault(item => item.FileNameWithoutExtension == fileNameWithoutExtension);
 
-        if (cut is null)
+        if (cut is null || EnsureInLibraryAndSelect(cut) is null)
         {
             ActionError = "The selected cut could not be found.";
-            StateChanged?.Invoke();
-            return;
-        }
-
-        if (EnsureInLibraryAndSelect(cut) is null)
-        {
-            ActionError = "The selected cut could not be found.";
-            StateChanged?.Invoke();
             return;
         }
 
@@ -382,7 +365,6 @@ public sealed class CutterViewModel : IDisposable
         if (cut is null)
         {
             ActionError = "The selected cut could not be found.";
-            StateChanged?.Invoke();
             return false;
         }
 
@@ -390,7 +372,6 @@ public sealed class CutterViewModel : IDisposable
         if (selected is null)
         {
             ActionError = "The selected cut could not be found.";
-            StateChanged?.Invoke();
             return false;
         }
 
@@ -403,7 +384,7 @@ public sealed class CutterViewModel : IDisposable
 
     public async Task DeleteCutAsync(string fileNameWithoutExtension, CancellationToken cancellationToken = default)
     {
-        if (IsCutting)
+        if (IsCutting || _disposed)
         {
             return;
         }
@@ -417,18 +398,16 @@ public sealed class CutterViewModel : IDisposable
         if (CurrentFile is not null && PathComparer.Equals(CurrentFile.FullPath, cut.FullPath))
         {
             ActionError = "Switch to another track before deleting the currently loaded source.";
-            StateChanged?.Invoke();
             return;
         }
 
-        using var linkedCts = _lifetime.CreateLinked(cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
 
         try
         {
             if (!await _cutterService.DeleteCutAsync(cut, linkedCts.Token))
             {
                 ActionError = "Could not delete the selected cut.";
-                StateChanged?.Invoke();
                 return;
             }
 
@@ -439,13 +418,12 @@ public sealed class CutterViewModel : IDisposable
             }
 
             ActionError = null;
-            StateChanged?.Invoke();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -455,29 +433,26 @@ public sealed class CutterViewModel : IDisposable
                 "Could not delete the selected cut.",
                 out var correlationId);
             _logger.LogWarning(ex, "Could not delete cut file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(cut.FileName), correlationId);
-            StateChanged?.Invoke();
         }
     }
 
-    public void DismissActionError()
-    {
-        ActionError = null;
-        StateChanged?.Invoke();
-    }
+    public void DismissActionError() => ActionError = null;
 
-    public void DismissStatus()
-    {
-        StatusMessage = null;
-        StateChanged?.Invoke();
-    }
+    public void DismissStatus() => StatusMessage = null;
 
-    public void ReportInteropError()
-    {
-        ActionError = "Could not initialize the audio cutter controls.";
-        StateChanged?.Invoke();
-    }
+    public void ReportInteropError() => ActionError = "Could not initialize the audio cutter controls.";
 
-    public void Dispose() => _lifetime.Dispose();
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _cts.Cancel();
+        _cts.Dispose();
+    }
 
     private async Task<bool> LoadSourceSnapshotAsync(
         AudioFile source,
@@ -485,10 +460,22 @@ public sealed class CutterViewModel : IDisposable
         string? statusMessage,
         CancellationToken cancellationToken)
     {
-        var snapshot = await _lifetime.RunLinkedAsync(
-            ct => _cutterService.LoadSnapshotAsync(source, ct),
-            cancellationToken);
-        if (_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        if (_disposed)
+        {
+            return false;
+        }
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken, cancellationToken);
+        AudioFile? snapshot;
+        try
+        {
+            snapshot = await _cutterService.LoadSnapshotAsync(source, linkedCts.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
             return false;
         }
@@ -496,7 +483,6 @@ public sealed class CutterViewModel : IDisposable
         if (snapshot is null)
         {
             ActionError = failureMessage;
-            StateChanged?.Invoke();
             return false;
         }
 
@@ -504,7 +490,6 @@ public sealed class CutterViewModel : IDisposable
         ActionError = null;
         StatusMessage = statusMessage;
         InitializeDefaultsForCurrentFile(snapshot);
-        StateChanged?.Invoke();
         return true;
     }
 

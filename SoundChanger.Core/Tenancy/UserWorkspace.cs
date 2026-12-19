@@ -12,7 +12,6 @@ public sealed class UserWorkspace : IUserWorkspace
     private readonly AudioService _audioService;
     private readonly WorkspaceStorage _storage;
     private readonly AudioJobScheduler _jobScheduler;
-    private readonly bool _ownsJobScheduler;
     private long _lastAccessedUtcTicks;
     private int _activeTabs;
     private int _closed;
@@ -23,9 +22,9 @@ public sealed class UserWorkspace : IUserWorkspace
         string workspaceKey,
         string rootPath,
         IYoutubeDownloader youtubeDownloader,
+        AudioJobScheduler jobScheduler,
         TimeProvider? timeProvider = null,
         AudioLimitsOptions? limits = null,
-        AudioJobScheduler? jobScheduler = null,
         Action<long, bool>? ensureGlobalCapacity = null,
         string? ownerClientIp = null)
     {
@@ -33,6 +32,7 @@ public sealed class UserWorkspace : IUserWorkspace
 
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         ArgumentNullException.ThrowIfNull(youtubeDownloader);
+        ArgumentNullException.ThrowIfNull(jobScheduler);
 
         WorkspaceKey = workspaceKey;
         IsGuest = Tenancy.WorkspaceKey.IsGuest(workspaceKey);
@@ -41,8 +41,7 @@ public sealed class UserWorkspace : IUserWorkspace
         CreatedUtc = _timeProvider.GetUtcNow();
         _lastAccessedUtcTicks = CreatedUtc.UtcTicks;
         Limits = limits ?? new AudioLimitsOptions();
-        _ownsJobScheduler = jobScheduler is null;
-        _jobScheduler = jobScheduler ?? new AudioJobScheduler(Limits);
+        _jobScheduler = jobScheduler;
 
         var fullRootPath = Path.GetFullPath(rootPath);
         _audioService = new AudioService(fullRootPath, youtubeDownloader, this);
@@ -159,11 +158,11 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public void ReleaseReservedPaths(params string[] paths) => _storage.ReleaseReservedPaths(paths);
 
-    public IReadOnlySet<string> GetReservedPaths() => _storage.GetReservedPaths();
+    internal IReadOnlySet<string> GetReservedPaths() => _storage.GetReservedPaths();
 
-    public long GetUsedBytes() => _storage.GetUsedBytes();
+    internal long GetUsedBytes() => _storage.GetUsedBytes();
 
-    public FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null) =>
+    internal FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null) =>
         _storage.DeleteUnusedFiles(minAge, bytesToFree);
 
     public void EnsureSpaceAvailable(long requiredBytes)
@@ -214,17 +213,13 @@ public sealed class UserWorkspace : IUserWorkspace
     {
         Interlocked.Exchange(ref _closed, 1);
         _audioService.LibraryChanged -= _storage.NotifyStorageChanged;
-        if (_ownsJobScheduler)
-        {
-            _jobScheduler.Dispose();
-        }
     }
 
     private void EnsureOpen()
     {
         if (IsClosed)
         {
-            throw AudioLimitExceededException.WorkspaceExpired();
+            throw UserFacingException.WorkspaceExpired();
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;
@@ -16,9 +17,6 @@ public sealed class AccessOptions
 
     public string[] AllowedNetworks { get; set; } = [];
 
-    public bool HasEmailAllowlist =>
-        AllowedEmails is not null && AllowedEmails.Any(email => !string.IsNullOrWhiteSpace(email));
-
     public bool HasNetworkAllowlist =>
         AllowedNetworks is not null && AllowedNetworks.Any(network => !string.IsNullOrWhiteSpace(network));
 
@@ -27,7 +25,7 @@ public sealed class AccessOptions
         ArgumentNullException.ThrowIfNull(caller);
         if (RequireSignInForDownloads && !caller.IsAuthenticated)
         {
-            throw SignInRequiredException.ForDownloadsAndExports();
+            throw UserFacingException.SignInRequiredForDownloadsAndExports();
         }
     }
 

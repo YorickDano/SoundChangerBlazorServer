@@ -10,8 +10,6 @@ public interface IAudioService
 {
     event Action? LibraryChanged;
 
-    string WorkspaceRootPath { get; }
-
     bool HasTracks { get; }
 
     AudioFile? GetCurrentTrack();
@@ -27,8 +25,6 @@ public interface IAudioService
     void SelectPreviousTrack();
 
     void DeleteTrack(int id);
-
-    long GetTotalSizeBytes();
 
     AudioFile AddTrack(AudioFile track);
 

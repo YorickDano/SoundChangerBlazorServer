@@ -26,9 +26,9 @@ public class AudioJobSchedulerTests
 
         var first = scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
 
-        var ex = await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
             scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
-        Assert.Equal(AudioJobRejectedException.WorkspaceBusyMessage, ex.Message);
+        Assert.Equal(UserFacingException.WorkspaceBusyMessage, ex.Message);
 
         gate.SetResult(true);
         Assert.True(await first);
@@ -53,7 +53,7 @@ public class AudioJobSchedulerTests
         var processing = scheduler.RunAsync(workspaceKey, AudioJobKind.Processing, _ => processingGate.Task, cancellationToken: ct);
         var download = scheduler.RunAsync(workspaceKey, AudioJobKind.Download, _ => downloadGate.Task, cancellationToken: ct);
 
-        await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
+        await Assert.ThrowsAsync<UserFacingException>(() =>
             scheduler.RunAsync(workspaceKey, AudioJobKind.Download, _ => Task.FromResult(true), cancellationToken: ct));
 
         processingGate.SetResult(true);
@@ -165,9 +165,9 @@ public class AudioJobSchedulerTests
 
         var first = scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => gate.Task, cancellationToken: ct);
 
-        var ex = await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
             scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Processing, _ => Task.FromResult(true), cancellationToken: ct));
-        Assert.Equal(AudioJobRejectedException.ServerBusyMessage, ex.Message);
+        Assert.Equal(UserFacingException.ServerBusyMessage, ex.Message);
 
         gate.SetResult(true);
         await first;
@@ -243,7 +243,7 @@ public class AudioJobSchedulerTests
 
         var first = testWs.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => gate.Task, ct);
 
-        await Assert.ThrowsAsync<AudioJobRejectedException>(() =>
+        await Assert.ThrowsAsync<UserFacingException>(() =>
             testWs.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => Task.FromResult(true), ct));
 
         Assert.True(await testWs.UserWorkspace.RunJobAsync(AudioJobKind.Download, _ => Task.FromResult(true), ct));

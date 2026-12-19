@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;
@@ -55,7 +56,7 @@ public sealed class ActionRateLimiter : IDisposable
 
     /// <summary>
     /// Consumes one permit for <paramref name="action"/> or throws
-    /// <see cref="RateLimitExceededException"/> when the caller or global cap is over the limit.
+    /// <see cref="UserFacingException"/> when the caller or global cap is over the limit.
     /// </summary>
     public void EnsureAllowed(RateLimitedAction action, CurrentUser caller)
     {
@@ -77,7 +78,7 @@ public sealed class ActionRateLimiter : IDisposable
         if (!lease.IsAcquired)
         {
             TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-            throw new RateLimitExceededException(retryAfter);
+            throw UserFacingException.RateLimited(retryAfter);
         }
 
         // Enforce process-wide action cap after the per-caller check so an already-limited
@@ -89,7 +90,7 @@ public sealed class ActionRateLimiter : IDisposable
             if (!globalLease.IsAcquired)
             {
                 TimeSpan? retryAfter = globalLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-                throw new RateLimitExceededException(retryAfter);
+                throw UserFacingException.RateLimited(retryAfter);
             }
         }
     }

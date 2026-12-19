@@ -1,4 +1,4 @@
-namespace SoundChanger.Core.Models;
+namespace SoundChanger.Infrastructure.YouTube;
 
 public sealed class YoutubeTrack
 {

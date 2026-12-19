@@ -10,6 +10,8 @@ using Microsoft.JSInterop;
 using NSubstitute;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -17,7 +19,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.Services.Interfaces;
 using SoundChangerBlazorServer.Services.OAuth;
 using SoundChangerBlazorServer.ViewModels;
 
@@ -41,31 +42,25 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<IYoutubeDownloader>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeMusicService>());
         Assert.NotNull(sp.GetRequiredService<IGoogleOAuthClient>());
-        Assert.NotNull(sp.GetRequiredService<IGoogleAccessTokenProvider>());
+        Assert.NotNull(sp.GetRequiredService<GoogleAccessTokenProvider>());
+        Assert.NotNull(sp.GetRequiredService<OAuthFlowProtector>());
         Assert.NotNull(sp.GetRequiredService<IOAuthTokenStore>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeTracksStore>());
-        Assert.NotNull(sp.GetRequiredService<IUserStore>());
         Assert.NotNull(sp.GetRequiredService<YoutubeOAuthFlowService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<AudioUploadService>());
         Assert.NotNull(sp.GetRequiredService<CutterService>());
-        Assert.NotNull(sp.GetRequiredService<IAudioCleaner>());
 
-        // Non-disposable LayoutViewModel resolves from DI; IDisposable page/component ViewModels
-        // are instantiated via ActivatorUtilities so the circuit scope does not retain them.
-        Assert.NotNull(sp.GetRequiredService<LayoutViewModel>());
+        // IDisposable page ViewModels are instantiated via ActivatorUtilities so the circuit scope does not retain them.
         Assert.Null(sp.GetService<StudioViewModel>());
         Assert.Null(sp.GetService<CutterViewModel>());
-        Assert.Null(sp.GetService<StudioPlayerDockViewModel>());
         Assert.Null(sp.GetService<YoutubeMusicViewModel>());
 
         using var studioVm = ActivatorUtilities.CreateInstance<StudioViewModel>(sp);
         using var cutterVm = ActivatorUtilities.CreateInstance<CutterViewModel>(sp);
-        using var dockVm = ActivatorUtilities.CreateInstance<StudioPlayerDockViewModel>(sp);
         using var ytVm = ActivatorUtilities.CreateInstance<YoutubeMusicViewModel>(sp);
         Assert.NotNull(studioVm);
         Assert.NotNull(cutterVm);
-        Assert.NotNull(dockVm);
         Assert.NotNull(ytVm);
     }
 

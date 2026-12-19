@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChangerBlazorServer.Security;
@@ -26,7 +27,7 @@ public class ActionRateLimiterTests
         limiter.EnsureAllowed(RateLimitedAction.Search, caller);
         limiter.EnsureAllowed(RateLimitedAction.Search, caller);
 
-        var ex = Assert.Throws<RateLimitExceededException>(() =>
+        var ex = Assert.Throws<UserFacingException>(() =>
             limiter.EnsureAllowed(RateLimitedAction.Search, caller));
         Assert.NotNull(ex.RetryAfter);
         Assert.StartsWith("Too many requests", ex.Message, StringComparison.Ordinal);
@@ -38,7 +39,7 @@ public class ActionRateLimiterTests
         using var limiter = CreateLimiter(permitLimit: 1);
 
         limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.1"));
-        Assert.Throws<RateLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.1")));
 
         limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.2"));
@@ -52,7 +53,7 @@ public class ActionRateLimiterTests
         limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.UserSnapshot("google:a"));
         limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.UserSnapshot("google:b"));
 
-        Assert.Throws<RateLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.UserSnapshot("google:a", clientIp: "192.0.2.50")));
     }
 
@@ -138,14 +139,14 @@ public class ActionRateLimiterTests
 
         var latestCaller = TestUsers.GuestSnapshot("198.51.100.99");
         limiter.EnsureAllowed(RateLimitedAction.Search, latestCaller);
-        Assert.Throws<RateLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             limiter.EnsureAllowed(RateLimitedAction.Search, latestCaller));
     }
 
     [Fact]
-    public void RateLimitExceededException_UsesSingularSecondForOneSecond()
+    public void RateLimitedException_UsesSingularSecondForOneSecond()
     {
-        var ex = new RateLimitExceededException(TimeSpan.FromMilliseconds(500));
+        var ex = UserFacingException.RateLimited(TimeSpan.FromMilliseconds(500));
         Assert.Contains("in 1 second.", ex.Message, StringComparison.Ordinal);
     }
 
@@ -162,7 +163,7 @@ public class ActionRateLimiterTests
         var guest = TestUsers.GuestSnapshot("198.51.100.77");
         limiter.EnsureAllowed(RateLimitedAction.Search, guest);
         limiter.EnsureAllowed(RateLimitedAction.Search, guest);
-        Assert.Throws<RateLimitExceededException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, guest));
+        Assert.Throws<UserFacingException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, guest));
 
         var user = TestUsers.UserSnapshot("google:power-user", clientIp: "198.51.100.77");
         for (var i = 0; i < 4; i++)
@@ -170,7 +171,7 @@ public class ActionRateLimiterTests
             limiter.EnsureAllowed(RateLimitedAction.Search, user);
         }
 
-        Assert.Throws<RateLimitExceededException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, user));
+        Assert.Throws<UserFacingException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, user));
     }
 
     [Fact]
@@ -188,7 +189,7 @@ public class ActionRateLimiterTests
         limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.2"));
         limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.UserSnapshot("google:user-3"));
 
-        Assert.Throws<RateLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.4")));
     }
 }

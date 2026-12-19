@@ -1,6 +1,6 @@
 using SoundChanger.Core.Services;
 
-namespace SoundChanger.Core.Options;
+namespace SoundChanger.Infrastructure.Options;
 
 public sealed class YoutubeApiOptions
 {

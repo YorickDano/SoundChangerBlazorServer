@@ -83,7 +83,7 @@ public class SqliteYoutubeTracksStoreTests
     }
 
     [Fact]
-    public async Task MigrationFromV3ToV4_DropsUnownedRowsAndSetsVersion4()
+    public async Task MigrationFromV3ToV5_DropsUnownedRowsAndSetsCurrentVersion()
     {
         using var db = new TestSqliteDatabase("legacy-v3.db");
         var ct = TestContext.Current.CancellationToken;
@@ -101,7 +101,7 @@ public class SqliteYoutubeTracksStoreTests
 
         Assert.Empty(loaded.Tracks);
         Assert.Null(loaded.NextPageToken);
-        Assert.Equal(4, await db.GetUserVersionAsync(ct));
+        Assert.Equal(5, await db.GetUserVersionAsync(ct));
     }
 
     [Fact]

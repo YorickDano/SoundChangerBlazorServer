@@ -58,7 +58,7 @@ public static class AudioSizeEstimator
     {
         if (format == AudioOutputFormat.Wav && estimatedBytes > MaxSafeWavBytes)
         {
-            throw AudioLimitExceededException.WavTooLarge(MaxSafeWavBytes);
+            throw UserFacingException.WavTooLarge(MaxSafeWavBytes);
         }
     }
 }

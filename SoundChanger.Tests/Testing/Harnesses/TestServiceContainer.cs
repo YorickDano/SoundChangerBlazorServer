@@ -7,11 +7,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.JSInterop;
-using SoundChanger.Core.OAuth;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
+using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -146,7 +147,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
 
         _services.AddSingleton<ActionRateLimiter>();
         _services.AddSingleton<UserRefreshLockRegistry>();
-        _services.AddSingleton<IOAuthFlowProtector>(sp =>
+        _services.AddSingleton(sp =>
             new OAuthFlowProtector(sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<TimeProvider>()));
 
         _services.AddSingleton<IYoutubeDownloader>(Downloader);
@@ -162,7 +163,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<NavigationManager>(Navigation);
         _services.AddSingleton<IJSRuntime>(JsRuntime);
 
-        _services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
+        _services.AddScoped<GoogleAccessTokenProvider>();
         _services.AddScoped<AudioUploadService>();
         _services.AddScoped<CutterService>();
         _services.AddSingleton<YoutubeOAuthFlowService>();
@@ -170,8 +171,6 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddTransient<StudioViewModel>();
         _services.AddTransient<CutterViewModel>();
         _services.AddTransient<YoutubeMusicViewModel>();
-        _services.AddTransient<StudioPlayerDockViewModel>();
-        _services.AddTransient<LayoutViewModel>();
     }
 
     private IServiceScope EnsureScope()

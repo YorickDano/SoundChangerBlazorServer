@@ -1,6 +1,4 @@
-using SoundChanger.Core.Models;
-
-namespace SoundChanger.Core.Services.Interfaces;
+namespace SoundChanger.Infrastructure.YouTube;
 
 public interface IYoutubeTracksStore
 {

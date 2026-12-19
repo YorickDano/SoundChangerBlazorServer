@@ -1,9 +1,10 @@
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Options;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
@@ -116,11 +117,8 @@ public class YoutubeDownloaderTests
                 ApiKey = "test-api-key",
                 DailySearchQuotaUnits = dailyBudgetUnits
             }));
-            services.AddSingleton(Options.Create(new YoutubeDownloaderOptions
-            {
-                BaseVideoUrl = YoutubeIds.DefaultVideoBaseUrl,
-                BasePlaylistUrl = YoutubeIds.DefaultPlaylistBaseUrl
-            }));
+            services.AddSingleton(new ExternalToolsOptions());
+            services.AddSingleton<AudioJobScheduler>();
             services.AddSingleton(ytService);
             services.AddSingleton<YoutubeSearchCache>();
             services.AddSingleton<YoutubeQuotaBudget>();

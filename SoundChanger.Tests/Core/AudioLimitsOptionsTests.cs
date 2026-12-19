@@ -33,8 +33,5 @@ public class AudioLimitsOptionsTests
             new AudioLimitsOptions { UnreferencedFileTtlMinutes = 0 }.Validate());
         Assert.Throws<InvalidOperationException>(() =>
             new AudioLimitsOptions { StorageCleanupIntervalMinutes = 0 }.Validate());
-
-        var custom = new AudioLimitsOptions { ProcessingTimeoutSeconds = 900 };
-        Assert.Equal(TimeSpan.FromSeconds(1800), custom.TempFileMaxAge);
     }
 }
