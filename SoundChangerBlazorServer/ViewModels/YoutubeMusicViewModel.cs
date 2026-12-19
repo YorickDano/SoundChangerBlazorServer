@@ -202,16 +202,6 @@ public sealed class YoutubeMusicViewModel : IDisposable
             return;
         }
 
-        try
-        {
-            _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
-        }
-        catch (UserFacingException ex)
-        {
-            ExploreError = ex.UserMessage;
-            return;
-        }
-
         await InitializeAsync();
     }
 
@@ -242,6 +232,17 @@ public sealed class YoutubeMusicViewModel : IDisposable
             if (!_userContext.IsAuthenticated || string.IsNullOrWhiteSpace(_userContext.UserId))
             {
                 ConnectionState = YoutubeConnectionState.SignedOut;
+                return;
+            }
+
+            try
+            {
+                _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
+            }
+            catch (UserFacingException ex)
+            {
+                ConnectionState = YoutubeConnectionState.Connected;
+                ExploreError = CombineErrors(ExploreError, ex.UserMessage);
                 return;
             }
 
@@ -312,6 +313,12 @@ public sealed class YoutubeMusicViewModel : IDisposable
         if (string.IsNullOrWhiteSpace(query))
         {
             ClearSearch();
+            return;
+        }
+
+        if (query.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        {
+            SearchError = $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).";
             return;
         }
 

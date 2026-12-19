@@ -13,7 +13,8 @@ public class ActionRateLimiterTests
         new(Options.Create(new RateLimitOptions
         {
             Enabled = enabled,
-            Search = new RateLimitRule { PermitLimit = permitLimit, WindowSeconds = 600 }
+            Search = new RateLimitRule { PermitLimit = permitLimit, WindowSeconds = 600 },
+            GuestSearch = new RateLimitRule { PermitLimit = permitLimit, WindowSeconds = 600 }
         }));
 
     [Fact]
@@ -123,7 +124,8 @@ public class ActionRateLimiterTests
             Options.Create(new RateLimitOptions
             {
                 Enabled = true,
-                Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
+                Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 },
+                GuestSearch = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
             }),
             maxCallersPerAction: 4);
 
@@ -143,5 +145,29 @@ public class ActionRateLimiterTests
     {
         var ex = new RateLimitExceededException(TimeSpan.FromMilliseconds(500));
         Assert.Contains("in 1 second.", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EnsureAllowed_GuestSearchUsesStricterRuleThanSignedInSearch()
+    {
+        using var limiter = new ActionRateLimiter(Options.Create(new RateLimitOptions
+        {
+            Enabled = true,
+            Search = new RateLimitRule { PermitLimit = 4, WindowSeconds = 600 },
+            GuestSearch = new RateLimitRule { PermitLimit = 2, WindowSeconds = 600 }
+        }));
+
+        var guest = TestUsers.GuestSnapshot("198.51.100.77");
+        limiter.EnsureAllowed(RateLimitedAction.Search, guest);
+        limiter.EnsureAllowed(RateLimitedAction.Search, guest);
+        Assert.Throws<RateLimitExceededException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, guest));
+
+        var user = TestUsers.UserSnapshot("google:power-user", clientIp: "198.51.100.77");
+        for (var i = 0; i < 4; i++)
+        {
+            limiter.EnsureAllowed(RateLimitedAction.Search, user);
+        }
+
+        Assert.Throws<RateLimitExceededException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, user));
     }
 }

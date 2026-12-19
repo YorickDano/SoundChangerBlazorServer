@@ -13,8 +13,11 @@ public sealed class RateLimitOptions
 
     public bool Enabled { get; set; } = true;
 
-    /// <summary>YouTube searches and playlist lookups (YouTube Data API quota).</summary>
+    /// <summary>YouTube searches and playlist lookups for signed-in users (YouTube Data API quota).</summary>
     public RateLimitRule Search { get; set; } = new() { PermitLimit = 30, WindowSeconds = 600 };
+
+    /// <summary>Stricter YouTube search and playlist lookup limit for anonymous guests.</summary>
+    public RateLimitRule GuestSearch { get; set; } = new() { PermitLimit = 10, WindowSeconds = 600 };
 
     /// <summary>YouTube audio downloads.</summary>
     public RateLimitRule Download { get; set; } = new() { PermitLimit = 15, WindowSeconds = 600 };
@@ -34,6 +37,7 @@ public sealed class RateLimitOptions
         }
 
         if (!ValidateRule(Search, nameof(Search), out error)
+            || !ValidateRule(GuestSearch, nameof(GuestSearch), out error)
             || !ValidateRule(Download, nameof(Download), out error)
             || !ValidateRule(Upload, nameof(Upload), out error)
             || !ValidateRule(Process, nameof(Process), out error))

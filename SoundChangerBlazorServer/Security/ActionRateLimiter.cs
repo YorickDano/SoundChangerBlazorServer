@@ -17,6 +17,7 @@ public sealed class ActionRateLimiter : IDisposable
     public const int DefaultMaxCallersPerAction = 10_000;
 
     private readonly Dictionary<RateLimitedAction, CallerBucketCache>? _caches;
+    private readonly CallerBucketCache? _guestSearchCache;
 
     public ActionRateLimiter(IOptions<RateLimitOptions> options)
         : this(options, DefaultMaxCallersPerAction)
@@ -40,6 +41,7 @@ public sealed class ActionRateLimiter : IDisposable
             [RateLimitedAction.Upload] = new(value.Upload, callerCap),
             [RateLimitedAction.Process] = new(value.Process, callerCap)
         };
+        _guestSearchCache = new CallerBucketCache(value.GuestSearch, callerCap);
     }
 
     /// <summary>
@@ -55,7 +57,9 @@ public sealed class ActionRateLimiter : IDisposable
             return;
         }
 
-        var cache = _caches[action];
+        var cache = action == RateLimitedAction.Search && !caller.IsAuthenticated && _guestSearchCache is not null
+            ? _guestSearchCache
+            : _caches[action];
         var callerKey = GetCallerKey(caller);
         var limiter = cache.GetOrCreate(callerKey);
 
@@ -95,6 +99,8 @@ public sealed class ActionRateLimiter : IDisposable
         {
             cache.Dispose();
         }
+
+        _guestSearchCache?.Dispose();
     }
 
     private sealed class CallerBucketCache : IDisposable

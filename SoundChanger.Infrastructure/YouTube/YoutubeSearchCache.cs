@@ -12,23 +12,31 @@ namespace SoundChanger.Infrastructure.YouTube;
 public sealed class YoutubeSearchCache : IDisposable
 {
     public const int DefaultSizeLimit = 512;
-    public const int MaxCacheableKeyLength = 200;
+    public const int MaxCacheableKeyLength = 256;
     public static readonly TimeSpan DefaultDuration = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan DefaultEmptyDuration = TimeSpan.FromMinutes(5);
 
     private readonly MemoryCache _cache;
     private readonly TimeSpan _duration;
+    private readonly TimeSpan _emptyDuration;
     private readonly ConcurrentDictionary<string, Lazy<Task<object>>> _inFlight = new(StringComparer.Ordinal);
 
     public YoutubeSearchCache(
         int sizeLimit = DefaultSizeLimit,
-        TimeSpan? duration = null)
+        TimeSpan? duration = null,
+        TimeSpan? emptyDuration = null)
     {
         _cache = new MemoryCache(new MemoryCacheOptions
         {
             SizeLimit = Math.Max(1, sizeLimit)
         });
         _duration = duration ?? DefaultDuration;
+        _emptyDuration = emptyDuration ?? DefaultEmptyDuration;
     }
+
+    public TimeSpan DefaultCacheDuration => _duration;
+
+    public TimeSpan EmptyCacheDuration => _emptyDuration;
 
     /// <summary>
     /// Normalizes a free-text search query by trimming, collapsing repeated
@@ -91,6 +99,9 @@ public sealed class YoutubeSearchCache : IDisposable
     public static string BuildVideoSearchCacheKey(string query) =>
         "yt:search:video:" + NormalizeSearchQuery(query);
 
+    public static string BuildMusicSearchCacheKey(string query, int clampedMaxResults, string? pageToken) =>
+        $"yt:public:music-search:{clampedMaxResults}:{pageToken ?? string.Empty}:{NormalizeSearchQuery(query)}";
+
     public static string BuildChannelTracksCacheKey(string channelId, int clampedMaxResults) =>
         $"yt:public:channel:{channelId}:{clampedMaxResults}";
 
@@ -98,7 +109,8 @@ public sealed class YoutubeSearchCache : IDisposable
         string key,
         Func<Task<T>> factory,
         CancellationToken cancellationToken = default,
-        Func<T, bool>? shouldCache = null)
+        Func<T, bool>? shouldCache = null,
+        Func<T, TimeSpan?>? getCacheDuration = null)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -119,7 +131,7 @@ public sealed class YoutubeSearchCache : IDisposable
         Lazy<Task<object>>? created = null;
         created = new Lazy<Task<object>>(() =>
         {
-            var task = LoadAndCacheAsync(key, created!, factory, shouldCache);
+            var task = LoadAndCacheAsync(key, created!, factory, shouldCache, getCacheDuration);
             ObserveFault(task);
             return task;
         });
@@ -135,7 +147,8 @@ public sealed class YoutubeSearchCache : IDisposable
         string key,
         Lazy<Task<object>> entry,
         Func<Task<T>> factory,
-        Func<T, bool>? shouldCache)
+        Func<T, bool>? shouldCache,
+        Func<T, TimeSpan?>? getCacheDuration)
         where T : class
     {
         try
@@ -147,11 +160,15 @@ public sealed class YoutubeSearchCache : IDisposable
             }
 
             var value = await factory().ConfigureAwait(false);
-            if (shouldCache is null || shouldCache(value))
+            TimeSpan? ttl = getCacheDuration is not null
+                ? getCacheDuration(value)
+                : (shouldCache is null || shouldCache(value) ? _duration : null);
+
+            if (ttl is { Ticks: > 0 } effectiveTtl)
             {
                 _cache.Set(key, value, new MemoryCacheEntryOptions
                 {
-                    AbsoluteExpirationRelativeToNow = _duration,
+                    AbsoluteExpirationRelativeToNow = effectiveTtl,
                     Size = 1
                 });
             }

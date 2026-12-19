@@ -71,7 +71,10 @@ public static class ServiceCollectionExtensions
 
     private static void AddSoundChangerOptions(IServiceCollection services, IConfiguration configuration)
     {
-        services.Configure<YoutubeApiOptions>(configuration.GetSection(YoutubeApiOptions.SectionName));
+        services.AddSingleton<IValidateOptions<YoutubeApiOptions>, YoutubeApiOptionsValidator>();
+        services.AddOptions<YoutubeApiOptions>()
+            .Bind(configuration.GetSection(YoutubeApiOptions.SectionName))
+            .ValidateOnStart();
         services.Configure<YoutubeDownloaderOptions>(configuration.GetSection(YoutubeDownloaderOptions.SectionName));
         services.Configure<GoogleOAuthOptions>(configuration.GetSection(GoogleOAuthOptions.SectionName));
         services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
@@ -160,6 +163,7 @@ public static class ServiceCollectionExtensions
             });
         });
         services.AddSingleton<YoutubeSearchCache>();
+        services.AddSingleton<YoutubeQuotaBudget>();
         services.AddSingleton<IYoutubeDownloader, YoutubeDownloader>();
         services.AddScoped<IYoutubeMusicService, YoutubeMusicService>();
     }

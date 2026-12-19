@@ -156,7 +156,11 @@ public class StudioViewModelTests
     public async Task SearchYoutubeAsync_ShowsInlineErrorWhenRateLimited()
     {
         using var harness = new StudioTestHarness()
-            .WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+            .WithRateLimit(o =>
+            {
+                o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
+                o.GuestSearch = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
+            });
         var vm = harness.ViewModel;
 
         vm.YoutubeSearchQuery = "synthwave";

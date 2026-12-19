@@ -1,3 +1,5 @@
+using System.Net;
+using Google;
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
@@ -5,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 
 namespace SoundChanger.Infrastructure.YouTube;
@@ -22,6 +25,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
     private readonly YoutubeApiOptions _apiOptions;
     private readonly IGoogleAccessTokenProvider _tokenProvider;
     private readonly YoutubeSearchCache _publicCache;
+    private readonly YoutubeQuotaBudget? _quotaBudget;
     private readonly ILogger<YoutubeMusicService> _logger;
 
     public YoutubeMusicService(
@@ -29,6 +33,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         IGoogleAccessTokenProvider tokenProvider,
         YouTubeService youtubeService,
         YoutubeSearchCache publicCache,
+        YoutubeQuotaBudget? quotaBudget = null,
         ILogger<YoutubeMusicService>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(youtubeApiOptions);
@@ -37,6 +42,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
         _youtubeService = youtubeService ?? throw new ArgumentNullException(nameof(youtubeService));
         _publicCache = publicCache ?? throw new ArgumentNullException(nameof(publicCache));
+        _quotaBudget = quotaBudget;
         _logger = logger ?? NullLogger<YoutubeMusicService>.Instance;
     }
 
@@ -48,14 +54,17 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
         _apiOptions.RequireApiKey();
 
+        var trimmedChannelId = channelId.Trim();
         var clampedMaxResults = ClampMaxResults(maxResults);
-        var key = YoutubeSearchCache.BuildChannelTracksCacheKey(channelId.Trim(), clampedMaxResults);
+        var key = YoutubeSearchCache.BuildChannelTracksCacheKey(trimmedChannelId, clampedMaxResults);
 
         return await _publicCache.GetOrCreateAsync(
             key,
-            () => FetchChannelTracksAsync(channelId.Trim(), clampedMaxResults, CancellationToken.None),
+            () => FetchChannelTracksAsync(trimmedChannelId, clampedMaxResults, CancellationToken.None),
             cancellationToken,
-            shouldCache: static tracks => tracks.Count > 0).ConfigureAwait(false);
+            getCacheDuration: tracks => tracks.Count > 0
+                ? _publicCache.DefaultCacheDuration
+                : _publicCache.EmptyCacheDuration).ConfigureAwait(false);
     }
 
     public async Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> SearchTracksAsync(
@@ -67,11 +76,40 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         _apiOptions.RequireApiKey();
 
+        var trimmedQuery = query.Trim();
+        if (trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        {
+            throw new UserFacingException(
+                $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).");
+        }
+
+        var clampedMaxResults = ClampMaxResults(maxResults);
+        var key = YoutubeSearchCache.BuildMusicSearchCacheKey(trimmedQuery, clampedMaxResults, pageToken);
+
+        var page = await _publicCache.GetOrCreateAsync(
+            key,
+            () => ExecuteSearchTracksAsync(trimmedQuery, clampedMaxResults, pageToken, CancellationToken.None),
+            cancellationToken,
+            getCacheDuration: result => result.Tracks.Count > 0
+                ? _publicCache.DefaultCacheDuration
+                : _publicCache.EmptyCacheDuration).ConfigureAwait(false);
+
+        return (page.Tracks, page.NextPageToken);
+    }
+
+    private async Task<CachedSearchPage> ExecuteSearchTracksAsync(
+        string query,
+        int clampedMaxResults,
+        string? pageToken,
+        CancellationToken cancellationToken)
+    {
+        _quotaBudget?.EnsureSearchBudgetAndConsume();
+
         var request = _youtubeService.Search.List("snippet");
         request.Q = query;
         request.Type = "video";
         request.VideoCategoryId = MusicCategoryId;
-        request.MaxResults = ClampMaxResults(maxResults);
+        request.MaxResults = clampedMaxResults;
         request.PageToken = pageToken;
 
         var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
@@ -85,11 +123,11 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.LogDebug(ex, "Skipping optional metadata enrichment for search query '{Query}'.", query);
+                _logger.LogDebug(ex, "Skipping optional metadata enrichment for search query (length {QueryLength}).", query.Length);
             }
         }
 
-        return (tracks, response.NextPageToken);
+        return new CachedSearchPage(tracks.AsReadOnly(), response.NextPageToken);
     }
 
     public async Task<IReadOnlyList<YoutubeTrack>> GetTracksByIdsAsync(
@@ -141,23 +179,74 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         return (ToTracks(musicVideos), response.NextPageToken);
     }
 
+    internal static bool TryGetUploadsPlaylistId(string channelId, out string uploadsPlaylistId)
+    {
+        if (!string.IsNullOrWhiteSpace(channelId)
+            && channelId.Length > 2
+            && channelId.StartsWith("UC", StringComparison.Ordinal))
+        {
+            uploadsPlaylistId = "UU" + channelId[2..];
+            return true;
+        }
+
+        uploadsPlaylistId = string.Empty;
+        return false;
+    }
+
+    internal static IReadOnlyList<YoutubeTrack> SelectTopMusicTracks(
+        IEnumerable<YoutubeTrack> tracks,
+        int maxResults) =>
+        tracks
+            .Where(track => string.Equals(track.CategoryId, MusicCategoryId, StringComparison.Ordinal))
+            .OrderByDescending(static track => track.ViewCount ?? 0)
+            .ThenByDescending(static track => track.PublishedAtUtc ?? DateTime.MinValue)
+            .Take(ClampMaxResults(maxResults))
+            .ToList()
+            .AsReadOnly();
+
     private async Task<IReadOnlyList<YoutubeTrack>> FetchChannelTracksAsync(
         string channelId,
         int clampedMaxResults,
         CancellationToken cancellationToken)
     {
-        var request = _youtubeService.Search.List("snippet");
-        request.ChannelId = channelId;
-        request.Type = "video";
-        request.VideoCategoryId = MusicCategoryId;
-        request.Order = SearchResource.ListRequest.OrderEnum.ViewCount;
-        request.MaxResults = clampedMaxResults;
+        if (!TryGetUploadsPlaylistId(channelId, out var uploadsPlaylistId))
+        {
+            return Array.Empty<YoutubeTrack>();
+        }
 
-        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-        var tracks = ToTracks(response.Items);
-        var enriched = await EnrichTracksAsync(tracks, cancellationToken).ConfigureAwait(false);
-        return enriched.AsReadOnly();
+        // Using the channel's uploads playlist (playlistItems.list = 1 unit) plus
+        // videos.list (1 unit) costs 2 quota units instead of search.list (101 units).
+        var playlistRequest = _youtubeService.PlaylistItems.List("contentDetails");
+        playlistRequest.PlaylistId = uploadsPlaylistId;
+        playlistRequest.MaxResults = 50;
+
+        PlaylistItemListResponse response;
+        try
+        {
+            response = await playlistRequest.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (GoogleApiException ex) when (ex.HttpStatusCode == HttpStatusCode.NotFound)
+        {
+            return Array.Empty<YoutubeTrack>();
+        }
+
+        var videoIds = (response.Items ?? Enumerable.Empty<PlaylistItem>())
+            .Select(static item => item.ContentDetails?.VideoId)
+            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Cast<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (videoIds.Count == 0)
+        {
+            return Array.Empty<YoutubeTrack>();
+        }
+
+        var details = await GetTracksByIdsAsync(videoIds, cancellationToken).ConfigureAwait(false);
+        return SelectTopMusicTracks(details, clampedMaxResults);
     }
+
+    private sealed record CachedSearchPage(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken);
 
     private async Task<List<YoutubeTrack>> EnrichTracksAsync(
         IReadOnlyList<YoutubeTrack> tracks,

@@ -236,7 +236,7 @@ public class YoutubeMusicViewModelTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
-        harness.WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        harness.WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 2, WindowSeconds = 600 });
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
         {
@@ -245,6 +245,7 @@ public class YoutubeMusicViewModelTests
         };
 
         var vm = harness.ViewModel;
+        // InitializeAsync consumes search permit #1.
         var first = vm.InitializeAsync();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
 
@@ -256,12 +257,31 @@ public class YoutubeMusicViewModelTests
         gate.SetResult(([], null));
         await first;
 
-        // First retry consumes the single search permit; second retry is rate limited.
+        // First retry consumes search permit #2; second retry is rate limited.
         harness.YoutubeMusicService.OnGetLikedTracks = null;
         await vm.RetryExploreAsync();
         Assert.Null(vm.ExploreError);
 
         await vm.RetryExploreAsync();
         Assert.StartsWith("Too many requests", vm.ExploreError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RejectsOverlongQueryWithoutCallingService()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsGuest();
+        var called = false;
+        harness.YoutubeMusicService.OnSearch = (_, _) =>
+        {
+            called = true;
+            return Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(([], null));
+        };
+
+        harness.ViewModel.SearchQuery = new string('x', SoundChanger.Core.Options.YoutubeApiOptions.MaxSearchQueryLength + 1);
+        await harness.ViewModel.SearchAsync();
+
+        Assert.False(called);
+        Assert.NotNull(harness.ViewModel.SearchError);
+        Assert.Contains("too long", harness.ViewModel.SearchError, StringComparison.OrdinalIgnoreCase);
     }
 }

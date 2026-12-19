@@ -18,6 +18,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
 {
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeSearchCache _searchCache;
+    private readonly YoutubeQuotaBudget? _quotaBudget;
     private readonly YoutubeApiOptions _apiOptions;
     private readonly AudioLimitsOptions _limits;
     private readonly string _ytDlpPath;
@@ -33,7 +34,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         YoutubeSearchCache searchCache,
         AudioLimitsOptions? limits = null,
         ExternalToolsOptions? externalTools = null,
-        ILogger<YoutubeDownloader>? logger = null)
+        ILogger<YoutubeDownloader>? logger = null,
+        YoutubeQuotaBudget? quotaBudget = null)
     {
         ArgumentNullException.ThrowIfNull(youtubeApiOptions);
         ArgumentNullException.ThrowIfNull(youtubeDownloaderOptions);
@@ -41,6 +43,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         _apiOptions = youtubeApiOptions.Value;
         _youtubeService = youtubeService ?? throw new ArgumentNullException(nameof(youtubeService));
         _searchCache = searchCache ?? throw new ArgumentNullException(nameof(searchCache));
+        _quotaBudget = quotaBudget;
         _baseVideoUrl = youtubeDownloaderOptions.Value.BaseVideoUrl;
         _basePlaylistUrl = youtubeDownloaderOptions.Value.BasePlaylistUrl;
         _limits = limits ?? new AudioLimitsOptions();
@@ -105,11 +108,21 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         _apiOptions.RequireApiKey();
 
-        var key = YoutubeSearchCache.BuildVideoSearchCacheKey(query);
+        var trimmedQuery = query.Trim();
+        if (trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        {
+            throw new UserFacingException(
+                $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).");
+        }
+
+        var key = YoutubeSearchCache.BuildVideoSearchCacheKey(trimmedQuery);
         return await _searchCache.GetOrCreateAsync(
             key,
-            () => ExecuteVideoSearchAsync(query.Trim(), CancellationToken.None),
-            cancellationToken).ConfigureAwait(false);
+            () => ExecuteVideoSearchAsync(trimmedQuery, CancellationToken.None),
+            cancellationToken,
+            getCacheDuration: videos => videos.Count > 0
+                ? _searchCache.DefaultCacheDuration
+                : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
     }
 
     public async Task<YoutubePlaylist> GetPlaylistAsync(
@@ -170,6 +183,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         string query,
         CancellationToken cancellationToken)
     {
+        _quotaBudget?.EnsureSearchBudgetAndConsume();
+
         var request = _youtubeService.Search.List("snippet");
         request.Q = query;
         request.Type = "video";
@@ -196,8 +211,17 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         CancellationToken cancellationToken)
     {
         _apiOptions.RequireApiKey();
+        var trimmed = query.Trim();
+        if (trimmed.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        {
+            throw new UserFacingException(
+                $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).");
+        }
+
+        _quotaBudget?.EnsureSearchBudgetAndConsume();
+
         var request = _youtubeService.Search.List("snippet");
-        request.Q = query;
+        request.Q = trimmed;
         request.Type = "playlist";
         request.MaxResults = 5;
 

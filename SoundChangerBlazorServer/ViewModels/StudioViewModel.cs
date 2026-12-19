@@ -288,6 +288,14 @@ public sealed class StudioViewModel : IDisposable
             return;
         }
 
+        var trimmedQuery = YoutubeSearchQuery.Trim();
+        if (YoutubeSearchKind == YoutubeSearchKind.Video
+            && trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        {
+            YoutubeSearchError = $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).";
+            return;
+        }
+
         ActiveOperation = StudioOperation.SearchingYoutube;
 
         try
