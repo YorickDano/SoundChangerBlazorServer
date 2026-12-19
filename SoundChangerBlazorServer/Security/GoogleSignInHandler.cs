@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Security;
 
@@ -17,9 +18,14 @@ public static class GoogleSignInHandler
     {
         ArgumentNullException.ThrowIfNull(context);
 
+        var logger = context.HttpContext.RequestServices
+            .GetService<ILoggerFactory>()
+            ?.CreateLogger(typeof(GoogleSignInHandler));
+
         var identity = context.Identity;
         if (identity is null)
         {
+            logger?.LogWarning("Google sign-in failed: OAuth response produced no identity.");
             context.Fail("Google sign-in did not produce an identity.");
             return;
         }
@@ -27,6 +33,7 @@ public static class GoogleSignInHandler
         var sub = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         if (string.IsNullOrWhiteSpace(sub))
         {
+            logger?.LogWarning("Google sign-in failed: OAuth response did not include a subject identifier.");
             context.Fail("Google sign-in did not include a user identifier.");
             return;
         }
@@ -52,6 +59,9 @@ public static class GoogleSignInHandler
 
         if (!accessOptions.IsEmailAllowed(email))
         {
+            logger?.LogWarning(
+                "Google sign-in denied: account is not on the allowed list (email: {EmailSummary}).",
+                LogRedaction.Summarize(email));
             context.HttpContext.Items[DeniedReasonItemKey] = true;
             context.Fail("Account is not on the allowed list.");
             return;
@@ -89,10 +99,6 @@ public static class GoogleSignInHandler
 
             if (adoption.FilesDroppedForQuota > 0)
             {
-                var logger = context.HttpContext.RequestServices
-                    .GetService<ILoggerFactory>()
-                    ?.CreateLogger(typeof(GoogleSignInHandler));
-
                 logger?.LogInformation(
                     "Guest workspace adoption dropped {DroppedFiles} file(s) ({DroppedMegabytes:F2} MB) due to user storage quota; moved {MovedFiles} file(s).",
                     adoption.FilesDroppedForQuota,
@@ -110,12 +116,22 @@ public static class GoogleSignInHandler
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.HttpContext.Items.ContainsKey(DeniedReasonItemKey))
+        var logger = context.HttpContext.RequestServices
+            .GetService<ILoggerFactory>()
+            ?.CreateLogger(typeof(GoogleSignInHandler));
+        var isAllowlistDenied = context.HttpContext.Items.ContainsKey(DeniedReasonItemKey);
+
+        if (isAllowlistDenied)
         {
+            logger?.LogWarning("Google sign-in remote failure handled as allowlist denial.");
             context.Response.Redirect("/auth/denied");
         }
         else
         {
+            logger?.LogWarning(
+                "Google sign-in remote failure ({FailureType}).",
+                context.Failure?.GetType().Name ?? "Unknown");
+
             var requireSignIn = context.HttpContext.RequestServices
                 .GetService<IOptions<AccessOptions>>()
                 ?.Value.RequireSignIn == true;

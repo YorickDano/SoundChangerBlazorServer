@@ -86,14 +86,38 @@ public class DataProtectionConfigurationTests
         Assert.Contains("encryptedSecret", keyXml, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void AddSoundChanger_RequireCertificateInProduction_ThrowsWhenMissing_AllowsDevelopment()
+    {
+        using var dir = new TestDirectory();
+        var config = BuildConfig(new Dictionary<string, string?>
+        {
+            ["Storage:AudioPath"] = dir.SubDirectory("audio"),
+            ["DataProtection:KeysPath"] = dir.GetFilePath("keys"),
+            ["DataProtection:RequireCertificate"] = "true",
+            ["YoutubeCache:DatabasePath"] = dir.GetFilePath("cache.db")
+        });
+
+        var prodServices = new ServiceCollection();
+        prodServices.AddLogging();
+        Assert.Throws<InvalidOperationException>(() =>
+            prodServices.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath, Environments.Production)));
+
+        var devServices = new ServiceCollection();
+        devServices.AddLogging();
+        devServices.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath, Environments.Development));
+    }
+
     private static IConfiguration BuildConfig(Dictionary<string, string?> values) =>
         new ConfigurationBuilder().AddInMemoryCollection(values).Build();
 
-    private static IWebHostEnvironment CreateHostEnvironment(string contentRootPath)
+    private static IWebHostEnvironment CreateHostEnvironment(
+        string contentRootPath,
+        string environmentName = "Production")
     {
         var env = Substitute.For<IWebHostEnvironment>();
         env.ApplicationName.Returns("SoundChangerBlazorServer");
-        env.EnvironmentName.Returns(Environments.Production);
+        env.EnvironmentName.Returns(environmentName);
         env.ContentRootPath.Returns(contentRootPath);
         env.WebRootPath.Returns(Path.Combine(contentRootPath, "wwwroot"));
         env.ContentRootFileProvider.Returns(new NullFileProvider());

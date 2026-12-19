@@ -344,7 +344,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not cut the audio file.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not cut audio file '{FilePath}' (ref: {CorrelationId}).", CurrentFile.FullPath, correlationId);
+            _logger.LogWarning(ex, "Could not cut audio file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(CurrentFile.FileName), correlationId);
         }
         finally
         {
@@ -457,7 +457,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not delete the selected cut.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not delete cut file '{FilePath}' (ref: {CorrelationId}).", cut.FullPath, correlationId);
+            _logger.LogWarning(ex, "Could not delete cut file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(cut.FileName), correlationId);
             StateChanged?.Invoke();
         }
     }

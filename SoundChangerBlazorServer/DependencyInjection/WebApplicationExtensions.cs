@@ -18,10 +18,10 @@ public static class WebApplicationExtensions
         await audioCleaner.CleanOnStartupAsync();
 
         var dpDiagnostics = app.Services.GetRequiredService<DataProtectionDiagnostics>();
-        if (dpDiagnostics.KeysUnencrypted && app.Environment.IsProduction())
+        if (dpDiagnostics.KeysUnencrypted && !app.Environment.IsDevelopment())
         {
             app.Logger.LogWarning(
-                "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for production multi-user deployments.");
+                "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for non-Development deployments.");
         }
 
         ExternalToolsStartupCheck.LogMissingTools(
@@ -32,7 +32,8 @@ public static class WebApplicationExtensions
     public static WebApplication UseSoundChangerPipeline(this WebApplication app)
     {
         var reverseProxyOptions = app.Services.GetRequiredService<IOptions<ReverseProxyOptions>>().Value;
-        var forwardedHeadersOptions = reverseProxyOptions.BuildForwardedHeadersOptions();
+        var forwardedHeadersOptions = reverseProxyOptions.BuildForwardedHeadersOptions(
+            app.Configuration["AllowedHosts"]);
         if (forwardedHeadersOptions is not null)
         {
             app.UseForwardedHeaders(forwardedHeadersOptions);

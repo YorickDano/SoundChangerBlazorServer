@@ -95,16 +95,39 @@ public class WorkspaceIdentityMiddlewareTests
             Arg.Any<Func<object, Exception?, string>>());
     }
 
+    [Fact]
+    public async Task InvokeAsync_UnconfiguredProxyWithRejectFlag_RejectsGuestRequestsWith403()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        using var container = CreateContainer(
+            workspaces,
+            reverseProxyEnabled: false,
+            rejectUnconfiguredForwardedHeaders: true);
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+        context.Connection.RemoteIpAddress = IPAddress.Parse("10.0.0.1");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+    }
+
     private static TestServiceContainer CreateContainer(
         TestWorkspaceManager workspaces,
         ILogger<WorkspaceIdentityMiddleware>? logger = null,
-        bool reverseProxyEnabled = false)
+        bool reverseProxyEnabled = false,
+        bool rejectUnconfiguredForwardedHeaders = false)
     {
         var container = new TestServiceContainer()
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IUserWorkspaceManager>(workspaces.Instance);
-                services.AddSingleton(Options.Create(new ReverseProxyOptions { Enabled = reverseProxyEnabled }));
+                services.AddSingleton(Options.Create(new ReverseProxyOptions
+                {
+                    Enabled = reverseProxyEnabled,
+                    RejectUnconfiguredForwardedHeaders = rejectUnconfiguredForwardedHeaders
+                }));
             });
 
         if (logger is not null)

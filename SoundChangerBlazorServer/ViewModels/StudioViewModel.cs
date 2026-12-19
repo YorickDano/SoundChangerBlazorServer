@@ -257,14 +257,14 @@ public sealed class StudioViewModel : IDisposable
             UploadError = UiErrorFormatting.WithCorrelationId(
                 "Could not read the selected file. Make sure it is within the size limit and accessible.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Upload failed for '{FileName}' (ref: {CorrelationId}).", file.Name, correlationId);
+            _logger.LogWarning(ex, "Upload failed ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(file.Name), correlationId);
         }
         catch (Exception ex)
         {
             UploadError = UiErrorFormatting.WithCorrelationId(
                 "Could not open the selected file. Please choose a valid audio file.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Failed to upload or convert '{FileName}' (ref: {CorrelationId}).", file.Name, correlationId);
+            _logger.LogWarning(ex, "Failed to upload or convert file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(file.Name), correlationId);
         }
         finally
         {
@@ -335,7 +335,7 @@ public sealed class StudioViewModel : IDisposable
             YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
                 "YouTube search failed. Please try again.",
                 out var correlationId);
-            _logger.LogWarning(ex, "YouTube search failed for query '{Query}' (ref: {CorrelationId}).", YoutubeSearchQuery, correlationId);
+            _logger.LogWarning(ex, "YouTube search failed ({QuerySummary}, ref: {CorrelationId}).", LogRedaction.Summarize(YoutubeSearchQuery), correlationId);
         }
         finally
         {

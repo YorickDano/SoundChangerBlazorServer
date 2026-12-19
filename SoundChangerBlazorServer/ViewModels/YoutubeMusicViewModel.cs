@@ -8,6 +8,7 @@ using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Models;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Utils;
@@ -366,7 +367,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
                 SearchError = UiErrorFormatting.WithCorrelationId(
                     "Could not search YouTube Music right now. Please try again.",
                     out var correlationId);
-                _logger.LogWarning(ex, "YouTube Music search failed for '{Query}' (ref: {CorrelationId}).", query, correlationId);
+                _logger.LogWarning(ex, "YouTube Music search failed ({QuerySummary}, ref: {CorrelationId}).", LogRedaction.Summarize(query), correlationId);
             }
         }
         finally
@@ -446,7 +447,7 @@ public sealed class YoutubeMusicViewModel : IDisposable
                 SearchError = UiErrorFormatting.WithCorrelationId(
                     "Could not load more search results. Please try again.",
                     out var correlationId);
-                _logger.LogWarning(ex, "Could not load more search results for '{Query}' (ref: {CorrelationId}).", query, correlationId);
+                _logger.LogWarning(ex, "Could not load more search results ({QuerySummary}, ref: {CorrelationId}).", LogRedaction.Summarize(query), correlationId);
             }
         }
         finally

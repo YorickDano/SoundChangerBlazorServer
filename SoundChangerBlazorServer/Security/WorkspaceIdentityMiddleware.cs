@@ -15,6 +15,7 @@ public sealed class WorkspaceIdentityMiddleware
     private readonly WorkspaceOptions _workspaceOptions;
     private readonly ILogger<WorkspaceIdentityMiddleware> _logger;
     private readonly bool _reverseProxyEnabled;
+    private readonly bool _rejectUnconfiguredForwardedHeaders;
     private int _unforwardedProxyWarningLogged;
 
     public WorkspaceIdentityMiddleware(
@@ -32,6 +33,7 @@ public sealed class WorkspaceIdentityMiddleware
         _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _reverseProxyEnabled = reverseProxyOptions?.Value.Enabled == true;
+        _rejectUnconfiguredForwardedHeaders = reverseProxyOptions?.Value.RejectUnconfiguredForwardedHeaders == true;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -44,7 +46,15 @@ public sealed class WorkspaceIdentityMiddleware
             return;
         }
 
-        WarnIfBehindUnconfiguredProxy(context);
+        var hasUnconfiguredForwardedHeader = CheckUnconfiguredProxyHeader(context);
+        if (hasUnconfiguredForwardedHeader
+            && _rejectUnconfiguredForwardedHeaders
+            && context.User.Identity?.IsAuthenticated != true)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
         AttachClientIp(context);
 
         if (context.User.Identity?.IsAuthenticated == true)
@@ -118,18 +128,21 @@ public sealed class WorkspaceIdentityMiddleware
     /// configured as trusted, every guest appears with the proxy's address and
     /// shares one budget, so tell the operator once instead of failing silently.
     /// </summary>
-    private void WarnIfBehindUnconfiguredProxy(HttpContext context)
+    private bool CheckUnconfiguredProxyHeader(HttpContext context)
     {
-        if (_reverseProxyEnabled
-            || !context.Request.Headers.ContainsKey("X-Forwarded-For")
-            || Interlocked.Exchange(ref _unforwardedProxyWarningLogged, 1) != 0)
+        if (_reverseProxyEnabled || !context.Request.Headers.ContainsKey("X-Forwarded-For"))
         {
-            return;
+            return false;
         }
 
-        _logger.LogWarning(
-            "Requests include X-Forwarded-For but ReverseProxy:Enabled is false. All guests behind the proxy share its address ({RemoteIp}) for rate limiting; configure ReverseProxy:KnownProxies/KnownNetworks.",
-            context.Connection.RemoteIpAddress?.ToString() ?? "<unknown>");
+        if (Interlocked.Exchange(ref _unforwardedProxyWarningLogged, 1) == 0)
+        {
+            _logger.LogWarning(
+                "Requests include X-Forwarded-For but ReverseProxy:Enabled is false. All guests behind the proxy share its address ({RemoteIp}) for rate limiting; configure ReverseProxy:KnownProxies/KnownNetworks.",
+                context.Connection.RemoteIpAddress?.ToString() ?? "<unknown>");
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -152,8 +165,8 @@ public sealed class WorkspaceIdentityMiddleware
     }
 
     /// <summary>
-    /// IPv4 addresses are used as-is; IPv6 addresses are reduced to their /64
-    /// prefix, since a single subscriber usually controls a whole /64.
+    /// IPv4 addresses are used as-is; IPv6 addresses are reduced to their /56
+    /// prefix so an ISP-assigned /48 or /56 delegation cannot spray thousands of /64 buckets.
     /// </summary>
     public static string? NormalizeClientIp(IPAddress? address)
     {
@@ -174,8 +187,8 @@ public sealed class WorkspaceIdentityMiddleware
 
         Span<byte> bytes = stackalloc byte[16];
         address.TryWriteBytes(bytes, out _);
-        bytes[8..].Clear();
-        return new IPAddress(bytes) + "/64";
+        bytes[7..].Clear();
+        return new IPAddress(bytes) + "/56";
     }
 
     private void MarkActiveIfPresent(string workspaceKey)

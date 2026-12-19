@@ -79,19 +79,21 @@ public class ActionRateLimiterTests
     }
 
     [Fact]
-    public void GetCallerKey_FallsBackToWorkspaceWithoutClientIp()
+    public void GetCallerKey_CollapsesMissingClientIpIntoSharedBucket()
     {
-        var guest = TestUsers.GuestSnapshot(clientIp: null);
+        var guestA = TestUsers.GuestSnapshot(clientIp: null);
+        var guestB = TestUsers.GuestSnapshot(clientIp: null);
 
-        Assert.Equal("ws:" + guest.WorkspaceKey, ActionRateLimiter.GetCallerKey(guest));
+        Assert.Equal(ActionRateLimiter.UnknownIpCallerKey, ActionRateLimiter.GetCallerKey(guestA));
+        Assert.Equal(ActionRateLimiter.GetCallerKey(guestA), ActionRateLimiter.GetCallerKey(guestB));
     }
 
     [Theory]
     [InlineData("198.51.100.9", "198.51.100.9")]
     [InlineData("::ffff:198.51.100.9", "198.51.100.9")]
-    [InlineData("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64")]
-    [InlineData("2001:db8:1:2::1", "2001:db8:1:2::/64")]
-    public void NormalizeClientIp_GroupsIpv6ByPrefix(string address, string expected)
+    [InlineData("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1::/56")]
+    [InlineData("2001:db8:1:ff::1", "2001:db8:1::/56")]
+    public void NormalizeClientIp_GroupsIpv6By56Prefix(string address, string expected)
     {
         Assert.Equal(expected, WorkspaceIdentityMiddleware.NormalizeClientIp(IPAddress.Parse(address)));
     }
@@ -169,5 +171,24 @@ public class ActionRateLimiterTests
         }
 
         Assert.Throws<RateLimitExceededException>(() => limiter.EnsureAllowed(RateLimitedAction.Search, user));
+    }
+
+    [Fact]
+    public void EnsureAllowed_EnforcesGlobalActionCapAcrossDistinctCallers()
+    {
+        using var limiter = new ActionRateLimiter(Options.Create(new RateLimitOptions
+        {
+            Enabled = true,
+            Search = new RateLimitRule { PermitLimit = 10, WindowSeconds = 600 },
+            GuestSearch = new RateLimitRule { PermitLimit = 10, WindowSeconds = 600 },
+            GlobalSearch = new RateLimitRule { PermitLimit = 3, WindowSeconds = 600 }
+        }));
+
+        limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.1"));
+        limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.2"));
+        limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.UserSnapshot("google:user-3"));
+
+        Assert.Throws<RateLimitExceededException>(() =>
+            limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.4")));
     }
 }

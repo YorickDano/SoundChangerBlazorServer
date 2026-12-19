@@ -39,14 +39,36 @@ public class ReverseProxyOptionsTests
             KnownNetworks = ["172.16.0.0/12"]
         };
 
-        var forwarded = options.BuildForwardedHeadersOptions();
+        var forwarded = options.BuildForwardedHeadersOptions("localhost;app.example.com");
 
         Assert.NotNull(forwarded);
         Assert.Equal(2, forwarded.ForwardLimit);
         Assert.True(forwarded.ForwardedHeaders.HasFlag(ForwardedHeaders.XForwardedFor));
         Assert.True(forwarded.ForwardedHeaders.HasFlag(ForwardedHeaders.XForwardedProto));
         Assert.True(forwarded.ForwardedHeaders.HasFlag(ForwardedHeaders.XForwardedHost));
+        Assert.Equal(["localhost", "app.example.com"], forwarded.AllowedHosts);
         Assert.Contains(IPAddress.Loopback, forwarded.KnownProxies);
         Assert.Single(forwarded.KnownIPNetworks);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("*")]
+    public void BuildForwardedHeadersOptions_WithoutExplicitAllowedHosts_DisablesXForwardedHost(string? allowedHosts)
+    {
+        var options = new ReverseProxyOptions
+        {
+            Enabled = true,
+            KnownProxies = ["127.0.0.1"]
+        };
+
+        var forwarded = options.BuildForwardedHeadersOptions(allowedHosts);
+
+        Assert.NotNull(forwarded);
+        Assert.True(forwarded.ForwardedHeaders.HasFlag(ForwardedHeaders.XForwardedFor));
+        Assert.True(forwarded.ForwardedHeaders.HasFlag(ForwardedHeaders.XForwardedProto));
+        Assert.False(forwarded.ForwardedHeaders.HasFlag(ForwardedHeaders.XForwardedHost));
+        Assert.Empty(forwarded.AllowedHosts);
     }
 }

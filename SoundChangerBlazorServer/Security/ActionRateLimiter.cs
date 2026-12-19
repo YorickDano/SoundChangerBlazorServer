@@ -15,8 +15,10 @@ namespace SoundChangerBlazorServer.Security;
 public sealed class ActionRateLimiter : IDisposable
 {
     public const int DefaultMaxCallersPerAction = 10_000;
+    public const string UnknownIpCallerKey = "ip:unknown";
 
     private readonly Dictionary<RateLimitedAction, CallerBucketCache>? _caches;
+    private readonly Dictionary<RateLimitedAction, TokenBucketRateLimiter>? _globalLimiters;
     private readonly CallerBucketCache? _guestSearchCache;
 
     public ActionRateLimiter(IOptions<RateLimitOptions> options)
@@ -42,11 +44,18 @@ public sealed class ActionRateLimiter : IDisposable
             [RateLimitedAction.Process] = new(value.Process, callerCap)
         };
         _guestSearchCache = new CallerBucketCache(value.GuestSearch, callerCap);
+        _globalLimiters = new Dictionary<RateLimitedAction, TokenBucketRateLimiter>
+        {
+            [RateLimitedAction.Search] = CreateTokenBucket(value.GlobalSearch),
+            [RateLimitedAction.Download] = CreateTokenBucket(value.GlobalDownload),
+            [RateLimitedAction.Upload] = CreateTokenBucket(value.GlobalUpload),
+            [RateLimitedAction.Process] = CreateTokenBucket(value.GlobalProcess)
+        };
     }
 
     /// <summary>
     /// Consumes one permit for <paramref name="action"/> or throws
-    /// <see cref="RateLimitExceededException"/> when the caller is over the limit.
+    /// <see cref="RateLimitExceededException"/> when the caller or global cap is over the limit.
     /// </summary>
     public void EnsureAllowed(RateLimitedAction action, CurrentUser caller)
     {
@@ -65,13 +74,24 @@ public sealed class ActionRateLimiter : IDisposable
 
         limiter.TryReplenish();
         using var lease = limiter.AttemptAcquire();
-        if (lease.IsAcquired)
+        if (!lease.IsAcquired)
         {
-            return;
+            TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
+            throw new RateLimitExceededException(retryAfter);
         }
 
-        TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-        throw new RateLimitExceededException(retryAfter);
+        // Enforce process-wide action cap after the per-caller check so an already-limited
+        // caller cannot burn global tokens meant for other users.
+        if (_globalLimiters is not null && _globalLimiters.TryGetValue(action, out var globalLimiter))
+        {
+            globalLimiter.TryReplenish();
+            using var globalLease = globalLimiter.AttemptAcquire();
+            if (!globalLease.IsAcquired)
+            {
+                TimeSpan? retryAfter = globalLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
+                throw new RateLimitExceededException(retryAfter);
+            }
+        }
     }
 
     public static string GetCallerKey(CurrentUser caller)
@@ -83,9 +103,11 @@ public sealed class ActionRateLimiter : IDisposable
             return "user:" + caller.UserId;
         }
 
+        // Collapse missing client IPs into one shared bucket so callers on Unix sockets
+        // or misconfigured proxies cannot bypass limits by dropping their guest cookie.
         return !string.IsNullOrWhiteSpace(caller.ClientIp)
             ? "ip:" + caller.ClientIp
-            : "ws:" + caller.WorkspaceKey;
+            : UnknownIpCallerKey;
     }
 
     public void Dispose()
@@ -101,6 +123,47 @@ public sealed class ActionRateLimiter : IDisposable
         }
 
         _guestSearchCache?.Dispose();
+
+        if (_globalLimiters is not null)
+        {
+            foreach (var limiter in _globalLimiters.Values)
+            {
+                limiter.Dispose();
+            }
+        }
+    }
+
+    private static TokenBucketRateLimiter CreateTokenBucket(RateLimitRule? rule)
+    {
+        var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
+        var windowSeconds = Math.Max(1, effectiveRule.WindowSeconds);
+        var tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
+        var window = TimeSpan.FromSeconds(windowSeconds);
+
+        // Spread replenishment smoothly across the window (1 token per Window/PermitLimit,
+        // floored at 50 ms for high-rate rules) so callers cannot double-burst at window boundaries.
+        var periodMs = window.TotalMilliseconds / tokenLimit;
+        TimeSpan replenishmentPeriod;
+        int tokensPerPeriod;
+        if (periodMs >= 50)
+        {
+            tokensPerPeriod = 1;
+            replenishmentPeriod = TimeSpan.FromMilliseconds(periodMs);
+        }
+        else
+        {
+            replenishmentPeriod = TimeSpan.FromMilliseconds(50);
+            tokensPerPeriod = Math.Max(1, (int)Math.Ceiling(tokenLimit / (window.TotalMilliseconds / 50.0)));
+        }
+
+        return new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = tokenLimit,
+            TokensPerPeriod = tokensPerPeriod,
+            ReplenishmentPeriod = replenishmentPeriod,
+            QueueLimit = 0,
+            AutoReplenishment = false
+        });
     }
 
     private sealed class CallerBucketCache : IDisposable

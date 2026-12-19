@@ -286,16 +286,29 @@ public static class ServiceCollectionExtensions
 
         var certPath = configuration["DataProtection:CertificatePath"];
         var certPassword = configuration["DataProtection:CertificatePassword"];
+        var requireCertificate = configuration.GetValue<bool>("DataProtection:RequireCertificate");
         var dataProtectionKeysUnencrypted = false;
 
         if (!string.IsNullOrWhiteSpace(certPath))
         {
             var resolvedCertPath = Path.GetFullPath(certPath, environment.ContentRootPath);
             var certificate = X509CertificateLoader.LoadPkcs12FromFile(resolvedCertPath, certPassword);
+            if (!certificate.HasPrivateKey)
+            {
+                throw new InvalidOperationException(
+                    "DataProtection:CertificatePath must reference a PKCS#12 certificate containing a private key.");
+            }
+
             dpBuilder.ProtectKeysWithCertificate(certificate);
         }
         else
         {
+            if (requireCertificate && !environment.IsDevelopment())
+            {
+                throw new InvalidOperationException(
+                    "DataProtection:RequireCertificate is enabled, but DataProtection:CertificatePath is not configured.");
+            }
+
             dataProtectionKeysUnencrypted = true;
         }
 
