@@ -9,6 +9,10 @@ public interface IYoutubeDownloader
         string outputDirectory,
         CancellationToken cancellationToken = default);
 
+    Task<YoutubeVideo?> GetVideoAsync(
+        string videoId,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(
         string query,
         CancellationToken cancellationToken = default);

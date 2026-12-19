@@ -66,7 +66,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         AudioConversionFormat audioFormat,
         CancellationToken cancellationToken)
     {
-        if (!YoutubeIdValidator.IsValidVideoId(videoId))
+        if (!YoutubeIds.IsValidVideoId(videoId))
         {
             throw new ArgumentException($"'{videoId}' is not a valid YouTube video ID.", nameof(videoId));
         }
@@ -84,7 +84,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
 
         var result = await youtubeDl.RunAudioDownload(
-            _baseVideoUrl + videoId,
+            YoutubeIds.VideoUrl(videoId, _baseVideoUrl),
             audioFormat,
             cancellationToken,
             overrideOptions: overrides).ConfigureAwait(false);
@@ -101,6 +101,29 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         return (video, result.Data);
     }
 
+    public async Task<YoutubeVideo?> GetVideoAsync(
+        string videoId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!YoutubeIds.IsValidVideoId(videoId))
+        {
+            throw new ArgumentException($"'{videoId}' is not a valid YouTube video ID.", nameof(videoId));
+        }
+
+        _apiOptions.RequireApiKey();
+
+        var key = YoutubeSearchCache.BuildVideoByIdCacheKey(videoId);
+        var lookup = await _searchCache.GetOrCreateAsync(
+            key,
+            () => FetchVideoSummaryByIdAsync(videoId, CancellationToken.None),
+            cancellationToken,
+            getCacheDuration: result => result.Video is not null
+                ? _searchCache.DefaultCacheDuration
+                : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
+
+        return lookup.Video;
+    }
+
     public async Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(
         string query,
         CancellationToken cancellationToken = default)
@@ -109,6 +132,14 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         _apiOptions.RequireApiKey();
 
         var trimmedQuery = query.Trim();
+
+        // Direct YouTube video URLs/IDs resolve via videos.list (1 unit) instead of search.list (100 units).
+        if (YoutubeIds.TryParseVideoId(trimmedQuery, out var directVideoId))
+        {
+            var video = await GetVideoAsync(directVideoId, cancellationToken).ConfigureAwait(false);
+            return video is not null ? [video] : [];
+        }
+
         if (trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
         {
             throw new UserFacingException(
@@ -148,6 +179,32 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             cancellationToken,
             shouldCache: static playlist => playlist.Videos.Count > 0).ConfigureAwait(false);
     }
+
+    private async Task<CachedVideoLookup> FetchVideoSummaryByIdAsync(
+        string videoId,
+        CancellationToken cancellationToken)
+    {
+        var request = _youtubeService.Videos.List("snippet");
+        request.Id = videoId;
+        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+
+        var item = response.Items?.FirstOrDefault();
+        if (item?.Snippet is null || string.IsNullOrWhiteSpace(item.Id))
+        {
+            return new CachedVideoLookup(null);
+        }
+
+        return new CachedVideoLookup(new YoutubeVideo
+        {
+            Title = item.Snippet.Title ?? string.Empty,
+            Url = YoutubeIds.VideoUrl(item.Id, _baseVideoUrl),
+            ThumbnailUrl = item.Snippet.Thumbnails?.Medium?.Url ?? string.Empty,
+            Id = item.Id,
+            ChannelTitle = item.Snippet.ChannelTitle ?? string.Empty
+        });
+    }
+
+    private sealed record CachedVideoLookup(YoutubeVideo? Video);
 
     private async Task<(YoutubeVideo Video, TimeSpan Duration, string? LiveBroadcastContent)> GetVideoDetailsAsync(
         string id,

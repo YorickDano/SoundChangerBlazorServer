@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
@@ -87,8 +88,7 @@ public sealed class YoutubeSearchCache : IDisposable
     /// </summary>
     public static (string Key, string? PlaylistId) ResolvePlaylistCacheKey(string query)
     {
-        var playlistId = YoutubeUrlParser.ExtractPlaylistId(query);
-        if (!string.IsNullOrEmpty(playlistId))
+        if (YoutubeIds.TryParsePlaylistId(query, out var playlistId))
         {
             return (BuildPlaylistByIdCacheKey(playlistId), playlistId);
         }
@@ -98,6 +98,9 @@ public sealed class YoutubeSearchCache : IDisposable
 
     public static string BuildVideoSearchCacheKey(string query) =>
         "yt:search:video:" + NormalizeSearchQuery(query);
+
+    public static string BuildVideoByIdCacheKey(string videoId) =>
+        "yt:public:video:id:" + videoId;
 
     public static string BuildMusicSearchCacheKey(string query, int clampedMaxResults, string? pageToken) =>
         $"yt:public:music-search:{clampedMaxResults}:{pageToken ?? string.Empty}:{NormalizeSearchQuery(query)}";

@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Components.Forms;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -293,5 +295,43 @@ public class StudioViewModelTests
         await guestHarness.ViewModel.ApplyEffectsAsync();
         Assert.NotNull(guestHarness.ViewModel.EffectsError);
         Assert.Contains("sign in", guestHarness.ViewModel.EffectsError, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_ResolvesDirectVideoUrlViaGetVideoWithoutCallingSearch()
+    {
+        using var harness = new StudioTestHarness();
+        harness.Downloader.VideoResult = new YoutubeVideo
+        {
+            Id = "dQw4w9WgXcQ",
+            Title = "Direct Video",
+            Url = YoutubeIds.VideoUrl("dQw4w9WgXcQ")
+        };
+
+        var vm = harness.ViewModel;
+        vm.YoutubeSearchQuery = "https://youtu.be/dQw4w9WgXcQ?si=" + new string('x', 180);
+        await vm.SearchYoutubeAsync();
+
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.Equal(1, harness.Downloader.GetVideoCalls);
+        Assert.Equal(0, harness.Downloader.SearchCalls);
+        Assert.Equal("dQw4w9WgXcQ", harness.Downloader.LastVideoId);
+        var result = Assert.Single(vm.YoutubeSearchResults!);
+        Assert.Equal("Direct Video", result.Title);
+    }
+
+    [Fact]
+    public async Task SearchYoutubeAsync_RejectsOverlongFreeTextQuery()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+        vm.YoutubeSearchQuery = new string('a', YoutubeApiOptions.MaxSearchQueryLength + 1);
+
+        await vm.SearchYoutubeAsync();
+
+        Assert.NotNull(vm.YoutubeSearchError);
+        Assert.Contains("too long", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, harness.Downloader.SearchCalls);
+        Assert.Equal(0, harness.Downloader.GetVideoCalls);
     }
 }

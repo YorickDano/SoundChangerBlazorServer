@@ -169,7 +169,7 @@ public sealed class StudioViewModel : IDisposable
     {
         RefreshLibrary();
 
-        if (!YoutubeIdValidator.IsValidVideoId(videoId))
+        if (!YoutubeIds.IsValidVideoId(videoId))
         {
             return;
         }
@@ -289,7 +289,14 @@ public sealed class StudioViewModel : IDisposable
         }
 
         var trimmedQuery = YoutubeSearchQuery.Trim();
-        if (YoutubeSearchKind == YoutubeSearchKind.Video
+        var directVideoId = string.Empty;
+        var isDirectVideoUrl = YoutubeSearchKind == YoutubeSearchKind.Video
+            && YoutubeIds.TryParseVideoId(trimmedQuery, out directVideoId);
+        var isDirectPlaylistUrl = YoutubeSearchKind == YoutubeSearchKind.Playlist
+            && YoutubeIds.TryParsePlaylistId(trimmedQuery, out _);
+
+        if (!isDirectVideoUrl
+            && !isDirectPlaylistUrl
             && trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
         {
             YoutubeSearchError = $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).";
@@ -301,10 +308,17 @@ public sealed class StudioViewModel : IDisposable
         try
         {
             EnsureAllowed(RateLimitedAction.Search);
-            var query = YoutubeSearchQuery.Trim();
-            YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
-                ? await _youtubeDownloader.SearchVideosAsync(query, _lifetime.Token)
-                : (await _youtubeDownloader.GetPlaylistAsync(query, _lifetime.Token)).Videos;
+            if (isDirectVideoUrl)
+            {
+                var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, _lifetime.Token);
+                YoutubeSearchResults = video is not null ? [video] : [];
+            }
+            else
+            {
+                YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
+                    ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, _lifetime.Token)
+                    : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, _lifetime.Token)).Videos;
+            }
 
             AreSearchResultsVisible = true;
         }
