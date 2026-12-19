@@ -230,11 +230,12 @@ public class YoutubeSearchCacheTests
         using var waiter1Cts = new CancellationTokenSource();
         using var waiter2Cts = new CancellationTokenSource();
 
-        Task<string> Factory(CancellationToken flightCt)
+        async Task<string> Factory(CancellationToken flightCt)
         {
             started.TrySetResult();
-            flightCt.Register(() => underlyingCancelled.TrySetResult());
-            return Task.Delay(Timeout.InfiniteTimeSpan, flightCt).ContinueWith(_ => "done", TaskScheduler.Default);
+            using var _ = flightCt.Register(() => underlyingCancelled.TrySetResult());
+            await Task.Delay(Timeout.InfiniteTimeSpan, flightCt);
+            return "done";
         }
 
         var task1 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter1Cts.Token);

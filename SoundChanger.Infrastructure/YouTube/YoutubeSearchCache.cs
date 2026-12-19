@@ -221,7 +221,11 @@ public sealed class YoutubeSearchCache : IDisposable
             }
 
             var value = await factory(cancellationToken).ConfigureAwait(false);
-            StoreIfCacheable(key, value, shouldCache, getCacheDuration);
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                StoreIfCacheable(key, value, shouldCache, getCacheDuration);
+            }
+
             return value;
         }
         finally
