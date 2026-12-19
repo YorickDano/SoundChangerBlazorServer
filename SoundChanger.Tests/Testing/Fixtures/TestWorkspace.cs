@@ -30,7 +30,13 @@ internal sealed class TestWorkspace : IDisposable
         Directory = new TestDirectory();
         Clock = clock ?? TestClock.Create();
         Downloader = downloader ?? new FakeYoutubeDownloader();
-        if (ownsScheduler)
+        var effectiveLimits = limits ?? new AudioLimitsOptions();
+        if (jobScheduler is null)
+        {
+            jobScheduler = new AudioJobScheduler(effectiveLimits);
+            _ownedScheduler = jobScheduler;
+        }
+        else if (ownsScheduler)
         {
             _ownedScheduler = jobScheduler;
         }
@@ -39,9 +45,9 @@ internal sealed class TestWorkspace : IDisposable
             workspaceKey ?? SoundChanger.Core.Tenancy.WorkspaceKey.CreateGuest(),
             Directory.RootPath,
             Downloader,
+            jobScheduler,
             Clock,
-            limits,
-            jobScheduler);
+            effectiveLimits);
     }
 
     public TestDirectory Directory { get; }

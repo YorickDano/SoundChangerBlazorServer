@@ -1,9 +1,8 @@
-@using SoundChangerBlazorServer.Utils
-
 @{
-    var duration = YoutubeFormatting.Duration(Track.Duration);
-    var views = YoutubeFormatting.Views(Track.ViewCount);
-    var published = YoutubeFormatting.PublishedYear(Track.PublishedAtUtc);
+    var duration = Format.Duration(Track.Duration, string.Empty);
+    var views = Format.Views(Track.ViewCount);
+    var published = Format.PublishedYear(Track.PublishedAtUtc);
+    var youtubeUrl = YoutubeIds.TryVideoUrl(Track.Id);
 }
 
 <article class="yt-row">
@@ -61,10 +60,13 @@
 
     <div class="yt-row-actions">
         <a class="btn btn-secondary btn-sm" href="@($"/{Track.Id}")">Load in studio</a>
-        <a class="btn btn-ghost btn-sm"
-           href="@ExternalUrls.YoutubeVideo(Track.Id)"
-           target="_blank"
-           rel="noopener">YouTube</a>
+        @if (youtubeUrl is not null)
+        {
+            <a class="btn btn-ghost btn-sm"
+               href="@youtubeUrl"
+               target="_blank"
+               rel="noopener">YouTube</a>
+        }
     </div>
 </article>
 

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
@@ -9,7 +10,6 @@ using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.Services.Interfaces;
 
 namespace SoundChanger.Tests.Services;
 
@@ -17,16 +17,39 @@ namespace SoundChanger.Tests.Services;
 public class StorageCleanupWorkerTests
 {
     [Fact]
-    public async Task RunCleanupAsync_DeletesStaleWorkspaceUnusedFilesAndExpiredTempWavsOnly()
+    public async Task CleanOnStartupAsync_DeletesOnlyWorkspaceSubdirectoriesAndPreservesOtherEntries()
     {
-        using var rootDir = new TestDirectory();
-        using var tempDir = new TestDirectory();
+        using var dir = new TestDirectory();
+        var dbFile = dir.WriteText("youtube-cache.db", "sqlite-db");
+        var keysDir = dir.SubDirectory("DataProtectionKeys");
+        var keyFile = Path.Combine(keysDir, "key.xml");
+        File.WriteAllText(keyFile, "<key />");
+
+        var workspaceDir = dir.SubDirectory("g_testworkspace12345");
+        File.WriteAllText(Path.Combine(workspaceDir, "track.wav"), "nested");
+
+        var workspaceManager = Substitute.For<IUserWorkspaceManager>();
+        using var worker = new StorageCleanupWorker(
+            new AudioStorageOptions { RootPath = dir.RootPath },
+            workspaceManager,
+            Options.Create(TestOptions.Workspace()),
+            TestOptions.AudioLimits(),
+            TestClock.Create(),
+            NullLogger<StorageCleanupWorker>.Instance);
+
+        await worker.CleanOnStartupAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(Directory.Exists(dir.RootPath));
+        Assert.False(Directory.Exists(workspaceDir));
+        Assert.True(File.Exists(dbFile));
+        Assert.True(File.Exists(keyFile));
+    }
+
+    [Fact]
+    public async Task RunCleanupAsync_DeletesStaleWorkspaceUnusedFiles()
+    {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 15, 0, 0, TimeSpan.Zero));
-        var limits = TestOptions.AudioLimits(o =>
-        {
-            o.UnreferencedFileTtlMinutes = 60;
-            o.ProcessingTimeoutSeconds = 900; // TempFileMaxAge = ProcessingTimeout * 2 = 30 min
-        });
+        var limits = TestOptions.AudioLimits(o => o.UnreferencedFileTtlMinutes = 60);
 
         using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
         var workspace = manager.CreateGuestWorkspace(out _);
@@ -36,44 +59,29 @@ public class StorageCleanupWorkerTests
         File.WriteAllBytes(staleWorkspaceFile, new byte[2048]);
         File.SetLastWriteTimeUtc(staleWorkspaceFile, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2));
 
-        var staleTempWav = tempDir.WriteBytes("soundchanger-old123.wav", new byte[4096]);
-        var freshTempWav = tempDir.WriteBytes("soundchanger-new456.wav", new byte[4096]);
-        var unrelatedTemp = tempDir.WriteBytes("other-app.wav", new byte[4096]);
-
-        File.SetLastWriteTimeUtc(staleTempWav, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(1));
-        File.SetLastWriteTimeUtc(freshTempWav, clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(5));
-        File.SetLastWriteTimeUtc(unrelatedTemp, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
-
-        var cleaner = new AudioCleaner(
-            new AudioStorageOptions { RootPath = rootDir.RootPath },
-            limits,
-            clock,
-            tempDirectory: tempDir.RootPath);
         using var worker = new StorageCleanupWorker(
+            new AudioStorageOptions { RootPath = manager.Directory.RootPath },
             manager.Instance,
-            cleaner,
             Options.Create(TestOptions.Workspace()),
             limits,
-            clock);
+            clock,
+            NullLogger<StorageCleanupWorker>.Instance);
 
-        var summary = await worker.RunCleanupAsync(TestContext.Current.CancellationToken);
+        await worker.RunCleanupAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(1, summary.UnusedFilesRemoved);
-        Assert.Equal(1, summary.ExpiredTempFilesRemoved);
-        Assert.Equal(6144, summary.BytesFreed);
         Assert.False(File.Exists(staleWorkspaceFile));
-        Assert.False(File.Exists(staleTempWav));
-        Assert.True(File.Exists(freshTempWav));
-        Assert.True(File.Exists(unrelatedTemp));
     }
 
     [Fact]
-    public async Task ExecuteAsync_RunsCleanupDeterministicallyOnEachTimerTick()
+    public async Task ExecuteAsync_RunsStartupCleanupAndPeriodicTicksDeterministically()
     {
+        using var rootDir = new TestDirectory();
+        var staleStartupWs = rootDir.SubDirectory("g_oldworkspace12345");
+        File.WriteAllText(Path.Combine(staleStartupWs, "stale.mp3"), "old");
+
         var clock = new ObservableFakeTimeProvider();
         var passCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var workspaceManager = Substitute.For<IUserWorkspaceManager>();
-        var audioCleaner = Substitute.For<IAudioCleaner>();
 
         workspaceManager
             .RemoveInactiveWorkspacesAsync(Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
@@ -83,13 +91,10 @@ public class StorageCleanupWorkerTests
             .Returns(Task.FromResult(2));
         workspaceManager
             .DeleteUnusedFilesAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new FileCleanupResult(3, 1024)));
-        audioCleaner
-            .DeleteExpiredTempFiles(Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 passCompleted.TrySetResult();
-                return new FileCleanupResult(1, 512);
+                return Task.FromResult(new FileCleanupResult(3, 1024));
             });
 
         var workspaceOptions = TestOptions.Workspace(o =>
@@ -104,14 +109,17 @@ public class StorageCleanupWorkerTests
         });
 
         using var worker = new StorageCleanupWorker(
+            new AudioStorageOptions { RootPath = rootDir.RootPath },
             workspaceManager,
-            audioCleaner,
             Options.Create(workspaceOptions),
             limits,
-            clock);
+            clock,
+            NullLogger<StorageCleanupWorker>.Instance);
 
         var ct = TestContext.Current.CancellationToken;
         await worker.StartAsync(ct);
+        Assert.False(Directory.Exists(staleStartupWs));
+
         await clock.WaitForTimerRegistrationAsync(ct);
 
         clock.Advance(TimeSpan.FromMinutes(10));
@@ -129,14 +137,13 @@ public class StorageCleanupWorkerTests
         await workspaceManager.Received(1).DeleteUnusedFilesAsync(
             TimeSpan.FromMinutes(90),
             Arg.Any<CancellationToken>());
-        audioCleaner.Received(1).DeleteExpiredTempFiles(Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task RunCleanupAsync_SwallowsTransientExceptionsWithoutCrashingWorker()
     {
+        using var rootDir = new TestDirectory();
         var workspaceManager = Substitute.For<IUserWorkspaceManager>();
-        var audioCleaner = Substitute.For<IAudioCleaner>();
         workspaceManager
             .RemoveInactiveWorkspacesAsync(Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new IOException("disk busy"));
@@ -145,16 +152,19 @@ public class StorageCleanupWorkerTests
             .Returns(Task.FromResult(default(FileCleanupResult)));
 
         using var worker = new StorageCleanupWorker(
+            new AudioStorageOptions { RootPath = rootDir.RootPath },
             workspaceManager,
-            audioCleaner,
             Options.Create(TestOptions.Workspace()),
             TestOptions.AudioLimits(),
-            TestClock.Create());
+            TestClock.Create(),
+            NullLogger<StorageCleanupWorker>.Instance);
 
         var exception = await Record.ExceptionAsync(() =>
             worker.RunCleanupAsync(TestContext.Current.CancellationToken));
 
         Assert.Null(exception);
-        audioCleaner.Received(1).DeleteExpiredTempFiles(Arg.Any<CancellationToken>());
+        await workspaceManager.Received(1).DeleteUnusedFilesAsync(
+            Arg.Any<TimeSpan>(),
+            Arg.Any<CancellationToken>());
     }
 }

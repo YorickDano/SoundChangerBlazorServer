@@ -1,6 +1,4 @@
-using SoundChanger.Core.OAuth;
-
-namespace SoundChanger.Core.Services.Interfaces;
+namespace SoundChanger.Infrastructure.OAuth;
 
 public interface IOAuthTokenStore
 {

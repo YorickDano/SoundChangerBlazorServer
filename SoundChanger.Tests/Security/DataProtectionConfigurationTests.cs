@@ -24,7 +24,7 @@ public class DataProtectionConfigurationTests
         {
             ["Storage:AudioPath"] = dir.SubDirectory("audio"),
             ["DataProtection:KeysPath"] = dir.GetFilePath("keys"),
-            ["YoutubeCache:DatabasePath"] = dir.GetFilePath("cache.db")
+            ["Storage:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
         var services = new ServiceCollection();
@@ -63,7 +63,7 @@ public class DataProtectionConfigurationTests
             ["DataProtection:KeysPath"] = keysPath,
             ["DataProtection:CertificatePath"] = pfxPath,
             ["DataProtection:CertificatePassword"] = password,
-            ["YoutubeCache:DatabasePath"] = dir.GetFilePath("cache.db")
+            ["Storage:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
         var services = new ServiceCollection();
@@ -95,7 +95,7 @@ public class DataProtectionConfigurationTests
             ["Storage:AudioPath"] = dir.SubDirectory("audio"),
             ["DataProtection:KeysPath"] = dir.GetFilePath("keys"),
             ["DataProtection:RequireCertificate"] = "true",
-            ["YoutubeCache:DatabasePath"] = dir.GetFilePath("cache.db")
+            ["Storage:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
         var prodServices = new ServiceCollection();

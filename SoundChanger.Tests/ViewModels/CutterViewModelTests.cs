@@ -31,15 +31,11 @@ public class CutterViewModelTests
         await vm.InitializeAsync(ct);
         Assert.True(vm.IsReady);
 
-        var notifications = 0;
-        vm.StateChanged += () => notifications++;
-
         await vm.CutAsync(startSeconds: 5, endSeconds: 2, ct);
 
         Assert.True(vm.IsReady);
         Assert.Null(vm.LoadError);
         Assert.NotNull(vm.ActionError);
-        Assert.True(notifications > 0);
 
         vm.DismissActionError();
         Assert.Null(vm.ActionError);

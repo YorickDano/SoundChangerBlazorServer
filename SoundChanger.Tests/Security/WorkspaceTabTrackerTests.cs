@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components.Authorization;
+using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -14,9 +15,9 @@ public class WorkspaceTabTrackerTests
     public async Task OpenCloseAndDispose_TracksActiveTabAndReleasesExactlyOnce()
     {
         using var workspaces = new TestWorkspaceManager();
-        var workspace = workspaces.CreateGuestWorkspace(out var guestKey);
+        var workspace = (UserWorkspace)workspaces.CreateGuestWorkspace(out var guestKey);
         var principal = TestUsers.Guest(guestKey);
-        using var userContext = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(principal));
+        var userContext = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(principal));
         var ct = TestContext.Current.CancellationToken;
 
         using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance);
@@ -36,10 +37,10 @@ public class WorkspaceTabTrackerTests
     public async Task ClosedBeforeOpenCompletes_DoesNotLeakActiveTabCount()
     {
         using var workspaces = new TestWorkspaceManager();
-        var workspace = workspaces.CreateGuestWorkspace(out var guestKey);
+        var workspace = (UserWorkspace)workspaces.CreateGuestWorkspace(out var guestKey);
         var principal = TestUsers.Guest(guestKey);
         var gate = new TaskCompletionSource<AuthenticationState>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var userContext = new CircuitUserContext(new DeferredAuthStateProvider(gate.Task));
+        var userContext = new CircuitUserContext(new DeferredAuthStateProvider(gate.Task));
         var ct = TestContext.Current.CancellationToken;
 
         using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance);
@@ -61,12 +62,12 @@ public class WorkspaceTabTrackerTests
         var limiter = new GuestCircuitLimiter(limits);
         var ct = TestContext.Current.CancellationToken;
 
-        var guestKey = SoundChanger.Core.Tenancy.WorkspaceKey.CreateGuest();
+        var guestKey = WorkspaceKey.CreateGuest();
         var guestPrincipal = TestUsers.Guest(guestKey, clientIp: "203.0.113.10");
 
-        using var ctx1 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
-        using var ctx2 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
-        using var ctx3 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
+        var ctx1 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
+        var ctx2 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
+        var ctx3 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
         using var tracker1 = new WorkspaceTabTracker(ctx1, workspaces.Instance, limiter);
         using var tracker2 = new WorkspaceTabTracker(ctx2, workspaces.Instance, limiter);
         using var tracker3 = new WorkspaceTabTracker(ctx3, workspaces.Instance, limiter);
@@ -75,7 +76,7 @@ public class WorkspaceTabTrackerTests
         await tracker2.OnCircuitOpenedAsync(null!, ct);
         Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
 
-        await Assert.ThrowsAsync<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+        await Assert.ThrowsAsync<SoundChanger.Core.Services.UserFacingException>(() =>
             tracker3.OnCircuitOpenedAsync(null!, ct));
         Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
 
@@ -87,7 +88,7 @@ public class WorkspaceTabTrackerTests
 
         // Signed-in users are never blocked by the guest circuit cap.
         var userPrincipal = TestUsers.Authenticated("google:1", clientIp: "203.0.113.10");
-        using var userCtx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(userPrincipal));
+        var userCtx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(userPrincipal));
         using var userTracker = new WorkspaceTabTracker(userCtx, workspaces.Instance, limiter);
         await userTracker.OnCircuitOpenedAsync(null!, ct);
         Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));

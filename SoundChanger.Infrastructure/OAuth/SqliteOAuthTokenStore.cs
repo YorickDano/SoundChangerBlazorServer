@@ -1,12 +1,8 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.Persistence;
 
 namespace SoundChanger.Infrastructure.OAuth;
@@ -25,16 +21,16 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
     public SqliteOAuthTokenStore(
         SqliteDatabase database,
         IDataProtectionProvider dataProtectionProvider,
-        IMemoryCache? cache = null,
-        TimeProvider? timeProvider = null,
-        ILogger<SqliteOAuthTokenStore>? logger = null)
+        TimeProvider timeProvider,
+        ILogger<SqliteOAuthTokenStore> logger,
+        IMemoryCache? cache = null)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
         _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _cache = cache;
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _logger = logger ?? NullLogger<SqliteOAuthTokenStore>.Instance;
     }
 
     public async Task StoreTokensAsync(
@@ -57,27 +53,10 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
             : _protector.Protect(refreshToken);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = (SqliteTransaction)await connection
-            .BeginTransactionAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        // Ensure the parent Users row exists so foreign key constraints always hold.
-        await using (var ensureUserCommand = connection.CreateCommand())
-        {
-            ensureUserCommand.Transaction = transaction;
-            ensureUserCommand.CommandText = """
-                INSERT OR IGNORE INTO Users (UserId, CreatedAtUtc, LastSeenAtUtc)
-                VALUES ($userId, $now, $now);
-                """;
-            ensureUserCommand.Parameters.AddWithValue("$userId", userId);
-            ensureUserCommand.Parameters.AddWithValue("$now", nowIso);
-            await ensureUserCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
 
         // ON CONFLICT preserves any previously stored refresh token via COALESCE when Google omits refresh_token.
         await using (var upsertCommand = connection.CreateCommand())
         {
-            upsertCommand.Transaction = transaction;
             upsertCommand.CommandText = """
                 INSERT INTO UserOAuthTokens
                     (UserId, EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc, Scopes, UpdatedAtUtc)
@@ -99,8 +78,6 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
 
             await upsertCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         _cache?.Remove(GetCacheKey(userId));
     }

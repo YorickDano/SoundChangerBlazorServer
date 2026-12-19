@@ -1,6 +1,5 @@
 ﻿@page "/"
 @page "/{id:length(11)}"
-@page "/home"
 @implements IDisposable
 
 @using System.Globalization
@@ -66,7 +65,7 @@
         </div>
 
         <div class="source-grid">
-            <div class="source-card source-upload">
+            <div class="source-card">
                 <div class="source-head">
                     <span class="icon-tile" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none">
@@ -89,7 +88,7 @@
                     </span>
                     <span class="dropzone-title">Drop your file here</span>
                     <span class="dropzone-hint">or click to browse</span>
-                    <span class="dropzone-meta">MP3, WAV or other audio · up to @AudioFormatting.Number(ViewModel.MaxUploadMegabytes) MB</span>
+                    <span class="dropzone-meta">MP3, WAV or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
                     <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="ViewModel.HandleFileSelectionAsync" />
                 </label>
 
@@ -269,14 +268,14 @@
                         }
                         @if (currentTrack.Duration > TimeSpan.Zero)
                         {
-                            <span class="current-meta-chip">@AudioFormatting.ShortDuration(currentTrack.Duration)</span>
+                            <span class="current-meta-chip">@Format.Duration(currentTrack.Duration)</span>
                         }
                         @if (currentTrack.SizeBytes > 0)
                         {
-                            <span class="current-meta-chip">@AudioFormatting.Size(currentTrack.SizeBytes)</span>
+                            <span class="current-meta-chip">@Format.Size(currentTrack.SizeBytes)</span>
                         }
-                        <span class="current-meta-chip">Tempo @AudioFormatting.Number(currentTrack.Tempo)x</span>
-                        <span class="current-meta-chip">Pitch @AudioFormatting.Number(currentTrack.Pitch)x</span>
+                        <span class="current-meta-chip">Tempo @Format.Number(currentTrack.Tempo)x</span>
+                        <span class="current-meta-chip">Pitch @Format.Number(currentTrack.Pitch)x</span>
                     </div>
                 </div>
                 <div class="current-status-col">
@@ -290,99 +289,99 @@
                 <div class="control-card">
                     <div class="control-head">
                         <label for="tempo">Tempo</label>
-                        <output>@AudioFormatting.Number(ViewModel.Settings.Tempo)<span>x</span></output>
+                        <output>@Format.Number(ViewModel.Settings.Tempo)<span>x</span></output>
                     </div>
                     <input id="tempo"
                            class="range"
                            type="range"
-                           min="@AudioFormatting.Number(ViewModel.MinTempo)"
-                           max="@AudioFormatting.Number(ViewModel.MaxTempo)"
+                           min="@Format.Number(ViewModel.MinTempo)"
+                           max="@Format.Number(ViewModel.MaxTempo)"
                            step="0.01"
-                           value="@AudioFormatting.Number(ViewModel.Settings.Tempo)"
-                           style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Tempo, ViewModel.MinTempo, ViewModel.MaxTempo);"
+                           value="@Format.Number(ViewModel.Settings.Tempo)"
+                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Tempo, ViewModel.MinTempo, ViewModel.MaxTempo);"
                            disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetTempo(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@(AudioFormatting.Number(ViewModel.MinTempo))x</span><span>@(AudioFormatting.Number(ViewModel.MaxTempo))x</span></div>
+                    <div class="control-scale"><span>@(Format.Number(ViewModel.MinTempo))x</span><span>@(Format.Number(ViewModel.MaxTempo))x</span></div>
                     @if (ViewModel.ShowTempoPreviewClampHint)
                     {
-                        <p class="control-hint">Live preview clamps at @(AudioFormatting.Number(ViewModel.MinLivePreviewTempo))x; export uses @(AudioFormatting.Number(ViewModel.Settings.Tempo))x.</p>
+                        <p class="control-hint">Live preview clamps at @(Format.Number(ViewModel.MinLivePreviewTempo))x; export uses @(Format.Number(ViewModel.Settings.Tempo))x.</p>
                     }
                 </div>
 
                 <div class="control-card">
                     <div class="control-head">
                         <label for="pitch">Pitch</label>
-                        <output>@AudioFormatting.Number(ViewModel.Settings.Pitch)<span>x</span></output>
+                        <output>@Format.Number(ViewModel.Settings.Pitch)<span>x</span></output>
                     </div>
                     <input id="pitch"
                            class="range"
                            type="range"
-                           min="@AudioFormatting.Number(ViewModel.MinPitch)"
-                           max="@AudioFormatting.Number(ViewModel.MaxPitch)"
+                           min="@Format.Number(ViewModel.MinPitch)"
+                           max="@Format.Number(ViewModel.MaxPitch)"
                            step="0.01"
-                           value="@AudioFormatting.Number(ViewModel.Settings.Pitch)"
-                           style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
+                           value="@Format.Number(ViewModel.Settings.Pitch)"
+                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
                            disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@(AudioFormatting.Number(ViewModel.MinPitch))x</span><span>@(AudioFormatting.Number(ViewModel.MaxPitch))x</span></div>
+                    <div class="control-scale"><span>@(Format.Number(ViewModel.MinPitch))x</span><span>@(Format.Number(ViewModel.MaxPitch))x</span></div>
                     @if (ViewModel.ShowPitchPreviewClampHint)
                     {
-                        <p class="control-hint">Live preview clamps at @(AudioFormatting.Number(ViewModel.MinLivePreviewPitch))x; export uses @(AudioFormatting.Number(ViewModel.Settings.Pitch))x.</p>
+                        <p class="control-hint">Live preview clamps at @(Format.Number(ViewModel.MinLivePreviewPitch))x; export uses @(Format.Number(ViewModel.Settings.Pitch))x.</p>
                     }
                 </div>
 
                 <div class="control-card">
                     <div class="control-head">
                         <label for="volume">Volume</label>
-                        <output>@AudioFormatting.Number(ViewModel.Settings.Volume)</output>
+                        <output>@Format.Number(ViewModel.Settings.Volume)</output>
                     </div>
                     <input id="volume"
                            class="range"
                            type="range"
-                           min="0"
-                           max="10"
+                           min="@Format.Number(ViewModel.MinVolume)"
+                           max="@Format.Number(ViewModel.MaxVolume)"
                            step="0.01"
-                           value="@AudioFormatting.Number(ViewModel.Settings.Volume)"
-                           style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Volume, 0, 10);"
+                           value="@Format.Number(ViewModel.Settings.Volume)"
+                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Volume, ViewModel.MinVolume, ViewModel.MaxVolume);"
                            disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetVolume(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>0</span><span>10</span></div>
+                    <div class="control-scale"><span>@Format.Number(ViewModel.MinVolume)</span><span>@Format.Number(ViewModel.MaxVolume)</span></div>
                 </div>
 
                 <div class="control-card">
                     <div class="control-head">
                         <label for="bass">Bass boost</label>
-                        <output>@AudioFormatting.BassDecibels(ViewModel.Settings.BassGainDb)</output>
+                        <output>@Format.BassDecibels(ViewModel.Settings.BassGainDb)</output>
                     </div>
                     <input id="bass"
                            class="range"
                            type="range"
-                           min="@AudioFormatting.Number(ViewModel.MinBassGainDb)"
-                           max="@AudioFormatting.Number(ViewModel.MaxBassGainDb)"
+                           min="@Format.Number(ViewModel.MinBassGainDb)"
+                           max="@Format.Number(ViewModel.MaxBassGainDb)"
                            step="0.5"
-                           value="@AudioFormatting.Number(ViewModel.Settings.BassGainDb)"
-                           style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.BassGainDb, ViewModel.MinBassGainDb, ViewModel.MaxBassGainDb);"
+                           value="@Format.Number(ViewModel.Settings.BassGainDb)"
+                           style="--fill: @Format.SliderPercent(ViewModel.Settings.BassGainDb, ViewModel.MinBassGainDb, ViewModel.MaxBassGainDb);"
                            disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetBassGainDb(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>-10 dB</span><span>+10 dB</span></div>
+                    <div class="control-scale"><span>@Format.BassDecibels(ViewModel.MinBassGainDb)</span><span>@Format.BassDecibels(ViewModel.MaxBassGainDb)</span></div>
                 </div>
 
                 <div class="control-card">
                     <div class="control-head">
                         <label for="quality">Quality</label>
-                        <output>@AudioFormatting.Number(ViewModel.Settings.Quality)<span>x</span></output>
+                        <output>@Format.Number(ViewModel.Settings.Quality)<span>x</span></output>
                     </div>
                     <input id="quality"
                            class="range"
                            type="range"
-                           min="0.25"
-                           max="1"
+                           min="@Format.Number(ViewModel.MinQuality)"
+                           max="@Format.Number(ViewModel.MaxQuality)"
                            step="0.01"
-                           value="@AudioFormatting.Number(ViewModel.Settings.Quality)"
-                           style="--fill: @AudioFormatting.SliderPercent(ViewModel.Settings.Quality, 0.25, 1);"
+                           value="@Format.Number(ViewModel.Settings.Quality)"
+                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Quality, ViewModel.MinQuality, ViewModel.MaxQuality);"
                            disabled="@ViewModel.IsBusy"
                            @oninput="e => ViewModel.SetQuality(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>0.25x</span><span>Export</span></div>
+                    <div class="control-scale"><span>@(Format.Number(ViewModel.MinQuality))x</span><span>Export</span></div>
                 </div>
             </div>
 
@@ -405,10 +404,10 @@
                     <div class="field">
                         <label class="field-label" for="mp3-bitrate">MP3 bitrate</label>
                         <select id="mp3-bitrate" @bind="ViewModel.Settings.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
-                            <option value="128">128 kbps</option>
-                            <option value="192">192 kbps</option>
-                            <option value="256">256 kbps</option>
-                            <option value="320">320 kbps</option>
+                            @foreach (var bitrate in AudioProcessor.SupportedMp3BitratesKbps)
+                            {
+                                <option value="@bitrate">@bitrate kbps</option>
+                            }
                         </select>
                     </div>
                 }
@@ -483,11 +482,11 @@
                             <div class="library-info">
                                 <span class="library-title">@file.Title</span>
                                 <div class="library-meta">
-                                    <span>Tempo @AudioFormatting.Number(file.Tempo)</span>
-                                    <span>Pitch @AudioFormatting.Number(file.Pitch)</span>
+                                    <span>Tempo @Format.Number(file.Tempo)</span>
+                                    <span>Pitch @Format.Number(file.Pitch)</span>
                                     @if (file.Duration > TimeSpan.Zero)
                                     {
-                                        <span>@AudioFormatting.Duration(file.Duration)</span>
+                                        <span>@Format.Duration(file.Duration)</span>
                                     }
                                 </div>
                                 <AudioPlayerBar Src="@file.AudioUrl"
@@ -522,7 +521,11 @@
 {
     <StudioPlayerDock AudioFile="dockTrack"
                       LiveSettings="ViewModel.Settings"
-                      LivePreviewEnabled="ViewModel.IsLivePreviewEnabled" />
+                      LivePreviewEnabled="ViewModel.IsLivePreviewEnabled"
+                      IsDownloading="ViewModel.IsDownloading"
+                      DownloadError="@ViewModel.DownloadError"
+                      OnDownload="id => ViewModel.DownloadTrackAsync(id)"
+                      OnClearDownloadError="ViewModel.ClearDownloadError" />
 }
 
 @code {

@@ -15,7 +15,7 @@ public class CircuitUserContextTests
     {
         var principal = TestUsers.Authenticated("google:fast", "fast@example.com");
         var provider = FakeAuthStateProvider.ForPrincipal(principal);
-        using var context = new CircuitUserContext(provider);
+        var context = new CircuitUserContext(provider);
 
         var snapshot = context.Current;
 
@@ -29,7 +29,7 @@ public class CircuitUserContextTests
     {
         var tcs = new TaskCompletionSource<AuthenticationState>(TaskCreationOptions.RunContinuationsAsynchronously);
         var provider = new FakeAuthStateProvider(tcs.Task);
-        using var context = new CircuitUserContext(provider);
+        var context = new CircuitUserContext(provider);
 
         Assert.Throws<InvalidOperationException>(() => _ = context.Current);
 

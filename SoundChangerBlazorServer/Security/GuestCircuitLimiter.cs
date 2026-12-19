@@ -37,7 +37,7 @@ public sealed class GuestCircuitLimiter
             _activeByIp.TryGetValue(key, out var current);
             if (current >= _limits.MaxGuestCircuitsPerIp)
             {
-                throw AudioLimitExceededException.TooManyGuestCircuits();
+                throw UserFacingException.TooManyGuestCircuits();
             }
 
             _activeByIp[key] = current + 1;

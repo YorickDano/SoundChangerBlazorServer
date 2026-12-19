@@ -292,7 +292,7 @@ public static class MediaProbe
 
         if (actualDuration > maxDuration)
         {
-            throw AudioLimitExceededException.TrackTooLong(actualDuration, maxDuration);
+            throw UserFacingException.TrackTooLong(actualDuration, maxDuration);
         }
 
         if (IsDurationDeviationExceeded(actualDuration, expectedDuration))

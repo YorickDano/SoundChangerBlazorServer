@@ -19,7 +19,7 @@ public class YoutubeDownloadPolicyTests
     [InlineData("not-a-duration", 0)]
     public void ParseIsoDuration_ParsesYoutubeDurations(string? value, int expectedSeconds)
     {
-        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), YoutubeDownloadPolicy.ParseIsoDuration(value));
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), YoutubeDurationParser.ParseIsoDuration(value));
     }
 
     [Fact]
@@ -34,17 +34,17 @@ public class YoutubeDownloadPolicyTests
     [InlineData("upcoming")]
     public void EnsureDownloadAllowed_RejectsLiveAndUpcomingBroadcasts(string liveBroadcastContent)
     {
-        Assert.Throws<AudioLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(3), liveBroadcastContent, Limits));
     }
 
     [Fact]
     public void EnsureDownloadAllowed_RejectsUnknownAndTooLongDurations()
     {
-        Assert.Throws<AudioLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.Zero, "none", Limits));
 
-        var ex = Assert.Throws<AudioLimitExceededException>(() =>
+        var ex = Assert.Throws<UserFacingException>(() =>
             YoutubeDownloadPolicy.EnsureDownloadAllowed(TimeSpan.FromMinutes(95), "none", Limits));
         Assert.Contains("95 min", ex.Message, StringComparison.Ordinal);
     }

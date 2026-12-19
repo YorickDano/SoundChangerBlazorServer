@@ -6,19 +6,9 @@ namespace SoundChanger.Core.Tenancy;
 
 public interface IUserWorkspace
 {
-    string WorkspaceKey { get; }
-
     string RootPath { get; }
 
     IAudioService AudioService { get; }
-
-    bool IsGuest { get; }
-
-    DateTimeOffset CreatedUtc { get; }
-
-    DateTimeOffset LastAccessedUtc { get; }
-
-    int ActiveTabs { get; }
 
     AudioLimitsOptions Limits { get; }
 
@@ -61,28 +51,15 @@ public interface IUserWorkspace
 
     void ReleaseReservedPaths(params string[] paths);
 
-    /// <summary>Returns normalized full file paths currently reserved by in-flight writes.</summary>
-    IReadOnlySet<string> GetReservedPaths();
-
-    /// <summary>Authoritative bytes currently stored on disk under <see cref="RootPath"/>.</summary>
-    long GetUsedBytes();
-
     /// <summary>
-    /// Deletes unused, unreserved files older than <paramref name="minAge"/>
-    /// inside this workspace (oldest first). When <paramref name="bytesToFree"/> is set,
-    /// stops as soon as at least that many bytes have been reclaimed.
-    /// </summary>
-    FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null);
-
-    /// <summary>
-    /// Throws <see cref="Services.AudioLimitExceededException"/> when writing
+    /// Throws <see cref="Services.UserFacingException"/> when writing
     /// <paramref name="requiredBytes"/> more would exceed the quota.
     /// </summary>
     void EnsureSpaceAvailable(long requiredBytes);
 
     /// <summary>
     /// Verifies the workspace is still within its disk quota after writing a file.
-    /// Throws <see cref="Services.AudioLimitExceededException"/> if exceeded.
+    /// Throws <see cref="Services.UserFacingException"/> if exceeded.
     /// </summary>
     void VerifyWithinQuota();
 

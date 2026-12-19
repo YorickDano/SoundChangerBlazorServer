@@ -1,6 +1,7 @@
 ﻿@page "/youtubemusic"
 @implements IDisposable
 @using Microsoft.Extensions.DependencyInjection
+@using SoundChangerBlazorServer.Services.OAuth
 
 @inject IServiceProvider Services
 @inject NavigationManager NavigationManager
@@ -135,7 +136,7 @@
 
     @if (ViewModel.IsSearchActive)
     {
-        <section class="yt-section yt-search-results">
+        <section class="yt-section">
             <div class="yt-section-head">
                 <div>
                     <span class="section-kicker">Search</span>
@@ -155,7 +156,7 @@
                 <div class="yt-result-list" aria-hidden="true">
                     @for (var i = 0; i < 6; i++)
                     {
-                        <div class="yt-row yt-row-skeleton">
+                        <div class="yt-row">
                             <span class="skeleton skeleton-row-art"></span>
                             <div class="yt-row-body">
                                 <span class="skeleton skeleton-line skeleton-line-lg"></span>
@@ -263,7 +264,8 @@
     {
         @if (ViewModel.HeroTrack is { } hero)
         {
-            var heroViews = YoutubeFormatting.Views(hero.ViewCount);
+            var heroViews = Format.Views(hero.ViewCount);
+            var heroYoutubeUrl = YoutubeIds.TryVideoUrl(hero.Id);
 
             <section class="yt-feature" aria-label="Featured track">
                 <div class="yt-feature-image" aria-hidden="true">
@@ -293,10 +295,13 @@
                             </svg>
                             Play in studio
                         </a>
-                        <a class="btn btn-ghost"
-                           href="@ExternalUrls.YoutubeVideo(hero.Id)"
-                           target="_blank"
-                           rel="noopener">Open on YouTube</a>
+                        @if (heroYoutubeUrl is not null)
+                        {
+                            <a class="btn btn-ghost"
+                               href="@heroYoutubeUrl"
+                               target="_blank"
+                               rel="noopener">Open on YouTube</a>
+                        }
                     </div>
                 </div>
             </section>
@@ -342,7 +347,7 @@
             <YoutubeMusicShelfSection @key="shelf.Key"
                                       Shelf="shelf"
                                       OnLoadMore="ViewModel.LoadMoreLikedAsync"
-                                      IsLoadingMore="ViewModel.IsLoadingMoreLiked" />
+                                      IsLoadingMore="shelf.CanLoadMore && ViewModel.IsLoadingMoreLiked" />
         }
 
         @if (ViewModel.ShowNoContent)

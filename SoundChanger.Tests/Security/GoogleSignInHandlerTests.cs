@@ -12,10 +12,9 @@ namespace SoundChanger.Tests.Security;
 public class GoogleSignInHandlerTests
 {
     [Fact]
-    public async Task HandleCreatingTicketAsync_UpsertsUser_AdoptsGuestWorkspace_AndDeletesGuestCookie()
+    public async Task HandleCreatingTicketAsync_AdoptsGuestWorkspace_AndDeletesGuestCookie()
     {
         using var harness = new GoogleSignInTestHarness();
-        var ct = TestContext.Current.CancellationToken;
 
         var guestWs = harness.WorkspaceManager.CreateGuestWorkspace(out var guestKey);
         harness.WorkspaceManager.AddTextFile(guestWs, "track.mp3", "guest-audio");
@@ -41,10 +40,6 @@ public class GoogleSignInHandlerTests
         Assert.Null(context.Result);
         Assert.Equal("google:123456", identity.FindFirst(ClaimTypes.NameIdentifier)?.Value);
         Assert.Equal("https://img.example/alice.png", identity.FindFirst(AuthConstants.AvatarUrlClaim)?.Value);
-
-        var profile = await harness.UserStore.GetAsync("google:123456", ct);
-        Assert.NotNull(profile);
-        Assert.Equal("alice@example.com", profile.Email);
 
         var userWs = harness.WorkspaceManager.Instance.GetOrCreate(WorkspaceKey.ForUser("google:123456"));
         Assert.Single(userWs.AudioService.GetTracks());

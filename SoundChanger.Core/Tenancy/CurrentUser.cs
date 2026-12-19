@@ -7,5 +7,4 @@ public sealed record CurrentUser(
     string? Email,
     string? DisplayName,
     string? AvatarUrl,
-    bool CookiesUnavailable = false,
     string? ClientIp = null);

@@ -41,8 +41,8 @@ public static class AsyncTimeout
         ArgumentNullException.ThrowIfNull(limits);
 
         var (timeout, onTimeout) = kind == AudioJobKind.Download
-            ? (limits.DownloadTimeout, (Func<TimeSpan, Exception>)AudioLimitExceededException.DownloadTimedOut)
-            : (limits.ProcessingTimeout, AudioLimitExceededException.ProcessingTimedOut);
+            ? (limits.DownloadTimeout, (Func<TimeSpan, Exception>)UserFacingException.DownloadTimedOut)
+            : (limits.ProcessingTimeout, UserFacingException.ProcessingTimedOut);
 
         return RunAsync(timeout, action, onTimeout, cancellationToken);
     }

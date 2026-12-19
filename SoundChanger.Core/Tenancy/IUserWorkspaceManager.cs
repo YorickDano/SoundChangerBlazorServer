@@ -6,8 +6,6 @@ public interface IUserWorkspaceManager
 
     bool TryGet(string workspaceKey, out IUserWorkspace? workspace);
 
-    IReadOnlyCollection<string> GetActiveWorkspaceKeys();
-
     Task<GuestAdoptionResult> MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,
@@ -20,10 +18,6 @@ public interface IUserWorkspaceManager
 
     Task<int> DeleteOrphanedDirectoriesAsync(
         TimeSpan orphanIdleTimeout,
-        CancellationToken cancellationToken = default);
-
-    Task RemoveWorkspaceAsync(
-        string workspaceKey,
         CancellationToken cancellationToken = default);
 
     /// <summary>

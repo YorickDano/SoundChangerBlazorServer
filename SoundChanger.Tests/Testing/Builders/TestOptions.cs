@@ -1,4 +1,5 @@
 using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Testing.Builders;

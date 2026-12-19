@@ -52,7 +52,7 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
         }
 
         // 2. Start container #2 over the same named volumes: old sc_ws cookie stays valid,
-        //    App_Data sentinel stays intact, and AudioCleaner removes ephemeral Audio/ files on startup.
+        //    App_Data sentinel stays intact, and StorageCleanupWorker removes ephemeral Audio/ files on startup.
         await using (var secondContainer = new SoundChangerContainerBuilder(imageName)
             .WithVolumes(volumes)
             .Build())

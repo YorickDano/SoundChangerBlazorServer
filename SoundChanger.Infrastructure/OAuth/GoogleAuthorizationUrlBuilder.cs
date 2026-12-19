@@ -1,9 +1,9 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 
-namespace SoundChanger.Core.OAuth;
+namespace SoundChanger.Infrastructure.OAuth;
 
 /// <summary>
 /// Builds the Google authorization URL with PKCE S256 support. Separated from

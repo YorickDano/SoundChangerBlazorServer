@@ -35,11 +35,6 @@ public static class CurrentUserClaims
         var avatarUrl = isAuthenticated
             ? principal.FindFirstValue(AuthConstants.AvatarUrlClaim)
             : null;
-        var clientIp = ReadClientIp(principal);
-        var cookiesUnavailable = string.Equals(
-            principal.FindFirstValue(AuthConstants.CookiesUnavailableClaim),
-            "true",
-            StringComparison.OrdinalIgnoreCase);
 
         return new CurrentUser(
             workspaceKey!,
@@ -48,28 +43,25 @@ public static class CurrentUserClaims
             email,
             displayName,
             avatarUrl,
-            cookiesUnavailable,
-            clientIp);
+            ReadClientIp(principal));
     }
 
-    public static CurrentUser ReadOrCreateGuest(ClaimsPrincipal? principal)
-    {
-        var existing = TryRead(principal);
-        if (existing is not null)
-        {
-            return existing;
-        }
-
-        return new CurrentUser(
+    public static CurrentUser ReadOrCreateGuest(ClaimsPrincipal? principal) =>
+        TryRead(principal) ?? new CurrentUser(
             WorkspaceKey.CreateGuest(),
             UserId: null,
             IsAuthenticated: false,
             Email: null,
             DisplayName: null,
             AvatarUrl: null,
-            CookiesUnavailable: true,
             ClientIp: ReadClientIp(principal));
-    }
+
+    public static bool AreCookiesUnavailable(ClaimsPrincipal? principal) =>
+        TryRead(principal) is null
+        || string.Equals(
+            principal?.FindFirstValue(AuthConstants.CookiesUnavailableClaim),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
 
     private static string? ReadClientIp(ClaimsPrincipal? principal)
     {

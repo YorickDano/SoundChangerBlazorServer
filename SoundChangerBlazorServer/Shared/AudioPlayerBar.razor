@@ -50,7 +50,7 @@
         <span class="ink-player-thumb" data-role="thumb" aria-hidden="true"></span>
     </div>
 
-    <span class="ink-player-time ink-player-duration" data-role="duration">@AudioFormatting.CompactDuration(FallbackDuration)</span>
+    <span class="ink-player-time ink-player-duration" data-role="duration">@Format.Duration(FallbackDuration, "0:00")</span>
 
     <div class="ink-player-volume">
         <button type="button"

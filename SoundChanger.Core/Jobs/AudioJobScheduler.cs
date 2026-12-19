@@ -41,7 +41,7 @@ public sealed class AudioJobScheduler : IDisposable
         _download = new Lane(Math.Max(1, limits.MaxConcurrentDownloads), maxQueued);
     }
 
-    public int GetActiveAndQueuedCount(AudioJobKind kind)
+    internal int GetActiveAndQueuedCount(AudioJobKind kind)
     {
         var lane = GetLane(kind);
         return Volatile.Read(ref lane.ActiveAndQueued);
@@ -66,7 +66,7 @@ public sealed class AudioJobScheduler : IDisposable
         var slot = new WorkspaceJobSlot(workspaceKey, kind);
         if (!_busySlots.TryAdd(slot, 0))
         {
-            throw AudioJobRejectedException.WorkspaceBusy();
+            throw UserFacingException.WorkspaceBusy();
         }
 
         return await RunOnLaneAsync(kind, job, onStateChanged, cancellationToken, slot).ConfigureAwait(false);
@@ -100,7 +100,7 @@ public sealed class AudioJobScheduler : IDisposable
         {
             if (!TryReserveCapacity(lane))
             {
-                throw AudioJobRejectedException.ServerBusy();
+                throw UserFacingException.ServerBusy();
             }
 
             capacityReserved = true;

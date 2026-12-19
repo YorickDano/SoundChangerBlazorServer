@@ -1,5 +1,4 @@
-using SoundChanger.Core.Models;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChanger.Tests.Testing.Fakes;
 
@@ -7,8 +6,6 @@ internal sealed class FakeYoutubeMusicService : IYoutubeMusicService
 {
     public Dictionary<string, (IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> LikedPages { get; } =
         new(StringComparer.Ordinal);
-
-    public Dictionary<string, YoutubeTrack> DetailsById { get; } = new(StringComparer.Ordinal);
 
     public Func<string, CancellationToken, Task<(IReadOnlyList<YoutubeTrack>, string?)>>? OnSearch { get; set; }
 
@@ -30,17 +27,6 @@ internal sealed class FakeYoutubeMusicService : IYoutubeMusicService
         OnSearch is not null
             ? OnSearch(query, cancellationToken)
             : Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(([], null));
-
-    public Task<IReadOnlyList<YoutubeTrack>> GetTracksByIdsAsync(
-        IEnumerable<string> ids,
-        CancellationToken cancellationToken = default)
-    {
-        IReadOnlyList<YoutubeTrack> result = ids
-            .Where(id => DetailsById.ContainsKey(id))
-            .Select(id => DetailsById[id])
-            .ToList();
-        return Task.FromResult(result);
-    }
 
     public Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(
         int maxResults = 50,

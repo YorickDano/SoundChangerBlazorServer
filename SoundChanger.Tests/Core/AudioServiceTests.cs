@@ -2,6 +2,7 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
+using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
@@ -27,7 +28,6 @@ public class AudioServiceTests
         Assert.Equal(2, service.GetTracks().Count);
         Assert.Equal(2, service.GetCurrentTrack()!.Id);
         Assert.Equal("two", service.GetCurrentTrack()!.FileNameWithoutExtension);
-        Assert.Equal(3072, service.GetTotalSizeBytes());
     }
 
     [Fact]
@@ -229,7 +229,7 @@ public class AudioServiceTests
         var source = testWs.AddWaveTrack("source.wav", seconds: 1.5);
 
         // 1.5 s at 0.1x tempo renders 15 s, over the 6 s limit.
-        var ex = await Assert.ThrowsAsync<AudioLimitExceededException>(() => testWs.AudioService.ApplyEffectsAsync(
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() => testWs.AudioService.ApplyEffectsAsync(
             source.Id,
             TestAudioData.WavEffects(tempo: 0.1),
             TestContext.Current.CancellationToken));
@@ -245,7 +245,7 @@ public class AudioServiceTests
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.35));
         var source = testWs.AddWaveTrack("source.wav", seconds: 1.5);
 
-        await Assert.ThrowsAsync<AudioLimitExceededException>(() => testWs.AudioService.ApplyEffectsAsync(
+        await Assert.ThrowsAsync<UserFacingException>(() => testWs.AudioService.ApplyEffectsAsync(
             source.Id,
             TestAudioData.WavEffects(),
             TestContext.Current.CancellationToken));
@@ -267,7 +267,7 @@ public class AudioServiceTests
             }),
             downloader: FakeYoutubeDownloader.OversizedDownload(13 * 1024 * 1024));
 
-        await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+        await Assert.ThrowsAsync<UserFacingException>(() =>
             testWs.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);
@@ -408,6 +408,15 @@ public class AudioServiceTests
         Assert.Equal(1024, new FileInfo(userUpload.FullPath).Length);
     }
 
-    private static AudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null) =>
-        new(new AudioStorageOptions { RootPath = dir.RootPath }, downloader ?? new FakeYoutubeDownloader());
+    private static IAudioService CreateService(TestDirectory dir, FakeYoutubeDownloader? downloader = null)
+    {
+        var limits = new AudioLimitsOptions();
+        var workspace = new UserWorkspace(
+            WorkspaceKey.CreateGuest(),
+            dir.RootPath,
+            downloader ?? new FakeYoutubeDownloader(),
+            new AudioJobScheduler(limits),
+            limits: limits);
+        return workspace.AudioService;
+    }
 }

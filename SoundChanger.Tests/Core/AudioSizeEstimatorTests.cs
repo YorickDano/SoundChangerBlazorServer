@@ -13,7 +13,7 @@ public class AudioSizeEstimatorTests
     {
         var oversizedBytes = AudioSizeEstimator.MaxSafeWavBytes + 1;
 
-        Assert.Throws<AudioLimitExceededException>(() =>
+        Assert.Throws<UserFacingException>(() =>
             AudioSizeEstimator.EnsureOutputSizeAllowed(oversizedBytes, AudioOutputFormat.Wav));
 
         // MP3 has no 4 GiB RIFF header limit.

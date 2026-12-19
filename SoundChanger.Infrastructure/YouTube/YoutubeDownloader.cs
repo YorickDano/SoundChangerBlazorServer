@@ -1,7 +1,6 @@
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
@@ -9,6 +8,7 @@ using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Options;
 using YoutubeDLSharp;
 using YoutubeDLSharp.Options;
 
@@ -18,56 +18,43 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
 {
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeSearchCache _searchCache;
-    private readonly YoutubeQuotaBudget? _quotaBudget;
-    private readonly AudioJobScheduler? _jobScheduler;
+    private readonly YoutubeQuotaBudget _quotaBudget;
+    private readonly AudioJobScheduler _jobScheduler;
     private readonly YoutubeApiOptions _apiOptions;
     private readonly AudioLimitsOptions _limits;
     private readonly string _ytDlpPath;
     private readonly string _ffmpegPath;
-    private readonly string _baseVideoUrl;
-    private readonly string _basePlaylistUrl;
     private readonly ILogger<YoutubeDownloader> _logger;
 
     public YoutubeDownloader(
         IOptions<YoutubeApiOptions> youtubeApiOptions,
-        IOptions<YoutubeDownloaderOptions> youtubeDownloaderOptions,
         YouTubeService youtubeService,
         YoutubeSearchCache searchCache,
-        AudioLimitsOptions? limits = null,
-        ExternalToolsOptions? externalTools = null,
-        ILogger<YoutubeDownloader>? logger = null,
-        YoutubeQuotaBudget? quotaBudget = null,
-        AudioJobScheduler? jobScheduler = null)
+        AudioLimitsOptions limits,
+        ExternalToolsOptions externalTools,
+        YoutubeQuotaBudget quotaBudget,
+        AudioJobScheduler jobScheduler,
+        ILogger<YoutubeDownloader> logger)
     {
         ArgumentNullException.ThrowIfNull(youtubeApiOptions);
-        ArgumentNullException.ThrowIfNull(youtubeDownloaderOptions);
+        ArgumentNullException.ThrowIfNull(externalTools);
 
         _apiOptions = youtubeApiOptions.Value;
         _youtubeService = youtubeService ?? throw new ArgumentNullException(nameof(youtubeService));
         _searchCache = searchCache ?? throw new ArgumentNullException(nameof(searchCache));
-        _quotaBudget = quotaBudget;
-        _jobScheduler = jobScheduler;
-        _baseVideoUrl = youtubeDownloaderOptions.Value.BaseVideoUrl;
-        _basePlaylistUrl = youtubeDownloaderOptions.Value.BasePlaylistUrl;
-        _limits = limits ?? new AudioLimitsOptions();
-        _logger = logger ?? NullLogger<YoutubeDownloader>.Instance;
+        _limits = limits ?? throw new ArgumentNullException(nameof(limits));
+        _quotaBudget = quotaBudget ?? throw new ArgumentNullException(nameof(quotaBudget));
+        _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-        var tools = externalTools ?? new ExternalToolsOptions();
-        _ytDlpPath = tools.ResolveYtDlpPath(YoutubeDLSharp.Utils.YtDlpBinaryName);
-        _ffmpegPath = tools.ResolveFFmpegPath(YoutubeDLSharp.Utils.FfmpegBinaryName);
+        _ytDlpPath = externalTools.ResolveYtDlpPath(YoutubeDLSharp.Utils.YtDlpBinaryName);
+        _ffmpegPath = externalTools.ResolveFFmpegPath(YoutubeDLSharp.Utils.FfmpegBinaryName);
     }
 
-    public Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
+    public async Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
-        CancellationToken cancellationToken = default) =>
-        DownloadAsync(videoId, outputDirectory, AudioConversionFormat.Mp3, cancellationToken);
-
-    private async Task<(YoutubeVideo Video, string FilePath)> DownloadAsync(
-        string videoId,
-        string outputDirectory,
-        AudioConversionFormat audioFormat,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         if (!YoutubeIds.IsValidVideoId(videoId))
         {
@@ -95,8 +82,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
 
             var result = await youtubeDl.RunAudioDownload(
-                YoutubeIds.VideoUrl(videoId, _baseVideoUrl),
-                audioFormat,
+                YoutubeIds.VideoUrl(videoId),
+                AudioConversionFormat.Mp3,
                 cancellationToken,
                 overrideOptions: overrides).ConfigureAwait(false);
 
@@ -218,7 +205,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
 
         var item = response.Items?.FirstOrDefault();
-        if (item?.Snippet is null || string.IsNullOrWhiteSpace(item.Id))
+        if (item?.Snippet is null || !YoutubeIds.IsValidVideoId(item.Id))
         {
             return new CachedVideoLookup(null);
         }
@@ -226,7 +213,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         return new CachedVideoLookup(new YoutubeVideo
         {
             Title = item.Snippet.Title ?? string.Empty,
-            Url = YoutubeIds.VideoUrl(item.Id, _baseVideoUrl),
+            Url = YoutubeIds.VideoUrl(item.Id),
             ThumbnailUrl = item.Snippet.Thumbnails?.Medium?.Url ?? string.Empty,
             Id = item.Id,
             ChannelTitle = item.Snippet.ChannelTitle ?? string.Empty
@@ -257,13 +244,13 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var video = new YoutubeVideo
         {
             Title = snippet.Title ?? string.Empty,
-            Url = _baseVideoUrl + item.Id,
+            Url = YoutubeIds.VideoUrl(item.Id),
             ThumbnailUrl = snippet.Thumbnails?.Medium?.Url ?? string.Empty,
             Id = item.Id,
             ChannelTitle = snippet.ChannelTitle ?? string.Empty
         };
 
-        var duration = YoutubeDownloadPolicy.ParseIsoDuration(item.ContentDetails?.Duration);
+        var duration = YoutubeDurationParser.ParseIsoDuration(item.ContentDetails?.Duration);
         return (video, duration, snippet.LiveBroadcastContent);
     }
 
@@ -271,7 +258,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         string query,
         CancellationToken cancellationToken)
     {
-        _quotaBudget?.EnsureSearchBudgetAndConsume();
+        _quotaBudget.EnsureSearchBudgetAndConsume();
 
         var request = _youtubeService.Search.List("snippet");
         request.Q = query;
@@ -281,11 +268,11 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
         var items = response.Items ?? Enumerable.Empty<SearchResult>();
 
-        return items.Where(x => !string.IsNullOrEmpty(x.Id?.VideoId))
+        return items.Where(x => YoutubeIds.IsValidVideoId(x.Id?.VideoId))
                     .Select(x => new YoutubeVideo
                     {
                         Title = x.Snippet?.Title ?? string.Empty,
-                        Url = _baseVideoUrl + x.Id.VideoId,
+                        Url = YoutubeIds.VideoUrl(x.Id.VideoId),
                         ThumbnailUrl = x.Snippet?.Thumbnails?.Medium?.Url ?? string.Empty,
                         Id = x.Id.VideoId,
                         ChannelTitle = x.Snippet?.ChannelTitle ?? string.Empty
@@ -302,7 +289,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var trimmed = query.Trim();
         YoutubeApiOptions.EnsureValidSearchQueryLength(trimmed);
 
-        _quotaBudget?.EnsureSearchBudgetAndConsume();
+        _quotaBudget.EnsureSearchBudgetAndConsume();
 
         var request = _youtubeService.Search.List("snippet");
         request.Q = trimmed;
@@ -321,14 +308,17 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         string playlistId,
         CancellationToken cancellationToken)
     {
-        var result = await RunDownloadLaneAsync(
+        var playlistUrl = YoutubeIds.PlaylistUrl(playlistId);
+
+        var result = await _jobScheduler.RunUnscopedAsync(
+            AudioJobKind.Download,
             ct => AsyncTimeout.RunAsync(
                 _limits.DownloadTimeout,
                 timeoutCt =>
                 {
                     var youtubeDl = CreateYoutubeDl(outputDirectory: null);
                     return youtubeDl.RunVideoDataFetch(
-                        _basePlaylistUrl + Uri.EscapeDataString(playlistId),
+                        playlistUrl,
                         timeoutCt,
                         overrideOptions: YoutubeDownloadPolicy.BuildPlaylistOptions(_limits));
                 },
@@ -338,7 +328,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                         "yt-dlp timed out trying to fetch YouTube playlist '{PlaylistId}' after {Timeout}.",
                         playlistId,
                         timeout);
-                    return AudioLimitExceededException.DownloadTimedOut(timeout);
+                    return UserFacingException.DownloadTimedOut(timeout);
                 },
                 ct),
             cancellationToken).ConfigureAwait(false);
@@ -356,16 +346,16 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         {
             Id = playlistId,
             Title = result.Data.Title ?? string.Empty,
-            Url = _basePlaylistUrl + playlistId,
+            Url = playlistUrl,
             ThumbnailUrl = result.Data.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
             Videos = result.Data.Entries
-                .Where(x => !string.IsNullOrEmpty(x.ID))
+                .Where(x => YoutubeIds.IsValidVideoId(x.ID))
                 .Take(Math.Max(1, _limits.MaxPlaylistItems))
                 .Select(x => new YoutubeVideo
                 {
                     Id = x.ID,
                     Title = x.Title ?? string.Empty,
-                    Url = x.Url ?? _baseVideoUrl + x.ID,
+                    Url = YoutubeIds.VideoUrl(x.ID),
                     ThumbnailUrl = x.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
                     ChannelTitle = x.Channel ?? x.Uploader ?? string.Empty
                 })
@@ -373,13 +363,6 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 .AsReadOnly()
         };
     }
-
-    private Task<T> RunDownloadLaneAsync<T>(
-        Func<CancellationToken, Task<T>> job,
-        CancellationToken cancellationToken) =>
-        _jobScheduler is not null
-            ? _jobScheduler.RunUnscopedAsync(AudioJobKind.Download, job, cancellationToken)
-            : job(cancellationToken);
 
     private static string MoveToOutputDirectory(string sourcePath, string outputDirectory)
     {

@@ -1,8 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Options;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Options;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Http;

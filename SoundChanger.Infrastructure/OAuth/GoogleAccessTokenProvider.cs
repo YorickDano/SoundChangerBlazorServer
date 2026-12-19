@@ -1,10 +1,8 @@
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChanger.Infrastructure.OAuth;
 
-public sealed class GoogleAccessTokenProvider : IGoogleAccessTokenProvider
+public sealed class GoogleAccessTokenProvider
 {
     private static readonly TimeSpan ExpiryBuffer = TimeSpan.FromMinutes(2);
 
@@ -63,15 +61,11 @@ public sealed class GoogleAccessTokenProvider : IGoogleAccessTokenProvider
                 var accessTokenValue = token.AccessToken
                     ?? throw new InvalidOperationException("Google did not return an access token.");
 
-                var lifetimeSeconds = token.ExpiresInSeconds > 0
-                    ? token.ExpiresInSeconds
-                    : GoogleTokenResponse.DefaultExpiresInSeconds;
-
                 await _tokenStore.StoreTokensAsync(
                     userId,
                     accessTokenValue,
                     token.RefreshToken ?? refreshToken,
-                    _timeProvider.GetUtcNow().AddSeconds(lifetimeSeconds),
+                    token.GetExpiresAtUtc(_timeProvider.GetUtcNow()),
                     token.Scope,
                     cancellationToken)
                     .ConfigureAwait(false);

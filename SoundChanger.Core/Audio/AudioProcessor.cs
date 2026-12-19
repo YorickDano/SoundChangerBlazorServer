@@ -28,6 +28,8 @@ public static class AudioProcessor
     public const int MinMp3BitrateKbps = 64;
     public const int MaxMp3BitrateKbps = 320;
     public const int DefaultMp3BitrateKbps = 192;
+    public const double MinLivePreviewFactor = 0.25;
+    public static readonly int[] SupportedMp3BitratesKbps = [128, 192, 256, 320];
 
     /// <summary>Default safety ceiling for FFmpeg <c>-t</c> output duration caps when callers omit explicit limits.</summary>
     public static readonly TimeSpan DefaultMaxOutputDuration = TimeSpan.FromMinutes(60);
@@ -429,13 +431,13 @@ public static class AudioProcessor
 
             if (_maxFramesByWavSize is { } wavFrameCap && _framesEmitted > wavFrameCap)
             {
-                throw AudioLimitExceededException.WavTooLarge(AudioSizeEstimator.MaxSafeWavBytes);
+                throw UserFacingException.WavTooLarge(AudioSizeEstimator.MaxSafeWavBytes);
             }
 
             if (_framesEmitted > _maxFramesByDuration)
             {
                 var actual = TimeSpan.FromSeconds((double)_framesEmitted / Math.Max(1, WaveFormat.SampleRate));
-                throw AudioLimitExceededException.OutputTooLong(actual, _maxDuration);
+                throw UserFacingException.OutputTooLong(actual, _maxDuration);
             }
 
             return read;

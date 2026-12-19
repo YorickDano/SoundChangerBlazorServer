@@ -113,12 +113,6 @@ public sealed class AudioLimitsOptions
 
     public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeMaintenanceMinutes));
 
-    /// <summary>
-    /// Age threshold for deleting orphaned <c>soundchanger-*.wav</c> temp files:
-    /// <c>ProcessingTimeout * 2</c>, so an active processing job's temp WAV can never be deleted mid-run.
-    /// </summary>
-    public TimeSpan TempFileMaxAge => TimeSpan.FromTicks(ProcessingTimeout.Ticks * 2);
-
     public TimeSpan StorageCleanupInterval => TimeSpan.FromMinutes(Math.Clamp(StorageCleanupIntervalMinutes, 1, MaxSafeMaintenanceMinutes));
 
     public int EffectiveMaxConcurrentProcessingJobs =>

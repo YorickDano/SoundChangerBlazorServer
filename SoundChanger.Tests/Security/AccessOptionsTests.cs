@@ -16,7 +16,6 @@ public class AccessOptionsTests
     {
         var options = TestOptions.Access(o => o.AllowedEmails = ["  owner@example.com ", ""]);
 
-        Assert.True(options.HasEmailAllowlist);
         Assert.Equal(expected, options.IsEmailAllowed(email));
     }
 
@@ -25,7 +24,6 @@ public class AccessOptionsTests
     {
         var options = TestOptions.Access();
 
-        Assert.False(options.HasEmailAllowlist);
         Assert.True(options.IsEmailAllowed(null));
         Assert.True(options.IsEmailAllowed("anyone@example.com"));
     }

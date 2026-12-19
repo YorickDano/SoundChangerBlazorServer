@@ -1,4 +1,3 @@
-using System.Xml;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using YoutubeDLSharp.Options;
@@ -38,44 +37,20 @@ public static class YoutubeDownloadPolicy
     /// <summary>
     /// Builds yt-dlp <see cref="OptionSet"/> overrides for playlist metadata fetches.
     /// </summary>
-    public static OptionSet BuildPlaylistOptions(AudioLimitsOptions? limits = null)
+    public static OptionSet BuildPlaylistOptions(AudioLimitsOptions limits)
     {
-        var effectiveLimits = limits ?? new AudioLimitsOptions();
+        ArgumentNullException.ThrowIfNull(limits);
+
         return new OptionSet
         {
             SocketTimeout = DefaultSocketTimeoutSeconds,
-            PlaylistItems = $"1:{Math.Max(1, effectiveLimits.MaxPlaylistItems)}",
+            PlaylistItems = $"1:{Math.Max(1, limits.MaxPlaylistItems)}",
             IgnoreConfig = true
         };
     }
 
     /// <summary>
-    /// Parses an ISO 8601 duration such as <c>PT4M13S</c>; returns
-    /// <see cref="TimeSpan.Zero"/> for missing or malformed values.
-    /// </summary>
-    public static TimeSpan ParseIsoDuration(string? isoDuration)
-    {
-        if (string.IsNullOrWhiteSpace(isoDuration))
-        {
-            return TimeSpan.Zero;
-        }
-
-        try
-        {
-            return XmlConvert.ToTimeSpan(isoDuration);
-        }
-        catch (FormatException)
-        {
-            return TimeSpan.Zero;
-        }
-        catch (OverflowException)
-        {
-            return TimeSpan.Zero;
-        }
-    }
-
-    /// <summary>
-    /// Throws <see cref="AudioLimitExceededException"/> for live or upcoming
+    /// Throws <see cref="UserFacingException"/> for live or upcoming
     /// broadcasts, videos without a known duration, and videos longer than
     /// <see cref="AudioLimitsOptions.MaxTrackDuration"/>.
     /// </summary>
@@ -89,17 +64,17 @@ public static class YoutubeDownloadPolicy
         if (!string.IsNullOrEmpty(liveBroadcastContent)
             && !string.Equals(liveBroadcastContent, "none", StringComparison.OrdinalIgnoreCase))
         {
-            throw new AudioLimitExceededException("Live streams and premieres cannot be downloaded.");
+            throw new UserFacingException("Live streams and premieres cannot be downloaded.");
         }
 
         if (duration <= TimeSpan.Zero)
         {
-            throw new AudioLimitExceededException("This video has no known duration and cannot be downloaded.");
+            throw new UserFacingException("This video has no known duration and cannot be downloaded.");
         }
 
         if (duration > limits.MaxTrackDuration)
         {
-            throw AudioLimitExceededException.TrackTooLong(duration, limits.MaxTrackDuration);
+            throw UserFacingException.TrackTooLong(duration, limits.MaxTrackDuration);
         }
     }
 }

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.OAuth;
 
 namespace SoundChanger.Tests.Testing.Fakes;
 

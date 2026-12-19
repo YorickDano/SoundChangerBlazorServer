@@ -71,7 +71,7 @@ public class CutterServiceTests
         var source = testWs.AddWaveTrack("source.wav", seconds: 1.5, populateDuration: true);
         var cutter = new CutterService(testWs.UserWorkspace);
 
-        await Assert.ThrowsAsync<AudioLimitExceededException>(() =>
+        await Assert.ThrowsAsync<UserFacingException>(() =>
             cutter.CutAsync(source, TestAudioData.WavCut(0.0, 1.0), ct));
 
         Assert.Single(testWs.Files);

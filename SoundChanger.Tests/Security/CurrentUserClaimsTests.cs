@@ -33,10 +33,11 @@ public class CurrentUserClaimsTests
     [Fact]
     public void ReadOrCreateGuest_GeneratesGuestFallbackWithCookiesUnavailableWhenMissing()
     {
-        var snapshot = CurrentUserClaims.ReadOrCreateGuest(new ClaimsPrincipal(new ClaimsIdentity()));
+        var principal = new ClaimsPrincipal(new ClaimsIdentity());
+        var snapshot = CurrentUserClaims.ReadOrCreateGuest(principal);
 
         Assert.False(snapshot.IsAuthenticated);
         Assert.True(WorkspaceKey.IsGuest(snapshot.WorkspaceKey));
-        Assert.True(snapshot.CookiesUnavailable);
+        Assert.True(CurrentUserClaims.AreCookiesUnavailable(principal));
     }
 }

@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Components.Forms;
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Options;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Options;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -347,5 +347,55 @@ public class StudioViewModelTests
         Assert.Contains("too long", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, harness.Downloader.SearchCalls);
         Assert.Equal(0, harness.Downloader.GetVideoCalls);
+    }
+
+    [Fact]
+    public async Task DownloadTrackAsync_RateLimitsProcessActionWhenWavRequiresConversion()
+    {
+        using var harness = new StudioTestHarness()
+            .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        var first = harness.Workspace.AddWaveTrack("one.wav", seconds: 0.5);
+        var second = harness.Workspace.AddWaveTrack("two.wav", seconds: 0.5);
+        harness.ExhaustRateLimit(RateLimitedAction.Process);
+
+        Assert.True(harness.Workspace.AudioService.NeedsMp3Conversion(first.Id));
+        Assert.True(harness.Workspace.AudioService.NeedsMp3Conversion(second.Id));
+
+        await harness.ViewModel.DownloadTrackAsync(second.Id);
+
+        Assert.NotNull(harness.ViewModel.DownloadError);
+        Assert.StartsWith("Too many requests", harness.ViewModel.DownloadError, StringComparison.Ordinal);
+        Assert.Equal(0, harness.JsRuntime.DownloadCalls);
+        Assert.False(harness.ViewModel.IsDownloading);
+    }
+
+    [Fact]
+    public async Task DownloadTrackAsync_SkipsProcessRateLimitWhenFileIsAlreadyMp3()
+    {
+        using var harness = new StudioTestHarness()
+            .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        harness.Workspace.AddMp3StubTrack("ready.mp3");
+        harness.ExhaustRateLimit(RateLimitedAction.Process);
+
+        Assert.False(harness.Workspace.AudioService.NeedsMp3Conversion());
+
+        await harness.ViewModel.DownloadTrackAsync();
+
+        Assert.Null(harness.ViewModel.DownloadError);
+        Assert.Equal(1, harness.JsRuntime.DownloadCalls);
+    }
+
+    [Fact]
+    public async Task DownloadTrackAsync_BlocksGuestWhenRequireSignInForDownloadsEnabled()
+    {
+        using var harness = new StudioTestHarness();
+        harness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        harness.Workspace.AddMp3StubTrack("ready.mp3");
+
+        await harness.ViewModel.DownloadTrackAsync();
+
+        Assert.NotNull(harness.ViewModel.DownloadError);
+        Assert.Contains("sign in", harness.ViewModel.DownloadError, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, harness.JsRuntime.DownloadCalls);
     }
 }

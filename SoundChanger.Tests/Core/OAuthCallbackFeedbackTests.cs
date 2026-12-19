@@ -1,5 +1,5 @@
-using SoundChanger.Core.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChanger.Tests.Core;
 

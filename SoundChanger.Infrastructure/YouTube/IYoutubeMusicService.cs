@@ -1,6 +1,4 @@
-using SoundChanger.Core.Models;
-
-namespace SoundChanger.Core.Services.Interfaces;
+namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
 /// Read-only YouTube Music catalogue access. Public endpoints use the application
@@ -18,10 +16,6 @@ public interface IYoutubeMusicService
         string query,
         int maxResults = 25,
         string? pageToken = null,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<YoutubeTrack>> GetTracksByIdsAsync(
-        IEnumerable<string> ids,
         CancellationToken cancellationToken = default);
 
     Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(

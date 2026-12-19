@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
-using SoundChanger.Core.Models;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChanger.Tests.Testing.Fakes;
 

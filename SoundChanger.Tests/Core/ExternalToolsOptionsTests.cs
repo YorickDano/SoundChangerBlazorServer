@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
-using SoundChanger.Core.Options;
+using SoundChanger.Infrastructure.Options;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
@@ -92,21 +92,22 @@ public class ExternalToolsOptionsTests
     }
 
     [Fact]
-    public void StartupCheck_ProbesResolvedExecutablesWithVersionFlags()
+    public async Task StartupCheck_ProbesResolvedExecutablesWithVersionFlags()
     {
         using var dir = new TestDirectory();
         var binDir = dir.SubDirectory("custom-bin");
         var probed = new ConcurrentBag<(string Executable, string Arg, TimeSpan Timeout)>();
         var timeout = TimeSpan.FromSeconds(2);
 
-        var missing = ExternalToolsStartupCheck.FindMissingTools(
+        var missing = await ExternalToolsStartupCheck.FindMissingToolsAsync(
             new ExternalToolsOptions { BinaryFolder = binDir },
             timeout,
-            (executable, arg, t) =>
+            (executable, arg, t, _) =>
             {
                 probed.Add((executable, arg, t));
-                return !executable.EndsWith("yt-dlp", StringComparison.Ordinal);
-            });
+                return Task.FromResult(!executable.EndsWith("yt-dlp", StringComparison.Ordinal));
+            },
+            TestContext.Current.CancellationToken);
 
         Assert.Equal(["yt-dlp"], missing);
         Assert.Contains((Path.Combine(binDir, "ffmpeg"), "-version", timeout), probed);
@@ -115,45 +116,53 @@ public class ExternalToolsOptionsTests
     }
 
     [Fact]
-    public void StartupCheck_ReportsMissingToolsWhenAbsent()
+    public async Task StartupCheck_ReportsMissingToolsWhenAbsent()
     {
         using var dir = new TestDirectory();
         var emptyDir = dir.SubDirectory("empty");
 
-        var missing = ExternalToolsStartupCheck.FindMissingTools(
+        var missing = await ExternalToolsStartupCheck.FindMissingToolsAsync(
             new ExternalToolsOptions { BinaryFolder = emptyDir },
-            probeTimeout: TimeSpan.FromSeconds(2));
+            probeTimeout: TimeSpan.FromSeconds(2),
+            TestContext.Current.CancellationToken);
 
         Assert.Equal(["ffmpeg", "ffprobe", "yt-dlp"], missing);
     }
 
     [Fact]
-    public void StartupCheck_ProbeExecutable_VerifiesLaunchAndExitCode()
+    public async Task StartupCheck_ProbeExecutable_VerifiesLaunchAndExitCode()
     {
         var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
 
-        Assert.True(ExternalToolsStartupCheck.ProbeExecutable("dotnet", "--version", timeout));
-        Assert.False(ExternalToolsStartupCheck.ProbeExecutable("dotnet", "--definitely-not-a-valid-flag-46", timeout));
-        Assert.False(ExternalToolsStartupCheck.ProbeExecutable("definitely-nonexistent-soundchanger-tool-46", "--version", timeout));
-        Assert.False(ExternalToolsStartupCheck.ProbeExecutable("   ", "--version", timeout));
+        Assert.True(await ExternalToolsStartupCheck.ProbeExecutableAsync("dotnet", "--version", timeout, ct));
+        Assert.False(await ExternalToolsStartupCheck.ProbeExecutableAsync("dotnet", "--definitely-not-a-valid-flag-46", timeout, ct));
+        Assert.False(await ExternalToolsStartupCheck.ProbeExecutableAsync("definitely-nonexistent-soundchanger-tool-46", "--version", timeout, ct));
+        Assert.False(await ExternalToolsStartupCheck.ProbeExecutableAsync("   ", "--version", timeout, ct));
     }
 
     [Fact]
-    public void StartupCheck_InvalidTimeout_Throws()
+    public async Task StartupCheck_InvalidTimeout_Throws()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ExternalToolsStartupCheck.FindMissingTools(new ExternalToolsOptions(), TimeSpan.Zero));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            ExternalToolsStartupCheck.FindMissingToolsAsync(
+                new ExternalToolsOptions(),
+                TimeSpan.Zero,
+                TestContext.Current.CancellationToken));
     }
 
     [Fact]
-    public void StartupCheck_LogMissingTools_LogsOsAgnosticWarningOnlyWhenMissing()
+    public async Task StartupCheck_LogMissingTools_LogsOsAgnosticWarningOnlyWhenMissing()
     {
         var logger = Substitute.For<ILogger>();
+        var ct = TestContext.Current.CancellationToken;
 
-        ExternalToolsStartupCheck.LogMissingTools(
+        await ExternalToolsStartupCheck.LogMissingToolsAsync(
             new ExternalToolsOptions(),
             logger,
-            static (_, _, _) => true);
+            ExternalToolsStartupCheck.DefaultProbeTimeout,
+            static (_, _, _, _) => Task.FromResult(true),
+            ct);
 
         logger.DidNotReceiveWithAnyArgs().Log(
             LogLevel.Warning,
@@ -162,10 +171,12 @@ public class ExternalToolsOptionsTests
             default,
             Arg.Any<Func<object, Exception?, string>>());
 
-        ExternalToolsStartupCheck.LogMissingTools(
+        await ExternalToolsStartupCheck.LogMissingToolsAsync(
             new ExternalToolsOptions(),
             logger,
-            static (exe, _, _) => exe == "ffmpeg");
+            ExternalToolsStartupCheck.DefaultProbeTimeout,
+            static (exe, _, _, _) => Task.FromResult(exe == "ffmpeg"),
+            ct);
 
         logger.Received(1).Log(
             LogLevel.Warning,

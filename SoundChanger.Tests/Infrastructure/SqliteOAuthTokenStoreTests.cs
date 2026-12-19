@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -27,7 +28,12 @@ public class SqliteOAuthTokenStoreTests
 
         // Open a brand new SqliteDatabase + SqliteOAuthTokenStore pointing at the same file.
         using var cache2 = new MemoryCache(new MemoryCacheOptions());
-        var store2 = new SqliteOAuthTokenStore(db.Reopen(), dp, cache2);
+        var store2 = new SqliteOAuthTokenStore(
+            db.Reopen(),
+            dp,
+            TimeProvider.System,
+            NullLogger<SqliteOAuthTokenStore>.Instance,
+            cache2);
 
         var tokensA = await store2.GetTokensAsync("google:a", ct);
         var tokensB = await store2.GetTokensAsync("google:b", ct);
@@ -85,5 +91,53 @@ public class SqliteOAuthTokenStoreTests
         Assert.NotNull(healthy);
         Assert.Equal("access-new", healthy.AccessToken);
         Assert.Equal("refresh-new", healthy.RefreshToken);
+    }
+
+    [Fact]
+    public async Task MigrationFromV4ToV5_DropsUsersTableWithoutCascadingDeleteOfOAuthTokens()
+    {
+        using var db = new TestSqliteDatabase("legacy-v4.db");
+        var dp = new EphemeralDataProtectionProvider();
+        var protector = dp.CreateProtector(SqliteOAuthTokenStore.ProtectorPurpose);
+        var ct = TestContext.Current.CancellationToken;
+        var expiresAt = new DateTimeOffset(2030, 5, 1, 12, 0, 0, TimeSpan.Zero);
+
+        var encryptedAccess = protector.Protect("v4-access");
+        var encryptedRefresh = protector.Protect("v4-refresh");
+
+        await db.ExecuteSqlAsync($"""
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE Users (UserId TEXT NOT NULL PRIMARY KEY, Email TEXT NULL, DisplayName TEXT NULL, AvatarUrl TEXT NULL, CreatedAtUtc TEXT NOT NULL, LastSeenAtUtc TEXT NOT NULL);
+            CREATE TABLE UserOAuthTokens (
+                UserId TEXT NOT NULL PRIMARY KEY,
+                EncryptedAccessToken TEXT NULL,
+                EncryptedRefreshToken TEXT NULL,
+                ExpiresAtUtc TEXT NOT NULL,
+                Scopes TEXT NULL,
+                UpdatedAtUtc TEXT NOT NULL,
+                FOREIGN KEY (UserId) REFERENCES Users(UserId) ON DELETE CASCADE
+            );
+            CREATE TABLE YoutubeTracks (UserId TEXT NOT NULL, Position INTEGER NOT NULL, Id TEXT NOT NULL, Title TEXT NOT NULL, ChannelId TEXT NULL, ChannelTitle TEXT NOT NULL, ThumbnailUrl TEXT NULL, PublishedAt TEXT NULL, CategoryId TEXT NULL, DurationTicks INTEGER NULL, ViewCount INTEGER NULL, PRIMARY KEY (UserId, Position));
+            CREATE TABLE YoutubeCacheState (UserId TEXT NOT NULL PRIMARY KEY, NextPageToken TEXT NULL, UpdatedAtUtc TEXT NOT NULL);
+            INSERT INTO Users (UserId, Email, CreatedAtUtc, LastSeenAtUtc) VALUES ('google:v4', 'v4@example.com', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO UserOAuthTokens (UserId, EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc, Scopes, UpdatedAtUtc)
+                VALUES ('google:v4', '{encryptedAccess}', '{encryptedRefresh}', '{expiresAt:O}', 'yt', '2026-01-01T00:00:00Z');
+            PRAGMA user_version = 4;
+            """, ct);
+
+        var store = db.CreateOAuthTokenStore(dp);
+        var migrated = await store.GetTokensAsync("google:v4", ct);
+
+        Assert.Equal(5, await db.GetUserVersionAsync(ct));
+        Assert.NotNull(migrated);
+        Assert.Equal("v4-access", migrated.AccessToken);
+        Assert.Equal("v4-refresh", migrated.RefreshToken);
+        Assert.Equal(expiresAt, migrated.ExpiresAtUtc);
+
+        await using var conn = await db.Database.OpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='Users';";
+        var usersTableCount = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+        Assert.Equal(0, usersTableCount);
     }
 }

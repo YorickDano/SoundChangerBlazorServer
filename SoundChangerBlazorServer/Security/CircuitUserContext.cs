@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Components.Authorization;
 using SoundChanger.Core.Tenancy;
 
@@ -8,17 +9,20 @@ namespace SoundChangerBlazorServer.Security;
 /// circuit start via <see cref="AuthenticationStateProvider"/> instead of
 /// touching <c>IHttpContextAccessor</c>.
 /// </summary>
-public sealed class CircuitUserContext : IUserContext, IDisposable
+// Sign-in and sign-out always perform full HTTP redirects that start a new circuit,
+// so AuthenticationStateProvider.AuthenticationStateChanged is never raised mid-circuit.
+#pragma warning disable BL0013
+public sealed class CircuitUserContext : IUserContext
 {
     private readonly AuthenticationStateProvider _authenticationStateProvider;
     private readonly Lock _sync = new();
     private CurrentUser? _currentUser;
+    private bool _cookiesUnavailable;
 
     public CircuitUserContext(AuthenticationStateProvider authenticationStateProvider)
     {
         _authenticationStateProvider = authenticationStateProvider
             ?? throw new ArgumentNullException(nameof(authenticationStateProvider));
-        _authenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
     }
 
     public CurrentUser Current
@@ -43,14 +47,16 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
                     "CircuitUserContext has not been initialized yet. Await EnsureInitializedAsync() before accessing Current.");
             }
 
-            var resolved = CurrentUserClaims.ReadOrCreateGuest(
-                authStateTask.GetAwaiter().GetResult().User);
+            return CacheFromPrincipal(authStateTask.GetAwaiter().GetResult().User);
+        }
+    }
 
-            lock (_sync)
-            {
-                _currentUser ??= resolved;
-                return _currentUser;
-            }
+    public bool CookiesUnavailable
+    {
+        get
+        {
+            _ = Current;
+            return _cookiesUnavailable;
         }
     }
 
@@ -67,23 +73,23 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
         var authState = await _authenticationStateProvider
             .GetAuthenticationStateAsync()
             .ConfigureAwait(false);
-        var resolved = CurrentUserClaims.ReadOrCreateGuest(authState.User);
-
-        lock (_sync)
-        {
-            _currentUser ??= resolved;
-            return _currentUser;
-        }
+        return CacheFromPrincipal(authState.User);
     }
 
-    public void Dispose() =>
-        _authenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
-
-    private void OnAuthenticationStateChanged(Task<AuthenticationState> authStateTask)
+    private CurrentUser CacheFromPrincipal(ClaimsPrincipal? principal)
     {
+        var resolved = CurrentUserClaims.ReadOrCreateGuest(principal);
+        var cookiesUnavailable = CurrentUserClaims.AreCookiesUnavailable(principal);
+
         lock (_sync)
         {
-            _currentUser = null;
+            if (_currentUser is null)
+            {
+                _currentUser = resolved;
+                _cookiesUnavailable = cookiesUnavailable;
+            }
+
+            return _currentUser;
         }
     }
 }

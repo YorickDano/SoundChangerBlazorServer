@@ -1,8 +1,8 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -10,6 +10,7 @@ using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Utils;
@@ -41,14 +42,16 @@ public sealed class StudioViewModel : IDisposable
     private readonly AudioUploadService _audioUploadService;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly NavigationManager _navigationManager;
+    private readonly IJSRuntime? _jsRuntime;
     private readonly ILogger<StudioViewModel> _logger;
     private readonly ActionRateLimiter _rateLimiter;
     private readonly IUserContext _userContext;
     private readonly AudioLimitsOptions _limits;
     private readonly AccessOptions _accessOptions;
-    private readonly ViewModelCancellation _lifetime = new();
+    private readonly CancellationTokenSource _cts = new();
 
     private string? _youtubeSearchQuery;
+    private bool _disposed;
 
     public StudioViewModel(
         IAudioService audioService,
@@ -59,7 +62,8 @@ public sealed class StudioViewModel : IDisposable
         IUserContext userContext,
         AudioLimitsOptions? limits = null,
         ILogger<StudioViewModel>? logger = null,
-        IOptions<AccessOptions>? accessOptions = null)
+        IOptions<AccessOptions>? accessOptions = null,
+        IJSRuntime? jsRuntime = null)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _audioUploadService = audioUploadService ?? throw new ArgumentNullException(nameof(audioUploadService));
@@ -70,6 +74,7 @@ public sealed class StudioViewModel : IDisposable
         _limits = limits ?? new AudioLimitsOptions();
         _logger = logger ?? NullLogger<StudioViewModel>.Instance;
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
+        _jsRuntime = jsRuntime;
     }
 
     public AudioFile? CurrentTrack { get; private set; }
@@ -104,6 +109,10 @@ public sealed class StudioViewModel : IDisposable
     public string? EffectsError { get; private set; }
 
     public string? LibraryError { get; private set; }
+
+    public string? DownloadError { get; private set; }
+
+    public bool IsDownloading { get; private set; }
 
     public string? YoutubeSearchQuery
     {
@@ -140,13 +149,21 @@ public sealed class StudioViewModel : IDisposable
 
     public double MaxPitch => AudioProcessor.MaxPitch;
 
+    public double MinVolume => AudioProcessor.MinVolume;
+
+    public double MaxVolume => AudioProcessor.MaxVolume;
+
     public double MinBassGainDb => AudioProcessor.MinBassGainDb;
 
     public double MaxBassGainDb => AudioProcessor.MaxBassGainDb;
 
-    public double MinLivePreviewTempo => 0.25;
+    public double MinQuality => AudioProcessor.MinQuality;
 
-    public double MinLivePreviewPitch => 0.25;
+    public double MaxQuality => AudioProcessor.MaxQuality;
+
+    public double MinLivePreviewTempo => AudioProcessor.MinLivePreviewFactor;
+
+    public double MinLivePreviewPitch => AudioProcessor.MinLivePreviewFactor;
 
     public bool ShowTempoPreviewClampHint => IsLivePreviewEnabled && Settings.Tempo < MinLivePreviewTempo;
 
@@ -199,7 +216,7 @@ public sealed class StudioViewModel : IDisposable
             await LoadYoutubeTrackAsync(videoId!);
         }
 
-        if (_lifetime.IsCancellationRequested)
+        if (_cts.IsCancellationRequested)
         {
             return;
         }
@@ -240,17 +257,17 @@ public sealed class StudioViewModel : IDisposable
         try
         {
             EnsureAllowed(RateLimitedAction.Upload);
-            var audioFile = await _audioUploadService.SaveUploadAsync(file, _lifetime.Token);
+            var audioFile = await _audioUploadService.SaveUploadAsync(file, _cts.Token);
             _audioService.AddTrack(audioFile);
             PendingScrollToEditor = true;
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
             return;
         }
         catch (UserFacingException ex)
         {
-            UploadError = ex.UserMessage;
+            UploadError = ex.Message;
         }
         catch (IOException ex)
         {
@@ -303,7 +320,7 @@ public sealed class StudioViewModel : IDisposable
             }
             catch (UserFacingException ex)
             {
-                YoutubeSearchError = ex.UserMessage;
+                YoutubeSearchError = ex.Message;
                 return;
             }
         }
@@ -315,25 +332,25 @@ public sealed class StudioViewModel : IDisposable
             EnsureAllowed(RateLimitedAction.Search);
             if (isDirectVideoUrl)
             {
-                var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, _lifetime.Token);
+                var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, _cts.Token);
                 YoutubeSearchResults = video is not null ? [video] : [];
             }
             else
             {
                 YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
-                    ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, _lifetime.Token)
-                    : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, _lifetime.Token)).Videos;
+                    ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, _cts.Token)
+                    : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, _cts.Token)).Videos;
             }
 
             AreSearchResultsVisible = true;
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
             return;
         }
         catch (UserFacingException ex)
         {
-            YoutubeSearchError = ex.UserMessage;
+            YoutubeSearchError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -366,7 +383,7 @@ public sealed class StudioViewModel : IDisposable
                 EnsureAllowed(RateLimitedAction.Download);
             }
 
-            var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, _lifetime.Token);
+            var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, _cts.Token);
 
             if (loaded)
             {
@@ -377,13 +394,13 @@ public sealed class StudioViewModel : IDisposable
                 YoutubeSearchError = "Could not download this track. It may be unavailable or blocked by YouTube.";
             }
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
             return;
         }
         catch (UserFacingException ex)
         {
-            YoutubeSearchError = ex.UserMessage;
+            YoutubeSearchError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -440,7 +457,7 @@ public sealed class StudioViewModel : IDisposable
 
     public async Task ApplyEffectsAsync()
     {
-        if (IsBusy)
+        if (IsBusy || CurrentTrack is null)
         {
             return;
         }
@@ -450,26 +467,21 @@ public sealed class StudioViewModel : IDisposable
 
         try
         {
-            if (CurrentTrack is null)
-            {
-                throw new InvalidOperationException("No audio file is loaded.");
-            }
-
             EnsureSignedInForDownloadsIfRequired();
             EnsureAllowed(RateLimitedAction.Process);
             var snapshot = Settings.Normalized();
-            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _lifetime.Token);
+            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _cts.Token);
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
             Settings.ResetEffects();
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
             return;
         }
         catch (UserFacingException ex)
         {
-            EffectsError = ex.UserMessage;
+            EffectsError = ex.Message;
         }
         catch (Exception ex)
         {
@@ -560,7 +572,68 @@ public sealed class StudioViewModel : IDisposable
 
     public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
 
-    public void Dispose() => _lifetime.Dispose();
+    public void ClearDownloadError() => DownloadError = null;
+
+    public async Task DownloadTrackAsync(int? sourceId = null)
+    {
+        if (IsDownloading || _disposed)
+        {
+            return;
+        }
+
+        IsDownloading = true;
+        DownloadError = null;
+
+        try
+        {
+            EnsureSignedInForDownloadsIfRequired();
+
+            if (_audioService.NeedsMp3Conversion(sourceId))
+            {
+                EnsureAllowed(RateLimitedAction.Process);
+            }
+
+            var mp3File = sourceId is > 0
+                ? await _audioService.ConvertToMp3Async(sourceId.Value, _cts.Token)
+                : await _audioService.ConvertCurrentToMp3Async(_cts.Token);
+
+            if (_jsRuntime is not null)
+            {
+                await _jsRuntime.TryTriggerDownloadAsync(mp3File, _cts.Token);
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (UserFacingException ex)
+        {
+            DownloadError = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            DownloadError = UiErrorFormatting.WithCorrelationId(
+                "Could not prepare the MP3 download.",
+                out var correlationId);
+            _logger.LogWarning(ex, "Could not prepare track download (ref: {CorrelationId}).", correlationId);
+        }
+        finally
+        {
+            IsDownloading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _cts.Cancel();
+        _cts.Dispose();
+    }
 
     private void EnsureAllowed(RateLimitedAction action) =>
         _rateLimiter.EnsureAllowed(action, _userContext.Current);

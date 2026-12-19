@@ -3,9 +3,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Security;
 
@@ -39,7 +39,6 @@ public static class GoogleSignInHandler
         }
 
         var email = identity.FindFirst(ClaimTypes.Email)?.Value;
-        var displayName = identity.FindFirst(ClaimTypes.Name)?.Value ?? email;
         string? avatarUrl = null;
         if (context.User.ValueKind == JsonValueKind.Object
             && context.User.TryGetProperty("picture", out var pictureElement)
@@ -81,9 +80,6 @@ public static class GoogleSignInHandler
         }
 
         var cancellationToken = context.HttpContext.RequestAborted;
-        var userStore = context.HttpContext.RequestServices.GetRequiredService<IUserStore>();
-        await userStore.UpsertAsync(userId, email, displayName, avatarUrl, cancellationToken)
-            .ConfigureAwait(false);
 
         if (context.Properties.Items.TryGetValue(GuestWorkspaceItemKey, out var guestWorkspaceKey)
             && WorkspaceKey.IsValid(guestWorkspaceKey)
@@ -102,7 +98,7 @@ public static class GoogleSignInHandler
                 logger?.LogInformation(
                     "Guest workspace adoption dropped {DroppedFiles} file(s) ({DroppedMegabytes:F2} MB) due to user storage quota; moved {MovedFiles} file(s).",
                     adoption.FilesDroppedForQuota,
-                    adoption.BytesDroppedForQuota / 1024.0 / 1024.0,
+                    Format.Megabytes(adoption.BytesDroppedForQuota),
                     adoption.FilesMoved);
             }
         }

@@ -1,17 +1,16 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace SoundChanger.Infrastructure.Persistence;
 
 /// <summary>
-/// Shared SQLite WAL database initializer and schema manager (v4) backing
-/// user profiles, encrypted Google OAuth tokens, and per-user YouTube Music caches.
+/// Shared SQLite WAL database initializer and schema manager (v5) backing
+/// encrypted Google OAuth tokens and per-user YouTube Music caches.
 /// </summary>
 public sealed class SqliteDatabase : IDisposable
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     private readonly string _databasePath;
     private readonly string _connectionString;
@@ -22,12 +21,12 @@ public sealed class SqliteDatabase : IDisposable
 
     public SqliteDatabase(
         string databasePath,
-        ILogger<SqliteDatabase>? logger = null)
+        ILogger<SqliteDatabase> logger)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
 
         _databasePath = Path.GetFullPath(databasePath);
-        _logger = logger ?? NullLogger<SqliteDatabase>.Instance;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = _databasePath,
@@ -134,32 +133,57 @@ public sealed class SqliteDatabase : IDisposable
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        // Existing single-user rows (including pre-versioned user_version = 0 tables)
-        // have no UserId owner. Drop them rather than attributing them to the first user.
-        if (version > 0)
+        if (version < 4)
         {
+            // Existing single-user rows (including pre-versioned user_version = 0 tables)
+            // have no UserId owner. Drop them rather than attributing them to the first user.
+            if (version > 0)
+            {
+                _logger.LogInformation(
+                    "Migrating SQLite database schema from v{OldVersion} to v{NewVersion}; dropping unowned single-user cache tables.",
+                    version,
+                    CurrentSchemaVersion);
+            }
+
+            await ExecuteNonQueryAsync(connection, transaction, """
+                DROP TABLE IF EXISTS YoutubeTracks;
+                DROP TABLE IF EXISTS YoutubeCacheState;
+                DROP TABLE IF EXISTS UserOAuthTokens;
+                DROP TABLE IF EXISTS Users;
+                """, cancellationToken).ConfigureAwait(false);
+        }
+        else if (version == 4)
+        {
+            // Non-destructive v4 -> v5 migration: recreate UserOAuthTokens without the Users FK
+            // BEFORE dropping Users, otherwise ForeignKeys=true + ON DELETE CASCADE would wipe all tokens.
             _logger.LogInformation(
-                "Migrating SQLite database schema from v{OldVersion} to v{NewVersion}; dropping unowned single-user cache tables.",
-                version,
+                "Migrating SQLite database schema from v4 to v{NewVersion}; removing unused Users table while preserving OAuth tokens.",
                 CurrentSchemaVersion);
+
+            await ExecuteNonQueryAsync(connection, transaction, """
+                CREATE TABLE UserOAuthTokens_v5
+                (
+                    UserId                TEXT NOT NULL PRIMARY KEY,
+                    EncryptedAccessToken  TEXT NULL,
+                    EncryptedRefreshToken TEXT NULL,
+                    ExpiresAtUtc          TEXT NOT NULL,
+                    Scopes                TEXT NULL,
+                    UpdatedAtUtc          TEXT NOT NULL
+                );
+
+                INSERT INTO UserOAuthTokens_v5
+                    (UserId, EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc, Scopes, UpdatedAtUtc)
+                SELECT
+                    UserId, EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc, Scopes, UpdatedAtUtc
+                FROM UserOAuthTokens;
+
+                DROP TABLE UserOAuthTokens;
+                ALTER TABLE UserOAuthTokens_v5 RENAME TO UserOAuthTokens;
+                DROP TABLE IF EXISTS Users;
+                """, cancellationToken).ConfigureAwait(false);
         }
 
         await ExecuteNonQueryAsync(connection, transaction, """
-            DROP TABLE IF EXISTS YoutubeTracks;
-            DROP TABLE IF EXISTS YoutubeCacheState;
-            """, cancellationToken).ConfigureAwait(false);
-
-        await ExecuteNonQueryAsync(connection, transaction, """
-            CREATE TABLE IF NOT EXISTS Users
-            (
-                UserId        TEXT NOT NULL PRIMARY KEY,
-                Email         TEXT NULL,
-                DisplayName   TEXT NULL,
-                AvatarUrl     TEXT NULL,
-                CreatedAtUtc  TEXT NOT NULL,
-                LastSeenAtUtc TEXT NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS UserOAuthTokens
             (
                 UserId                TEXT NOT NULL PRIMARY KEY,
@@ -167,8 +191,7 @@ public sealed class SqliteDatabase : IDisposable
                 EncryptedRefreshToken TEXT NULL,
                 ExpiresAtUtc          TEXT NOT NULL,
                 Scopes                TEXT NULL,
-                UpdatedAtUtc          TEXT NOT NULL,
-                FOREIGN KEY (UserId) REFERENCES Users(UserId) ON DELETE CASCADE
+                UpdatedAtUtc          TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS YoutubeTracks

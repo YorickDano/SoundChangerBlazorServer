@@ -1,9 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
-using SoundChanger.Core.OAuth;
-using SoundChanger.Core.Options;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.Options;
 
 namespace SoundChanger.Infrastructure.OAuth;
 

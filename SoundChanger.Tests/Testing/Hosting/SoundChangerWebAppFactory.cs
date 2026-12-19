@@ -10,6 +10,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;

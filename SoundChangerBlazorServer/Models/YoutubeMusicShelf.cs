@@ -1,4 +1,4 @@
-using SoundChanger.Core.Models;
+using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChangerBlazorServer.Models;
 

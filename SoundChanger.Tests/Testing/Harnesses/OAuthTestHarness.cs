@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services.OAuth;

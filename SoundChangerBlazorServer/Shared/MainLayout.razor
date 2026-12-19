@@ -1,9 +1,16 @@
 ﻿@inherits LayoutComponentBase
 @implements IDisposable
+@using System.Globalization
+@using Microsoft.Extensions.Options
+@using SoundChanger.Core.Jobs
+@using SoundChanger.Core.Tenancy
+@using SoundChanger.Infrastructure.Options
+@using SoundChangerBlazorServer.Security
 
-@inject LayoutViewModel ViewModel
-@inject IAudioService AudioService
-@inject SoundChanger.Core.Tenancy.IUserWorkspace Workspace
+@inject CircuitUserContext UserContext
+@inject IUserWorkspace Workspace
+@inject IOptions<GoogleOAuthOptions> GoogleOptions
+@inject CircuitAntiforgeryToken AntiforgeryToken
 
 <PageTitle>SoundChanger</PageTitle>
 
@@ -34,28 +41,28 @@
                         <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
                         <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
                     </svg>
-                    <span>@ViewModel.WorkspaceStorageText</span>
+                    <span>@Format.WorkspaceStorage(Workspace.CachedUsedBytes, Workspace.QuotaBytes)</span>
                 </div>
 
-                @if (ViewModel.IsAuthenticated)
+                @if (User.IsAuthenticated)
                 {
-                    <div class="account-chip" title="@(ViewModel.Email ?? ViewModel.DisplayName)">
-                        @if (!string.IsNullOrWhiteSpace(ViewModel.AvatarUrl))
+                    <div class="account-chip" title="@(User.Email ?? User.DisplayName)">
+                        @if (!string.IsNullOrWhiteSpace(User.AvatarUrl))
                         {
-                            <img class="account-avatar" src="@ViewModel.AvatarUrl" alt="" referrerpolicy="no-referrer" />
+                            <img class="account-avatar" src="@User.AvatarUrl" alt="" referrerpolicy="no-referrer" />
                         }
                         else
                         {
-                            <span class="account-avatar account-avatar-fallback" aria-hidden="true">@ViewModel.UserInitials</span>
+                            <span class="account-avatar account-avatar-fallback" aria-hidden="true">@Format.UserInitials(User.DisplayName, User.Email)</span>
                         }
-                        <span class="account-name">@(ViewModel.DisplayName ?? ViewModel.Email)</span>
+                        <span class="account-name">@(User.DisplayName ?? User.Email)</span>
                         <form method="post" action="/auth/logout" class="account-logout-form">
-                            <input type="hidden" name="__RequestVerificationToken" value="@ViewModel.AntiforgeryRequestToken" />
+                            <input type="hidden" name="__RequestVerificationToken" value="@AntiforgeryToken.RequestToken" />
                             <button type="submit" class="btn btn-ghost btn-xs">Sign out</button>
                         </form>
                     </div>
                 }
-                else if (ViewModel.IsGoogleAuthConfigured)
+                else if (GoogleOptions.Value.IsSignInConfigured)
                 {
                     <a class="btn btn-ghost btn-sm account-signin-link" href="/auth/google/login">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
@@ -71,17 +78,17 @@
         </div>
     </header>
 
-    @if (ViewModel.CookiesUnavailable)
+    @if (UserContext.CookiesUnavailable)
     {
         <div class="workspace-cookie-banner" role="status">
             Enable cookies in your browser to play, cut, and download audio across requests.
         </div>
     }
 
-    @if (ViewModel.IsJobQueued)
+    @if (Workspace.JobState == AudioJobState.Queued)
     {
         <div class="job-queue-banner" role="status" aria-live="polite">
-            @ViewModel.QueueBannerText
+            @QueueBannerText
         </div>
     }
 
@@ -101,9 +108,17 @@
 @code {
     private bool _disposed;
 
+    private CurrentUser User => UserContext.Current;
+
+    private string QueueBannerText =>
+        Workspace.QueuedJobCount > 1
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"The server is busy — your audio job is waiting in the queue ({Workspace.QueuedJobCount} jobs queued) and will start automatically.")
+            : "The server is busy — your audio job is waiting in the queue and will start automatically.";
+
     protected override void OnInitialized()
     {
-        AudioService.LibraryChanged += HandleWorkspaceChanged;
         Workspace.JobStateChanged += HandleWorkspaceChanged;
         Workspace.StorageChanged += HandleWorkspaceChanged;
     }
@@ -128,7 +143,6 @@
     public void Dispose()
     {
         _disposed = true;
-        AudioService.LibraryChanged -= HandleWorkspaceChanged;
         Workspace.JobStateChanged -= HandleWorkspaceChanged;
         Workspace.StorageChanged -= HandleWorkspaceChanged;
     }

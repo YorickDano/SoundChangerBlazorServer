@@ -223,7 +223,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         {
             FfmpegProcessHelper.TryKillProcessTree(_process);
             var actual = TimeSpan.FromSeconds((double)_decodedFrames / WaveFormat.SampleRate);
-            throw AudioLimitExceededException.TrackTooLong(actual, _maxDuration!.Value);
+            throw UserFacingException.TrackTooLong(actual, _maxDuration!.Value);
         }
 
         if (_expectedDecodedDuration is { } expected)
@@ -269,7 +269,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
 
         if (_maxDuration is { } maxDur && decodedDuration > maxDur + TimeSpan.FromSeconds(MediaProbe.MinDurationToleranceSeconds))
         {
-            throw AudioLimitExceededException.TrackTooLong(decodedDuration, maxDur);
+            throw UserFacingException.TrackTooLong(decodedDuration, maxDur);
         }
 
         if (_expectedDecodedDuration is { } expected

@@ -1,46 +1,78 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Security;
-using SoundChangerBlazorServer.Services.Interfaces;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Services;
 
-public readonly record struct StorageCleanupSummary(
-    int InactiveWorkspacesRemoved,
-    int OrphanedDirectoriesRemoved,
-    int UnusedFilesRemoved,
-    int ExpiredTempFilesRemoved,
-    long BytesFreed);
-
 /// <summary>
-/// Periodically removes inactive workspaces, orphaned workspace directories,
-/// stale unused files inside active workspaces, and expired temp WAV files.
+/// Cleans leftover workspace directories on server startup and periodically
+/// removes inactive workspaces, orphaned workspace directories, and stale
+/// unused files inside active workspaces.
 /// </summary>
 public sealed class StorageCleanupWorker : BackgroundService
 {
+    private readonly AudioStorageOptions _storageOptions;
     private readonly IUserWorkspaceManager _workspaceManager;
-    private readonly IAudioCleaner _audioCleaner;
     private readonly WorkspaceOptions _workspaceOptions;
     private readonly AudioLimitsOptions _limits;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<StorageCleanupWorker> _logger;
 
     public StorageCleanupWorker(
+        AudioStorageOptions storageOptions,
         IUserWorkspaceManager workspaceManager,
-        IAudioCleaner audioCleaner,
         IOptions<WorkspaceOptions> workspaceOptions,
         AudioLimitsOptions limits,
-        TimeProvider? timeProvider = null,
-        ILogger<StorageCleanupWorker>? logger = null)
+        TimeProvider timeProvider,
+        ILogger<StorageCleanupWorker> logger)
     {
+        _storageOptions = storageOptions ?? throw new ArgumentNullException(nameof(storageOptions));
         _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
-        _audioCleaner = audioCleaner ?? throw new ArgumentNullException(nameof(audioCleaner));
         _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _logger = logger ?? NullLogger<StorageCleanupWorker>.Instance;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
+
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await CleanOnStartupAsync(cancellationToken).ConfigureAwait(false);
+        await base.StartAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task CleanOnStartupAsync(CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            Directory.CreateDirectory(_storageOptions.RootPath);
+
+            var directoryInfo = new DirectoryInfo(_storageOptions.RootPath);
+
+            foreach (var subdirectory in directoryInfo.EnumerateDirectories())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!WorkspaceKey.IsValid(subdirectory.Name))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    subdirectory.Delete(recursive: true);
+                }
+                catch (IOException ex)
+                {
+                    _logger.LogDebug(ex, "Could not remove audio workspace directory '{DirectoryPath}'.", subdirectory.FullName);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    _logger.LogWarning(ex, "Permission denied while removing audio workspace directory '{DirectoryPath}'.", subdirectory.FullName);
+                }
+            }
+        }, cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -53,12 +85,11 @@ public sealed class StorageCleanupWorker : BackgroundService
         }
     }
 
-    public async Task<StorageCleanupSummary> RunCleanupAsync(CancellationToken cancellationToken = default)
+    public async Task RunCleanupAsync(CancellationToken cancellationToken = default)
     {
         var inactiveWorkspaces = 0;
         var orphanedDirectories = 0;
         FileCleanupResult unusedFiles = default;
-        FileCleanupResult expiredTempFiles = default;
 
         try
         {
@@ -73,7 +104,7 @@ public sealed class StorageCleanupWorker : BackgroundService
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return default;
+            return;
         }
         catch (Exception ex)
         {
@@ -85,39 +116,24 @@ public sealed class StorageCleanupWorker : BackgroundService
             unusedFiles = await _workspaceManager.DeleteUnusedFilesAsync(
                 _limits.UnreferencedFileTtl,
                 cancellationToken).ConfigureAwait(false);
-
-            expiredTempFiles = _audioCleaner.DeleteExpiredTempFiles(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return default;
+            return;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Unused audio file cleanup pass failed.");
         }
 
-        var summary = new StorageCleanupSummary(
-            inactiveWorkspaces,
-            orphanedDirectories,
-            unusedFiles.FilesRemoved,
-            expiredTempFiles.FilesRemoved,
-            unusedFiles.BytesFreed + expiredTempFiles.BytesFreed);
-
-        if (summary.InactiveWorkspacesRemoved > 0
-            || summary.OrphanedDirectoriesRemoved > 0
-            || summary.UnusedFilesRemoved > 0
-            || summary.ExpiredTempFilesRemoved > 0)
+        if (inactiveWorkspaces > 0 || orphanedDirectories > 0 || unusedFiles.FilesRemoved > 0)
         {
             _logger.LogInformation(
-                "StorageCleanupWorker removed {InactiveWorkspaces} inactive workspace(s), {OrphanedDirectories} orphaned directory(ies), {UnusedFiles} unused file(s), and {TempFiles} expired temp WAV file(s), freeing {Megabytes:F2} MB.",
-                summary.InactiveWorkspacesRemoved,
-                summary.OrphanedDirectoriesRemoved,
-                summary.UnusedFilesRemoved,
-                summary.ExpiredTempFilesRemoved,
-                summary.BytesFreed / 1024.0 / 1024.0);
+                "StorageCleanupWorker removed {InactiveWorkspaces} inactive workspace(s), {OrphanedDirectories} orphaned directory(ies), and {UnusedFiles} unused file(s), freeing {Megabytes:F2} MB.",
+                inactiveWorkspaces,
+                orphanedDirectories,
+                unusedFiles.FilesRemoved,
+                Format.Megabytes(unusedFiles.BytesFreed));
         }
-
-        return summary;
     }
 }

@@ -19,7 +19,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;
-    private readonly AudioJobScheduler? _jobScheduler;
+    private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
     private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
     private readonly Lock _globalCapacityLock = new();
@@ -28,18 +28,18 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     public UserWorkspaceManager(
         AudioStorageOptions storageOptions,
         IYoutubeDownloader youtubeDownloader,
+        AudioJobScheduler jobScheduler,
         TimeProvider? timeProvider = null,
-        AudioLimitsOptions? limits = null,
-        AudioJobScheduler? jobScheduler = null)
+        AudioLimitsOptions? limits = null)
     {
         ArgumentNullException.ThrowIfNull(storageOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(storageOptions.RootPath);
 
         _baseRootPath = Path.GetFullPath(storageOptions.RootPath);
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
+        _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _limits = limits ?? new AudioLimitsOptions();
-        _jobScheduler = jobScheduler;
     }
 
     public IUserWorkspace GetOrCreate(string workspaceKey, string? clientIp = null)
@@ -116,9 +116,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         workspace = null;
         return false;
     }
-
-    public IReadOnlyCollection<string> GetActiveWorkspaceKeys() =>
-        _workspaces.Keys.ToArray();
 
     public Task<GuestAdoptionResult> MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
@@ -288,28 +285,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }, cancellationToken);
     }
 
-    public Task RemoveWorkspaceAsync(string workspaceKey, CancellationToken cancellationToken = default)
-    {
-        if (!WorkspaceKey.IsValid(workspaceKey))
-        {
-            return Task.CompletedTask;
-        }
-
-        return Task.Run(() =>
-        {
-            var keyLock = GetKeyLock(workspaceKey);
-            lock (keyLock)
-            {
-                if (_workspaces.TryRemove(workspaceKey, out var removed))
-                {
-                    removed.Close();
-                }
-
-                TryDeleteDirectory(Path.Combine(_baseRootPath, workspaceKey));
-            }
-        }, cancellationToken);
-    }
-
     public Task<FileCleanupResult> DeleteUnusedFilesAsync(
         TimeSpan minAge,
         CancellationToken cancellationToken = default)
@@ -359,9 +334,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             workspaceKey,
             rootPath,
             _youtubeDownloader,
+            _jobScheduler,
             _timeProvider,
             _limits,
-            _jobScheduler,
             ensureGlobalCapacity: (additionalBytes, alreadyReserved) =>
                 EnsureGlobalCapacity(workspaceKey, additionalBytes, isGuest, alreadyReserved),
             ownerClientIp: ownerClientIp);
@@ -381,7 +356,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                 if (CountLiveGuests(clientIp) >= _limits.MaxGuestWorkspacesPerIp)
                 {
-                    throw AudioLimitExceededException.TooManyGuestWorkspaces();
+                    throw UserFacingException.TooManyGuestWorkspaces();
                 }
             }
         }
@@ -396,7 +371,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
             if (CountLiveGuests(filterClientIp: null) >= _limits.MaxLiveGuestWorkspaces)
             {
-                throw AudioLimitExceededException.TooManyGuestWorkspaces();
+                throw UserFacingException.TooManyGuestWorkspaces();
             }
         }
     }
@@ -660,7 +635,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             committed = GetAuthoritativeCommittedBytes(guestsOnly);
             if (committed + uncountedIncoming > maxBytes)
             {
-                throw AudioLimitExceededException.GlobalStorageFull();
+                throw UserFacingException.GlobalStorageFull();
             }
         }
     }

@@ -1,4 +1,4 @@
-namespace SoundChanger.Core.OAuth;
+namespace SoundChanger.Infrastructure.OAuth;
 
 public sealed record OAuthFlowTicket(
     string State,
