@@ -295,6 +295,20 @@ public class StudioViewModelTests
         await guestHarness.ViewModel.ApplyEffectsAsync();
         Assert.NotNull(guestHarness.ViewModel.EffectsError);
         Assert.Contains("sign in", guestHarness.ViewModel.EffectsError, StringComparison.OrdinalIgnoreCase);
+
+        using var userHarness = new StudioTestHarness().WithUser(FakeUserContext.Authenticated("google:member-1"));
+        userHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        var downloadedPath = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(userHarness.Workspace.RootPath, "yt.wav", seconds: 0.5);
+        userHarness.Downloader.WithDownloadResult(new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Allowed Song" }, downloadedPath);
+
+        await userHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
+        Assert.Null(userHarness.ViewModel.YoutubeSearchError);
+        Assert.Equal(1, userHarness.Downloader.DownloadCalls);
+
+        userHarness.ViewModel.Settings.OutputFormat = AudioOutputFormat.Wav;
+        await userHarness.ViewModel.ApplyEffectsAsync();
+        Assert.Null(userHarness.ViewModel.EffectsError);
+        Assert.Equal(2, userHarness.Workspace.AudioService.GetTracks().Count);
     }
 
     [Fact]

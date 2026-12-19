@@ -295,12 +295,17 @@ public sealed class StudioViewModel : IDisposable
         var isDirectPlaylistUrl = YoutubeSearchKind == YoutubeSearchKind.Playlist
             && YoutubeIds.TryParsePlaylistId(trimmedQuery, out _);
 
-        if (!isDirectVideoUrl
-            && !isDirectPlaylistUrl
-            && trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        if (!isDirectVideoUrl && !isDirectPlaylistUrl)
         {
-            YoutubeSearchError = $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).";
-            return;
+            try
+            {
+                YoutubeApiOptions.EnsureValidSearchQueryLength(trimmedQuery);
+            }
+            catch (UserFacingException ex)
+            {
+                YoutubeSearchError = ex.UserMessage;
+                return;
+            }
         }
 
         ActiveOperation = StudioOperation.SearchingYoutube;

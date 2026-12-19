@@ -24,6 +24,9 @@ public sealed class AudioLimitExceededException : UserFacingException
     public static AudioLimitExceededException TooManyGuestCircuits() =>
         new("Too many open tabs from this connection. Close an existing tab or sign in with Google to continue.");
 
+    public static AudioLimitExceededException WorkspaceExpired() =>
+        new("Your temporary guest session has expired. Refresh the page or sign in with Google to start a new session.");
+
     public static AudioLimitExceededException TrackTooLong(TimeSpan duration, TimeSpan limit) =>
         new(string.Create(
             CultureInfo.InvariantCulture,

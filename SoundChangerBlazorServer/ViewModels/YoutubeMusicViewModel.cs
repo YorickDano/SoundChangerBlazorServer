@@ -236,16 +236,22 @@ public sealed class YoutubeMusicViewModel : IDisposable
                 return;
             }
 
+            // Avoid burning a Search rate-limit permit when the user has not linked YouTube yet
+            // (no YouTube Data API calls occur in that state).
+            var hasTokens = await _tokenStore.GetTokensAsync(_userContext.UserId, _lifetime.Token) is not null;
+            if (!hasTokens)
+            {
+                ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
+                return;
+            }
+
             try
             {
                 _rateLimiter.EnsureAllowed(RateLimitedAction.Search, _userContext.Current);
             }
             catch (UserFacingException ex)
             {
-                var hasTokens = await _tokenStore.GetTokensAsync(_userContext.UserId, _lifetime.Token) is not null;
-                ConnectionState = hasTokens
-                    ? YoutubeConnectionState.Connected
-                    : YoutubeConnectionState.NeedsYoutubeConnection;
+                ConnectionState = YoutubeConnectionState.Connected;
                 ExploreError = CombineErrors(ExploreError, ex.UserMessage);
                 return;
             }
@@ -320,9 +326,13 @@ public sealed class YoutubeMusicViewModel : IDisposable
             return;
         }
 
-        if (query.Length > YoutubeApiOptions.MaxSearchQueryLength)
+        try
         {
-            SearchError = $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).";
+            YoutubeApiOptions.EnsureValidSearchQueryLength(query);
+        }
+        catch (UserFacingException ex)
+        {
+            SearchError = ex.UserMessage;
             return;
         }
 

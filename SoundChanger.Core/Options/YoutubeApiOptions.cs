@@ -1,3 +1,5 @@
+using SoundChanger.Core.Services;
+
 namespace SoundChanger.Core.Options;
 
 public sealed class YoutubeApiOptions
@@ -16,6 +18,15 @@ public sealed class YoutubeApiOptions
     /// Set to 0 to disable the local budget guard.
     /// </summary>
     public int DailySearchQuotaUnits { get; set; } = DefaultDailySearchQuotaUnits;
+
+    public static void EnsureValidSearchQueryLength(string trimmedQuery)
+    {
+        if (trimmedQuery.Length > MaxSearchQueryLength)
+        {
+            throw new UserFacingException(
+                $"Search query is too long (maximum {MaxSearchQueryLength} characters).");
+        }
+    }
 
     public string RequireApiKey()
     {

@@ -77,11 +77,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         _apiOptions.RequireApiKey();
 
         var trimmedQuery = query.Trim();
-        if (trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
-        {
-            throw new UserFacingException(
-                $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).");
-        }
+        YoutubeApiOptions.EnsureValidSearchQueryLength(trimmedQuery);
 
         var clampedMaxResults = ClampMaxResults(maxResults);
         var key = YoutubeSearchCache.BuildMusicSearchCacheKey(trimmedQuery, clampedMaxResults, pageToken);

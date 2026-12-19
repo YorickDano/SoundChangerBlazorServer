@@ -1,5 +1,5 @@
 using System.Net;
-using Google.Apis.YouTube.v3;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
@@ -7,6 +7,7 @@ using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Harnesses;
 
 namespace SoundChanger.Tests.Infrastructure;
 
@@ -31,9 +32,9 @@ public class YoutubeDownloaderTests
                 : new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var cache = new YoutubeSearchCache();
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 100, TestClock.Create());
-        var downloader = CreateDownloader(ytService, cache, budget);
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 100);
+        var downloader = container.GetRequiredService<YoutubeDownloader>();
+        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await downloader.SearchVideosAsync("youtu.be/dQw4w9WgXcQ?t=10", ct);
@@ -64,9 +65,9 @@ public class YoutubeDownloaderTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var cache = new YoutubeSearchCache();
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 500, TestClock.Create());
-        var downloader = CreateDownloader(ytService, cache, budget);
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var downloader = container.GetRequiredService<YoutubeDownloader>();
+        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await downloader.SearchVideosAsync("nothing-matches-here", ct);
@@ -93,9 +94,9 @@ public class YoutubeDownloaderTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var cache = new YoutubeSearchCache();
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 500, TestClock.Create());
-        var downloader = CreateDownloader(ytService, cache, budget);
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var downloader = container.GetRequiredService<YoutubeDownloader>();
+        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         await Assert.ThrowsAsync<UserFacingException>(() => downloader.GetPlaylistAsync("no-such-playlist-xyz", ct));
@@ -105,19 +106,24 @@ public class YoutubeDownloaderTests
         Assert.Equal(100, budget.UnitsUsedToday);
     }
 
-    private static YoutubeDownloader CreateDownloader(
-        YouTubeService ytService,
-        YoutubeSearchCache cache,
-        YoutubeQuotaBudget budget) =>
-        new(
-            Options.Create(new YoutubeApiOptions { ApiKey = "test-api-key" }),
-            Options.Create(new YoutubeDownloaderOptions
+    private static TestServiceContainer CreateContainer(
+        Google.Apis.YouTube.v3.YouTubeService ytService,
+        int dailyBudgetUnits) =>
+        new TestServiceContainer().ConfigureServices(services =>
+        {
+            services.AddSingleton(Options.Create(new YoutubeApiOptions
+            {
+                ApiKey = "test-api-key",
+                DailySearchQuotaUnits = dailyBudgetUnits
+            }));
+            services.AddSingleton(Options.Create(new YoutubeDownloaderOptions
             {
                 BaseVideoUrl = YoutubeIds.DefaultVideoBaseUrl,
                 BasePlaylistUrl = YoutubeIds.DefaultPlaylistBaseUrl
-            }),
-            ytService,
-            cache,
-            limits: new AudioLimitsOptions(),
-            quotaBudget: budget);
+            }));
+            services.AddSingleton(ytService);
+            services.AddSingleton<YoutubeSearchCache>();
+            services.AddSingleton<YoutubeQuotaBudget>();
+            services.AddSingleton<YoutubeDownloader>();
+        });
 }

@@ -292,7 +292,7 @@ public sealed class CutterService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not read duration for cut file '{FilePath}'.", fileInfo.FullName);
+            _logger.LogDebug(ex, "Could not read duration for cut file ({FileSummary}).", LogRedaction.Summarize(fileInfo.Name));
         }
 
         return file;

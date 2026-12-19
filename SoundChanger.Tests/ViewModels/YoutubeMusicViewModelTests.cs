@@ -286,7 +286,7 @@ public class YoutubeMusicViewModelTests
     }
 
     [Fact]
-    public async Task InitializeAsync_RateLimitedWithoutYoutubeTokens_PreservesNeedsYoutubeConnection()
+    public async Task InitializeAsync_WithoutYoutubeTokens_DoesNotConsumeSearchPermitAndPromptsConnect()
     {
         using var harness = new YoutubeMusicTestHarness()
             .AsAuthenticated(DefaultUserId)
@@ -297,6 +297,6 @@ public class YoutubeMusicViewModelTests
 
         Assert.True(harness.ViewModel.NeedsYoutubeConnection);
         Assert.False(harness.ViewModel.IsConnected);
-        Assert.StartsWith("Too many requests", harness.ViewModel.ExploreError, StringComparison.Ordinal);
+        Assert.Null(harness.ViewModel.ExploreError);
     }
 }

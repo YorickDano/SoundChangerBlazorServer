@@ -45,19 +45,19 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed with safe defaults and empty secrets):
 
 - `AllowedHosts` – defaults to `localhost;127.0.0.1;[::1]` (set to your domain(s) in production)
-- `Access:RequireSignIn` – require Google Sign-In before accessing the app (default `false`)
+- `Access:RequireSignIn` – require Google Sign-In before accessing the app (default `false`); `Access:RequireSignInForDownloads` – optionally require sign-in for downloads and exports (default `false`)
 - `Access:AllowedEmails` – optional email allowlist (empty = any Google account; non-empty = invite-only)
 - `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`). Loopback requests to `/health` are always allowed so Docker `HEALTHCHECK` remains healthy.
-- `Workspace` – idle timeouts (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CleanupIntervalMinutes`, `CookieLifetimeDays`)
-- `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxPlaylistItems` (200)
+- `Workspace` – idle timeouts (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CookieLifetimeDays`)
+- `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxPlaylistItems` (200), `MaxGlobalStorageMegabytes` (10240), `MaxGuestStoragePercent` (50), `MaxLiveGuestWorkspaces` (200), `MaxGuestWorkspacesPerIp` (5), `MaxGuestCircuitsPerIp` (5), `GuestMaxLifetimeMinutes` (360)
 - `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
-- `ReverseProxy` – opt-in forwarded headers (`Enabled`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured.
-- `YoutubeApiSettings:ApiKey` – YouTube Data API key
+- `ReverseProxy` – opt-in forwarded headers (`Enabled`, `RejectUnconfiguredForwardedHeaders`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured; `X-Forwarded-Host` is only accepted against explicit `AllowedHosts`.
+- `YoutubeApiSettings:ApiKey` – YouTube Data API key; `DailySearchQuotaUnits` – instance-wide daily `search.list` unit budget (default `8000`, resets midnight Pacific)
 - `YoutubeDownloaderSettings` – YouTube video/playlist base URLs
 - `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, optional `RedirectUri` (derived automatically from `Request.Scheme`/`Host` after forwarded headers when empty), `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
 - `YoutubeCache:DatabasePath` (or `Storage:DatabasePath`) – SQLite database path (default `App_Data/youtube-cache.db`)
 - `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
-- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) for encrypting keys at rest. To generate a self-signed `.pfx` for production:
+- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) and opt-in `RequireCertificate` (`false`) for encrypting keys at rest. To generate a self-signed `.pfx` for production:
   ```bash
   openssl req -x509 -newkey rsa:2048 -keyout dp.key -out dp.crt -days 3650 -nodes -subj "/CN=SoundChanger-DataProtection"
   openssl pkcs12 -export -out dp-cert.pfx -inkey dp.key -in dp.crt -passout pass:YOUR_STRONG_PASSWORD

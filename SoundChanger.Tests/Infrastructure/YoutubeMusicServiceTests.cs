@@ -1,13 +1,12 @@
 using System.Net;
-using Google.Apis.YouTube.v3;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using NSubstitute;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Harnesses;
 
 namespace SoundChanger.Tests.Infrastructure;
 
@@ -48,9 +47,9 @@ public class YoutubeMusicServiceTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var cache = new YoutubeSearchCache();
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 500, TestClock.Create());
-        var service = CreateService(ytService, cache, budget);
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await service.SearchTracksAsync("  LoFi   Beats ", maxResults: 10, pageToken: null, ct);
@@ -83,9 +82,9 @@ public class YoutubeMusicServiceTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var cache = new YoutubeSearchCache();
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 500, TestClock.Create());
-        var service = CreateService(ytService, cache, budget);
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await service.SearchTracksAsync("nonexistent-xyz", maxResults: 10, cancellationToken: ct);
@@ -140,9 +139,9 @@ public class YoutubeMusicServiceTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        using var cache = new YoutubeSearchCache();
-        var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 100, TestClock.Create());
-        var service = CreateService(ytService, cache, budget);
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 100);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var tracks = await service.GetChannelTracksAsync("UC_TEST_CHANNEL", maxResults: 10, ct);
@@ -159,17 +158,19 @@ public class YoutubeMusicServiceTests
         Assert.Equal(2, requests.Count);
     }
 
-    private static YoutubeMusicService CreateService(
-        YouTubeService ytService,
-        YoutubeSearchCache cache,
-        YoutubeQuotaBudget budget)
-    {
-        var tokenProvider = Substitute.For<IGoogleAccessTokenProvider>();
-        return new YoutubeMusicService(
-            Options.Create(new YoutubeApiOptions { ApiKey = "test-api-key" }),
-            tokenProvider,
-            ytService,
-            cache,
-            budget);
-    }
+    private static TestServiceContainer CreateContainer(
+        Google.Apis.YouTube.v3.YouTubeService ytService,
+        int dailyBudgetUnits) =>
+        new TestServiceContainer().ConfigureServices(services =>
+        {
+            services.AddSingleton(Options.Create(new YoutubeApiOptions
+            {
+                ApiKey = "test-api-key",
+                DailySearchQuotaUnits = dailyBudgetUnits
+            }));
+            services.AddSingleton(ytService);
+            services.AddSingleton<YoutubeSearchCache>();
+            services.AddSingleton<YoutubeQuotaBudget>();
+            services.AddScoped<YoutubeMusicService>();
+        });
 }

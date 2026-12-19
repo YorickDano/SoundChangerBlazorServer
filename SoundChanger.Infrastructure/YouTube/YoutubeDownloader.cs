@@ -162,11 +162,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             return video is not null ? [video] : [];
         }
 
-        if (trimmedQuery.Length > YoutubeApiOptions.MaxSearchQueryLength)
-        {
-            throw new UserFacingException(
-                $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).");
-        }
+        YoutubeApiOptions.EnsureValidSearchQueryLength(trimmedQuery);
 
         var key = YoutubeSearchCache.BuildVideoSearchCacheKey(trimmedQuery);
         return await _searchCache.GetOrCreateAsync(
@@ -304,11 +300,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
     {
         _apiOptions.RequireApiKey();
         var trimmed = query.Trim();
-        if (trimmed.Length > YoutubeApiOptions.MaxSearchQueryLength)
-        {
-            throw new UserFacingException(
-                $"Search query is too long (maximum {YoutubeApiOptions.MaxSearchQueryLength} characters).");
-        }
+        YoutubeApiOptions.EnsureValidSearchQueryLength(trimmed);
 
         _quotaBudget?.EnsureSearchBudgetAndConsume();
 

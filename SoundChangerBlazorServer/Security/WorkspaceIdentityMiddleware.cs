@@ -16,6 +16,7 @@ public sealed class WorkspaceIdentityMiddleware
     private readonly ILogger<WorkspaceIdentityMiddleware> _logger;
     private readonly bool _reverseProxyEnabled;
     private readonly bool _rejectUnconfiguredForwardedHeaders;
+    private readonly bool _isDevelopment;
     private int _unforwardedProxyWarningLogged;
 
     public WorkspaceIdentityMiddleware(
@@ -24,7 +25,8 @@ public sealed class WorkspaceIdentityMiddleware
         IUserWorkspaceManager workspaceManager,
         IOptions<WorkspaceOptions> workspaceOptions,
         ILogger<WorkspaceIdentityMiddleware> logger,
-        IOptions<ReverseProxyOptions>? reverseProxyOptions = null)
+        IOptions<ReverseProxyOptions>? reverseProxyOptions = null,
+        IHostEnvironment? hostEnvironment = null)
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
@@ -34,6 +36,7 @@ public sealed class WorkspaceIdentityMiddleware
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _reverseProxyEnabled = reverseProxyOptions?.Value.Enabled == true;
         _rejectUnconfiguredForwardedHeaders = reverseProxyOptions?.Value.RejectUnconfiguredForwardedHeaders == true;
+        _isDevelopment = hostEnvironment?.IsDevelopment() == true;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -49,7 +52,9 @@ public sealed class WorkspaceIdentityMiddleware
         var hasUnconfiguredForwardedHeader = CheckUnconfiguredProxyHeader(context);
         if (hasUnconfiguredForwardedHeader
             && _rejectUnconfiguredForwardedHeaders
-            && context.User.Identity?.IsAuthenticated != true)
+            && !_isDevelopment
+            && context.User.Identity?.IsAuthenticated != true
+            && !IsAuthEndpoint(context.Request.Path))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -130,7 +135,9 @@ public sealed class WorkspaceIdentityMiddleware
     /// </summary>
     private bool CheckUnconfiguredProxyHeader(HttpContext context)
     {
-        if (_reverseProxyEnabled || !context.Request.Headers.ContainsKey("X-Forwarded-For"))
+        if (_reverseProxyEnabled
+            || _isDevelopment
+            || !context.Request.Headers.ContainsKey("X-Forwarded-For"))
         {
             return false;
         }
@@ -144,6 +151,10 @@ public sealed class WorkspaceIdentityMiddleware
 
         return true;
     }
+
+    private static bool IsAuthEndpoint(PathString path) =>
+        path.StartsWithSegments("/auth", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWithSegments("/signin-google", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Flows the caller's network address into the circuit's claims so

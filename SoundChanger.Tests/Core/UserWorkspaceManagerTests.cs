@@ -281,4 +281,35 @@ public class UserWorkspaceManagerTests
         Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: null));
     }
+
+    [Fact]
+    public async Task EvictedGuestWorkspace_RejectsSubsequentWritesAndJobsWithoutRecreatingDirectory()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o => o.GuestMaxLifetimeMinutes = 60);
+        using var workspaces = new TestWorkspaceManager(clock, limits: limits);
+
+        var activeGuest = workspaces.CreateGuestWorkspace(out _);
+        activeGuest.OnTabOpened();
+        workspaces.AddTextFile(activeGuest, "held.wav", "data");
+
+        clock.Advance(TimeSpan.FromHours(2));
+        var removed = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
+            TimeSpan.FromHours(1),
+            TimeSpan.FromHours(12),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, removed);
+        Assert.False(Directory.Exists(activeGuest.RootPath));
+
+        // Open circuit still holding the evicted IUserWorkspace reference must not write or run jobs.
+        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() => activeGuest.EnsureSpaceAvailable(1024));
+        Assert.Throws<SoundChanger.Core.Services.AudioLimitExceededException>(() => activeGuest.ReserveSpace(1024));
+        await Assert.ThrowsAsync<SoundChanger.Core.Services.AudioLimitExceededException>(() =>
+            activeGuest.RunJobAsync(
+                SoundChanger.Core.Jobs.AudioJobKind.Processing,
+                _ => Task.FromResult(true),
+                TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(activeGuest.RootPath));
+    }
 }
