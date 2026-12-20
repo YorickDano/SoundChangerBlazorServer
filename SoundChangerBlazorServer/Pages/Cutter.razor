@@ -477,19 +477,50 @@
         _jsInitializing = true;
         try
         {
-            _dotNetReference ??= DotNetObjectReference.Create(this);
-            _cutterModule ??= await JSRuntime.TryImportModuleAsync("./js/cutter.interop.js");
             if (_cutterModule is null)
+            {
+                var imported = await JSRuntime.TryImportModuleAsync("./js/cutter.interop.js");
+                if (imported is null)
+                {
+                    return;
+                }
+
+                if (_disposed)
+                {
+                    await imported.TryDisposeAsync();
+                    return;
+                }
+
+                _cutterModule = imported;
+            }
+
+            if (_disposed || !ViewModel.IsReady)
             {
                 return;
             }
 
-            _jsInitialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
+            _dotNetReference ??= DotNetObjectReference.Create(this);
+            var initialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
+            if (!initialized)
+            {
+                return;
+            }
+
+            if (_disposed || !ViewModel.IsReady)
+            {
+                await _cutterModule.TryInvokeVoidAsync("dispose");
+                return;
+            }
+
+            _jsInitialized = true;
         }
         catch (Exception)
         {
-            ViewModel.ReportInteropError();
-            StateHasChanged();
+            if (!_disposed)
+            {
+                ViewModel.ReportInteropError();
+                StateHasChanged();
+            }
         }
         finally
         {

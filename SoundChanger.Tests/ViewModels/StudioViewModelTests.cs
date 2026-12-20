@@ -25,7 +25,7 @@ public class StudioViewModelTests
         vm.SetVolume(2.5);
         vm.SetBassGainDb(6.0);
         vm.SetQuality(0.5);
-        vm.SetOutputFormat(AudioOutputFormat.Wav);
+        vm.OutputFormat = AudioOutputFormat.Wav;
 
         vm.ResetEffects();
 
@@ -63,7 +63,7 @@ public class StudioViewModelTests
         vm.SetTempo(1.2);
         vm.SetPitch(0.9);
         vm.SetBassGainDb(4.0);
-        vm.SetOutputFormat(AudioOutputFormat.Wav);
+        vm.OutputFormat = AudioOutputFormat.Wav;
 
         await vm.ApplyEffectsAsync();
 
@@ -305,7 +305,7 @@ public class StudioViewModelTests
         Assert.Null(userHarness.ViewModel.YoutubeSearchError);
         Assert.Equal(1, userHarness.Downloader.DownloadCalls);
 
-        userHarness.ViewModel.SetOutputFormat(AudioOutputFormat.Wav);
+        userHarness.ViewModel.OutputFormat = AudioOutputFormat.Wav;
         await userHarness.ViewModel.ApplyEffectsAsync();
         Assert.Null(userHarness.ViewModel.EffectsError);
         Assert.Equal(2, userHarness.Workspace.AudioService.GetTracks().Count);

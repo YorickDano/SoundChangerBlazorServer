@@ -121,8 +121,6 @@ internal sealed class WorkspaceStorage
         }
 
         var reservation = new WriteReservation(
-            reservedBytes: 0,
-            reservedPaths: fullPaths,
             remainingBytesBeforeReservation: 0,
             releaseBytes: null,
             releasePaths: () => ReleaseReservedPaths(fullPaths));
@@ -199,7 +197,7 @@ internal sealed class WorkspaceStorage
             ? () => ReleaseReservedPaths(normalizedPaths)
             : null;
 
-        return new WriteReservation(reserve, normalizedPaths, remainingBefore, releaseBytes, releasePaths);
+        return new WriteReservation(remainingBefore, releaseBytes, releasePaths);
     }
 
     public bool IsPathReserved(string fullPath)

@@ -12,22 +12,14 @@ public sealed class WriteReservation : IDisposable
     private Action? _releasePaths;
 
     internal WriteReservation(
-        long reservedBytes,
-        IReadOnlyList<string> reservedPaths,
         long remainingBytesBeforeReservation,
         Action? releaseBytes,
         Action? releasePaths)
     {
-        ReservedBytes = reservedBytes;
-        ReservedPaths = reservedPaths;
         RemainingBytes = remainingBytesBeforeReservation;
         _releaseBytes = releaseBytes;
         _releasePaths = releasePaths;
     }
-
-    public long ReservedBytes { get; }
-
-    public IReadOnlyList<string> ReservedPaths { get; }
 
     /// <summary>Bytes available in the workspace before this reservation was applied.</summary>
     public long RemainingBytes { get; }

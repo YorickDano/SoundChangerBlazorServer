@@ -267,7 +267,7 @@ public sealed class CutterViewModel : IDisposable
             return;
         }
 
-        if (CurrentFile is null
+        if (CurrentFile is not { } source
             || !double.IsFinite(startSeconds)
             || !double.IsFinite(endSeconds)
             || startSeconds < 0
@@ -309,7 +309,7 @@ public sealed class CutterViewModel : IDisposable
             _accessOptions.EnsureDownloadAllowed(_userContext.Current);
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);
 
-            var cut = await _audioService.CutAsync(CurrentFile.Id, settings, linkedCts.Token);
+            var cut = await _audioService.CutAsync(source.Id, settings, linkedCts.Token);
             NewestCutId = cut.Id;
             StatusMessage = $"Saved \"{cut.Title}\".";
             RefreshLibrarySnapshots();
@@ -331,7 +331,7 @@ public sealed class CutterViewModel : IDisposable
             ActionError = UiErrorFormatting.WithCorrelationId(
                 "Could not cut the audio file.",
                 out var correlationId);
-            _logger.LogWarning(ex, "Could not cut audio file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(CurrentFile.FileName), correlationId);
+            _logger.LogWarning(ex, "Could not cut audio file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(source.FileName), correlationId);
         }
         finally
         {

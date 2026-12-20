@@ -585,12 +585,6 @@ public sealed class StudioViewModel : IDisposable
         }
     }
 
-    public void SetOutputFormat(AudioOutputFormat format) =>
-        Settings = Settings with { OutputFormat = format };
-
-    public void SetMp3BitrateKbps(int bitrateKbps) =>
-        Settings = Settings with { Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(bitrateKbps) };
-
     public void DismissUploadError() => UploadError = null;
 
     public void DismissYoutubeSearchError() => YoutubeSearchError = null;
