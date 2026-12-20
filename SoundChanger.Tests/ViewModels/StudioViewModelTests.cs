@@ -263,21 +263,82 @@ public class StudioViewModelTests
     }
 
     [Fact]
-    public async Task HandleFileSelectionAsync_MultipleFiles_SetsInlineUploadErrorWithoutThrowing()
+    public async Task UploadSelectedFileAsync_InvokesHttpUploadHelperAndReportsError()
+    {
+        using var harness = new StudioTestHarness();
+        harness.JsRuntime.OnInvoke = (id, _) =>
+            id == "soundChanger.uploadSelectedFile"
+                ? new StudioViewModel.UploadResult("error", null, "File type rejected.")
+                : null;
+        var vm = harness.ViewModel;
+
+        await vm.UploadSelectedFileAsync();
+
+        #pragma warning disable BL0016
+        Assert.Equal(1, harness.JsRuntime.CountCalls("soundChanger.uploadSelectedFile"));
+        #pragma warning restore BL0016
+        Assert.Equal("File type rejected.", vm.UploadError);
+        Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task UploadSelectedFileAsync_ReportsFallbackErrorOnInteropNull_AndIgnoresEmptyOrAborted()
     {
         using var harness = new StudioTestHarness();
         var vm = harness.ViewModel;
-        var args = new InputFileChangeEventArgs(
-            [
-                FakeBrowserFile.FromBytes("first.mp3", 128),
-                FakeBrowserFile.FromBytes("second.mp3", 128)
-            ]);
 
-        await vm.HandleFileSelectionAsync(args);
+        // JS interop failure returns null -> fallback error shown inline.
+        harness.JsRuntime.OnInvoke = (_, _) => null;
+        await vm.UploadSelectedFileAsync();
+        Assert.Equal("Could not upload the selected file. Please try again.", vm.UploadError);
 
-        Assert.NotNull(vm.UploadError);
-        Assert.Contains("one audio file", vm.UploadError, StringComparison.OrdinalIgnoreCase);
-        Assert.False(vm.IsBusy);
+        // Empty and aborted results clear error without showing one.
+        harness.JsRuntime.OnInvoke = (_, _) => new StudioViewModel.UploadResult("empty", null, null);
+        await vm.UploadSelectedFileAsync();
+        Assert.Null(vm.UploadError);
+
+        harness.JsRuntime.OnInvoke = (_, _) => new StudioViewModel.UploadResult("aborted", null, null);
+        await vm.UploadSelectedFileAsync();
+        Assert.Null(vm.UploadError);
+    }
+
+    [Fact]
+    public async Task UploadSelectedFileAsync_OnSuccess_SelectsUploadedTrackAndQueuesScroll()
+    {
+        using var harness = new StudioTestHarness();
+        var track = harness.Workspace.AddWaveTrack("uploaded.wav", seconds: 0.5);
+        harness.JsRuntime.OnInvoke = (id, _) =>
+            id == "soundChanger.uploadSelectedFile"
+                ? new StudioViewModel.UploadResult("ok", track.Id, null)
+                : null;
+        var vm = harness.ViewModel;
+
+        await vm.UploadSelectedFileAsync();
+
+        Assert.Null(vm.UploadError);
+        Assert.Equal(track.Id, vm.CurrentTrack?.Id);
+        Assert.True(vm.PendingScrollToEditor);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_WhenBusyAndTrackNotLoaded_SetsErrorWithoutClearingNavigation()
+    {
+        var gate = new TaskCompletionSource<IReadOnlyList<YoutubeVideo>>();
+        using var harness = new StudioTestHarness()
+            .WithDownloader(d => d.OnSearch = (_, _) => gate.Task);
+        var vm = harness.ViewModel;
+        vm.YoutubeSearchQuery = "ambient";
+
+        var searchTask = vm.SearchYoutubeAsync();
+        Assert.True(vm.IsBusy);
+
+        var handled = await vm.InitializeAsync("dQw4w9WgXcQ");
+
+        Assert.False(handled);
+        Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceBusyMessage, vm.YoutubeSearchError);
+
+        gate.SetResult([]);
+        await searchTask;
     }
 
     [Fact]

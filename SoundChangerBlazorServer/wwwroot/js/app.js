@@ -6,6 +6,7 @@
 
 (() => {
   let dragAndDropInitialized = false;
+  let activeUploadController = null;
 
   function initDragAndDrop() {
     if (dragAndDropInitialized) {
@@ -19,14 +20,21 @@
 
     const dragOver = (event) => {
       const label = event.target?.closest?.('.file-input-label');
+      const input = label?.querySelector('.file-input');
+      const canDrop = Boolean(label && input && !input.disabled);
       if (isFileDrag(event)) {
         event.preventDefault();
         if (event.dataTransfer) {
-          event.dataTransfer.dropEffect = label ? 'copy' : 'none';
+          event.dataTransfer.dropEffect = canDrop ? 'copy' : 'none';
         }
       }
 
       if (!label) {
+        return;
+      }
+
+      if (!canDrop) {
+        label.classList.remove('drag-over');
         return;
       }
 
@@ -61,12 +69,14 @@
       label.classList.remove('drag-over');
 
       const input = label.querySelector('.file-input');
-      if (!input || !event.dataTransfer?.files?.length) {
+      if (!input || input.disabled || !event.dataTransfer?.files?.length) {
         return;
       }
 
       const dt = new DataTransfer();
-      dt.items.add(event.dataTransfer.files[0]);
+      for (const file of event.dataTransfer.files) {
+        dt.items.add(file);
+      }
       input.files = dt.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     };
@@ -94,6 +104,92 @@
       const element = document.getElementById(elementId);
       if (element) {
         element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+
+    async uploadSelectedFile(inputId, antiforgeryToken, maxUploadBytes) {
+      const input = document.getElementById(inputId);
+      const files = input?.files ? Array.from(input.files) : [];
+      if (input) {
+        input.value = '';
+      }
+
+      if (files.length === 0) {
+        return { status: 'empty' };
+      }
+
+      if (files.length > 1) {
+        return { status: 'error', error: 'Please upload one audio file at a time.' };
+      }
+
+      const file = files[0];
+      if (file.size <= 0) {
+        return {
+          status: 'error',
+          error: 'Could not read this audio file. Make sure it is a valid, uncorrupted audio track.'
+        };
+      }
+
+      if (maxUploadBytes > 0 && file.size > maxUploadBytes) {
+        const limitMb = Math.round(maxUploadBytes / 1024 / 1024);
+        return {
+          status: 'error',
+          error: `Files larger than ${limitMb} MB are not supported.`
+        };
+      }
+
+      activeUploadController?.abort();
+      const controller = new AbortController();
+      activeUploadController = controller;
+
+      try {
+        const response = await fetch('/media/upload', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'RequestVerificationToken': antiforgeryToken || '',
+            'X-File-Name': encodeURIComponent(file.name),
+            'Content-Type': 'application/octet-stream'
+          },
+          body: file,
+          signal: controller.signal
+        });
+
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch {
+          payload = null;
+        }
+
+        if (response.ok && payload && payload.trackId > 0) {
+          return { status: 'ok', trackId: payload.trackId };
+        }
+
+        return {
+          status: 'error',
+          error: payload?.error || 'Could not open the selected file. Please choose a valid audio file.'
+        };
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return { status: 'aborted' };
+        }
+
+        return {
+          status: 'error',
+          error: 'Could not upload the selected file. Please try again.'
+        };
+      } finally {
+        if (activeUploadController === controller) {
+          activeUploadController = null;
+        }
+      }
+    },
+
+    abortUpload() {
+      if (activeUploadController) {
+        activeUploadController.abort();
+        activeUploadController = null;
       }
     }
   };

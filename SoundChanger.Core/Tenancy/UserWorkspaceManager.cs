@@ -14,6 +14,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
     private const int KeyLockStripeCount = 64;
     private const string TombstoneMarker = ".deleting-";
+    private static readonly TimeSpan DefaultGuestRevocationTtl = TimeSpan.FromDays(7);
     public const string UnknownClientIpKey = "unknown";
 
     private readonly string _baseRootPath;
@@ -23,6 +24,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _activeMigrationTombstones = new(PathComparer);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _revokedGuestKeys = new(StringComparer.Ordinal);
     private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
     private readonly Lock _globalCapacityLock = new();
     private readonly Lock _guestCreationLock = new();
@@ -136,6 +138,27 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return false;
     }
 
+    public bool IsGuestKeyRevoked(string workspaceKey)
+    {
+        if (!WorkspaceKey.IsValid(workspaceKey) || !WorkspaceKey.IsGuest(workspaceKey))
+        {
+            return false;
+        }
+
+        if (!_revokedGuestKeys.TryGetValue(workspaceKey, out var expiresUtc))
+        {
+            return false;
+        }
+
+        if (expiresUtc > _timeProvider.GetUtcNow())
+        {
+            return true;
+        }
+
+        _revokedGuestKeys.TryRemove(workspaceKey, out _);
+        return false;
+    }
+
     public string? ResolveFilePath(string workspaceKey, string fileName)
     {
         if (!WorkspaceKey.IsValid(workspaceKey)
@@ -202,6 +225,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 }
 
                 _workspaces.TryRemove(guestWorkspaceKey, out guestWorkspace);
+                _revokedGuestKeys[guestWorkspaceKey] = _timeProvider.GetUtcNow().Add(GetGuestRevocationTtl());
                 if (guestWorkspace is not null)
                 {
                     guestSnapshot = guestWorkspace.Library.Snapshot();
@@ -230,12 +254,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 .Where(static t => t.Kind != AudioFileKind.Converted)
                 .ToList();
 
-            var shouldDeleteSourceDirectory = false;
             try
             {
                 if (userTracksToImport.Count == 0)
                 {
-                    shouldDeleteSourceDirectory = true;
                     return new GuestAdoptionResult(0, 0, 0, notifyMoved);
                 }
 
@@ -244,11 +266,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
                 userWorkspace.MarkActive();
 
-                var (allMigrated, result) = MoveGuestContentsIntoUserWorkspace(
+                var result = MoveGuestContentsIntoUserWorkspace(
                     userTracksToImport,
                     migrationSourceRoot,
                     userWorkspace);
-                shouldDeleteSourceDirectory = allMigrated;
                 userWorkspace.NotifyStorageChanged();
                 return new GuestAdoptionResult(
                     result.FilesMoved,
@@ -258,16 +279,18 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
             finally
             {
-                if (detachedToTombstone && migrationSourceRoot is not null)
+                // Always clean up the detached/revoked guest directory, even if migration
+                // failed partway through, so leftover files cannot linger on disk.
+                try
                 {
-                    try
+                    if (migrationSourceRoot is not null)
                     {
-                        if (shouldDeleteSourceDirectory)
-                        {
-                            TryDeleteDirectory(migrationSourceRoot);
-                        }
+                        TryDeleteDirectory(migrationSourceRoot);
                     }
-                    finally
+                }
+                finally
+                {
+                    if (detachedToTombstone && migrationSourceRoot is not null)
                     {
                         _activeMigrationTombstones.TryRemove(Path.GetFullPath(migrationSourceRoot), out _);
                     }
@@ -339,6 +362,14 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             foreach (var tombstone in tombstonesToDelete)
             {
                 TryDeleteDirectory(tombstone);
+            }
+
+            foreach (var (revokedKey, expiresUtc) in _revokedGuestKeys)
+            {
+                if (expiresUtc <= now)
+                {
+                    _revokedGuestKeys.TryRemove(revokedKey, out _);
+                }
             }
 
             return removedCount;
@@ -457,6 +488,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
     }
+
+    private TimeSpan GetGuestRevocationTtl() =>
+        TimeSpan.FromTicks(Math.Max(DefaultGuestRevocationTtl.Ticks, _limits.GuestMaxLifetime.Ticks));
 
     private static bool IsBusyForEviction(UserWorkspace workspace) =>
         workspace.JobState != AudioJobState.Idle || workspace.HasReservedPaths;
@@ -816,7 +850,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private static int GetKeyLockIndex(string workspaceKey) =>
         (int)((uint)StringComparer.Ordinal.GetHashCode(workspaceKey) % KeyLockStripeCount);
 
-    private static (bool AllFilesMigrated, GuestAdoptionResult Result) MoveGuestContentsIntoUserWorkspace(
+    private static GuestAdoptionResult MoveGuestContentsIntoUserWorkspace(
         IReadOnlyList<AudioFile> userTracksToImport,
         string? migrationSourceRoot,
         UserWorkspace userWorkspace)
@@ -835,7 +869,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         var remainingQuotaBytes = Math.Max(0, userWorkspace.QuotaBytes - userWorkspace.GetUsedBytes());
         var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
         var destinationReservations = new List<WriteReservation>();
-        var allFilesMigrated = true;
         var filesMoved = 0;
         var filesDroppedForQuota = 0;
         long bytesDroppedForQuota = 0;
@@ -906,7 +939,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
                         destReservation.Dispose();
-                        allFilesMigrated = false;
                         StorageFileHelper.TryDeleteFile(destinationPath);
                         CoreDiagnostics.Warn(
                             $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: {ex.Message}",
@@ -945,7 +977,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 userWorkspace.AudioService.ImportTracks(imported);
             }
 
-            return (allFilesMigrated, adoptionResult);
+            return adoptionResult;
         }
         finally
         {

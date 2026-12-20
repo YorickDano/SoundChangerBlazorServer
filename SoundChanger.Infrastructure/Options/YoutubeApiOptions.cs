@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using SoundChanger.Core.Services;
 
 namespace SoundChanger.Infrastructure.Options;
@@ -17,6 +18,7 @@ public sealed class YoutubeApiOptions
     /// (100 units each), resetting at midnight America/Los_Angeles.
     /// Set to 0 to disable the local budget guard.
     /// </summary>
+    [Range(0, 10_000_000)]
     public int DailySearchQuotaUnits { get; set; } = DefaultDailySearchQuotaUnits;
 
     public static void EnsureValidSearchQueryLength(string trimmedQuery)
@@ -37,17 +39,5 @@ public sealed class YoutubeApiOptions
         }
 
         return ApiKey;
-    }
-
-    public bool IsValid(out string? error)
-    {
-        if (DailySearchQuotaUnits < 0 || DailySearchQuotaUnits > 10_000_000)
-        {
-            error = $"{SectionName}:{nameof(DailySearchQuotaUnits)} must be between 0 and 10000000.";
-            return false;
-        }
-
-        error = null;
-        return true;
     }
 }

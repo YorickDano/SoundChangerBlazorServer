@@ -1,5 +1,4 @@
 using System.Threading.RateLimiting;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
@@ -9,25 +8,17 @@ namespace SoundChangerBlazorServer.Security;
 /// <summary>
 /// Rate limits interactive Blazor actions. These run over the SignalR circuit,
 /// so ASP.NET Core's HTTP rate-limiting middleware never sees them.
-/// Uses token-bucket limiters stored in bounded per-action caches so boundary
-/// double-bursts are prevented, RetryAfter is always exact, and idle caller
-/// entries are automatically evicted.
+/// Backed by <see cref="PartitionedRateLimiter"/> token buckets whose shared
+/// heartbeat replenishes tokens and evicts idle partitions automatically.
 /// </summary>
 public sealed class ActionRateLimiter : IDisposable
 {
-    public const int DefaultMaxCallersPerAction = 10_000;
     public const string UnknownIpCallerKey = "ip:unknown";
 
-    private readonly Dictionary<RateLimitedAction, CallerBucketCache>? _caches;
-    private readonly Dictionary<RateLimitedAction, TokenBucketRateLimiter>? _globalLimiters;
-    private readonly CallerBucketCache? _guestSearchCache;
+    private readonly PartitionedRateLimiter<CallerPartitionKey>? _callerLimiter;
+    private readonly PartitionedRateLimiter<RateLimitedAction>? _globalLimiter;
 
     public ActionRateLimiter(IOptions<RateLimitOptions> options)
-        : this(options, DefaultMaxCallersPerAction)
-    {
-    }
-
-    internal ActionRateLimiter(IOptions<RateLimitOptions> options, int maxCallersPerAction)
     {
         ArgumentNullException.ThrowIfNull(options);
         var value = options.Value;
@@ -36,22 +27,15 @@ public sealed class ActionRateLimiter : IDisposable
             return;
         }
 
-        var callerCap = Math.Max(1, maxCallersPerAction);
-        _caches = new Dictionary<RateLimitedAction, CallerBucketCache>
-        {
-            [RateLimitedAction.Search] = new(value.Search, callerCap),
-            [RateLimitedAction.Download] = new(value.Download, callerCap),
-            [RateLimitedAction.Upload] = new(value.Upload, callerCap),
-            [RateLimitedAction.Process] = new(value.Process, callerCap)
-        };
-        _guestSearchCache = new CallerBucketCache(value.GuestSearch, callerCap);
-        _globalLimiters = new Dictionary<RateLimitedAction, TokenBucketRateLimiter>
-        {
-            [RateLimitedAction.Search] = CreateTokenBucket(value.GlobalSearch),
-            [RateLimitedAction.Download] = CreateTokenBucket(value.GlobalDownload),
-            [RateLimitedAction.Upload] = CreateTokenBucket(value.GlobalUpload),
-            [RateLimitedAction.Process] = CreateTokenBucket(value.GlobalProcess)
-        };
+        _callerLimiter = PartitionedRateLimiter.Create<CallerPartitionKey, CallerPartitionKey>(
+            key => RateLimitPartition.GetTokenBucketLimiter(
+                key,
+                k => CreateBucketOptions(ResolveCallerRule(value, k))));
+
+        _globalLimiter = PartitionedRateLimiter.Create<RateLimitedAction, RateLimitedAction>(
+            action => RateLimitPartition.GetTokenBucketLimiter(
+                action,
+                a => CreateBucketOptions(ResolveGlobalRule(value, a))));
     }
 
     /// <summary>
@@ -62,36 +46,26 @@ public sealed class ActionRateLimiter : IDisposable
     {
         ArgumentNullException.ThrowIfNull(caller);
 
-        if (_caches is null)
+        if (_callerLimiter is null || _globalLimiter is null)
         {
             return;
         }
 
-        var cache = action == RateLimitedAction.Search && !caller.IsAuthenticated && _guestSearchCache is not null
-            ? _guestSearchCache
-            : _caches[action];
-        var callerKey = GetCallerKey(caller);
-        var limiter = cache.GetOrCreate(callerKey);
-
-        limiter.TryReplenish();
-        using var lease = limiter.AttemptAcquire();
-        if (!lease.IsAcquired)
+        var key = new CallerPartitionKey(action, !caller.IsAuthenticated, GetCallerKey(caller));
+        using var callerLease = _callerLimiter.AttemptAcquire(key);
+        if (!callerLease.IsAcquired)
         {
-            TimeSpan? retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
+            TimeSpan? retryAfter = callerLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
             throw UserFacingException.RateLimited(retryAfter);
         }
 
         // Enforce process-wide action cap after the per-caller check so an already-limited
         // caller cannot burn global tokens meant for other users.
-        if (_globalLimiters is not null && _globalLimiters.TryGetValue(action, out var globalLimiter))
+        using var globalLease = _globalLimiter.AttemptAcquire(action);
+        if (!globalLease.IsAcquired)
         {
-            globalLimiter.TryReplenish();
-            using var globalLease = globalLimiter.AttemptAcquire();
-            if (!globalLease.IsAcquired)
-            {
-                TimeSpan? retryAfter = globalLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-                throw UserFacingException.RateLimited(retryAfter);
-            }
+            TimeSpan? retryAfter = globalLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
+            throw UserFacingException.RateLimited(retryAfter);
         }
     }
 
@@ -113,47 +87,36 @@ public sealed class ActionRateLimiter : IDisposable
 
     public void Dispose()
     {
-        if (_caches is null)
-        {
-            return;
-        }
-
-        foreach (var cache in _caches.Values)
-        {
-            cache.Dispose();
-        }
-
-        _guestSearchCache?.Dispose();
-
-        if (_globalLimiters is not null)
-        {
-            foreach (var limiter in _globalLimiters.Values)
-            {
-                limiter.Dispose();
-            }
-        }
+        _callerLimiter?.Dispose();
+        _globalLimiter?.Dispose();
     }
 
-    private static TokenBucketRateLimiter CreateTokenBucket(RateLimitRule? rule)
-    {
-        var schedule = ComputeBucketSchedule(rule);
-        return new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+    private static RateLimitRule? ResolveCallerRule(RateLimitOptions options, CallerPartitionKey key) =>
+        key.Action switch
         {
-            TokenLimit = schedule.TokenLimit,
-            TokensPerPeriod = schedule.TokensPerPeriod,
-            ReplenishmentPeriod = schedule.ReplenishmentPeriod,
-            QueueLimit = 0,
-            AutoReplenishment = false
-        });
-    }
+            RateLimitedAction.Search when key.IsGuest => options.GuestSearch,
+            RateLimitedAction.Search => options.Search,
+            RateLimitedAction.Download => options.Download,
+            RateLimitedAction.Upload => options.Upload,
+            RateLimitedAction.Process => options.Process,
+            _ => null
+        };
 
-    private static (int TokenLimit, int TokensPerPeriod, TimeSpan ReplenishmentPeriod, TimeSpan SlidingExpiration)
-        ComputeBucketSchedule(RateLimitRule? rule)
+    private static RateLimitRule? ResolveGlobalRule(RateLimitOptions options, RateLimitedAction action) =>
+        action switch
+        {
+            RateLimitedAction.Search => options.GlobalSearch,
+            RateLimitedAction.Download => options.GlobalDownload,
+            RateLimitedAction.Upload => options.GlobalUpload,
+            RateLimitedAction.Process => options.GlobalProcess,
+            _ => null
+        };
+
+    private static TokenBucketRateLimiterOptions CreateBucketOptions(RateLimitRule? rule)
     {
         var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
-        var windowSeconds = Math.Max(1, effectiveRule.WindowSeconds);
+        var window = TimeSpan.FromSeconds(Math.Max(1, effectiveRule.WindowSeconds));
         var tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
-        var window = TimeSpan.FromSeconds(windowSeconds);
 
         // Spread replenishment smoothly across the window (1 token per Window/PermitLimit,
         // floored at 50 ms for high-rate rules) so callers cannot double-burst at window boundaries.
@@ -171,65 +134,18 @@ public sealed class ActionRateLimiter : IDisposable
             tokensPerPeriod = Math.Max(1, (int)Math.Ceiling(tokenLimit / (window.TotalMilliseconds / 50.0)));
         }
 
-        return (tokenLimit, tokensPerPeriod, replenishmentPeriod, window + TimeSpan.FromMinutes(1));
+        return new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = tokenLimit,
+            TokensPerPeriod = tokensPerPeriod,
+            ReplenishmentPeriod = replenishmentPeriod,
+            QueueLimit = 0,
+            AutoReplenishment = false
+        };
     }
 
-    private sealed class CallerBucketCache : IDisposable
-    {
-        private readonly Lock _createLock = new();
-        private readonly MemoryCache _cache;
-        private readonly int _maxCallers;
-        private readonly RateLimitRule? _rule;
-        private readonly TimeSpan _slidingExpiration;
-
-        public CallerBucketCache(RateLimitRule? rule, int maxCallers)
-        {
-            _rule = rule;
-            _maxCallers = maxCallers;
-            _slidingExpiration = ComputeBucketSchedule(rule).SlidingExpiration;
-            _cache = new MemoryCache(new MemoryCacheOptions
-            {
-                SizeLimit = maxCallers
-            });
-        }
-
-        public TokenBucketRateLimiter GetOrCreate(string callerKey)
-        {
-            if (_cache.TryGetValue(callerKey, out TokenBucketRateLimiter? existing) && existing is not null)
-            {
-                return existing;
-            }
-
-            lock (_createLock)
-            {
-                if (_cache.TryGetValue(callerKey, out existing) && existing is not null)
-                {
-                    return existing;
-                }
-
-                if (_cache.Count >= _maxCallers)
-                {
-                    // Ensure at least one entry is removed even when _maxCallers is small.
-                    var compactRatio = Math.Clamp(Math.Max(0.1, 1.0 / _maxCallers + 1e-6), 0.1, 1.0);
-                    _cache.Compact(compactRatio);
-                }
-
-                // AutoReplenishment = false avoids allocating a Timer per caller and lets us
-                // replenish on demand without disposal races when entries are evicted.
-                var created = CreateTokenBucket(_rule);
-
-                var entryOptions = new MemoryCacheEntryOptions
-                {
-                    SlidingExpiration = _slidingExpiration,
-                    Size = 1
-                };
-
-                _cache.Set(callerKey, created, entryOptions);
-
-                return created;
-            }
-        }
-
-        public void Dispose() => _cache.Dispose();
-    }
+    private readonly record struct CallerPartitionKey(
+        RateLimitedAction Action,
+        bool IsGuest,
+        string CallerKey);
 }

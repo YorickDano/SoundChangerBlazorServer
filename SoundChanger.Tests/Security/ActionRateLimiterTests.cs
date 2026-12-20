@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Net;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
@@ -100,14 +101,18 @@ public class ActionRateLimiterTests
     }
 
     [Fact]
-    public void RateLimitOptions_IsValid_RejectsInvalidRulesWhenEnabled()
+    public void RateLimitOptions_Validation_RejectsInvalidRulesWhenEnabled()
     {
-        Assert.True(new RateLimitOptions().IsValid(out _));
-        Assert.True(new RateLimitOptions { Enabled = false, Search = new RateLimitRule { PermitLimit = 0, WindowSeconds = 0 } }.IsValid(out _));
+        Assert.True(IsValid(new RateLimitOptions()));
+        Assert.True(IsValid(new RateLimitOptions { Enabled = false, Search = new RateLimitRule { PermitLimit = 0, WindowSeconds = 0 } }));
 
-        Assert.False(new RateLimitOptions { Search = new RateLimitRule { PermitLimit = 0, WindowSeconds = 60 } }.IsValid(out _));
-        Assert.False(new RateLimitOptions { Upload = new RateLimitRule { PermitLimit = 5, WindowSeconds = 0 } }.IsValid(out _));
+        Assert.False(IsValid(new RateLimitOptions { Search = new RateLimitRule { PermitLimit = 0, WindowSeconds = 60 } }));
+        Assert.False(IsValid(new RateLimitOptions { Upload = new RateLimitRule { PermitLimit = 5, WindowSeconds = 0 } }));
+        Assert.False(IsValid(new RateLimitOptions { Download = null! }));
     }
+
+    private static bool IsValid(RateLimitOptions options) =>
+        Validator.TryValidateObject(options, new ValidationContext(options), [], validateAllProperties: true);
 
     [Fact]
     public void EnsureAllowed_HandlesManyDistinctCallersWithoutThrowing()
@@ -118,29 +123,6 @@ public class ActionRateLimiterTests
         {
             limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot($"198.51.100.{i}"));
         }
-    }
-
-    [Fact]
-    public void EnsureAllowed_StillEnforcesLimitAfterCacheReachesCapacity()
-    {
-        using var limiter = new ActionRateLimiter(
-            Options.Create(new RateLimitOptions
-            {
-                Enabled = true,
-                Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 },
-                GuestSearch = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 }
-            }),
-            maxCallersPerAction: 4);
-
-        for (var i = 0; i < 10; i++)
-        {
-            limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot($"198.51.100.{i}"));
-        }
-
-        var latestCaller = TestUsers.GuestSnapshot("198.51.100.99");
-        limiter.EnsureAllowed(RateLimitedAction.Search, latestCaller);
-        Assert.Throws<UserFacingException>(() =>
-            limiter.EnsureAllowed(RateLimitedAction.Search, latestCaller));
     }
 
     [Fact]

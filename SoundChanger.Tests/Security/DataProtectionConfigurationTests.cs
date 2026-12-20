@@ -17,13 +17,14 @@ namespace SoundChanger.Tests.Security;
 public class DataProtectionConfigurationTests
 {
     [Fact]
-    public void AddSoundChanger_WithoutCertificate_MarksKeysUnencryptedConsistentlyAcrossPlatforms()
+    public void AddSoundChanger_WithoutCertificate_StoresKeysUnencryptedConsistentlyAcrossPlatforms()
     {
         using var dir = new TestDirectory();
+        var keysPath = dir.GetFilePath("keys");
         var config = BuildConfig(new Dictionary<string, string?>
         {
             ["Storage:AudioPath"] = dir.SubDirectory("audio"),
-            ["DataProtection:KeysPath"] = dir.GetFilePath("keys"),
+            ["DataProtection:KeysPath"] = keysPath,
             ["Storage:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
@@ -32,9 +33,16 @@ public class DataProtectionConfigurationTests
         services.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath));
 
         using var provider = services.BuildServiceProvider();
-        var diagnostics = provider.GetRequiredService<DataProtectionDiagnostics>();
+        var protector = provider.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector("SoundChanger.Test");
 
-        Assert.True(diagnostics.KeysUnencrypted);
+        var ciphertext = protector.Protect("secret-token-value");
+        Assert.Equal("secret-token-value", protector.Unprotect(ciphertext));
+
+        var keyFiles = Directory.GetFiles(keysPath, "key-*.xml");
+        Assert.NotEmpty(keyFiles);
+        var keyXml = File.ReadAllText(keyFiles[0]);
+        Assert.DoesNotContain("encryptedSecret", keyXml, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -71,9 +79,6 @@ public class DataProtectionConfigurationTests
         services.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath));
 
         using var provider = services.BuildServiceProvider();
-        var diagnostics = provider.GetRequiredService<DataProtectionDiagnostics>();
-        Assert.False(diagnostics.KeysUnencrypted);
-
         var protector = provider.GetRequiredService<IDataProtectionProvider>()
             .CreateProtector("SoundChanger.Test");
 

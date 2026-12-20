@@ -1,10 +1,10 @@
+using System.ComponentModel.DataAnnotations;
 using System.Net;
 using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.Extensions.Options;
 
 namespace SoundChangerBlazorServer.Security;
 
-public sealed class ReverseProxyOptions
+public sealed class ReverseProxyOptions : IValidatableObject
 {
     public const string SectionName = "ReverseProxy";
 
@@ -17,6 +17,7 @@ public sealed class ReverseProxyOptions
     /// </summary>
     public bool RejectUnconfiguredForwardedHeaders { get; set; }
 
+    [Range(1, 16)]
     public int ForwardLimit { get; set; } = 1;
 
     public string[] KnownProxies { get; set; } = [];
@@ -141,25 +142,17 @@ public sealed class ReverseProxyOptions
 
         return true;
     }
-}
 
-public sealed class ReverseProxyOptionsValidator : IValidateOptions<ReverseProxyOptions>
-{
-    public ValidateOptionsResult Validate(string? name, ReverseProxyOptions options)
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (!options.Enabled)
+        if (!Enabled)
         {
-            return ValidateOptionsResult.Success;
+            yield break;
         }
 
-        if (options.ForwardLimit < 1)
+        if (!TryParseEndpoints(out _, out _, out var error))
         {
-            return ValidateOptionsResult.Fail(
-                $"{ReverseProxyOptions.SectionName}:{nameof(ReverseProxyOptions.ForwardLimit)} must be at least 1.");
+            yield return new ValidationResult(error!, [nameof(KnownProxies), nameof(KnownNetworks)]);
         }
-
-        return options.TryParseEndpoints(out _, out _, out var error)
-            ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail(error!);
     }
 }

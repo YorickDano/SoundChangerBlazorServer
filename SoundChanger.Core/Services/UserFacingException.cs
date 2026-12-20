@@ -27,6 +27,8 @@ public class UserFacingException : Exception
 
     public TimeSpan? RetryAfter { get; init; }
 
+    public bool IsPayloadTooLarge { get; init; }
+
     public static UserFacingException UnreadableAudio() =>
         new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.");
 
@@ -60,7 +62,10 @@ public class UserFacingException : Exception
     public static UserFacingException UploadTooLarge(long limitBytes) =>
         new(string.Create(
             CultureInfo.InvariantCulture,
-            $"Files larger than {ToMegabytes(limitBytes):F0} MB are not supported."));
+            $"Files larger than {ToMegabytes(limitBytes):F0} MB are not supported."))
+        {
+            IsPayloadTooLarge = true
+        };
 
     public static UserFacingException WavTooLarge(long maxSafeBytes) =>
         new(string.Create(

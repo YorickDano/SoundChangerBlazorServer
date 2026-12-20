@@ -35,6 +35,8 @@ internal sealed class FakeJsRuntime : IJSRuntime
         InvokeAsync<TValue>(identifier, CancellationToken.None, args);
 #pragma warning restore BL0016
 
+    public Func<string, object?[]?, object?>? OnInvoke { get; set; }
+
     public ValueTask<TValue> InvokeAsync<TValue>(
         string identifier,
         CancellationToken cancellationToken,
@@ -43,6 +45,11 @@ internal sealed class FakeJsRuntime : IJSRuntime
         lock (_sync)
         {
             _invocations.Add(new JsInvocation(identifier, args));
+        }
+
+        if (OnInvoke is not null && OnInvoke(identifier, args) is TValue result)
+        {
+            return ValueTask.FromResult(result);
         }
 
         return ValueTask.FromResult(default(TValue)!);

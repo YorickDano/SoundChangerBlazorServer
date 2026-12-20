@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Tenancy;
@@ -39,6 +40,16 @@ public static class GoogleSignInHandler
         }
 
         var email = identity.FindFirst(ClaimTypes.Email)?.Value;
+        if (!IsEmailVerified(context.User))
+        {
+            logger?.LogWarning(
+                "Google sign-in denied: email address is not verified (email: {EmailSummary}).",
+                LogRedaction.Summarize(email));
+            context.HttpContext.Items[DeniedReasonItemKey] = true;
+            context.Fail("Google account email is not verified.");
+            return;
+        }
+
         string? avatarUrl = null;
         if (context.User.ValueKind == JsonValueKind.Object
             && context.User.TryGetProperty("picture", out var pictureElement)
@@ -113,7 +124,48 @@ public static class GoogleSignInHandler
 
         // Always delete sc_ws on sign-in so the browser cleanly switches to sc_auth
         // even if the Google challenge did not originate via /auth/google/login.
-        GuestWorkspaceCookie.Delete(context.HttpContext);
+        var isDevelopment = context.HttpContext.RequestServices
+            .GetService<IHostEnvironment>()?.IsDevelopment() == true;
+        GuestWorkspaceCookie.Delete(context.HttpContext, isDevelopment);
+    }
+
+    public static async Task ValidateCookiePrincipalAsync(CookieValidatePrincipalContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var accessOptions = context.HttpContext.RequestServices
+            .GetRequiredService<IOptions<AccessOptions>>()
+            .Value;
+
+        var email = context.Principal?.FindFirstValue(ClaimTypes.Email);
+        if (accessOptions.IsEmailAllowed(email))
+        {
+            return;
+        }
+
+        var logger = context.HttpContext.RequestServices
+            .GetService<ILoggerFactory>()
+            ?.CreateLogger(typeof(GoogleSignInHandler));
+        logger?.LogWarning(
+            "Revoking session cookie: account is no longer on the allowed list (email: {EmailSummary}).",
+            LogRedaction.Summarize(email));
+
+        context.RejectPrincipal();
+        await context.HttpContext
+            .SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
+            .ConfigureAwait(false);
+    }
+
+    private static bool IsEmailVerified(JsonElement user)
+    {
+        if (user.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        // OIDC/v3 userinfo returns "email_verified"; Google OAuth v2 userinfo returns "verified_email".
+        return (user.TryGetProperty("email_verified", out var oidcVerified) && oidcVerified.ValueKind == JsonValueKind.True)
+            || (user.TryGetProperty("verified_email", out var v2Verified) && v2Verified.ValueKind == JsonValueKind.True);
     }
 
     public static Task HandleRemoteFailureAsync(RemoteFailureContext context)

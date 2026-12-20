@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Options;
-
 namespace SoundChangerBlazorServer.Security;
 
 /// <summary>
@@ -21,41 +19,27 @@ public sealed class SecurityHeadersMiddleware
         "form-action 'self' https://accounts.google.com";
 
     private readonly RequestDelegate _next;
-    private readonly SecurityHeadersOptions _options;
 
-    public SecurityHeadersMiddleware(
-        RequestDelegate next,
-        IOptions<SecurityHeadersOptions>? options = null)
+    public SecurityHeadersMiddleware(RequestDelegate next)
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
-        _options = options?.Value ?? new SecurityHeadersOptions();
     }
 
     public Task InvokeAsync(HttpContext context)
     {
-        if (!_options.Enabled)
-        {
-            return _next(context);
-        }
-
         context.Response.OnStarting(static state =>
         {
-            var (httpContext, options) = ((HttpContext, SecurityHeadersOptions))state;
-            var headers = httpContext.Response.Headers;
+            var headers = ((HttpContext)state).Response.Headers;
 
             headers.TryAdd("X-Content-Type-Options", "nosniff");
             headers.TryAdd("Referrer-Policy", "no-referrer");
             // Override Antiforgery's default SAMEORIGIN with DENY to match frame-ancestors 'none'.
             headers["X-Frame-Options"] = "DENY";
             headers.TryAdd("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-
-            var cspHeader = options.CspReportOnly
-                ? "Content-Security-Policy-Report-Only"
-                : "Content-Security-Policy";
-            headers.TryAdd(cspHeader, ContentSecurityPolicyValue);
+            headers.TryAdd("Content-Security-Policy", ContentSecurityPolicyValue);
 
             return Task.CompletedTask;
-        }, (context, _options));
+        }, context);
 
         return _next(context);
     }

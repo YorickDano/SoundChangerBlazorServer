@@ -1,13 +1,13 @@
-using Microsoft.Extensions.Options;
+using System.ComponentModel.DataAnnotations;
 
 namespace SoundChangerBlazorServer.Security;
 
 /// <summary>
 /// Per-caller limits for expensive interactive actions (bound from the
 /// <c>RateLimits</c> section). Signed-in users are limited per account,
-/// guests per client IP (IPv6 per /64), since guest workspaces are free to recreate.
+/// guests per client IP (IPv6 per /56), since guest workspaces are free to recreate.
 /// </summary>
-public sealed class RateLimitOptions
+public sealed class RateLimitOptions : IValidatableObject
 {
     public const string SectionName = "RateLimits";
 
@@ -40,70 +40,55 @@ public sealed class RateLimitOptions
     /// <summary>Process-wide cap for audio processing/cut exports across all callers.</summary>
     public RateLimitRule GlobalProcess { get; set; } = new() { PermitLimit = 150, WindowSeconds = 600 };
 
-    public bool IsValid(out string? error)
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (!Enabled)
         {
-            error = null;
-            return true;
+            yield break;
         }
 
-        if (!ValidateRule(Search, nameof(Search), out error)
-            || !ValidateRule(GuestSearch, nameof(GuestSearch), out error)
-            || !ValidateRule(Download, nameof(Download), out error)
-            || !ValidateRule(Upload, nameof(Upload), out error)
-            || !ValidateRule(Process, nameof(Process), out error)
-            || !ValidateRule(GlobalSearch, nameof(GlobalSearch), out error)
-            || !ValidateRule(GlobalDownload, nameof(GlobalDownload), out error)
-            || !ValidateRule(GlobalUpload, nameof(GlobalUpload), out error)
-            || !ValidateRule(GlobalProcess, nameof(GlobalProcess), out error))
+        var rules = new (RateLimitRule? Rule, string Name)[]
         {
-            return false;
-        }
+            (Search, nameof(Search)),
+            (GuestSearch, nameof(GuestSearch)),
+            (Download, nameof(Download)),
+            (Upload, nameof(Upload)),
+            (Process, nameof(Process)),
+            (GlobalSearch, nameof(GlobalSearch)),
+            (GlobalDownload, nameof(GlobalDownload)),
+            (GlobalUpload, nameof(GlobalUpload)),
+            (GlobalProcess, nameof(GlobalProcess))
+        };
 
-        error = null;
-        return true;
-    }
-
-    private static bool ValidateRule(RateLimitRule? rule, string name, out string? error)
-    {
-        if (rule is null)
+        foreach (var (rule, name) in rules)
         {
-            error = $"{SectionName}:{name} must be configured when {SectionName}:Enabled is true.";
-            return false;
-        }
+            if (rule is null)
+            {
+                yield return new ValidationResult(
+                    $"{SectionName}:{name} must be configured when {SectionName}:Enabled is true.",
+                    [name]);
+                continue;
+            }
 
-        if (rule.PermitLimit < 1)
-        {
-            error = $"{SectionName}:{name}:{nameof(RateLimitRule.PermitLimit)} must be at least 1.";
-            return false;
+            var ruleResults = new List<ValidationResult>();
+            if (!Validator.TryValidateObject(rule, new ValidationContext(rule), ruleResults, validateAllProperties: true))
+            {
+                foreach (var result in ruleResults)
+                {
+                    yield return new ValidationResult(
+                        $"{SectionName}:{name}: {result.ErrorMessage}",
+                        [name]);
+                }
+            }
         }
-
-        if (rule.WindowSeconds < 1)
-        {
-            error = $"{SectionName}:{name}:{nameof(RateLimitRule.WindowSeconds)} must be at least 1.";
-            return false;
-        }
-
-        error = null;
-        return true;
     }
 }
 
 public sealed class RateLimitRule
 {
+    [Range(1, int.MaxValue)]
     public int PermitLimit { get; set; }
 
+    [Range(1, int.MaxValue)]
     public int WindowSeconds { get; set; }
-}
-
-public sealed class RateLimitOptionsValidator : IValidateOptions<RateLimitOptions>
-{
-    public ValidateOptionsResult Validate(string? name, RateLimitOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        return options.IsValid(out var error)
-            ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail(error ?? "RateLimits configuration is invalid.");
-    }
 }

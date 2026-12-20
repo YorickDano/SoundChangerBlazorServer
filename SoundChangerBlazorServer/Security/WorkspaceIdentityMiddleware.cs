@@ -10,9 +10,10 @@ namespace SoundChangerBlazorServer.Security;
 public sealed class WorkspaceIdentityMiddleware
 {
     private readonly RequestDelegate _next;
-    private readonly IDataProtector _protector;
+    private readonly ITimeLimitedDataProtector _protector;
     private readonly IUserWorkspaceManager _workspaceManager;
     private readonly WorkspaceOptions _workspaceOptions;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<WorkspaceIdentityMiddleware> _logger;
     private readonly bool _reverseProxyEnabled;
     private readonly bool _rejectUnconfiguredForwardedHeaders;
@@ -26,13 +27,17 @@ public sealed class WorkspaceIdentityMiddleware
         IOptions<WorkspaceOptions> workspaceOptions,
         ILogger<WorkspaceIdentityMiddleware> logger,
         IOptions<ReverseProxyOptions>? reverseProxyOptions = null,
-        IHostEnvironment? hostEnvironment = null)
+        IHostEnvironment? hostEnvironment = null,
+        TimeProvider? timeProvider = null)
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
-        _protector = dataProtectionProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
+        _protector = dataProtectionProvider
+            .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
+            .ToTimeLimitedDataProtector();
         _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
         _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _reverseProxyEnabled = reverseProxyOptions?.Value.Enabled == true;
         _rejectUnconfiguredForwardedHeaders = reverseProxyOptions?.Value.RejectUnconfiguredForwardedHeaders == true;
@@ -42,12 +47,6 @@ public sealed class WorkspaceIdentityMiddleware
     public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-
-        if (context.Request.Path.Equals("/health", StringComparison.OrdinalIgnoreCase))
-        {
-            await _next(context).ConfigureAwait(false);
-            return;
-        }
 
         var hasUnconfiguredForwardedHeader = CheckUnconfiguredProxyHeader(context);
         if (hasUnconfiguredForwardedHeader
@@ -72,8 +71,19 @@ public sealed class WorkspaceIdentityMiddleware
         }
         else
         {
-            var guestKey = GuestWorkspaceCookie.TryReadKey(context, _protector, _logger);
+            var guestKey = GuestWorkspaceCookie.TryReadKey(
+                context,
+                _protector,
+                out var expirationUtc,
+                _isDevelopment,
+                _logger);
+            if (guestKey is not null && _workspaceManager.IsGuestKeyRevoked(guestKey))
+            {
+                guestKey = null;
+            }
+
             var cookiesUnavailable = false;
+            var canSetCookie = !context.Response.HasStarted && !context.WebSockets.IsWebSocketRequest;
 
             if (guestKey is null)
             {
@@ -84,14 +94,25 @@ public sealed class WorkspaceIdentityMiddleware
                     cookiesUnavailable = true;
                 }
 
-                if (!context.Response.HasStarted && !context.WebSockets.IsWebSocketRequest)
+                if (canSetCookie)
                 {
                     GuestWorkspaceCookie.SetKey(
                         context,
                         _protector,
                         guestKey,
-                        _workspaceOptions.CookieLifetime);
+                        _workspaceOptions.CookieLifetime,
+                        _isDevelopment);
                 }
+            }
+            else if (canSetCookie
+                     && expirationUtc - _timeProvider.GetUtcNow() < _workspaceOptions.CookieLifetime / 2)
+            {
+                GuestWorkspaceCookie.SetKey(
+                    context,
+                    _protector,
+                    guestKey,
+                    _workspaceOptions.CookieLifetime,
+                    _isDevelopment);
             }
 
             AttachWorkspaceIdentity(context, guestKey, cookiesUnavailable);

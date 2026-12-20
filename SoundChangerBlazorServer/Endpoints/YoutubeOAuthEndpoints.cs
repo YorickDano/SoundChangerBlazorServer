@@ -8,13 +8,12 @@ public static class YoutubeOAuthEndpoints
 {
     private const string CallbackPath = "/oauthcallback";
 
-    public static IEndpointRouteBuilder MapYoutubeOAuthEndpoints(
-        this IEndpointRouteBuilder endpoints,
-        bool requireSignIn)
+    public static IEndpointRouteBuilder MapYoutubeOAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var connectRoute = endpoints.MapGet("/auth/youtube/connect", async (
+        endpoints.MapGet("/auth/youtube/connect", async (
             HttpContext httpContext,
             YoutubeOAuthFlowService flowService,
+            IHostEnvironment environment,
             CancellationToken cancellationToken) =>
         {
             var user = CurrentUserClaims.TryRead(httpContext.User);
@@ -39,30 +38,32 @@ public static class YoutubeOAuthEndpoints
                     OAuthCallbackFeedback.ReasonConfig));
             }
 
+            var isDevelopment = environment.IsDevelopment();
             httpContext.Response.Cookies.Append(
-                AuthConstants.YoutubeOAuthCookieName,
+                AuthConstants.GetYoutubeOAuthCookieName(isDevelopment),
                 challenge.ProtectedTicket,
-                CreateFlowCookieOptions(httpContext, challenge.TicketLifetime));
+                CreateFlowCookieOptions(httpContext, isDevelopment, challenge.TicketLifetime));
 
             return Results.Redirect(challenge.AuthorizationUrl);
         });
 
-        var callbackRoute = endpoints.MapGet(CallbackPath, async (
+        endpoints.MapGet(CallbackPath, async (
             string? code,
             string? state,
             string? error,
             HttpContext httpContext,
             YoutubeOAuthFlowService flowService,
+            IHostEnvironment environment,
             CancellationToken cancellationToken) =>
         {
-            httpContext.Request.Cookies.TryGetValue(
-                AuthConstants.YoutubeOAuthCookieName,
-                out var protectedCookie);
+            var isDevelopment = environment.IsDevelopment();
+            var cookieName = AuthConstants.GetYoutubeOAuthCookieName(isDevelopment);
+            httpContext.Request.Cookies.TryGetValue(cookieName, out var protectedCookie);
 
             // Always delete the one-time flow cookie immediately to prevent replay.
             httpContext.Response.Cookies.Delete(
-                AuthConstants.YoutubeOAuthCookieName,
-                CreateFlowCookieOptions(httpContext));
+                cookieName,
+                CreateFlowCookieOptions(httpContext, isDevelopment));
 
             var user = CurrentUserClaims.TryRead(httpContext.User);
             var currentUserId = user is { IsAuthenticated: true } ? user.UserId : null;
@@ -80,7 +81,7 @@ public static class YoutubeOAuthEndpoints
             return Results.Redirect(redirectUrl);
         });
 
-        var disconnectRoute = endpoints.MapPost("/auth/youtube/disconnect", async (
+        endpoints.MapPost("/auth/youtube/disconnect", async (
             HttpContext httpContext,
             IAntiforgery antiforgery,
             YoutubeOAuthFlowService flowService,
@@ -100,24 +101,21 @@ public static class YoutubeOAuthEndpoints
             return Results.Redirect(OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusDisconnected));
         }).RequireAuthorization(AuthConstants.AppAccessPolicyName);
 
-        if (requireSignIn)
-        {
-            connectRoute.RequireAuthorization(AuthConstants.AppAccessPolicyName);
-            callbackRoute.RequireAuthorization(AuthConstants.AppAccessPolicyName);
-        }
-
         return endpoints;
     }
 
     private static string BuildCallbackUri(HttpRequest request) =>
         $"{request.Scheme}://{request.Host}{request.PathBase}{CallbackPath}";
 
-    private static CookieOptions CreateFlowCookieOptions(HttpContext httpContext, TimeSpan? maxAge = null) =>
+    private static CookieOptions CreateFlowCookieOptions(
+        HttpContext httpContext,
+        bool isDevelopment,
+        TimeSpan? maxAge = null) =>
         new()
         {
             HttpOnly = true,
             SameSite = SameSiteMode.Lax,
-            Secure = httpContext.Request.IsHttps,
+            Secure = !isDevelopment || httpContext.Request.IsHttps,
             IsEssential = true,
             MaxAge = maxAge,
             Path = CallbackPath
