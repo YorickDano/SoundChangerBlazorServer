@@ -93,6 +93,14 @@ public static class GoogleSignInHandler
                 userWorkspaceKey,
                 cancellationToken).ConfigureAwait(false);
 
+            // Notify other guest tabs only after ASP.NET Core finishes SignInAsync and flushes
+            // Set-Cookie headers (sc_auth + sc_ws delete) so reloaded tabs pick up the new identity.
+            context.HttpContext.Response.OnCompleted(() =>
+            {
+                adoption.NotifyMoved();
+                return Task.CompletedTask;
+            });
+
             if (adoption.FilesDroppedForQuota > 0)
             {
                 logger?.LogInformation(

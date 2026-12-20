@@ -74,7 +74,6 @@ public class CutterViewModelTests
         Assert.NotNull(vm.StatusMessage);
         Assert.Single(vm.SavedCuts);
         Assert.Equal(vm.SavedCuts[0].Id, vm.NewestCutId);
-        Assert.Equal(vm.SavedCuts[0].FileNameWithoutExtension, vm.NewestCutFileName);
         Assert.True(File.Exists(vm.SavedCuts[0].FullPath));
         Assert.InRange(vm.SavedCuts[0].Duration.TotalSeconds, 1.45, 1.55);
     }

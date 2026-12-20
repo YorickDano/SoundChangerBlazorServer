@@ -28,6 +28,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly AudioLimitsOptions _limits;
     private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _activeMigrationTombstones = new(PathComparer);
     private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
     private readonly Lock _globalCapacityLock = new();
     private readonly Lock _guestCreationLock = new();
@@ -189,6 +190,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             UserWorkspace? guestWorkspace;
             IReadOnlyList<AudioFile> guestSnapshot = [];
             string? migrationSourceRoot = null;
+            var detachedToTombstone = false;
 
             // Keep key lock scope strictly O(1): check busy state, detach workspace, close, and rename directory.
             // All file moves/copies, track import, and tombstone deletion happen outside locks (CORE-06).
@@ -212,17 +214,26 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                 if (Directory.Exists(guestRootPath))
                 {
-                    migrationSourceRoot = TryMoveToTombstone(guestRootPath) ?? guestRootPath;
+                    var tombstone = TryMoveToTombstone(guestRootPath);
+                    if (tombstone is not null)
+                    {
+                        migrationSourceRoot = tombstone;
+                        detachedToTombstone = true;
+                        _activeMigrationTombstones[Path.GetFullPath(tombstone)] = 0;
+                    }
+                    else
+                    {
+                        migrationSourceRoot = guestRootPath;
+                    }
                 }
             }
 
-            // Notify any other open tabs on the old guest workspace to reload under the signed-in identity.
-            guestWorkspace?.NotifyMoved();
+            Action? notifyMoved = guestWorkspace is not null ? guestWorkspace.NotifyMoved : null;
 
             var hasGuestFiles = guestSnapshot.Count > 0 || migrationSourceRoot is not null;
             if (!hasGuestFiles)
             {
-                return default;
+                return new GuestAdoptionResult(0, 0, 0, notifyMoved);
             }
 
             var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
@@ -238,13 +249,27 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     cancellationToken);
                 shouldDeleteSourceDirectory = allMigrated;
                 userWorkspace.NotifyStorageChanged();
-                return result;
+                return new GuestAdoptionResult(
+                    result.FilesMoved,
+                    result.FilesDroppedForQuota,
+                    result.BytesDroppedForQuota,
+                    notifyMoved);
             }
             finally
             {
-                if (shouldDeleteSourceDirectory && migrationSourceRoot is not null)
+                if (detachedToTombstone && migrationSourceRoot is not null)
                 {
-                    TryDeleteDirectory(migrationSourceRoot);
+                    try
+                    {
+                        if (shouldDeleteSourceDirectory)
+                        {
+                            TryDeleteDirectory(migrationSourceRoot);
+                        }
+                    }
+                    finally
+                    {
+                        _activeMigrationTombstones.TryRemove(Path.GetFullPath(migrationSourceRoot), out _);
+                    }
                 }
             }
         }, cancellationToken);
@@ -299,8 +324,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     if (_workspaces.TryRemove(key, out var removed))
                     {
                         removed.Close();
-                        var targetToDelete = TryMoveToTombstone(removed.RootPath) ?? removed.RootPath;
-                        tombstonesToDelete.Add(targetToDelete);
+                        var tombstone = TryMoveToTombstone(removed.RootPath);
+                        if (tombstone is not null)
+                        {
+                            tombstonesToDelete.Add(tombstone);
+                        }
+
                         removedCount++;
                     }
                 }
@@ -337,7 +366,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 var name = directory.Name;
                 if (IsTombstoneDirectoryName(name))
                 {
-                    tombstonesToDelete.Add((directory.FullName, CountAsOrphan: false));
+                    if (!_activeMigrationTombstones.ContainsKey(Path.GetFullPath(directory.FullName)))
+                    {
+                        tombstonesToDelete.Add((directory.FullName, CountAsOrphan: false));
+                    }
+
                     continue;
                 }
 
@@ -361,7 +394,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
-                    detachedPath = TryMoveToTombstone(directory.FullName) ?? directory.FullName;
+                    detachedPath = TryMoveToTombstone(directory.FullName);
                 }
 
                 if (detachedPath is not null)
@@ -585,6 +618,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private bool TryEvictGuestWorkspace(string workspaceKey, out long freedBytes)
     {
         freedBytes = 0;
+        var removedWorkspace = false;
         string? tombstoneToDelete = null;
 
         var keyLock = GetKeyLock(workspaceKey);
@@ -606,18 +640,23 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             if (_workspaces.TryRemove(workspaceKey, out var removed))
             {
                 removed.Close();
-                tombstoneToDelete = TryMoveToTombstone(removed.RootPath) ?? removed.RootPath;
+                removedWorkspace = true;
+                tombstoneToDelete = TryMoveToTombstone(removed.RootPath);
             }
         }
 
-        if (tombstoneToDelete is null)
+        if (!removedWorkspace)
         {
             return false;
         }
 
         // Measure and delete the detached directory strictly outside the key lock (CORE-06).
-        freedBytes = StorageFileHelper.GetDirectorySizeBytes(tombstoneToDelete);
-        TryDeleteDirectory(tombstoneToDelete);
+        if (tombstoneToDelete is not null)
+        {
+            freedBytes = StorageFileHelper.GetDirectorySizeBytes(tombstoneToDelete);
+            TryDeleteDirectory(tombstoneToDelete);
+        }
+
         return true;
     }
 

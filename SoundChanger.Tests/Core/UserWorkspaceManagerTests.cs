@@ -382,6 +382,9 @@ public class UserWorkspaceManagerTests
         var userKey = WorkspaceKey.ForUser("google:clean-user");
         var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
 
+        // Moved notification is deferred until the HTTP sign-in response completes.
+        Assert.Equal(0, movedRaised);
+        result.NotifyMoved();
         Assert.Equal(1, movedRaised);
         Assert.Equal(1, result.FilesMoved);
         Assert.Equal(0, result.FilesDroppedForQuota);

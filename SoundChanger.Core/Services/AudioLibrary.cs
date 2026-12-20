@@ -227,10 +227,14 @@ public sealed class AudioLibrary
 
     /// <summary>
     /// Removes the track with <paramref name="id"/> (and any <see cref="AudioFileKind.Converted"/>
-    /// children whose <see cref="AudioFile.ParentId"/> matches it) and returns file paths that are
-    /// no longer referenced by any remaining library entry.
+    /// children whose <see cref="AudioFile.ParentId"/> matches it), invokes <paramref name="beforeNotify"/>
+    /// with unreferenced file paths outside the lock so disk deletions complete before
+    /// <see cref="Changed"/> listeners observe storage usage, and returns those paths.
     /// </summary>
-    public IReadOnlyList<string> Remove(int id, Func<AudioFile, bool>? canRemove = null)
+    public IReadOnlyList<string> Remove(
+        int id,
+        Func<AudioFile, bool>? canRemove = null,
+        Action<IReadOnlyList<string>>? beforeNotify = null)
     {
         List<string> pathsToDelete;
 
@@ -274,15 +278,17 @@ public sealed class AudioLibrary
             }
         }
 
+        beforeNotify?.Invoke(pathsToDelete);
         RaiseChanged();
         return pathsToDelete;
     }
 
     /// <summary>
     /// Removes a stale track whose backing file is missing on disk along with any
-    /// converted MP3 children, raising <see cref="Changed"/> when removed.
+    /// converted MP3 children, running <paramref name="beforeNotify"/> before raising
+    /// <see cref="Changed"/> when removed.
     /// </summary>
-    public bool RemoveStale(int id, out IReadOnlyList<string> orphanChildPaths)
+    public bool RemoveStale(int id, out IReadOnlyList<string> orphanChildPaths, Action<IReadOnlyList<string>>? beforeNotify = null)
     {
         var childPaths = new List<string>();
         var removed = false;
@@ -316,6 +322,7 @@ public sealed class AudioLibrary
         orphanChildPaths = childPaths;
         if (removed)
         {
+            beforeNotify?.Invoke(childPaths);
             RaiseChanged();
         }
 

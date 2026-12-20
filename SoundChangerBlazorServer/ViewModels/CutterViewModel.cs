@@ -78,8 +78,6 @@ public sealed class CutterViewModel : IDisposable
 
     public int? NewestCutId { get; private set; }
 
-    public string? NewestCutFileName { get; private set; }
-
     public bool IsCutting { get; private set; }
 
     public bool IsReady => CurrentFile is not null && string.IsNullOrEmpty(LoadError);
@@ -313,7 +311,6 @@ public sealed class CutterViewModel : IDisposable
 
             var cut = await _audioService.CutAsync(CurrentFile.Id, settings, linkedCts.Token);
             NewestCutId = cut.Id;
-            NewestCutFileName = cut.FileNameWithoutExtension;
             StatusMessage = $"Saved \"{cut.Title}\".";
             RefreshLibrarySnapshots();
         }
@@ -402,7 +399,6 @@ public sealed class CutterViewModel : IDisposable
             if (NewestCutId == cut.Id)
             {
                 NewestCutId = null;
-                NewestCutFileName = null;
             }
 
             ActionError = null;

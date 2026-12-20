@@ -218,7 +218,6 @@ public sealed class UserWorkspace : IUserWorkspace
         long estimatedBytes,
         AudioJobKind kind,
         Func<string, CancellationToken, Task<AudioMediaInfo?>> render,
-        IEnumerable<string>? protectedInputPaths = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -233,17 +232,9 @@ public sealed class UserWorkspace : IUserWorkspace
             _library.IsPathReferenced,
             target.Extension);
 
-        var inputPaths = protectedInputPaths?
-            .Where(static p => !string.IsNullOrWhiteSpace(p))
-            .ToArray() ?? [];
-        using var inputReservation = inputPaths.Length > 0
-            ? _storage.ReserveWrite(0, inputPaths)
-            : null;
-
-        var outputPath = Path.Combine(RootPath, uniqueBaseName + target.Extension);
-
         using (outputPathReservation)
         {
+            var outputPath = Path.Combine(RootPath, uniqueBaseName + target.Extension);
             try
             {
                 var renderedInfo = await RunJobAsync(kind, async ct =>

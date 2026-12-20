@@ -49,7 +49,7 @@ public sealed class AudioUploadService
         var title = Path.GetFileNameWithoutExtension(originalName);
         var (uniqueBaseName, nameReservation) = _workspace.ReserveUniqueFileName(
             AudioFileName.Sanitize(title),
-            isPathInUse: null,
+            isPathInUse: _workspace.Library.IsPathReferenced,
             StagingExtension,
             ".mp3",
             ".wav");

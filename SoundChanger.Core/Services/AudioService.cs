@@ -48,15 +48,11 @@ public sealed class AudioService : IAudioService
 
     public void DeleteTrack(int id)
     {
-        var pathsToDelete = _library.Remove(
+        _ = _library.Remove(
             id,
             canRemove: track => string.IsNullOrWhiteSpace(track.FullPath)
-                                || !_workspace.IsPathReserved(track.FullPath));
-
-        foreach (var path in pathsToDelete)
-        {
-            StorageFileHelper.TryDeleteFile(path);
-        }
+                                || !_workspace.IsPathReserved(track.FullPath),
+            beforeNotify: DeleteFiles);
     }
 
     public AudioFile AddTrack(AudioFile track)
@@ -89,13 +85,7 @@ public sealed class AudioService : IAudioService
                 return existing;
             }
 
-            if (_library.RemoveStale(existing.Id, out var orphanChildPaths))
-            {
-                foreach (var childPath in orphanChildPaths)
-                {
-                    StorageFileHelper.TryDeleteFile(childPath);
-                }
-            }
+            _library.RemoveStale(existing.Id, out _, beforeNotify: DeleteFiles);
         }
 
         return await DownloadAndRegisterAsync(videoId, cancellationToken).ConfigureAwait(false);
@@ -158,7 +148,6 @@ public sealed class AudioService : IAudioService
                 snapshot,
                 processingOptions,
                 ct).ConfigureAwait(false),
-            protectedInputPaths: [source.FullPath],
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -212,7 +201,6 @@ public sealed class AudioService : IAudioService
                 snapshot,
                 cutOptions,
                 ct).ConfigureAwait(false),
-            protectedInputPaths: [source.FullPath],
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -281,7 +269,6 @@ public sealed class AudioService : IAudioService
                     ct).ConfigureAwait(false);
                 return resultInfo;
             },
-            protectedInputPaths: [source.FullPath],
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -482,6 +469,14 @@ public sealed class AudioService : IAudioService
             StorageFileHelper.TryDeleteFile(destinationPath);
             reservation.Dispose();
             throw;
+        }
+    }
+
+    private static void DeleteFiles(IReadOnlyList<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            StorageFileHelper.TryDeleteFile(path);
         }
     }
 

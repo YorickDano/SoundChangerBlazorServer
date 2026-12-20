@@ -93,16 +93,16 @@ public interface IUserWorkspace
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Unified write pipeline: reserves output and protected input paths, fails fast on quota,
+    /// Unified write pipeline: reserves a unique output path, fails fast on quota,
     /// reserves bytes inside the scheduler slot, verifies quota after writing, deletes partial
     /// outputs on failure, and registers the completed track in <see cref="Library"/> using
-    /// <see cref="CancellationToken.None"/>.
+    /// <see cref="CancellationToken.None"/>. Callers must reserve any source input paths before
+    /// probing and across this call.
     /// </summary>
     Task<AudioFile> RenderNewFileAsync(
         AudioFile target,
         long estimatedBytes,
         AudioJobKind kind,
         Func<string, CancellationToken, Task<AudioMediaInfo?>> render,
-        IEnumerable<string>? protectedInputPaths = null,
         CancellationToken cancellationToken = default);
 }
