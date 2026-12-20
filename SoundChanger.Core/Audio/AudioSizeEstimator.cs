@@ -24,8 +24,8 @@ public static class AudioSizeEstimator
     public static long EstimateBytes(
         TimeSpan duration,
         AudioOutputFormat format,
-        int mp3BitrateKbps = AudioProcessor.DefaultMp3BitrateKbps,
-        double quality = 1.0,
+        int mp3BitrateKbps = AudioRanges.DefaultMp3BitrateKbps,
+        double quality = AudioRanges.DefaultQuality,
         int? sampleRateHz = null,
         int? channels = null)
     {
@@ -33,12 +33,12 @@ public static class AudioSizeEstimator
 
         if (format == AudioOutputFormat.Mp3)
         {
-            var bitrate = Math.Clamp(mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
+            var bitrate = AudioRanges.ClampMp3Bitrate(mp3BitrateKbps);
             return (long)(seconds * bitrate * 1000 / 8);
         }
 
         var sourceRate = sampleRateHz is > 0 ? sampleRateHz.Value : AssumedSampleRateHz;
-        var clampedQuality = Math.Clamp(quality, AudioProcessor.MinQuality, AudioProcessor.MaxQuality);
+        var clampedQuality = Math.Clamp(quality, AudioRanges.MinQuality, AudioRanges.MaxQuality);
         var effectiveSampleRate = sourceRate;
         if (clampedQuality < 0.999)
         {

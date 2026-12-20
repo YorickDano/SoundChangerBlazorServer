@@ -6,6 +6,13 @@ public interface IUserWorkspaceManager
 
     bool TryGet(string workspaceKey, out IUserWorkspace? workspace);
 
+    /// <summary>
+    /// Validates <paramref name="workspaceKey"/> and <paramref name="fileName"/>,
+    /// verifies path containment and file existence, marks an active workspace as accessed,
+    /// and returns the normalized full path on disk (or <see langword="null"/> if not found).
+    /// </summary>
+    string? ResolveFilePath(string workspaceKey, string fileName);
+
     Task<GuestAdoptionResult> MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,

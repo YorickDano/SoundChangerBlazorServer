@@ -1,4 +1,5 @@
 using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 
@@ -30,11 +31,20 @@ public interface IUserWorkspace
     /// </summary>
     int QueuedJobCount { get; }
 
+    /// <summary>True while any file or staging directory path is reserved in this workspace.</summary>
+    bool HasReservedPaths { get; }
+
     /// <summary>Raised (on any thread) when <see cref="JobState"/> changes.</summary>
     event Action? JobStateChanged;
 
     /// <summary>Raised (on any thread) when files in this workspace change on disk.</summary>
     event Action? StorageChanged;
+
+    /// <summary>
+    /// Raised (on any thread) when a guest workspace is adopted into a signed-in user
+    /// workspace so other open tabs can reload cleanly under the new identity.
+    /// </summary>
+    event Action? Moved;
 
     void MarkActive();
 
@@ -42,14 +52,17 @@ public interface IUserWorkspace
 
     void OnTabClosed();
 
-    string ReserveUniqueFileName(
+    (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
-        Func<string, bool>? isPathInUse,
         params string[] extensions);
 
-    void ReservePaths(params string[] paths);
+    /// <summary>
+    /// Atomically reserves <paramref name="bytes"/> (enforcing local, global, and host disk quotas)
+    /// and protects <paramref name="paths"/> from deletion or collision until disposed.
+    /// </summary>
+    WriteReservation ReserveWrite(long bytes, params string[] paths);
 
-    void ReleaseReservedPaths(params string[] paths);
+    bool IsPathReserved(string fullPath);
 
     /// <summary>
     /// Throws <see cref="Services.UserFacingException"/> when writing
@@ -63,13 +76,6 @@ public interface IUserWorkspace
     /// </summary>
     void VerifyWithinQuota();
 
-    /// <summary>
-    /// Atomically checks quota and reserves <paramref name="bytes"/> for an
-    /// in-flight write (such as concurrent direct uploads), preventing TOCTOU races.
-    /// Dispose the returned reservation once the write completes or fails.
-    /// </summary>
-    SpaceReservation ReserveSpace(long bytes);
-
     /// <summary>Invalidates cached disk usage and notifies UI listeners.</summary>
     void NotifyStorageChanged();
 
@@ -80,5 +86,19 @@ public interface IUserWorkspace
     Task<T> RunJobAsync<T>(
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Unified write pipeline: reserves a unique output path, fails fast on quota,
+    /// reserves bytes inside the scheduler slot, verifies quota after writing, deletes partial
+    /// outputs on failure, and registers the completed track in the workspace library using
+    /// <see cref="CancellationToken.None"/>. Callers must reserve any source input paths before
+    /// probing and across this call.
+    /// </summary>
+    Task<AudioFile> RenderNewFileAsync(
+        AudioFile target,
+        long estimatedBytes,
+        AudioJobKind kind,
+        Func<string, CancellationToken, Task<AudioMediaInfo?>> render,
         CancellationToken cancellationToken = default);
 }

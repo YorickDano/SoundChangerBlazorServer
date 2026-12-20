@@ -10,9 +10,6 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 public sealed class AudioCutSampleProvider : ISampleProvider
 {
-    public const double MaxFadeSeconds = 10.0;
-    public const double MaxCrossfadeSeconds = 5.0;
-
     private readonly ISampleProvider _source;
     private readonly int _channels;
     private readonly AudioCutMode _mode;
@@ -80,9 +77,9 @@ public sealed class AudioCutSampleProvider : ISampleProvider
         _startFrame = startFrame;
         _endFrame = endFrame;
 
-        var requestedFadeIn = ClampFiniteDuration(settings.FadeInSeconds, MaxFadeSeconds);
-        var requestedFadeOut = ClampFiniteDuration(settings.FadeOutSeconds, MaxFadeSeconds);
-        var requestedCrossfade = ClampFiniteDuration(settings.CrossfadeSeconds, MaxCrossfadeSeconds);
+        var requestedFadeIn = ClampFiniteDuration(settings.FadeInSeconds, AudioRanges.MaxFadeSeconds);
+        var requestedFadeOut = ClampFiniteDuration(settings.FadeOutSeconds, AudioRanges.MaxFadeSeconds);
+        var requestedCrossfade = ClampFiniteDuration(settings.CrossfadeSeconds, AudioRanges.MaxCrossfadeSeconds);
 
         if (_mode == AudioCutMode.KeepSelection)
         {

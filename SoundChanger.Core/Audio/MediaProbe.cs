@@ -3,6 +3,7 @@ using System.Globalization;
 using FFMpegCore;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Audio;
 
@@ -125,7 +126,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"MediaProbe could not read audio metadata for '{path}': {ex.Message}");
+            CoreDiagnostics.Warn($"MediaProbe could not read audio metadata ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.Message}", ex);
             return null;
         }
     }
@@ -189,7 +190,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"MediaProbe rejected upload '{path}': {ex.Message}");
+            CoreDiagnostics.Warn($"MediaProbe rejected upload ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.Message}", ex);
             throw UserFacingException.UnreadableAudio();
         }
 
@@ -268,7 +269,7 @@ public static class MediaProbe
 
             if (process.ExitCode != 0)
             {
-                Debug.WriteLine($"MediaProbe MP3 verification failed for '{path}' (exit {process.ExitCode}): {stderr}");
+                CoreDiagnostics.Warn($"MediaProbe MP3 verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, exit {process.ExitCode}): {stderr}");
                 throw UserFacingException.UnreadableAudio();
             }
         }

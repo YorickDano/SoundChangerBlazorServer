@@ -15,22 +15,6 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 public static class AudioProcessor
 {
-    public const double MinTempo = 0.1;
-    public const double MaxTempo = 2.0;
-    public const double MinPitch = 0.1;
-    public const double MaxPitch = 2.0;
-    public const double MinVolume = 0.0;
-    public const double MaxVolume = 10.0;
-    public const double MinBassGainDb = -10.0;
-    public const double MaxBassGainDb = 10.0;
-    public const double MinQuality = 0.25;
-    public const double MaxQuality = 1.0;
-    public const int MinMp3BitrateKbps = 64;
-    public const int MaxMp3BitrateKbps = 320;
-    public const int DefaultMp3BitrateKbps = 192;
-    public const double MinLivePreviewFactor = 0.25;
-    public static readonly int[] SupportedMp3BitratesKbps = [128, 192, 256, 320];
-
     /// <summary>Default safety ceiling for FFmpeg <c>-t</c> output duration caps when callers omit explicit limits.</summary>
     public static readonly TimeSpan DefaultMaxOutputDuration = TimeSpan.FromMinutes(60);
 
@@ -117,7 +101,7 @@ public static class AudioProcessor
     public static async Task ConvertToMp3Async(
         string inputPath,
         string outputPath,
-        int bitrateKbps = DefaultMp3BitrateKbps,
+        int bitrateKbps = AudioRanges.DefaultMp3BitrateKbps,
         int? channels = null,
         AudioProcessingOptions? options = null,
         CancellationToken cancellationToken = default)
@@ -131,7 +115,7 @@ public static class AudioProcessor
         }
 
         var processingOptions = options ?? default;
-        var normalizedBitrate = Math.Clamp(bitrateKbps, MinMp3BitrateKbps, MaxMp3BitrateKbps);
+        var normalizedBitrate = AudioRanges.ClampMp3Bitrate(bitrateKbps);
         var normalizedChannels = FfmpegProcessHelper.ClampInternalChannels(
             channels ?? processingOptions.KnownSourceInfo?.Channels);
         var cappedSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(
@@ -227,7 +211,7 @@ public static class AudioProcessor
         }
 
         var writeMp3 = outputExtension == ".mp3";
-        var normalizedBitrate = Math.Clamp(mp3BitrateKbps, MinMp3BitrateKbps, MaxMp3BitrateKbps);
+        var normalizedBitrate = AudioRanges.ClampMp3Bitrate(mp3BitrateKbps);
         var maxOutputDuration = options.MaxOutputDuration is { } d && d > TimeSpan.Zero
             ? d
             : DefaultMaxOutputDuration;
@@ -302,29 +286,27 @@ public static class AudioProcessor
         var sourceFormat = reader.WaveFormat;
 
         // SoundTouch requires 32-bit IEEE float input. AudioInput always supplies it.
+        // Callers pass a normalized snapshot from ApplyEffectsAsync, so values are already in range.
         ISampleProvider samples = new SoundTouchSampleProvider(reader)
         {
-            Tempo = Math.Clamp(settings.Tempo, MinTempo, MaxTempo),
-            Pitch = Math.Clamp(settings.Pitch, MinPitch, MaxPitch)
+            Tempo = settings.Tempo,
+            Pitch = settings.Pitch
         };
 
-        var bassGainDb = Math.Clamp(settings.BassGainDb, MinBassGainDb, MaxBassGainDb);
-        if (Math.Abs(bassGainDb) > 0.05)
+        if (Math.Abs(settings.BassGainDb) > 0.05)
         {
-            samples = new BassBoostSampleProvider(samples, (float)bassGainDb);
+            samples = new BassBoostSampleProvider(samples, (float)settings.BassGainDb);
         }
 
-        var volume = Math.Clamp(settings.Volume, MinVolume, MaxVolume);
-        if (Math.Abs(volume - 1.0) > 0.0001)
+        if (Math.Abs(settings.Volume - 1.0) > 0.0001)
         {
-            samples = new VolumeSampleProvider(samples) { Volume = (float)volume };
+            samples = new VolumeSampleProvider(samples) { Volume = (float)settings.Volume };
         }
 
         // Quality below 1.0 lowers the output sample rate, snapped to valid MPEG Layer III rates.
-        var quality = Math.Clamp(settings.Quality, MinQuality, MaxQuality);
-        if (quality < 0.999)
+        if (settings.Quality < 0.999)
         {
-            var rawTargetRate = (int)Math.Round(sourceFormat.SampleRate * quality);
+            var rawTargetRate = (int)Math.Round(sourceFormat.SampleRate * settings.Quality);
             var targetSampleRate = SnapToMpegSampleRate(rawTargetRate, sourceFormat.SampleRate);
             if (targetSampleRate >= 8000 && targetSampleRate < sourceFormat.SampleRate)
             {

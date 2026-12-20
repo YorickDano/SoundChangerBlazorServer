@@ -1,22 +1,28 @@
+using SoundChanger.Core.Audio;
+
 namespace SoundChanger.Core.Models;
 
-public sealed class AudioFile
+public sealed record AudioFile
 {
-    public int Id { get; set; }
-    public string FileNameWithoutExtension { get; set; } = string.Empty;
-    public string Title { get; set; } = string.Empty;
-    public string Extension { get; set; } = string.Empty;
-    public string? VideoId { get; set; }
-    public string? ThumbnailUrl { get; set; }
-    public string? Author { get; set; }
-    public string DirectoryPath { get; set; } = string.Empty;
-    public double Tempo { get; set; } = 1;
-    public double Pitch { get; set; } = 1;
-    public TimeSpan Duration { get; set; }
-    public int SampleRateHz { get; set; }
-    public int Channels { get; set; }
-    public long SizeBytes { get; set; }
-    public bool IsProcessed { get; set; }
+    public int Id { get; init; }
+    public string FileNameWithoutExtension { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Extension { get; init; } = string.Empty;
+    public string? VideoId { get; init; }
+    public string? ThumbnailUrl { get; init; }
+    public string? Author { get; init; }
+    public string DirectoryPath { get; init; } = string.Empty;
+    public AudioFileKind Kind { get; init; } = AudioFileKind.Original;
+    public int? ParentId { get; init; }
+    public double Tempo { get; init; } = AudioRanges.DefaultTempo;
+    public double Pitch { get; init; } = AudioRanges.DefaultPitch;
+    public TimeSpan Duration { get; init; }
+    public int SampleRateHz { get; init; }
+    public int Channels { get; init; }
+    public long SizeBytes { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+
+    public bool IsProcessed => Kind != AudioFileKind.Original;
 
     public bool IsMp3 => string.Equals(Extension, ".mp3", StringComparison.OrdinalIgnoreCase);
 
@@ -29,24 +35,7 @@ public sealed class AudioFile
     /// </summary>
     public string AudioUrl => "/media/" + Uri.EscapeDataString(FileName);
 
-    public AudioFile Clone() =>
-        new()
-        {
-            FileNameWithoutExtension = FileNameWithoutExtension,
-            Extension = Extension,
-            DirectoryPath = DirectoryPath,
-            Title = Title,
-            Author = Author,
-            ThumbnailUrl = ThumbnailUrl,
-            VideoId = VideoId,
-            Tempo = Tempo,
-            Pitch = Pitch,
-            Duration = Duration,
-            SampleRateHz = SampleRateHz,
-            Channels = Channels,
-            SizeBytes = SizeBytes,
-            IsProcessed = IsProcessed
-        };
+    public AudioMediaInfo MediaInfo => new(Duration, SampleRateHz, Channels);
 
     public static AudioFile FromFilePath(string fullPath, string? directoryPath = null)
     {

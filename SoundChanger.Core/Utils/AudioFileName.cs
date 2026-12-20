@@ -11,8 +11,6 @@ namespace SoundChanger.Core.Utils;
 /// </summary>
 public static class AudioFileName
 {
-    public const string CutMarker = "Cutter";
-
     private static readonly SearchValues<char> ForbiddenChars = SearchValues.Create(
         Path.GetInvalidFileNameChars()
             .Concat(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
@@ -31,7 +29,7 @@ public static class AudioFileName
         ArgumentNullException.ThrowIfNull(settings);
 
         var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
-            ? $"mp3-{Math.Clamp(settings.Mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps)}k"
+            ? $"mp3-{AudioRanges.ClampMp3Bitrate(settings.Mp3BitrateKbps)}k"
             : "wav";
 
         var bassPart = Math.Abs(settings.BassGainDb) > 0.05
@@ -50,22 +48,14 @@ public static class AudioFileName
 
         var modeTag = settings.Mode == AudioCutMode.RemoveSelection ? "Remove" : "Keep";
         var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
-            ? $"mp3-{Math.Clamp(settings.Mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps)}k"
+            ? $"mp3-{AudioRanges.ClampMp3Bitrate(settings.Mp3BitrateKbps)}k"
             : "wav";
 
         var suffix = FormattableString.Invariant(
-            $"{CutMarker}_{modeTag}_{settings.StartSeconds:0.##}-{settings.EndSeconds:0.##}_{formatTag}");
+            $"Cut_{modeTag}_{settings.StartSeconds:0.##}-{settings.EndSeconds:0.##}_{formatTag}");
 
         return Build(title, suffix);
     }
-
-    /// <summary>
-    /// Returns true when <paramref name="fileName"/> matches the naming marker produced
-    /// by <see cref="ForCut(string?, AudioCutSettings)"/>.
-    /// </summary>
-    public static bool IsGeneratedCutFileName(string? fileName) =>
-        !string.IsNullOrWhiteSpace(fileName)
-        && fileName.Contains($" {CutMarker}_", StringComparison.OrdinalIgnoreCase);
 
     public static string Sanitize(string? name, int maxLength = 80)
     {

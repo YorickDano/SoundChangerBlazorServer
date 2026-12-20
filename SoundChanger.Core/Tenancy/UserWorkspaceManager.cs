@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -12,7 +11,9 @@ namespace SoundChanger.Core.Tenancy;
 public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
+
     private const int KeyLockStripeCount = 64;
+    private const string TombstoneMarker = ".deleting-";
     public const string UnknownClientIpKey = "unknown";
 
     private readonly string _baseRootPath;
@@ -21,6 +22,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly AudioLimitsOptions _limits;
     private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _activeMigrationTombstones = new(PathComparer);
     private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
     private readonly Lock _globalCapacityLock = new();
     private readonly Lock _guestCreationLock = new();
@@ -40,6 +42,23 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _limits = limits ?? new AudioLimitsOptions();
+    }
+
+    public static bool IsTombstoneDirectoryName(string? directoryName)
+    {
+        if (string.IsNullOrWhiteSpace(directoryName))
+        {
+            return false;
+        }
+
+        var markerIndex = directoryName.IndexOf(TombstoneMarker, StringComparison.OrdinalIgnoreCase);
+        if (markerIndex <= 0)
+        {
+            return false;
+        }
+
+        var keyPrefix = directoryName[..markerIndex];
+        return WorkspaceKey.IsValid(keyPrefix);
     }
 
     public IUserWorkspace GetOrCreate(string workspaceKey, string? clientIp = null)
@@ -117,6 +136,33 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return false;
     }
 
+    public string? ResolveFilePath(string workspaceKey, string fileName)
+    {
+        if (!WorkspaceKey.IsValid(workspaceKey)
+            || string.IsNullOrWhiteSpace(fileName)
+            || fileName != Path.GetFileName(fileName)
+            || fileName.Contains('/')
+            || fileName.Contains('\\')
+            || fileName.Contains('\0'))
+        {
+            return null;
+        }
+
+        var workspaceRoot = Path.Combine(_baseRootPath, workspaceKey);
+        var fullPath = Path.GetFullPath(Path.Combine(workspaceRoot, fileName));
+        if (!WorkspacePathGuard.IsWithinRoot(workspaceRoot, fullPath) || !File.Exists(fullPath))
+        {
+            return null;
+        }
+
+        if (_workspaces.TryGetValue(workspaceKey, out var workspace))
+        {
+            workspace.MarkActive();
+        }
+
+        return fullPath;
+    }
+
     public Task<GuestAdoptionResult> MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,
@@ -134,55 +180,100 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         return Task.Run(() =>
         {
-            // Always acquire lock stripes in canonical index order to prevent deadlocks
-            // and keep directory moves/deletions atomic against concurrent GetOrCreate/cleanup.
-            var guestIndex = GetKeyLockIndex(guestWorkspaceKey);
-            var userIndex = GetKeyLockIndex(userWorkspaceKey);
-            var firstLock = _keyLocks[Math.Min(guestIndex, userIndex)];
-            var secondLock = _keyLocks[Math.Max(guestIndex, userIndex)];
+            cancellationToken.ThrowIfCancellationRequested();
 
-            lock (firstLock)
-            lock (secondLock)
+            var guestRootPath = Path.Combine(_baseRootPath, guestWorkspaceKey);
+            UserWorkspace? guestWorkspace;
+            IReadOnlyList<AudioFile> guestSnapshot = [];
+            string? migrationSourceRoot = null;
+            var detachedToTombstone = false;
+
+            // Keep key lock scope strictly O(1): check busy state, detach workspace, close, and rename directory.
+            // All file moves/copies, track import, and tombstone deletion happen outside locks (CORE-06).
+            var guestLock = GetKeyLock(guestWorkspaceKey);
+            lock (guestLock)
             {
-                var guestRootPath = Path.Combine(_baseRootPath, guestWorkspaceKey);
-                _workspaces.TryRemove(guestWorkspaceKey, out var guestWorkspace);
-
-                var shouldDeleteGuestDirectory = true;
-                try
+                if (_workspaces.TryGetValue(guestWorkspaceKey, out guestWorkspace)
+                    && IsBusyForEviction(guestWorkspace))
                 {
-                    var hasGuestFiles = guestWorkspace is not null && guestWorkspace.AudioService.HasTracks;
-                    if (!hasGuestFiles && !Directory.Exists(guestRootPath))
-                    {
-                        return default;
-                    }
-
-                    if (!_workspaces.TryGetValue(userWorkspaceKey, out var userWorkspace))
-                    {
-                        var userRootPath = Path.Combine(_baseRootPath, userWorkspaceKey);
-                        userWorkspace = CreateWorkspace(userWorkspaceKey, userRootPath, ownerClientIp: null);
-                        _workspaces[userWorkspaceKey] = userWorkspace;
-                    }
-
-                    userWorkspace.MarkActive();
-                    var (allMigrated, result) = MoveGuestContentsIntoUserWorkspace(
-                        guestWorkspace,
-                        guestRootPath,
-                        userWorkspace,
-                        cancellationToken);
-                    shouldDeleteGuestDirectory = allMigrated;
-                    userWorkspace.NotifyStorageChanged();
-                    return result;
+                    CoreDiagnostics.Warn(
+                        $"Skipped adopting guest workspace '{guestWorkspaceKey}' because a job or write reservation is still active.");
+                    return default;
                 }
-                finally
+
+                _workspaces.TryRemove(guestWorkspaceKey, out guestWorkspace);
+                if (guestWorkspace is not null)
                 {
-                    guestWorkspace?.Close();
-                    if (shouldDeleteGuestDirectory)
+                    guestSnapshot = guestWorkspace.Library.Snapshot();
+                    guestWorkspace.Close();
+                }
+
+                if (Directory.Exists(guestRootPath))
+                {
+                    // Track the tombstone path BEFORE Directory.Move so concurrent orphan cleanup
+                    // can never see an untracked tombstone and delete it mid-migration.
+                    var tombstone = TryMoveToActiveMigrationTombstone(guestRootPath);
+                    if (tombstone is not null)
                     {
-                        TryDeleteDirectory(guestRootPath);
+                        migrationSourceRoot = tombstone;
+                        detachedToTombstone = true;
+                    }
+                    else
+                    {
+                        migrationSourceRoot = guestRootPath;
                     }
                 }
             }
-        }, cancellationToken);
+
+            Action? notifyMoved = guestWorkspace is not null ? guestWorkspace.NotifyMoved : null;
+            var userTracksToImport = guestSnapshot
+                .Where(static t => t.Kind != AudioFileKind.Converted)
+                .ToList();
+
+            var shouldDeleteSourceDirectory = false;
+            try
+            {
+                if (userTracksToImport.Count == 0)
+                {
+                    shouldDeleteSourceDirectory = true;
+                    return new GuestAdoptionResult(0, 0, 0, notifyMoved);
+                }
+
+                // Past the point of no return: finish local file moves and ImportTracks without
+                // aborting mid-loop so a browser disconnect never orphans files or drops tracks.
+                var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
+                userWorkspace.MarkActive();
+
+                var (allMigrated, result) = MoveGuestContentsIntoUserWorkspace(
+                    userTracksToImport,
+                    migrationSourceRoot,
+                    userWorkspace);
+                shouldDeleteSourceDirectory = allMigrated;
+                userWorkspace.NotifyStorageChanged();
+                return new GuestAdoptionResult(
+                    result.FilesMoved,
+                    result.FilesDroppedForQuota,
+                    result.BytesDroppedForQuota,
+                    notifyMoved);
+            }
+            finally
+            {
+                if (detachedToTombstone && migrationSourceRoot is not null)
+                {
+                    try
+                    {
+                        if (shouldDeleteSourceDirectory)
+                        {
+                            TryDeleteDirectory(migrationSourceRoot);
+                        }
+                    }
+                    finally
+                    {
+                        _activeMigrationTombstones.TryRemove(Path.GetFullPath(migrationSourceRoot), out _);
+                    }
+                }
+            }
+        }, CancellationToken.None);
     }
 
     public Task<int> RemoveInactiveWorkspacesAsync(
@@ -194,6 +285,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             var now = _timeProvider.GetUtcNow();
             var removedCount = 0;
+            var tombstonesToDelete = new List<string>();
 
             foreach (var key in _workspaces.Keys.ToArray())
             {
@@ -203,6 +295,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 lock (keyLock)
                 {
                     if (!_workspaces.TryGetValue(key, out var workspace))
+                    {
+                        continue;
+                    }
+
+                    // Never evict a workspace with an in-flight job or active write reservation (CORE-07).
+                    if (IsBusyForEviction(workspace))
                     {
                         continue;
                     }
@@ -227,10 +325,20 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     if (_workspaces.TryRemove(key, out var removed))
                     {
                         removed.Close();
-                        TryDeleteDirectory(removed.RootPath);
+                        var tombstone = TryMoveToTombstone(removed.RootPath);
+                        if (tombstone is not null)
+                        {
+                            tombstonesToDelete.Add(tombstone);
+                        }
+
                         removedCount++;
                     }
                 }
+            }
+
+            foreach (var tombstone in tombstonesToDelete)
+            {
+                TryDeleteDirectory(tombstone);
             }
 
             return removedCount;
@@ -250,17 +358,35 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
             var cutoffUtc = _timeProvider.GetUtcNow().UtcDateTime - orphanIdleTimeout;
             var deletedCount = 0;
+            var tombstonesToDelete = new List<(string Path, bool CountAsOrphan)>();
 
             foreach (var directory in new DirectoryInfo(_baseRootPath).EnumerateDirectories())
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var name = directory.Name;
-                if (!WorkspaceKey.IsValid(name))
+                if (IsTombstoneDirectoryName(name))
+                {
+                    if (!_activeMigrationTombstones.ContainsKey(Path.GetFullPath(directory.FullName)))
+                    {
+                        tombstonesToDelete.Add((directory.FullName, CountAsOrphan: false));
+                    }
+
+                    continue;
+                }
+
+                if (!WorkspaceKey.IsValid(name) || _workspaces.ContainsKey(name))
                 {
                     continue;
                 }
 
+                // Walk directory timestamps outside any key lock (CORE-06).
+                if (GetLastActivityUtc(directory) > cutoffUtc)
+                {
+                    continue;
+                }
+
+                string? detachedPath = null;
                 var keyLock = GetKeyLock(name);
                 lock (keyLock)
                 {
@@ -269,15 +395,20 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
-                    if (GetLastActivityUtc(directory) > cutoffUtc)
-                    {
-                        continue;
-                    }
+                    detachedPath = TryMoveToTombstone(directory.FullName);
+                }
 
-                    if (TryDeleteDirectory(directory.FullName))
-                    {
-                        deletedCount++;
-                    }
+                if (detachedPath is not null)
+                {
+                    tombstonesToDelete.Add((detachedPath, CountAsOrphan: true));
+                }
+            }
+
+            foreach (var (path, countAsOrphan) in tombstonesToDelete)
+            {
+                if (TryDeleteDirectory(path) && countAsOrphan)
+                {
+                    deletedCount++;
                 }
             }
 
@@ -326,6 +457,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
     }
+
+    private static bool IsBusyForEviction(UserWorkspace workspace) =>
+        workspace.JobState != AudioJobState.Idle || workspace.HasReservedPaths;
 
     private UserWorkspace CreateWorkspace(string workspaceKey, string rootPath, string? ownerClientIp)
     {
@@ -406,7 +540,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         foreach (var workspace in _workspaces.Values)
         {
-            if (!workspace.IsGuest)
+            if (!workspace.IsGuest || IsBusyForEviction(workspace))
             {
                 continue;
             }
@@ -485,10 +619,15 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private bool TryEvictGuestWorkspace(string workspaceKey, out long freedBytes)
     {
         freedBytes = 0;
+        var removedWorkspace = false;
+        string? tombstoneToDelete = null;
+
         var keyLock = GetKeyLock(workspaceKey);
         lock (keyLock)
         {
-            if (!_workspaces.TryGetValue(workspaceKey, out var workspace) || !workspace.IsGuest)
+            if (!_workspaces.TryGetValue(workspaceKey, out var workspace)
+                || !workspace.IsGuest
+                || IsBusyForEviction(workspace))
             {
                 return false;
             }
@@ -499,16 +638,27 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 return false;
             }
 
-            freedBytes = StorageFileHelper.GetDirectorySizeBytes(workspace.RootPath);
             if (_workspaces.TryRemove(workspaceKey, out var removed))
             {
                 removed.Close();
-                TryDeleteDirectory(removed.RootPath);
-                return true;
+                removedWorkspace = true;
+                tombstoneToDelete = TryMoveToTombstone(removed.RootPath);
             }
         }
 
-        return false;
+        if (!removedWorkspace)
+        {
+            return false;
+        }
+
+        // Measure and delete the detached directory strictly outside the key lock (CORE-06).
+        if (tombstoneToDelete is not null)
+        {
+            freedBytes = StorageFileHelper.GetDirectorySizeBytes(tombstoneToDelete);
+            TryDeleteDirectory(tombstoneToDelete);
+        }
+
+        return true;
     }
 
     private long GetGuestDiskUsageBytes()
@@ -667,157 +817,191 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         (int)((uint)StringComparer.Ordinal.GetHashCode(workspaceKey) % KeyLockStripeCount);
 
     private static (bool AllFilesMigrated, GuestAdoptionResult Result) MoveGuestContentsIntoUserWorkspace(
-        UserWorkspace? guestWorkspace,
-        string guestRootPath,
-        UserWorkspace userWorkspace,
-        CancellationToken cancellationToken)
+        IReadOnlyList<AudioFile> userTracksToImport,
+        string? migrationSourceRoot,
+        UserWorkspace userWorkspace)
     {
         Directory.CreateDirectory(userWorkspace.RootPath);
 
-        var existingUserPaths = userWorkspace.AudioService
-            .GetTracks()
-            .Where(f => !string.IsNullOrWhiteSpace(f.FullPath))
-            .Select(f => Path.GetFullPath(f.FullPath))
-            .ToHashSet(PathComparer);
-
-        var trackOrderByPath = new Dictionary<string, int>(PathComparer);
-        if (guestWorkspace is not null)
+        var trackOrderByFileName = new Dictionary<string, int>(PathComparer);
+        foreach (var track in userTracksToImport)
         {
-            foreach (var track in guestWorkspace.AudioService.GetTracks())
+            if (!string.IsNullOrWhiteSpace(track.FileName))
             {
-                if (!string.IsNullOrWhiteSpace(track.FullPath))
-                {
-                    trackOrderByPath[Path.GetFullPath(track.FullPath)] = track.Id;
-                }
+                trackOrderByFileName[track.FileName] = track.Id;
             }
         }
 
         var remainingQuotaBytes = Math.Max(0, userWorkspace.QuotaBytes - userWorkspace.GetUsedBytes());
         var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
+        var destinationReservations = new List<WriteReservation>();
         var allFilesMigrated = true;
         var filesMoved = 0;
         var filesDroppedForQuota = 0;
         long bytesDroppedForQuota = 0;
 
-        if (Directory.Exists(guestRootPath))
+        try
         {
-            // Move newest guest files first so quota-bounded adoption keeps the user's most recent work.
-            var guestDiskFiles = new DirectoryInfo(guestRootPath)
-                .EnumerateFiles()
-                .OrderByDescending(static f => f.LastWriteTimeUtc)
-                .ThenByDescending(f => trackOrderByPath.TryGetValue(Path.GetFullPath(f.FullName), out var id) ? id : -1)
-                .ThenBy(static f => f.Name, StringComparer.Ordinal)
-                .ToList();
-
-            foreach (var fileInfo in guestDiskFiles)
+            if (migrationSourceRoot is not null && Directory.Exists(migrationSourceRoot))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                // Move newest referenced guest tracks first so quota-bounded adoption keeps the user's most recent work.
+                var guestDiskFiles = new DirectoryInfo(migrationSourceRoot)
+                    .EnumerateFiles()
+                    .OrderByDescending(static f => f.LastWriteTimeUtc)
+                    .ThenByDescending(f => trackOrderByFileName.TryGetValue(f.Name, out var id) ? id : -1)
+                    .ThenBy(static f => f.Name, StringComparer.Ordinal)
+                    .ToList();
 
-                var sourcePath = fileInfo.FullName;
-                var baseName = Path.GetFileNameWithoutExtension(sourcePath);
-                var extension = Path.GetExtension(sourcePath);
-                if (string.IsNullOrWhiteSpace(baseName))
+                foreach (var fileInfo in guestDiskFiles)
                 {
-                    continue;
-                }
+                    var sourcePath = fileInfo.FullName;
 
-                long fileLength;
-                try
-                {
-                    fileLength = fileInfo.Length;
-                }
-                catch (IOException)
-                {
-                    continue;
-                }
+                    // Only migrate files referenced by real guest tracks; purge unreferenced leftovers,
+                    // staging artifacts (.upload/.part/.ytdl), and internal Converted MP3 cache files.
+                    if (!trackOrderByFileName.ContainsKey(fileInfo.Name))
+                    {
+                        StorageFileHelper.TryDeleteFile(sourcePath);
+                        continue;
+                    }
 
-                if (fileLength > remainingQuotaBytes)
-                {
-                    filesDroppedForQuota++;
-                    bytesDroppedForQuota += fileLength;
-                    StorageFileHelper.TryDeleteFile(sourcePath);
-                    continue;
-                }
+                    var baseName = Path.GetFileNameWithoutExtension(sourcePath);
+                    var extension = Path.GetExtension(sourcePath);
+                    if (string.IsNullOrWhiteSpace(baseName))
+                    {
+                        continue;
+                    }
 
-                var uniqueBaseName = userWorkspace.ReserveUniqueFileName(
-                    baseName,
-                    path => existingUserPaths.Contains(path),
-                    extension);
-                var destinationPath = Path.Combine(userWorkspace.RootPath, uniqueBaseName + extension);
+                    long fileLength;
+                    try
+                    {
+                        fileLength = fileInfo.Length;
+                    }
+                    catch (IOException)
+                    {
+                        continue;
+                    }
 
-                try
-                {
-                    MoveOrCopyFile(sourcePath, destinationPath);
-                    existingUserPaths.Add(Path.GetFullPath(destinationPath));
-                    movedMap[Path.GetFullPath(sourcePath)] = (uniqueBaseName, destinationPath);
-                    remainingQuotaBytes = Math.Max(0, remainingQuotaBytes - fileLength);
-                    filesMoved++;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    allFilesMigrated = false;
-                    StorageFileHelper.TryDeleteFile(destinationPath);
-                    Debug.WriteLine($"Could not move guest file '{sourcePath}' to '{destinationPath}': {ex.Message}");
-                }
-                finally
-                {
-                    userWorkspace.ReleaseReservedPaths(destinationPath);
+                    if (fileLength > remainingQuotaBytes)
+                    {
+                        filesDroppedForQuota++;
+                        bytesDroppedForQuota += fileLength;
+                        StorageFileHelper.TryDeleteFile(sourcePath);
+                        continue;
+                    }
+
+                    var (uniqueBaseName, destReservation) = userWorkspace.ReserveUniqueFileName(
+                        baseName,
+                        extension);
+                    var destinationPath = Path.Combine(userWorkspace.RootPath, uniqueBaseName + extension);
+
+                    try
+                    {
+                        MoveOrCopyFile(sourcePath, destinationPath);
+                        // Keep destination reservation alive until ImportTracks finishes (CORE-05).
+                        destinationReservations.Add(destReservation);
+                        movedMap[fileInfo.Name] = (uniqueBaseName, destinationPath);
+                        remainingQuotaBytes = Math.Max(0, remainingQuotaBytes - fileLength);
+                        filesMoved++;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        destReservation.Dispose();
+                        allFilesMigrated = false;
+                        StorageFileHelper.TryDeleteFile(destinationPath);
+                        CoreDiagnostics.Warn(
+                            $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: {ex.Message}",
+                            ex);
+                    }
                 }
             }
-        }
 
-        var adoptionResult = new GuestAdoptionResult(filesMoved, filesDroppedForQuota, bytesDroppedForQuota);
+            var adoptionResult = new GuestAdoptionResult(filesMoved, filesDroppedForQuota, bytesDroppedForQuota);
 
-        if (guestWorkspace is null)
-        {
+            var imported = new List<AudioFile>(userTracksToImport.Count);
+            foreach (var sourceFile in userTracksToImport)
+            {
+                if (string.IsNullOrWhiteSpace(sourceFile.FileName)
+                    || !movedMap.TryGetValue(sourceFile.FileName, out var moved))
+                {
+                    continue;
+                }
+
+                var migrated = sourceFile with
+                {
+                    DirectoryPath = userWorkspace.RootPath,
+                    FileNameWithoutExtension = moved.NewFileName
+                };
+
+                if (!File.Exists(migrated.FullPath))
+                {
+                    continue;
+                }
+
+                imported.Add(migrated);
+            }
+
+            if (imported.Count > 0)
+            {
+                userWorkspace.AudioService.ImportTracks(imported);
+            }
+
             return (allFilesMigrated, adoptionResult);
         }
-
-        var guestFiles = guestWorkspace.AudioService.GetTracks();
-        if (guestFiles.Count == 0)
+        finally
         {
-            return (allFilesMigrated, adoptionResult);
-        }
-
-        var guestCurrent = guestWorkspace.AudioService.GetCurrentTrack();
-        var imported = new List<AudioFile>(guestFiles.Count);
-        AudioFile? importedCurrent = null;
-
-        foreach (var sourceFile in guestFiles)
-        {
-            var fullSourcePath = string.IsNullOrWhiteSpace(sourceFile.FullPath)
-                ? string.Empty
-                : Path.GetFullPath(sourceFile.FullPath);
-
-            if (string.IsNullOrEmpty(fullSourcePath)
-                || !movedMap.TryGetValue(fullSourcePath, out var moved))
+            foreach (var reservation in destinationReservations)
             {
-                continue;
-            }
-
-            var copy = sourceFile.Clone();
-            copy.DirectoryPath = userWorkspace.RootPath;
-            copy.FileNameWithoutExtension = moved.NewFileName;
-
-            if (!File.Exists(copy.FullPath))
-            {
-                continue;
-            }
-
-            imported.Add(copy);
-
-            if (guestCurrent is not null && guestCurrent.Id == sourceFile.Id)
-            {
-                importedCurrent = copy;
+                reservation.Dispose();
             }
         }
+    }
 
-        if (imported.Count > 0)
+    private string? TryMoveToActiveMigrationTombstone(string directoryPath)
+    {
+        if (!Directory.Exists(directoryPath))
         {
-            userWorkspace.AudioService.ImportTracks(imported, importedCurrent);
+            return null;
         }
 
-        return (allFilesMigrated, adoptionResult);
+        var tombstone = $"{directoryPath}{TombstoneMarker}{Guid.NewGuid():N}";
+        var fullTombstone = Path.GetFullPath(tombstone);
+        _activeMigrationTombstones[fullTombstone] = 0;
+
+        try
+        {
+            Directory.Move(directoryPath, tombstone);
+            return tombstone;
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            _activeMigrationTombstones.TryRemove(fullTombstone, out _);
+            CoreDiagnostics.Warn(
+                $"Could not detach workspace directory '{Path.GetFileName(directoryPath)}' via rename: {ex.Message}",
+                ex);
+            return null;
+        }
+    }
+
+    private static string? TryMoveToTombstone(string directoryPath)
+    {
+        if (!Directory.Exists(directoryPath))
+        {
+            return null;
+        }
+
+        var tombstone = $"{directoryPath}{TombstoneMarker}{Guid.NewGuid():N}";
+        try
+        {
+            Directory.Move(directoryPath, tombstone);
+            return tombstone;
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            CoreDiagnostics.Warn(
+                $"Could not detach workspace directory '{Path.GetFileName(directoryPath)}' via rename: {ex.Message}",
+                ex);
+            return null;
+        }
     }
 
     private static DateTime GetLastActivityUtc(DirectoryInfo directory)
@@ -859,5 +1043,14 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
     }
 
-    private static bool TryDeleteDirectory(string path) => StorageFileHelper.TryDeleteDirectory(path);
+    private static bool TryDeleteDirectory(string path)
+    {
+        var deleted = StorageFileHelper.TryDeleteDirectory(path);
+        if (!deleted && Directory.Exists(path))
+        {
+            CoreDiagnostics.Warn($"Could not delete workspace directory '{Path.GetFileName(path)}'.");
+        }
+
+        return deleted;
+    }
 }

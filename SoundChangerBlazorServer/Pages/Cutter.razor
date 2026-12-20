@@ -306,7 +306,7 @@
                                     aria-label="MP3 bitrate"
                                     value="@ViewModel.Mp3BitrateKbps"
                                     @onchange="OnBitrateChanged">
-                                @foreach (var bitrate in AudioProcessor.SupportedMp3BitratesKbps)
+                                @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
                                 {
                                     <option value="@bitrate">@bitrate kbps</option>
                                 }
@@ -373,8 +373,9 @@
                 <div class="cut-list">
                     @foreach (var cut in ViewModel.SavedCuts)
                     {
-                        var isNewest = cut.FileNameWithoutExtension == ViewModel.NewestCutFileName;
-                        <article class="cut-item @(isNewest ? "is-newest" : string.Empty)" @key="cut.FileNameWithoutExtension">
+                        var cutId = cut.Id;
+                        var isNewest = cutId == ViewModel.NewestCutId;
+                        <article class="cut-item @(isNewest ? "is-newest" : string.Empty)" @key="cutId">
                             <span class="library-art" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none">
                                     <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.6" />
@@ -408,16 +409,16 @@
                                                 AriaLabel="@($"Play {cut.Title}")" />
                             </div>
                             <div class="cut-item-actions">
-                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ViewModel.OpenCutInStudio(cut.FileNameWithoutExtension)">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ViewModel.OpenCutInStudio(cutId)">
                                     Studio
                                 </button>
-                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => LoadCutAsSourceAsync(cut.FileNameWithoutExtension)">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => LoadCutAsSourceAsync(cutId)">
                                     Cut again
                                 </button>
                                 <button type="button" class="btn btn-secondary btn-sm" @onclick="() => DownloadCutAsync(cut)">
                                     Download
                                 </button>
-                                <button type="button" class="btn btn-danger btn-sm" @onclick="() => ViewModel.DeleteCutAsync(cut.FileNameWithoutExtension)">
+                                <button type="button" class="btn btn-danger btn-sm" @onclick="() => ViewModel.DeleteCut(cutId)">
                                     Delete
                                 </button>
                             </div>
@@ -431,18 +432,41 @@
 
 @code {
     private CutterViewModel? _viewModel;
-    private CutterViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<CutterViewModel>(Services);
+    private CutterViewModel ViewModel
+    {
+        get
+        {
+            if (_viewModel is null)
+            {
+                _viewModel = ActivatorUtilities.CreateInstance<CutterViewModel>(Services);
+                _viewModel.StateChanged += HandleViewModelStateChanged;
+            }
+
+            return _viewModel;
+        }
+    }
 
     private DotNetObjectReference<Cutter>? _dotNetReference;
     private IJSObjectReference? _cutterModule;
+    private bool _disposed;
     private bool _jsInitialized;
     private bool _jsInitializing;
 
+    [SupplyParameterFromQuery(Name = "trackId")]
+    public int? TrackId { get; set; }
+
     protected override async Task OnInitializedAsync() =>
-        await ViewModel.InitializeAsync();
+        await ViewModel.InitializeAsync(TrackId);
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_jsInitialized && !ViewModel.IsReady)
+        {
+            _jsInitialized = false;
+            await _cutterModule.TryInvokeVoidAsync("dispose");
+            return;
+        }
+
         // Wait until ViewModel.IsReady is true (which may happen on a later render
         // after LoadAsync completes asynchronously) before wiring JS controls.
         if (_jsInitialized || _jsInitializing || !ViewModel.IsReady)
@@ -453,19 +477,50 @@
         _jsInitializing = true;
         try
         {
-            _dotNetReference ??= DotNetObjectReference.Create(this);
-            _cutterModule ??= await JSRuntime.TryImportModuleAsync("./js/cutter.interop.js");
             if (_cutterModule is null)
+            {
+                var imported = await JSRuntime.TryImportModuleAsync("./js/cutter.interop.js");
+                if (imported is null)
+                {
+                    return;
+                }
+
+                if (_disposed)
+                {
+                    await imported.TryDisposeAsync();
+                    return;
+                }
+
+                _cutterModule = imported;
+            }
+
+            if (_disposed || !ViewModel.IsReady)
             {
                 return;
             }
 
-            _jsInitialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
+            _dotNetReference ??= DotNetObjectReference.Create(this);
+            var initialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
+            if (!initialized)
+            {
+                return;
+            }
+
+            if (_disposed || !ViewModel.IsReady)
+            {
+                await _cutterModule.TryInvokeVoidAsync("dispose");
+                return;
+            }
+
+            _jsInitialized = true;
         }
         catch (Exception)
         {
-            ViewModel.ReportInteropError();
-            StateHasChanged();
+            if (!_disposed)
+            {
+                ViewModel.ReportInteropError();
+                StateHasChanged();
+            }
         }
         finally
         {
@@ -502,9 +557,9 @@
         }
     }
 
-    private async Task LoadCutAsSourceAsync(string fileNameWithoutExtension)
+    private async Task LoadCutAsSourceAsync(int cutId)
     {
-        if (await ViewModel.LoadCutAsSourceAsync(fileNameWithoutExtension) && _jsInitialized)
+        if (await ViewModel.LoadCutAsSourceAsync(cutId) && _jsInitialized)
         {
             await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
         }
@@ -621,11 +676,41 @@
         }
     }
 
+    private void HandleViewModelStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ViewModel.SyncFromLibrary();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
-        _viewModel?.Dispose();
+        _disposed = true;
+        if (_viewModel is not null)
+        {
+            _viewModel.StateChanged -= HandleViewModelStateChanged;
+            _viewModel.Dispose();
+        }
 
-        if (_jsInitialized)
+        if (_jsInitialized || _jsInitializing)
         {
             _jsInitialized = false;
             await _cutterModule.TryInvokeVoidAsync("dispose");

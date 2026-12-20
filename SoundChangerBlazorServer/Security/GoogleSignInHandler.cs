@@ -69,15 +69,15 @@ public static class GoogleSignInHandler
         var userId = sub.StartsWith("google:", StringComparison.Ordinal)
             ? sub
             : "google:" + sub;
-        var userWorkspaceKey = WorkspaceKey.ForUser(userId);
 
         ReplaceClaim(identity, ClaimTypes.NameIdentifier, userId);
-        ReplaceClaim(identity, AuthConstants.WorkspaceKeyClaim, userWorkspaceKey);
 
         if (!string.IsNullOrWhiteSpace(avatarUrl))
         {
             ReplaceClaim(identity, AuthConstants.AvatarUrlClaim, avatarUrl);
         }
+
+        var userWorkspaceKey = CurrentUserClaims.TryRead(new ClaimsPrincipal(identity))!.WorkspaceKey;
 
         var cancellationToken = context.HttpContext.RequestAborted;
 
@@ -92,6 +92,14 @@ public static class GoogleSignInHandler
                 guestWorkspaceKey!,
                 userWorkspaceKey,
                 cancellationToken).ConfigureAwait(false);
+
+            // Notify other guest tabs only after ASP.NET Core finishes SignInAsync and flushes
+            // Set-Cookie headers (sc_auth + sc_ws delete) so reloaded tabs pick up the new identity.
+            context.HttpContext.Response.OnCompleted(() =>
+            {
+                adoption.NotifyMoved();
+                return Task.CompletedTask;
+            });
 
             if (adoption.FilesDroppedForQuota > 0)
             {

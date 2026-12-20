@@ -393,7 +393,7 @@
             <div class="settings-footer">
                 <div class="field">
                     <label class="field-label" for="output-format">Output format</label>
-                    <select id="output-format" @bind="ViewModel.Settings.OutputFormat" class="select" disabled="@ViewModel.IsBusy">
+                    <select id="output-format" @bind="ViewModel.OutputFormat" class="select" disabled="@ViewModel.IsBusy">
                         <option value="@AudioOutputFormat.Mp3">MP3 · compact</option>
                         <option value="@AudioOutputFormat.Wav">WAV · lossless</option>
                     </select>
@@ -403,8 +403,8 @@
                 {
                     <div class="field">
                         <label class="field-label" for="mp3-bitrate">MP3 bitrate</label>
-                        <select id="mp3-bitrate" @bind="ViewModel.Settings.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
-                            @foreach (var bitrate in AudioProcessor.SupportedMp3BitratesKbps)
+                        <select id="mp3-bitrate" @bind="ViewModel.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
+                            @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
                             {
                                 <option value="@bitrate">@bitrate kbps</option>
                             }
@@ -536,19 +536,46 @@
     };
 
     private StudioViewModel? _viewModel;
-    private StudioViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<StudioViewModel>(Services);
+    private StudioViewModel ViewModel
+    {
+        get
+        {
+            if (_viewModel is null)
+            {
+                _viewModel = ActivatorUtilities.CreateInstance<StudioViewModel>(Services);
+                _viewModel.StateChanged += HandleViewModelStateChanged;
+            }
 
+            return _viewModel;
+        }
+    }
+
+    private bool _disposed;
     private bool _initialized;
     private string? _lastProcessedId;
+    private int? _lastProcessedTrackId;
 
     [Parameter]
     public string? Id { get; set; }
 
+    [SupplyParameterFromQuery(Name = "trackId")]
+    public int? TrackId { get; set; }
+
     protected override async Task OnParametersSetAsync()
     {
+        if (TrackId is > 0 && (!_initialized || _lastProcessedTrackId != TrackId))
+        {
+            _initialized = true;
+            _lastProcessedTrackId = TrackId;
+            _lastProcessedId = null;
+            await ViewModel.InitializeAsync(videoId: null, trackId: TrackId);
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(Id))
         {
             _lastProcessedId = null;
+            _lastProcessedTrackId = null;
             if (!_initialized)
             {
                 _initialized = true;
@@ -562,6 +589,7 @@
         {
             _initialized = true;
             _lastProcessedId = Id;
+            _lastProcessedTrackId = null;
             await ViewModel.InitializeAsync(Id);
         }
     }
@@ -587,5 +615,38 @@
             ? value
             : null;
 
-    public void Dispose() => _viewModel?.Dispose();
+    private void HandleViewModelStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ViewModel.SyncFromLibrary();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_viewModel is not null)
+        {
+            _viewModel.StateChanged -= HandleViewModelStateChanged;
+            _viewModel.Dispose();
+        }
+    }
 }

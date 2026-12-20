@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
@@ -11,7 +12,10 @@ public static class WebApplicationExtensions
 {
     public static Task InitializeSoundChangerAsync(this WebApplication app)
     {
-        JsRuntimeExtensions.ConfigureLoggerFactory(app.Services.GetRequiredService<ILoggerFactory>());
+        var loggerFactory = app.Services.GetRequiredService<ILoggerFactory>();
+        JsRuntimeExtensions.ConfigureLoggerFactory(loggerFactory);
+        var coreLogger = loggerFactory.CreateLogger("SoundChanger.Core");
+        CoreDiagnostics.Configure((message, ex) => coreLogger.LogWarning(ex, "{CoreMessage}", message));
 
         var dpDiagnostics = app.Services.GetRequiredService<DataProtectionDiagnostics>();
         if (dpDiagnostics.KeysUnencrypted && !app.Environment.IsDevelopment())

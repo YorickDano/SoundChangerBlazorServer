@@ -25,7 +25,7 @@ public class StudioViewModelTests
         vm.SetVolume(2.5);
         vm.SetBassGainDb(6.0);
         vm.SetQuality(0.5);
-        vm.Settings.OutputFormat = AudioOutputFormat.Wav;
+        vm.OutputFormat = AudioOutputFormat.Wav;
 
         vm.ResetEffects();
 
@@ -63,7 +63,7 @@ public class StudioViewModelTests
         vm.SetTempo(1.2);
         vm.SetPitch(0.9);
         vm.SetBassGainDb(4.0);
-        vm.Settings.OutputFormat = AudioOutputFormat.Wav;
+        vm.OutputFormat = AudioOutputFormat.Wav;
 
         await vm.ApplyEffectsAsync();
 
@@ -305,7 +305,7 @@ public class StudioViewModelTests
         Assert.Null(userHarness.ViewModel.YoutubeSearchError);
         Assert.Equal(1, userHarness.Downloader.DownloadCalls);
 
-        userHarness.ViewModel.Settings.OutputFormat = AudioOutputFormat.Wav;
+        userHarness.ViewModel.OutputFormat = AudioOutputFormat.Wav;
         await userHarness.ViewModel.ApplyEffectsAsync();
         Assert.Null(userHarness.ViewModel.EffectsError);
         Assert.Equal(2, userHarness.Workspace.AudioService.GetTracks().Count);
@@ -374,12 +374,12 @@ public class StudioViewModelTests
     {
         using var harness = new StudioTestHarness()
             .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
-        harness.Workspace.AddMp3StubTrack("ready.mp3");
+        var track = harness.Workspace.AddMp3StubTrack("ready.mp3");
         harness.ExhaustRateLimit(RateLimitedAction.Process);
 
-        Assert.False(harness.Workspace.AudioService.NeedsMp3Conversion());
+        Assert.False(harness.Workspace.AudioService.NeedsMp3Conversion(track.Id));
 
-        await harness.ViewModel.DownloadTrackAsync();
+        await harness.ViewModel.DownloadTrackAsync(track.Id);
 
         Assert.Null(harness.ViewModel.DownloadError);
         Assert.Equal(1, harness.JsRuntime.DownloadCalls);

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
@@ -6,8 +5,8 @@ using SoundChanger.Core.Utils;
 namespace SoundChanger.Core.Tenancy;
 
 /// <summary>
-/// Manages disk storage, path reservations, disk quotas, and unused-file cleanup
-/// for a single workspace directory.
+/// Manages disk storage, unified <see cref="WriteReservation"/> tracking (bytes + paths),
+/// disk quotas, and unused-file cleanup for a single workspace directory.
 /// </summary>
 internal sealed class WorkspaceStorage
 {
@@ -64,11 +63,21 @@ internal sealed class WorkspaceStorage
 
     public long CachedCommittedBytes => CachedUsedBytes + ReservedBytes;
 
+    public bool HasReservedPaths
+    {
+        get
+        {
+            lock (_reservationLock)
+            {
+                return _reservedPaths.Count > 0;
+            }
+        }
+    }
+
     public event Action? StorageChanged;
 
-    public string ReserveUniqueFileName(
+    public (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
-        Func<string, bool>? isPathInUse,
         params string[] extensions)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseName);
@@ -77,9 +86,15 @@ internal sealed class WorkspaceStorage
             throw new ArgumentException("At least one extension is required.", nameof(extensions));
         }
 
+        // Snapshot referenced library paths BEFORE acquiring _reservationLock so we never
+        // invert lock ordering with AudioLibrary._sync -> WorkspaceStorage._reservationLock.
+        var referenced = _getReferencedPaths();
+        string candidate;
+        string[] fullPaths;
+
         lock (_reservationLock)
         {
-            var candidate = baseName;
+            candidate = baseName;
             var suffix = 1;
 
             while (extensions.Any(extension =>
@@ -87,83 +102,115 @@ internal sealed class WorkspaceStorage
                        var path = Path.GetFullPath(Path.Combine(RootPath, candidate + extension));
                        return File.Exists(path)
                               || _reservedPaths.ContainsKey(path)
-                              || (isPathInUse?.Invoke(path) ?? false);
+                              || referenced.Contains(path);
                    }))
             {
                 candidate = $"{baseName}_{++suffix}";
             }
 
-            var fullPaths = new List<string>(extensions.Length);
-            foreach (var extension in extensions)
+            fullPaths = new string[extensions.Length];
+            for (var i = 0; i < extensions.Length; i++)
             {
-                fullPaths.Add(Path.GetFullPath(Path.Combine(RootPath, candidate + extension)));
+                fullPaths[i] = Path.GetFullPath(Path.Combine(RootPath, candidate + extensions[i]));
             }
 
             foreach (var fullPath in fullPaths)
             {
                 AddNormalizedReservationLocked(fullPath);
             }
-
-            return candidate;
         }
+
+        var reservation = new WriteReservation(
+            remainingBytesBeforeReservation: 0,
+            releaseBytes: null,
+            releasePaths: () => ReleaseReservedPaths(fullPaths));
+
+        return (candidate, reservation);
     }
 
-    public void ReservePaths(params string[] paths)
+    public WriteReservation ReserveWrite(long bytes, params string[] paths)
     {
-        if (paths.Length == 0)
-        {
-            return;
-        }
+        var reserve = Math.Max(0, bytes);
+        var normalizedPaths = NormalizePaths(paths);
 
-        // Normalize all paths before mutating the ref-counted map so an invalid path
-        // cannot leave earlier entries partially reserved.
-        var normalized = new List<string>(paths.Length);
-        foreach (var path in paths)
+        if (normalizedPaths.Length > 0)
         {
-            if (!string.IsNullOrWhiteSpace(path))
+            lock (_reservationLock)
             {
-                normalized.Add(Path.GetFullPath(path));
+                foreach (var fullPath in normalizedPaths)
+                {
+                    AddNormalizedReservationLocked(fullPath);
+                }
             }
         }
 
-        if (normalized.Count == 0)
-        {
-            return;
-        }
+        long remainingBefore = 0;
+        var deleted = false;
+        var bytesReserved = false;
 
-        lock (_reservationLock)
+        try
         {
-            foreach (var fullPath in normalized)
+            if (reserve > 0)
             {
-                AddNormalizedReservationLocked(fullPath);
+                lock (_quotaLock)
+                {
+                    remainingBefore = EnsureLocalSpaceLocked(reserve, out deleted);
+                    Interlocked.Add(ref _reservedBytes, reserve);
+                    bytesReserved = true;
+                }
+
+                if (deleted)
+                {
+                    RaiseStorageChangedSafely();
+                }
+
+                // Enforce global cap and physical free disk space outside _quotaLock to keep lock
+                // ordering strictly one-way, rolling back both bytes and paths on rejection.
+                _ensureGlobalCapacity?.Invoke(reserve, true);
+                EnsureHostFreeDiskSpace(reserve);
             }
         }
+        catch
+        {
+            if (bytesReserved)
+            {
+                ReleaseReservedBytes(reserve);
+            }
+
+            if (normalizedPaths.Length > 0)
+            {
+                ReleaseReservedPaths(normalizedPaths);
+            }
+
+            throw;
+        }
+
+        Action? releaseBytes = bytesReserved
+            ? () =>
+            {
+                ReleaseReservedBytes(reserve);
+                Interlocked.Exchange(ref _cachedUsedBytes, -1);
+            }
+            : null;
+
+        Action? releasePaths = normalizedPaths.Length > 0
+            ? () => ReleaseReservedPaths(normalizedPaths)
+            : null;
+
+        return new WriteReservation(remainingBefore, releaseBytes, releasePaths);
     }
 
-    public void ReleaseReservedPaths(params string[] paths)
+    public bool IsPathReserved(string fullPath)
     {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return false;
+        }
+
+        var normalized = Path.GetFullPath(fullPath);
         lock (_reservationLock)
         {
-            foreach (var path in paths)
-            {
-                if (string.IsNullOrWhiteSpace(path))
-                {
-                    continue;
-                }
-
-                var fullPath = Path.GetFullPath(path);
-                if (_reservedPaths.TryGetValue(fullPath, out var count))
-                {
-                    if (count <= 1)
-                    {
-                        _reservedPaths.Remove(fullPath);
-                    }
-                    else
-                    {
-                        _reservedPaths[fullPath] = count - 1;
-                    }
-                }
-            }
+            return IsPathReservedLocked(normalized);
         }
     }
 
@@ -220,44 +267,31 @@ internal sealed class WorkspaceStorage
 
     public void VerifyWithinQuota() => EnsureSpaceAvailable(0);
 
-    public SpaceReservation ReserveSpace(long bytes)
+    public void NotifyStorageChanged()
     {
-        var reserve = Math.Max(0, bytes);
-        long remainingBefore;
-        bool deleted;
+        Interlocked.Exchange(ref _cachedUsedBytes, -1);
+        RaiseStorageChangedSafely();
+    }
 
-        lock (_quotaLock)
+    private void ReleaseReservedPaths(IReadOnlyList<string> normalizedPaths)
+    {
+        lock (_reservationLock)
         {
-            remainingBefore = EnsureLocalSpaceLocked(reserve, out deleted);
-            Interlocked.Add(ref _reservedBytes, reserve);
-        }
-
-        if (deleted)
-        {
-            RaiseStorageChangedSafely();
-        }
-
-        // Enforce global cap and physical free disk space outside _quotaLock to keep lock ordering
-        // strictly one-way, and roll back the local reservation if either check rejects the write.
-        if (reserve > 0)
-        {
-            try
+            foreach (var fullPath in normalizedPaths)
             {
-                _ensureGlobalCapacity?.Invoke(reserve, true);
-                EnsureHostFreeDiskSpace(reserve);
-            }
-            catch
-            {
-                ReleaseReservedBytes(reserve);
-                throw;
+                if (_reservedPaths.TryGetValue(fullPath, out var count))
+                {
+                    if (count <= 1)
+                    {
+                        _reservedPaths.Remove(fullPath);
+                    }
+                    else
+                    {
+                        _reservedPaths[fullPath] = count - 1;
+                    }
+                }
             }
         }
-
-        return new SpaceReservation(remainingBefore, () =>
-        {
-            ReleaseReservedBytes(reserve);
-            Interlocked.Exchange(ref _cachedUsedBytes, -1);
-        });
     }
 
     private void ReleaseReservedBytes(long bytes)
@@ -274,15 +308,28 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public void NotifyStorageChanged()
-    {
-        Interlocked.Exchange(ref _cachedUsedBytes, -1);
-        RaiseStorageChangedSafely();
-    }
-
     private void AddNormalizedReservationLocked(string fullPath)
     {
         _reservedPaths[fullPath] = _reservedPaths.TryGetValue(fullPath, out var count) ? count + 1 : 1;
+    }
+
+    private static string[] NormalizePaths(string[] paths)
+    {
+        if (paths.Length == 0)
+        {
+            return [];
+        }
+
+        var normalized = new List<string>(paths.Length);
+        foreach (var path in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                normalized.Add(Path.GetFullPath(path));
+            }
+        }
+
+        return normalized.Count == 0 ? [] : [.. normalized];
     }
 
     private long EnsureLocalSpaceLocked(long incoming, out bool deleted)
@@ -358,13 +405,6 @@ internal sealed class WorkspaceStorage
                 continue;
             }
 
-            // Cut files live on disk outside AudioService and are discovered by name on /cutter.
-            // Protect generated cuts during opportunistic quota cleanup (minAge == 0), while allowing TTL cleanup.
-            if (minAge <= TimeSpan.Zero && AudioFileName.IsGeneratedCutFileName(file.Name))
-            {
-                continue;
-            }
-
             var ext = file.Extension;
             if ((ext.Equals(".part", StringComparison.OrdinalIgnoreCase)
                  || ext.Equals(".ytdl", StringComparison.OrdinalIgnoreCase))
@@ -425,7 +465,25 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    private static bool IsPathReserved(string fullPath, IReadOnlySet<string> reserved)
+    private bool IsPathReservedLocked(string fullPath)
+    {
+        if (_reservedPaths.ContainsKey(fullPath))
+        {
+            return true;
+        }
+
+        foreach (var entry in _reservedPaths.Keys)
+        {
+            if (WorkspacePathGuard.IsWithinRoot(entry, fullPath))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsPathReserved(string fullPath, IReadOnlySet<string> reserved)
     {
         if (reserved.Contains(fullPath))
         {
@@ -471,21 +529,6 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    private void RaiseStorageChangedSafely()
-    {
-        var handler = StorageChanged;
-        if (handler is null)
-        {
-            return;
-        }
-
-        try
-        {
-            handler();
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"WorkspaceStorage.StorageChanged subscriber threw: {ex.Message}");
-        }
-    }
+    private void RaiseStorageChangedSafely() =>
+        SafeEvents.Raise(StorageChanged, "WorkspaceStorage.StorageChanged");
 }

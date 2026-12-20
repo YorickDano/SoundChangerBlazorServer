@@ -1,14 +1,17 @@
-using System.Diagnostics;
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Tenancy;
 
 public sealed class UserWorkspace : IUserWorkspace
 {
     private readonly TimeProvider _timeProvider;
+    private readonly AudioLibrary _library;
     private readonly AudioService _audioService;
     private readonly WorkspaceStorage _storage;
     private readonly AudioJobScheduler _jobScheduler;
@@ -44,21 +47,24 @@ public sealed class UserWorkspace : IUserWorkspace
         _jobScheduler = jobScheduler;
 
         var fullRootPath = Path.GetFullPath(rootPath);
-        _audioService = new AudioService(fullRootPath, youtubeDownloader, this);
+        _library = new AudioLibrary(_timeProvider);
+        _audioService = new AudioService(fullRootPath, _library, youtubeDownloader, this);
         _storage = new WorkspaceStorage(
             fullRootPath,
             Limits.GetQuotaBytes(IsGuest),
             Limits,
             _timeProvider,
-            _audioService.GetReferencedPaths,
+            _library.GetReferencedPaths,
             ensureGlobalCapacity);
 
-        _audioService.LibraryChanged += _storage.NotifyStorageChanged;
+        _library.Changed += _storage.NotifyStorageChanged;
     }
 
     public string WorkspaceKey { get; }
 
     public string RootPath => _storage.RootPath;
+
+    internal AudioLibrary Library => _library;
 
     public IAudioService AudioService => _audioService;
 
@@ -80,6 +86,8 @@ public sealed class UserWorkspace : IUserWorkspace
     public long QuotaBytes => _storage.QuotaBytes;
 
     public long CachedUsedBytes => _storage.CachedUsedBytes;
+
+    public bool HasReservedPaths => _storage.HasReservedPaths;
 
     internal long ReservedBytes => _storage.ReservedBytes;
 
@@ -113,6 +121,8 @@ public sealed class UserWorkspace : IUserWorkspace
         remove => _storage.StorageChanged -= value;
     }
 
+    public event Action? Moved;
+
     public void MarkActive() =>
         Interlocked.Exchange(ref _lastAccessedUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
 
@@ -141,22 +151,21 @@ public sealed class UserWorkspace : IUserWorkspace
         MarkActive();
     }
 
-    public string ReserveUniqueFileName(
+    public (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
-        Func<string, bool>? isPathInUse,
         params string[] extensions)
     {
         EnsureOpen();
-        return _storage.ReserveUniqueFileName(baseName, isPathInUse, extensions);
+        return _storage.ReserveUniqueFileName(baseName, extensions);
     }
 
-    public void ReservePaths(params string[] paths)
+    public WriteReservation ReserveWrite(long bytes, params string[] paths)
     {
         EnsureOpen();
-        _storage.ReservePaths(paths);
+        return _storage.ReserveWrite(bytes, paths);
     }
 
-    public void ReleaseReservedPaths(params string[] paths) => _storage.ReleaseReservedPaths(paths);
+    public bool IsPathReserved(string fullPath) => _storage.IsPathReserved(fullPath);
 
     internal IReadOnlySet<string> GetReservedPaths() => _storage.GetReservedPaths();
 
@@ -175,12 +184,6 @@ public sealed class UserWorkspace : IUserWorkspace
     {
         EnsureOpen();
         _storage.VerifyWithinQuota();
-    }
-
-    public SpaceReservation ReserveSpace(long bytes)
-    {
-        EnsureOpen();
-        return _storage.ReserveSpace(bytes);
     }
 
     public void NotifyStorageChanged() => _storage.NotifyStorageChanged();
@@ -209,11 +212,87 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
+    public async Task<AudioFile> RenderNewFileAsync(
+        AudioFile target,
+        long estimatedBytes,
+        AudioJobKind kind,
+        Func<string, CancellationToken, Task<AudioMediaInfo?>> render,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(render);
+        EnsureOpen();
+
+        // Fail fast before waiting in the job queue.
+        _storage.EnsureSpaceAvailable(estimatedBytes);
+
+        var (uniqueBaseName, outputPathReservation) = _storage.ReserveUniqueFileName(
+            target.FileNameWithoutExtension,
+            target.Extension);
+
+        using (outputPathReservation)
+        {
+            var outputPath = Path.Combine(RootPath, uniqueBaseName + target.Extension);
+            try
+            {
+                var renderedInfo = await RunJobAsync(kind, async ct =>
+                {
+                    using var byteReservation = _storage.ReserveWrite(estimatedBytes);
+                    Directory.CreateDirectory(RootPath);
+
+                    var info = await render(outputPath, ct).ConfigureAwait(false);
+
+                    // Release the upfront byte estimate before verifying actual on-disk usage
+                    // so the written file is not double-counted against the workspace quota.
+                    byteReservation.ReleaseBytes();
+                    _storage.VerifyWithinQuota();
+                    return info;
+                }, cancellationToken).ConfigureAwait(false);
+
+                // Post-job stat, probe, and registration use CancellationToken.None so a caller
+                // navigating away right after a finished render never loses or orphans the output.
+                var resolvedInfo = renderedInfo;
+                if (resolvedInfo is null && target.Duration <= TimeSpan.Zero)
+                {
+                    resolvedInfo = await MediaProbe.ProbeAsync(outputPath, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                var finalized = target with
+                {
+                    Id = 0,
+                    CreatedAt = default,
+                    DirectoryPath = RootPath,
+                    FileNameWithoutExtension = uniqueBaseName,
+                    SizeBytes = new FileInfo(outputPath).Length,
+                    Duration = resolvedInfo?.Duration is { Ticks: > 0 } d ? d : target.Duration,
+                    SampleRateHz = resolvedInfo?.SampleRateHz is > 0 ? resolvedInfo.Value.SampleRateHz : target.SampleRateHz,
+                    Channels = resolvedInfo?.Channels is > 0 ? resolvedInfo.Value.Channels : target.Channels
+                };
+
+                // Reference before release: add to library while outputPathReservation is still active.
+                return _library.Add(finalized);
+            }
+            catch
+            {
+                if (StorageFileHelper.TryDeleteFile(outputPath))
+                {
+                    _storage.NotifyStorageChanged();
+                }
+
+                throw;
+            }
+        }
+    }
+
     internal void Close()
     {
         Interlocked.Exchange(ref _closed, 1);
-        _audioService.LibraryChanged -= _storage.NotifyStorageChanged;
+        _library.Changed -= _storage.NotifyStorageChanged;
     }
+
+    internal void NotifyMoved() =>
+        SafeEvents.Raise(Moved, "UserWorkspace.Moved");
 
     private void EnsureOpen()
     {
@@ -249,25 +328,7 @@ public sealed class UserWorkspace : IUserWorkspace
         ref var slot = ref GetJobStateSlot(kind);
         if (Interlocked.Exchange(ref slot, (int)state) != (int)state)
         {
-            RaiseJobStateChangedSafely();
-        }
-    }
-
-    private void RaiseJobStateChangedSafely()
-    {
-        var handler = JobStateChanged;
-        if (handler is null)
-        {
-            return;
-        }
-
-        try
-        {
-            handler();
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"UserWorkspace.JobStateChanged subscriber threw: {ex.Message}");
+            SafeEvents.Raise(JobStateChanged, "UserWorkspace.JobStateChanged");
         }
     }
 }

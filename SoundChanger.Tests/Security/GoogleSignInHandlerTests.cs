@@ -18,8 +18,13 @@ public class GoogleSignInHandlerTests
 
         var guestWs = harness.WorkspaceManager.CreateGuestWorkspace(out var guestKey);
         harness.WorkspaceManager.AddTextFile(guestWs, "track.mp3", "guest-audio");
+        var movedRaised = 0;
+        guestWs.Moved += () => Interlocked.Increment(ref movedRaised);
 
         var httpContext = harness.CreateHttpContext();
+        var completedCallbacks = new List<Func<Task>>();
+        httpContext.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpResponseFeature>(
+            new TrackingHttpResponseFeature(completedCallbacks));
         var identity = new ClaimsIdentity(
         [
             new Claim(ClaimTypes.NameIdentifier, "123456"),
@@ -45,6 +50,15 @@ public class GoogleSignInHandlerTests
         Assert.Single(userWs.AudioService.GetTracks());
         Assert.False(Directory.Exists(guestWs.RootPath));
         Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
+
+        // Moved must not fire before the sign-in response completes and sets sc_auth.
+        Assert.Equal(0, movedRaised);
+        foreach (var callback in completedCallbacks)
+        {
+            await callback();
+        }
+
+        Assert.Equal(1, movedRaised);
     }
 
     [Fact]
@@ -143,5 +157,12 @@ public class GoogleSignInHandlerTests
             Exception? exception,
             Func<TState, Exception?, string> formatter) =>
             entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    private sealed class TrackingHttpResponseFeature(List<Func<Task>> completedCallbacks)
+        : Microsoft.AspNetCore.Http.Features.HttpResponseFeature
+    {
+        public override void OnCompleted(Func<object, Task> callback, object state) =>
+            completedCallbacks.Add(() => callback(state));
     }
 }
