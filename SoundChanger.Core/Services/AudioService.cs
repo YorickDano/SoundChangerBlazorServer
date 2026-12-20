@@ -298,8 +298,6 @@ public sealed class AudioService : IAudioService
         return cached is null || !File.Exists(cached.FullPath);
     }
 
-    public IReadOnlySet<string> GetReferencedPaths() => _library.GetReferencedPaths();
-
     private AudioFile GetRequiredSource(int sourceId)
     {
         if (!_library.HasTracks)
@@ -375,20 +373,7 @@ public sealed class AudioService : IAudioService
                     // verifying actual on-disk usage against the workspace quota.
                     StorageFileHelper.TryDeleteDirectory(stagingDir);
                     stagingReservation.ReleaseBytes();
-
-                    try
-                    {
-                        _workspace.VerifyWithinQuota();
-                    }
-                    catch (UserFacingException)
-                    {
-                        if (StorageFileHelper.TryDeleteFile(movedPath))
-                        {
-                            _workspace.NotifyStorageChanged();
-                        }
-
-                        throw;
-                    }
+                    _workspace.VerifyWithinQuota();
 
                     return (result.Video, movedPath);
                 }

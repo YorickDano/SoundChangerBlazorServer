@@ -45,11 +45,4 @@ public interface IAudioService
     /// running FFmpeg conversion (i.e. it is neither already MP3 nor cached).
     /// </summary>
     bool NeedsMp3Conversion(int sourceId);
-
-    /// <summary>
-    /// Returns normalized full file paths currently referenced by the workspace
-    /// library (including internal converted MP3 cache entries), so storage cleanup
-    /// never deletes them.
-    /// </summary>
-    IReadOnlySet<string> GetReferencedPaths();
 }

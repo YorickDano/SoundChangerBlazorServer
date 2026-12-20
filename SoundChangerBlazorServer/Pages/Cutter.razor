@@ -710,7 +710,7 @@
             _viewModel.Dispose();
         }
 
-        if (_jsInitialized)
+        if (_jsInitialized || _jsInitializing)
         {
             _jsInitialized = false;
             await _cutterModule.TryInvokeVoidAsync("dispose");

@@ -64,7 +64,7 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public string RootPath => _storage.RootPath;
 
-    public AudioLibrary Library => _library;
+    internal AudioLibrary Library => _library;
 
     public IAudioService AudioService => _audioService;
 

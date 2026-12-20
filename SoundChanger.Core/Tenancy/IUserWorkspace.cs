@@ -1,7 +1,6 @@
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
-using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 
 namespace SoundChanger.Core.Tenancy;
@@ -9,8 +8,6 @@ namespace SoundChanger.Core.Tenancy;
 public interface IUserWorkspace
 {
     string RootPath { get; }
-
-    AudioLibrary Library { get; }
 
     IAudioService AudioService { get; }
 
@@ -94,7 +91,7 @@ public interface IUserWorkspace
     /// <summary>
     /// Unified write pipeline: reserves a unique output path, fails fast on quota,
     /// reserves bytes inside the scheduler slot, verifies quota after writing, deletes partial
-    /// outputs on failure, and registers the completed track in <see cref="Library"/> using
+    /// outputs on failure, and registers the completed track in the workspace library using
     /// <see cref="CancellationToken.None"/>. Callers must reserve any source input paths before
     /// probing and across this call.
     /// </summary>
