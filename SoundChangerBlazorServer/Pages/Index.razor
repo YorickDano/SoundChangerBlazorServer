@@ -89,7 +89,12 @@
                     <span class="dropzone-title">Drop your file here</span>
                     <span class="dropzone-hint">or click to browse</span>
                     <span class="dropzone-meta">MP3, WAV or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
-                    <InputFile class="file-input" accept=".mp3,.wav,audio/*" OnChange="ViewModel.HandleFileSelectionAsync" />
+                    <input id="studio-file-input"
+                           class="file-input"
+                           type="file"
+                           accept=".mp3,.wav,audio/*"
+                           disabled="@ViewModel.IsBusy"
+                           @onchange="ViewModel.UploadSelectedFileAsync" />
                 </label>
 
                 <InlineErrorBanner Message="@ViewModel.UploadError"
@@ -223,7 +228,7 @@
                     <button type="button"
                             class="btn btn-ghost btn-sm"
                             @onclick="ViewModel.RevertToPreviousVersion"
-                            disabled="@(!ViewModel.CanRevertToPreviousVersion)">
+                            disabled="@(ViewModel.IsBusy || !ViewModel.CanRevertToPreviousVersion)">
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                             <path d="M9 7L4 12l5 5M4 12h10a5 5 0 010 10h-1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
                         </svg>
@@ -496,8 +501,8 @@
                                                 AriaLabel="@($"Play {file.Title}")" />
                             </div>
                             <div class="library-actions">
-                                <button class="btn btn-secondary btn-sm" @onclick="() => ViewModel.OpenTrackVersion(fileId)">Open</button>
-                                <button class="btn btn-danger btn-sm" @onclick="() => ViewModel.DeleteTrackVersion(fileId)">Delete</button>
+                                <button class="btn btn-secondary btn-sm" @onclick="() => ViewModel.OpenTrackVersion(fileId)" disabled="@ViewModel.IsBusy">Open</button>
+                                <button class="btn btn-danger btn-sm" @onclick="() => ViewModel.DeleteTrackVersion(fileId)" disabled="@ViewModel.IsBusy">Delete</button>
                             </div>
                         </article>
                     }
@@ -522,6 +527,7 @@
     <StudioPlayerDock AudioFile="dockTrack"
                       LiveSettings="ViewModel.Settings"
                       LivePreviewEnabled="ViewModel.IsLivePreviewEnabled"
+                      IsBusy="ViewModel.IsBusy"
                       IsDownloading="ViewModel.IsDownloading"
                       DownloadError="@ViewModel.DownloadError"
                       OnDownload="id => ViewModel.DownloadTrackAsync(id)"
@@ -587,10 +593,15 @@
 
         if (!_initialized || !string.Equals(_lastProcessedId, Id, StringComparison.Ordinal))
         {
+            var targetId = Id;
             _initialized = true;
-            _lastProcessedId = Id;
             _lastProcessedTrackId = null;
-            await ViewModel.InitializeAsync(Id);
+            _lastProcessedId = targetId;
+            if (!await ViewModel.InitializeAsync(targetId)
+                && string.Equals(Id, targetId, StringComparison.Ordinal))
+            {
+                _lastProcessedId = null;
+            }
         }
     }
 

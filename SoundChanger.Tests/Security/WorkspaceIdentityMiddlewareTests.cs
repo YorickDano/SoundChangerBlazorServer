@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Claims;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -34,7 +35,80 @@ public class WorkspaceIdentityMiddlewareTests
         var key = context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim);
         Assert.True(WorkspaceKey.IsGuest(key));
         Assert.Equal("198.51.100.12", context.User.FindFirstValue(AuthConstants.ClientIpClaim));
-        Assert.Contains($"{AuthConstants.GuestWorkspaceCookieName}=", context.Response.Headers.SetCookie.ToString());
+        Assert.Contains($"{AuthConstants.GetGuestWorkspaceCookieName(isDevelopment: false)}=", context.Response.Headers.SetCookie.ToString());
+        Assert.Contains("Secure", context.Response.Headers.SetCookie.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_RevokedGuestKey_RotatesToNewGuestKey()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
+        var userKey = WorkspaceKey.ForUser("google:migrated");
+        await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+
+        using var container = CreateContainer(workspaces);
+        var dp = container.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
+            .ToTimeLimitedDataProtector();
+        var protectedKey = dp.Protect(guestKey, TimeSpan.FromDays(7));
+
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Cookie = $"{AuthConstants.GetGuestWorkspaceCookieName(isDevelopment: false)}={Uri.EscapeDataString(protectedKey)}";
+
+        await middleware.InvokeAsync(context);
+
+        var assignedKey = context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim);
+        Assert.True(WorkspaceKey.IsGuest(assignedKey));
+        Assert.NotEqual(guestKey, assignedKey);
+        Assert.Contains($"{AuthConstants.GetGuestWorkspaceCookieName(isDevelopment: false)}=", context.Response.Headers.SetCookie.ToString());
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ExpiredGuestCookie_RotatesToNewGuestKey()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        using var container = CreateContainer(workspaces);
+        var dp = container.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
+            .ToTimeLimitedDataProtector();
+        var staleKey = WorkspaceKey.CreateGuest();
+        var expiredCookie = dp.Protect(staleKey, TimeSpan.FromMilliseconds(1));
+        await Task.Delay(TimeSpan.FromMilliseconds(25), TestContext.Current.CancellationToken);
+
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Cookie = $"{AuthConstants.GetGuestWorkspaceCookieName(isDevelopment: false)}={Uri.EscapeDataString(expiredCookie)}";
+
+        await middleware.InvokeAsync(context);
+
+        var assignedKey = context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim);
+        Assert.True(WorkspaceKey.IsGuest(assignedKey));
+        Assert.NotEqual(staleKey, assignedKey);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_GuestCookiePastHalfLifetime_TriggersSlidingRefresh()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        var clock = TestClock.Create(DateTimeOffset.UtcNow.AddDays(4));
+        using var container = CreateContainer(workspaces, timeProvider: clock);
+        var dp = container.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
+            .ToTimeLimitedDataProtector();
+        var guestKey = WorkspaceKey.CreateGuest();
+        var protectedKey = dp.Protect(guestKey, TimeSpan.FromDays(7));
+
+        var middleware = CreateMiddleware(container);
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Cookie = $"{AuthConstants.GetGuestWorkspaceCookieName(isDevelopment: false)}={Uri.EscapeDataString(protectedKey)}";
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(guestKey, context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim));
+        Assert.Contains($"{AuthConstants.GetGuestWorkspaceCookieName(isDevelopment: false)}=", context.Response.Headers.SetCookie.ToString());
     }
 
     [Fact]
@@ -154,7 +228,8 @@ public class WorkspaceIdentityMiddlewareTests
         ILogger<WorkspaceIdentityMiddleware>? logger = null,
         bool reverseProxyEnabled = false,
         bool rejectUnconfiguredForwardedHeaders = false,
-        string environmentName = "Production")
+        string environmentName = "Production",
+        TimeProvider? timeProvider = null)
     {
         var env = Substitute.For<IHostEnvironment>();
         env.EnvironmentName.Returns(environmentName);
@@ -169,6 +244,10 @@ public class WorkspaceIdentityMiddlewareTests
                     Enabled = reverseProxyEnabled,
                     RejectUnconfiguredForwardedHeaders = rejectUnconfiguredForwardedHeaders
                 }));
+                if (timeProvider is not null)
+                {
+                    services.AddSingleton(timeProvider);
+                }
             });
 
         if (logger is not null)

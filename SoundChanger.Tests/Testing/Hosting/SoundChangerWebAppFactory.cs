@@ -61,13 +61,17 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
             HandleCookies = handleCookies
         });
 
+    public bool IsDevelopment =>
+        string.Equals(_options.EnvironmentName, Environments.Development, StringComparison.OrdinalIgnoreCase);
+
     public string ReadGuestWorkspaceKey(HttpResponseMessage response)
     {
         var dpProvider = Services.GetRequiredService<IDataProtectionProvider>();
-        var protector = dpProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
-        var (_, rawCookie) = HttpClientTestExtensions.ParseSetCookie(
-            response,
-            $"{AuthConstants.GuestWorkspaceCookieName}=");
+        var protector = dpProvider
+            .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
+            .ToTimeLimitedDataProtector();
+        var cookieName = AuthConstants.GetGuestWorkspaceCookieName(IsDevelopment);
+        var (_, rawCookie) = HttpClientTestExtensions.ParseSetCookie(response, $"{cookieName}=");
         return protector.Unprotect(rawCookie);
     }
 

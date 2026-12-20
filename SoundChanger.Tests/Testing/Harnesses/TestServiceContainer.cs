@@ -164,7 +164,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<IJSRuntime>(JsRuntime);
 
         _services.AddScoped<GoogleAccessTokenProvider>();
-        _services.AddScoped<AudioUploadService>();
+        _services.AddSingleton<AudioUploadService>();
         _services.AddSingleton<YoutubeOAuthFlowService>();
 
         _services.AddTransient<StudioViewModel>();

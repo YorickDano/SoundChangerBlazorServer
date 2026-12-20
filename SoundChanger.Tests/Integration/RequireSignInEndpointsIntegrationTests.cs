@@ -31,6 +31,9 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         var anonMedia = await anonClient.GetAsync("/media/x.mp3", ct);
         Assert.True(anonMedia.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized);
 
+        var anonUpload = await anonClient.PostAsync("/media/upload", new ByteArrayContent([1, 2, 3]), ct);
+        Assert.True(anonUpload.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized);
+
         var anonBlazor = await anonClient.PostAsync("/_blazor/negotiate?negotiateVersion=1", null, ct);
         Assert.Contains(anonBlazor.StatusCode, new[] { HttpStatusCode.Redirect, HttpStatusCode.Unauthorized });
 

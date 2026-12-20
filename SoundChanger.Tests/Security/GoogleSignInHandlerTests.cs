@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http;
 using NSubstitute;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
@@ -37,7 +39,7 @@ public class GoogleSignInHandlerTests
         var context = harness.CreateTicketContext(
             httpContext,
             identity,
-            """{"sub":"123456","picture":"https://img.example/alice.png"}""",
+            """{"sub":"123456","email_verified":true,"picture":"https://img.example/alice.png"}""",
             properties);
 
         await GoogleSignInHandler.HandleCreatingTicketAsync(context);
@@ -72,7 +74,7 @@ public class GoogleSignInHandlerTests
             new Claim(ClaimTypes.Email, "bob@example.com")
         ], "Google");
 
-        var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"999"}""");
+        var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"999","verified_email":true}""");
 
         await GoogleSignInHandler.HandleCreatingTicketAsync(context);
 
@@ -90,12 +92,70 @@ public class GoogleSignInHandlerTests
             new Claim(ClaimTypes.Email, "intruder@example.com")
         ], "Google");
 
-        var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub"}""");
+        var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub","email_verified":true}""");
 
         await GoogleSignInHandler.HandleCreatingTicketAsync(context);
 
         Assert.NotNull(context.Result?.Failure);
         Assert.True(httpContext.Items.ContainsKey(GoogleSignInHandler.DeniedReasonItemKey));
+    }
+
+    [Theory]
+    [InlineData("""{"sub":"unverified-sub"}""")]
+    [InlineData("""{"sub":"unverified-sub","email_verified":false}""")]
+    [InlineData("""{"sub":"unverified-sub","verified_email":false}""")]
+    public async Task HandleCreatingTicketAsync_RejectsUnverifiedEmail(string userJson)
+    {
+        using var harness = new GoogleSignInTestHarness(o => o.AllowedEmails = ["owner@example.com"]);
+        var httpContext = harness.CreateHttpContext();
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "unverified-sub"),
+            new Claim(ClaimTypes.Email, "owner@example.com")
+        ], "Google");
+
+        var context = harness.CreateTicketContext(httpContext, identity, userJson);
+
+        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+
+        Assert.NotNull(context.Result?.Failure);
+        Assert.True(httpContext.Items.ContainsKey(GoogleSignInHandler.DeniedReasonItemKey));
+    }
+
+    [Fact]
+    public async Task ValidateCookiePrincipalAsync_RejectsPrincipalRemovedFromAllowlist()
+    {
+        using var harness = new GoogleSignInTestHarness(o => o.AllowedEmails = ["owner@example.com"]);
+        var authService = Substitute.For<IAuthenticationService>();
+        var serviceProvider = Substitute.For<IServiceProvider>();
+        var httpContext = harness.CreateHttpContext();
+        var baseServices = httpContext.RequestServices;
+        serviceProvider.GetService(Arg.Any<Type>()).Returns(call =>
+        {
+            var type = call.Arg<Type>();
+            return type == typeof(IAuthenticationService) ? authService : baseServices.GetService(type);
+        });
+        httpContext.RequestServices = serviceProvider;
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "google:removed"),
+            new Claim(ClaimTypes.Email, "removed@example.com")
+        ], CookieAuthenticationDefaults.AuthenticationScheme));
+        var ticket = new AuthenticationTicket(principal, CookieAuthenticationDefaults.AuthenticationScheme);
+        var scheme = new AuthenticationScheme(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            null,
+            typeof(CookieAuthenticationHandler));
+        var context = new CookieValidatePrincipalContext(httpContext, scheme, new CookieAuthenticationOptions(), ticket);
+
+        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+
+        Assert.Null(context.Principal);
+        await authService.Received(1).SignOutAsync(
+            httpContext,
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            Arg.Any<AuthenticationProperties?>());
     }
 
     [Theory]
@@ -134,7 +194,7 @@ public class GoogleSignInHandlerTests
             new Claim(ClaimTypes.Email, deniedEmail)
         ], "Google");
 
-        var ticketContext = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub"}""");
+        var ticketContext = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub","email_verified":true}""");
         await GoogleSignInHandler.HandleCreatingTicketAsync(ticketContext);
 
         var failureContext = harness.CreateRemoteFailureContext(httpContext);

@@ -93,7 +93,8 @@ public class GoogleAuthorizationUrlBuilderTests
         {
             AuthUrl = "https://accounts.example.com/auth",
             ClientId = "client",
-            RedirectUri = "https://localhost/callback"
+            RedirectUri = "https://localhost/callback",
+            Scope = string.Empty
         });
 
         Assert.Throws<InvalidOperationException>(() => builder.Build("state", "challenge"));

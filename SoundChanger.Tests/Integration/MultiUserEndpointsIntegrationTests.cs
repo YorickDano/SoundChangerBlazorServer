@@ -1,9 +1,13 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Hosting;
+using SoundChangerBlazorServer.DependencyInjection;
+using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Integration;
 
@@ -151,5 +155,142 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         forwardedDenied.Headers.Add("X-Forwarded-For", "203.0.113.99");
         using var deniedForwardedResp = await client.SendAsync(forwardedDenied, ct);
         Assert.Equal(HttpStatusCode.Forbidden, deniedForwardedResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task UploadEndpoint_EnforcesAntiforgery_SizeLimit_AndSavesValidAudio()
+    {
+        var factory = defaultFixture.Factory;
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateNoRedirectClient();
+
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+
+        var wavBytes = AudioTestFiles.GetWaveBytes(seconds: 0.5);
+
+        // Missing antiforgery token -> 400.
+        using (var noAfContent = new ByteArrayContent(wavBytes))
+        {
+            noAfContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var noAfReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = noAfContent };
+            noAfReq.Headers.Add("X-File-Name", "track.wav");
+            using var noAfResp = await client.SendAsync(noAfReq, ct);
+            Assert.Equal(HttpStatusCode.BadRequest, noAfResp.StatusCode);
+        }
+
+        // Valid upload with antiforgery -> 200 with trackId.
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(factory, home);
+        using (var validContent = new ByteArrayContent(wavBytes))
+        {
+            validContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var validReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = validContent };
+            validReq.Headers.Add("RequestVerificationToken", afToken);
+            validReq.Headers.Add("X-File-Name", "my%20track.wav");
+            using var validResp = await client.SendAsync(validReq, ct);
+            Assert.Equal(HttpStatusCode.OK, validResp.StatusCode);
+            var body = await validResp.Content.ReadAsStringAsync(ct);
+            Assert.Contains("trackId", body, StringComparison.Ordinal);
+        }
+
+        // Oversized upload -> 413 Payload Too Large.
+        await using var tightFactory = new SoundChangerWebAppFactory(options =>
+        {
+            options.Configuration["AudioLimits:MaxUploadMegabytes"] = "0.001";
+        });
+        var tightClient = tightFactory.CreateNoRedirectClient();
+        using var tightHome = await tightClient.GetAsync("/", ct);
+        var tightAfToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(tightFactory, tightHome);
+        using (var oversizedContent = new ByteArrayContent(wavBytes))
+        {
+            oversizedContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var oversizedReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = oversizedContent };
+            oversizedReq.Headers.Add("RequestVerificationToken", tightAfToken);
+            oversizedReq.Headers.Add("X-File-Name", "big.wav");
+            using var oversizedResp = await tightClient.SendAsync(oversizedReq, ct);
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversizedResp.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task ProductionMode_UsesHostPrefixAndSecureFlagOnGuestCookie()
+    {
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.EnvironmentName = Microsoft.Extensions.Hosting.Environments.Production;
+            options.UseTestHeaderAuth = false;
+        });
+
+        using var client = factory.CreateNoRedirectClient(handleCookies: false);
+        using var home = await client.GetAsync("/", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var setCookies = home.Headers.GetValues("Set-Cookie").ToArray();
+        var guestCookie = Assert.Single(setCookies, c => c.StartsWith($"{AuthConstants.HostPrefix}{AuthConstants.GuestWorkspaceCookieName}=", StringComparison.Ordinal));
+        Assert.Contains("Secure", guestCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("HttpOnly", guestCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(setCookies, c => c.StartsWith($"{AuthConstants.AntiforgeryCookieName}=", StringComparison.Ordinal));
+        Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.HostPrefix}{AuthConstants.AntiforgeryCookieName}=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WebSocketOriginGuard_BlocksCrossOrigin_AndAllowsNormalizedConfiguredAndSameOrigin()
+    {
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.Configuration["WebSockets:AllowedOrigins:0"] = "https://extra.example:443";
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        var wsUri = new Uri("ws://localhost/_blazor");
+
+        // Cross-origin upgrade must be rejected with 403 by the pipeline guard.
+        var blockedClient = factory.Server.CreateWebSocketClient();
+        blockedClient.ConfigureRequest = req => req.Headers.Origin = "https://evil.example";
+        var blockedEx = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => blockedClient.ConnectAsync(wsUri, ct));
+        Assert.Contains("403", blockedEx.Message, StringComparison.Ordinal);
+
+        // Configured origin with default port normalized (:443 stripped) must pass the origin guard.
+        var allowedConfiguredClient = factory.Server.CreateWebSocketClient();
+        allowedConfiguredClient.ConfigureRequest = req => req.Headers.Origin = "https://extra.example";
+        using var configuredSocket = await allowedConfiguredClient.ConnectAsync(wsUri, ct);
+        Assert.NotNull(configuredSocket);
+
+        // Same-origin upgrade must also pass even when WebSockets:AllowedOrigins is non-empty.
+        var sameOriginClient = factory.Server.CreateWebSocketClient();
+        sameOriginClient.ConfigureRequest = req => req.Headers.Origin = "http://localhost";
+        using var sameOriginSocket = await sameOriginClient.ConnectAsync(wsUri, ct);
+        Assert.NotNull(sameOriginSocket);
+    }
+
+    [Theory]
+    [InlineData("http", "localhost", 5000, "http://localhost:5000", true)]
+    [InlineData("https", "example.com", null, "https://example.com", true)]
+    [InlineData("https", "example.com", 443, "https://example.com", true)]
+    [InlineData("https", "example.com", null, "https://evil.example", false)]
+    [InlineData("https", "example.com", null, "http://example.com", false)]
+    [InlineData("https", "example.com", null, "", false)]
+    [InlineData("https", "example.com", null, "not-a-uri", false)]
+    public void IsAllowedWebSocketOrigin_EnforcesSameOrigin(
+        string scheme,
+        string host,
+        int? port,
+        string origin,
+        bool expected)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = scheme;
+        context.Request.Host = port.HasValue ? new HostString(host, port.Value) : new HostString(host);
+        if (!string.IsNullOrEmpty(origin))
+        {
+            context.Request.Headers.Origin = origin;
+        }
+
+        var actual = WebApplicationExtensions.IsAllowedWebSocketOrigin(
+            context.Request,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        Assert.Equal(expected, actual);
     }
 }

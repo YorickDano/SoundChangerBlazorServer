@@ -9,7 +9,7 @@ public class SecurityHeadersMiddlewareTests
     [Fact]
     public async Task HomeResponse_IncludesEnforcedSecurityHeaders()
     {
-        await using var factory = CreateFactory(cspReportOnly: false);
+        await using var factory = new SoundChangerWebAppFactory();
         using var client = factory.CreateNoRedirectClient();
 
         using var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
@@ -33,23 +33,4 @@ public class SecurityHeadersMiddlewareTests
         Assert.Contains("script-src 'self'", cspValue, StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("Content-Security-Policy-Report-Only"));
     }
-
-    [Fact]
-    public async Task ReportOnlyMode_EmitsContentSecurityPolicyReportOnlyHeader()
-    {
-        await using var factory = CreateFactory(cspReportOnly: true);
-        using var client = factory.CreateNoRedirectClient();
-
-        using var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
-
-        Assert.True(response.Headers.Contains("Content-Security-Policy-Report-Only"));
-        Assert.False(response.Headers.Contains("Content-Security-Policy"));
-    }
-
-    private static SoundChangerWebAppFactory CreateFactory(bool cspReportOnly) =>
-        new(options =>
-        {
-            options.Configuration["SecurityHeaders:Enabled"] = "true";
-            options.Configuration["SecurityHeaders:CspReportOnly"] = cspReportOnly ? "true" : "false";
-        });
 }

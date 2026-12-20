@@ -68,6 +68,7 @@ public class UserWorkspaceManagerTests
         await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
 
         Assert.False(workspaces.Instance.TryGet(guestKey, out _));
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
         Assert.False(Directory.Exists(guestWs.RootPath));
 
         var userWs = workspaces.Instance.GetOrCreate(userKey);

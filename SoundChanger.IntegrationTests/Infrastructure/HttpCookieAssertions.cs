@@ -2,7 +2,7 @@ namespace SoundChanger.IntegrationTests.Infrastructure;
 
 public static class HttpCookieAssertions
 {
-    public const string WorkspaceCookieName = "sc_ws";
+    public const string WorkspaceCookieName = "__Host-sc_ws";
 
     public static string ExtractSetCookie(HttpResponseMessage response, string cookieName)
     {
@@ -30,5 +30,6 @@ public static class HttpCookieAssertions
     {
         var header = ExtractSetCookie(response, cookieName);
         Assert.Contains("httponly", header, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", header, StringComparison.OrdinalIgnoreCase);
     }
 }

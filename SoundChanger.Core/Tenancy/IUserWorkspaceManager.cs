@@ -7,6 +7,12 @@ public interface IUserWorkspaceManager
     bool TryGet(string workspaceKey, out IUserWorkspace? workspace);
 
     /// <summary>
+    /// Returns <see langword="true"/> if a guest workspace key has been migrated
+    /// to a signed-in user and must not be accepted again.
+    /// </summary>
+    bool IsGuestKeyRevoked(string workspaceKey);
+
+    /// <summary>
     /// Validates <paramref name="workspaceKey"/> and <paramref name="fileName"/>,
     /// verifies path containment and file existence, marks an active workspace as accessed,
     /// and returns the normalized full path on disk (or <see langword="null"/> if not found).

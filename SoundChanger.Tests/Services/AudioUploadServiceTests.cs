@@ -1,5 +1,7 @@
+using Microsoft.AspNetCore.Components.Forms;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
@@ -15,17 +17,40 @@ namespace SoundChanger.Tests.Services;
 [TestCategory(TestCategory.Unit)]
 public class AudioUploadServiceTests
 {
+    private static async Task<AudioFile> SaveAsync(
+        AudioUploadService uploads,
+        IUserWorkspace workspace,
+        IBrowserFile file,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = file.OpenReadStream(maxAllowedSize: Math.Max(file.Size, 1));
+        return await uploads.SaveUploadAsync(workspace, file.Name, file.Size, stream, cancellationToken);
+    }
+
     [Fact]
     public async Task SaveUploadAsync_RejectsFilesLargerThanUploadLimitWithoutCreatingWorkspaceDirectory()
     {
         using var workspaces = new TestWorkspaceManager(limits: TestOptions.AudioLimits(o => o.MaxUploadMegabytes = 0.001));
         var workspace = workspaces.CreateGuestWorkspace(out _);
-        var uploads = new AudioUploadService(workspace);
+        var uploads = new AudioUploadService();
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("big.mp3", 4096), TestContext.Current.CancellationToken));
+            SaveAsync(uploads, workspace, FakeBrowserFile.FromBytes("big.mp3", 4096), TestContext.Current.CancellationToken));
 
         Assert.False(Directory.Exists(workspace.RootPath));
+    }
+
+    [Fact]
+    public async Task SaveUploadAsync_RejectsSpoofedDeclaredSizeWhenStreamExceedsLimit()
+    {
+        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.MaxUploadMegabytes = 0.002));
+        var uploads = new AudioUploadService();
+        await using var stream = new MemoryStream(new byte[8192]);
+
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            uploads.SaveUploadAsync(testWs.UserWorkspace, "spoof.mp3", declaredSizeBytes: 128, stream, TestContext.Current.CancellationToken));
+
+        Assert.Empty(testWs.Files);
     }
 
     [Fact]
@@ -33,10 +58,10 @@ public class AudioUploadServiceTests
     {
         using var workspaces = new TestWorkspaceManager(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.001));
         var workspace = workspaces.CreateGuestWorkspace(out _);
-        var uploads = new AudioUploadService(workspace);
+        var uploads = new AudioUploadService();
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("over-quota.mp3", 4096), TestContext.Current.CancellationToken));
+            SaveAsync(uploads, workspace, FakeBrowserFile.FromBytes("over-quota.mp3", 4096), TestContext.Current.CancellationToken));
 
         Assert.False(Directory.Exists(workspace.RootPath));
     }
@@ -46,10 +71,10 @@ public class AudioUploadServiceTests
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.01));
         testWs.AddMp3StubTrack("existing.mp3", sizeBytes: 8 * 1024);
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("song.mp3", 4 * 1024), TestContext.Current.CancellationToken));
+            SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromBytes("song.mp3", 4 * 1024), TestContext.Current.CancellationToken));
 
         Assert.Single(testWs.Files);
     }
@@ -60,10 +85,10 @@ public class AudioUploadServiceTests
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.MaxTrackDurationMinutes = 0.01));
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(FakeBrowserFile.FromWave("long.wav", seconds: 1.5), TestContext.Current.CancellationToken));
+            SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromWave("long.wav", seconds: 1.5), TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);
     }
@@ -74,9 +99,11 @@ public class AudioUploadServiceTests
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
-        var stored = await uploads.SaveUploadAsync(
+        var stored = await SaveAsync(
+            uploads,
+            testWs.UserWorkspace,
             FakeBrowserFile.FromWave("short.wav", seconds: 1.5),
             TestContext.Current.CancellationToken);
 
@@ -92,10 +119,10 @@ public class AudioUploadServiceTests
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("corrupt.wav", 128, "audio/wav"), TestContext.Current.CancellationToken));
+            SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromBytes("corrupt.wav", 128, "audio/wav"), TestContext.Current.CancellationToken));
 
         Assert.Equal(UserFacingException.UnreadableAudio().Message, ex.Message);
         Assert.Empty(testWs.Files);
@@ -120,10 +147,10 @@ public class AudioUploadServiceTests
             using var testWs = new TestWorkspace(
                 limits: TestOptions.AudioLimits(o => o.MaxTrackDurationMinutes = 0.01),
                 jobScheduler: scheduler);
-            var uploads = new AudioUploadService(testWs.UserWorkspace);
+            var uploads = new AudioUploadService();
 
             var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
-                uploads.SaveUploadAsync(FakeBrowserFile.FromAiff("long.aiff", seconds: 1.5), ct));
+                SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromAiff("long.aiff", seconds: 1.5), ct));
 
             Assert.Contains("min", ex.Message, StringComparison.Ordinal);
             Assert.Empty(testWs.Files);
@@ -141,7 +168,7 @@ public class AudioUploadServiceTests
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         var playlist = FakeBrowserFile.FromText(
             "evil.m3u8",
@@ -149,7 +176,7 @@ public class AudioUploadServiceTests
             "application/vnd.apple.mpegurl");
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(playlist, TestContext.Current.CancellationToken));
+            SaveAsync(uploads, testWs.UserWorkspace, playlist, TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);
     }
@@ -160,7 +187,7 @@ public class AudioUploadServiceTests
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         var ffconcat = FakeBrowserFile.FromText(
             "evil.mp3",
@@ -168,7 +195,7 @@ public class AudioUploadServiceTests
             "audio/mpeg");
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(ffconcat, TestContext.Current.CancellationToken));
+            SaveAsync(uploads, testWs.UserWorkspace, ffconcat, TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);
     }
@@ -179,12 +206,12 @@ public class AudioUploadServiceTests
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         var fakeMp3 = FakeBrowserFile.FromText("song.mp3", "hello world, not audio", "audio/mpeg");
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(fakeMp3, TestContext.Current.CancellationToken));
+            SaveAsync(uploads, testWs.UserWorkspace, fakeMp3, TestContext.Current.CancellationToken));
 
         Assert.Empty(testWs.Files);
     }
@@ -210,10 +237,10 @@ public class AudioUploadServiceTests
         try
         {
             using var testWs = new TestWorkspace(jobScheduler: scheduler);
-            var uploads = new AudioUploadService(testWs.UserWorkspace);
+            var uploads = new AudioUploadService();
 
             await Assert.ThrowsAsync<UserFacingException>(() =>
-                uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("video.mp4", mp4Bytes, "video/mp4"), ct));
+                SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromBytes("video.mp4", mp4Bytes, "video/mp4"), ct));
 
             Assert.Empty(testWs.Files);
         }
@@ -235,9 +262,11 @@ public class AudioUploadServiceTests
         var flacBytes = await File.ReadAllBytesAsync(flacPath, ct);
 
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
-        var stored = await uploads.SaveUploadAsync(
+        var stored = await SaveAsync(
+            uploads,
+            testWs.UserWorkspace,
             FakeBrowserFile.FromBytes("track.mp3", flacBytes, "audio/mpeg"),
             ct);
 
@@ -261,9 +290,11 @@ public class AudioUploadServiceTests
         var mp3Bytes = await File.ReadAllBytesAsync(mp3Path, ct);
 
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
-        var stored = await uploads.SaveUploadAsync(
+        var stored = await SaveAsync(
+            uploads,
+            testWs.UserWorkspace,
             FakeBrowserFile.FromBytes("track.mp3", mp3Bytes, "audio/mpeg"),
             ct);
 
@@ -284,10 +315,10 @@ public class AudioUploadServiceTests
         Assert.True(FfmpegTestHelpers.TryForgeXingFrameCount(forgedBytes, claimedFrames: 38)); // ~1.0s claimed for 4.0s audio
 
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
-            uploads.SaveUploadAsync(FakeBrowserFile.FromBytes("forged.mp3", forgedBytes, "audio/mpeg"), ct));
+            SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromBytes("forged.mp3", forgedBytes, "audio/mpeg"), ct));
 
         Assert.Empty(testWs.Files);
     }
@@ -308,9 +339,11 @@ public class AudioUploadServiceTests
         var alawBytes = await File.ReadAllBytesAsync(alawPath, ct);
 
         using var testWs = new TestWorkspace();
-        var uploads = new AudioUploadService(testWs.UserWorkspace);
+        var uploads = new AudioUploadService();
 
-        var stored = await uploads.SaveUploadAsync(
+        var stored = await SaveAsync(
+            uploads,
+            testWs.UserWorkspace,
             FakeBrowserFile.FromBytes("alaw.wav", alawBytes, "audio/wav"),
             ct);
 

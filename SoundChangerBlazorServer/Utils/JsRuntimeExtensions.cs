@@ -125,6 +125,28 @@ public static class JsRuntimeExtensions
     }
 
     public static async ValueTask<T> TryInvokeAsync<T>(
+        this IJSRuntime jsRuntime,
+        string identifier,
+        CancellationToken cancellationToken,
+        T fallback,
+        params object?[] args)
+    {
+        try
+        {
+            return await jsRuntime.InvokeAsync<T>(identifier, cancellationToken, args);
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return fallback;
+        }
+        catch (JSException ex)
+        {
+            LogJsException(ex, identifier);
+            return fallback;
+        }
+    }
+
+    public static async ValueTask<T> TryInvokeAsync<T>(
         this IJSObjectReference? module,
         string identifier,
         T fallback,

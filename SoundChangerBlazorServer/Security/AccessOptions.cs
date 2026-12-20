@@ -1,11 +1,11 @@
+using System.ComponentModel.DataAnnotations;
 using System.Net;
-using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;
 
-public sealed class AccessOptions
+public sealed class AccessOptions : IValidatableObject
 {
     public const string SectionName = "Access";
 
@@ -57,18 +57,15 @@ public sealed class AccessOptions
 
         return !hasAllowlist;
     }
-}
 
-public sealed class AccessOptionsValidator : IValidateOptions<AccessOptions>
-{
-    public ValidateOptionsResult Validate(string? name, AccessOptions options)
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (options.AllowedNetworks is null)
+        if (AllowedNetworks is null)
         {
-            return ValidateOptionsResult.Success;
+            yield break;
         }
 
-        foreach (var entry in options.AllowedNetworks)
+        foreach (var entry in AllowedNetworks)
         {
             if (string.IsNullOrWhiteSpace(entry))
             {
@@ -77,11 +74,10 @@ public sealed class AccessOptionsValidator : IValidateOptions<AccessOptions>
 
             if (!IPNetwork.TryParse(entry.Trim(), out _))
             {
-                return ValidateOptionsResult.Fail(
-                    $"{AccessOptions.SectionName}:{nameof(AccessOptions.AllowedNetworks)} contains invalid CIDR '{entry}'.");
+                yield return new ValidationResult(
+                    $"{SectionName}:{nameof(AllowedNetworks)} contains invalid CIDR '{entry}'.",
+                    [nameof(AllowedNetworks)]);
             }
         }
-
-        return ValidateOptionsResult.Success;
     }
 }

@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
@@ -24,8 +23,6 @@ using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
-
-public sealed record DataProtectionDiagnostics(bool KeysUnencrypted);
 
 public static class ServiceCollectionExtensions
 {
@@ -61,7 +58,7 @@ public static class ServiceCollectionExtensions
         AddSoundChangerPersistence(services, databasePath);
         AddSoundChangerYoutubeAndOAuth(services);
         AddSoundChangerWorkspacesAndViewModels(services);
-        AddSoundChangerAuth(services, configuration);
+        AddSoundChangerAuth(services, configuration, environment);
         AddSoundChangerDataProtection(services, configuration, environment, keysDirectory);
 
         return services;
@@ -69,35 +66,29 @@ public static class ServiceCollectionExtensions
 
     private static void AddSoundChangerOptions(IServiceCollection services, IConfiguration configuration)
     {
-        services.AddSingleton<IValidateOptions<YoutubeApiOptions>, YoutubeApiOptionsValidator>();
-        services.AddOptions<YoutubeApiOptions>()
-            .Bind(configuration.GetSection(YoutubeApiOptions.SectionName))
-            .ValidateOnStart();
-        services.Configure<GoogleOAuthOptions>(configuration.GetSection(GoogleOAuthOptions.SectionName));
-        services.Configure<WorkspaceOptions>(configuration.GetSection(WorkspaceOptions.SectionName));
-        services.Configure<SecurityHeadersOptions>(configuration.GetSection(SecurityHeadersOptions.SectionName));
+        AddValidatedOptions<YoutubeApiOptions>(services, configuration, YoutubeApiOptions.SectionName);
+        AddValidatedOptions<GoogleOAuthOptions>(services, configuration, GoogleOAuthOptions.SectionName);
+        AddValidatedOptions<WorkspaceOptions>(services, configuration, WorkspaceOptions.SectionName);
+        AddValidatedOptions<AccessOptions>(services, configuration, AccessOptions.SectionName);
+        AddValidatedOptions<ReverseProxyOptions>(services, configuration, ReverseProxyOptions.SectionName);
+        AddValidatedOptions<RateLimitOptions>(services, configuration, RateLimitOptions.SectionName);
+        AddValidatedOptions<AudioLimitsOptions>(services, configuration, AudioLimitsOptions.SectionName);
 
-        services.AddSingleton<IValidateOptions<AccessOptions>, AccessOptionsValidator>();
-        services.AddOptions<AccessOptions>()
-            .Bind(configuration.GetSection(AccessOptions.SectionName))
-            .ValidateOnStart();
-
-        services.AddSingleton<IValidateOptions<ReverseProxyOptions>, ReverseProxyOptionsValidator>();
-        services.AddOptions<ReverseProxyOptions>()
-            .Bind(configuration.GetSection(ReverseProxyOptions.SectionName))
-            .ValidateOnStart();
-
-        services.AddSingleton<IValidateOptions<RateLimitOptions>, RateLimitOptionsValidator>();
-        services.AddOptions<RateLimitOptions>()
-            .Bind(configuration.GetSection(RateLimitOptions.SectionName))
-            .ValidateOnStart();
-
-        var audioLimits = configuration.GetSection(AudioLimitsOptions.SectionName).Get<AudioLimitsOptions>()
-            ?? new AudioLimitsOptions();
-        audioLimits.Validate();
-        services.AddSingleton(audioLimits);
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<AudioLimitsOptions>>().Value);
         services.AddSingleton<AudioJobScheduler>();
         services.AddSingleton<ActionRateLimiter>();
+    }
+
+    private static void AddValidatedOptions<TOptions>(
+        IServiceCollection services,
+        IConfiguration configuration,
+        string sectionName)
+        where TOptions : class
+    {
+        services.AddOptions<TOptions>()
+            .Bind(configuration.GetSection(sectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
     }
 
     private static void AddSoundChangerStorageAndTools(
@@ -181,15 +172,32 @@ public static class ServiceCollectionExtensions
         services.AddScoped<CircuitAntiforgeryToken>();
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
-        services.AddScoped<AudioUploadService>();
+        services.AddSingleton<AudioUploadService>();
         services.AddHostedService<StorageCleanupWorker>();
     }
 
-    private static void AddSoundChangerAuth(IServiceCollection services, IConfiguration configuration)
+    private static void AddSoundChangerAuth(
+        IServiceCollection services,
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
     {
-        var googleOptions = configuration.GetSection(GoogleOAuthOptions.SectionName).Get<GoogleOAuthOptions>()
-            ?? new GoogleOAuthOptions();
-        var googleConfigured = googleOptions.IsSignInConfigured;
+        var isDevelopment = environment.IsDevelopment();
+        var securePolicy = isDevelopment ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+        var googleClientId = configuration[$"{GoogleOAuthOptions.SectionName}:{nameof(GoogleOAuthOptions.ClientId)}"];
+        var googleClientSecret = configuration[$"{GoogleOAuthOptions.SectionName}:{nameof(GoogleOAuthOptions.ClientSecret)}"];
+        var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret);
+
+        services.AddAntiforgery(options =>
+        {
+            // Omit the __Host- prefix on the antiforgery cookie so plain-HTTP Docker/local
+            // Production runs remain browser-compatible (RFC 6265bis rejects __Host- without Secure);
+            // SameAsRequest still emits Secure on HTTPS and behind ReverseProxy:Enabled=true proxies.
+            options.Cookie.Name = AuthConstants.AntiforgeryCookieName;
+            options.Cookie.Path = "/";
+            options.Cookie.HttpOnly = true;
+            options.Cookie.SameSite = SameSiteMode.Lax;
+            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        });
 
         var authBuilder = services.AddAuthentication(options =>
         {
@@ -200,14 +208,19 @@ public static class ServiceCollectionExtensions
         })
         .AddCookie(CookieAuthenticationDefaults.AuthenticationScheme, options =>
         {
-            options.Cookie.Name = AuthConstants.AuthCookieName;
+            options.Cookie.Name = AuthConstants.GetAuthCookieName(isDevelopment);
+            options.Cookie.Path = "/";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Lax;
-            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+            options.Cookie.SecurePolicy = securePolicy;
             options.Cookie.IsEssential = true;
             options.SlidingExpiration = true;
             options.LoginPath = "/auth/google/login";
             options.AccessDeniedPath = "/auth/denied";
+            options.Events = new CookieAuthenticationEvents
+            {
+                OnValidatePrincipal = GoogleSignInHandler.ValidateCookiePrincipalAsync
+            };
         });
 
         services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -220,17 +233,18 @@ public static class ServiceCollectionExtensions
         {
             authBuilder.AddGoogle(GoogleDefaults.AuthenticationScheme, options =>
             {
-                options.ClientId = googleOptions.ClientId;
-                options.ClientSecret = googleOptions.ClientSecret;
+                options.ClientId = googleClientId!;
+                options.ClientSecret = googleClientSecret!;
                 options.CallbackPath = "/signin-google";
                 options.Scope.Clear();
                 options.Scope.Add("openid");
                 options.Scope.Add("email");
                 options.Scope.Add("profile");
                 options.UsePkce = true;
+                options.CorrelationCookie.Name = AuthConstants.GetGoogleCorrelationCookieName(isDevelopment);
                 options.CorrelationCookie.SameSite = SameSiteMode.Lax;
                 options.CorrelationCookie.HttpOnly = true;
-                options.CorrelationCookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                options.CorrelationCookie.SecurePolicy = securePolicy;
                 options.Events = new OAuthEvents
                 {
                     OnCreatingTicket = GoogleSignInHandler.HandleCreatingTicketAsync,
@@ -243,19 +257,18 @@ public static class ServiceCollectionExtensions
         services.AddOptions<AuthorizationOptions>()
             .Configure<IOptions<AccessOptions>>((options, accessOptionsAccessor) =>
             {
-                options.AddPolicy(AuthConstants.AppAccessPolicyName, policy =>
+                var accessOptions = accessOptionsAccessor.Value;
+                var appAccessPolicy = new AuthorizationPolicyBuilder()
+                    .RequireAuthenticatedUser()
+                    .RequireAssertion(context =>
+                        accessOptions.IsEmailAllowed(context.User.FindFirstValue(ClaimTypes.Email)))
+                    .Build();
+
+                options.AddPolicy(AuthConstants.AppAccessPolicyName, appAccessPolicy);
+
+                if (accessOptions.RequireSignIn)
                 {
-                    policy.RequireAuthenticatedUser();
-                    policy.RequireAssertion(context =>
-                        accessOptionsAccessor.Value.IsEmailAllowed(context.User.FindFirstValue(ClaimTypes.Email)));
-                });
-            });
-        services.AddOptions<RazorPagesOptions>()
-            .Configure<IOptions<AccessOptions>>((razorOptions, accessOptionsAccessor) =>
-            {
-                if (accessOptionsAccessor.Value.RequireSignIn)
-                {
-                    razorOptions.Conventions.AuthorizePage("/_Host", AuthConstants.AppAccessPolicyName);
+                    options.FallbackPolicy = appAccessPolicy;
                 }
             });
     }
@@ -275,7 +288,6 @@ public static class ServiceCollectionExtensions
         var certPath = configuration["DataProtection:CertificatePath"];
         var certPassword = configuration["DataProtection:CertificatePassword"];
         var requireCertificate = configuration.GetValue<bool>("DataProtection:RequireCertificate");
-        var dataProtectionKeysUnencrypted = false;
 
         if (!string.IsNullOrWhiteSpace(certPath))
         {
@@ -289,18 +301,11 @@ public static class ServiceCollectionExtensions
 
             dpBuilder.ProtectKeysWithCertificate(certificate);
         }
-        else
+        else if (requireCertificate && !environment.IsDevelopment())
         {
-            if (requireCertificate && !environment.IsDevelopment())
-            {
-                throw new InvalidOperationException(
-                    "DataProtection:RequireCertificate is enabled, but DataProtection:CertificatePath is not configured.");
-            }
-
-            dataProtectionKeysUnencrypted = true;
+            throw new InvalidOperationException(
+                "DataProtection:RequireCertificate is enabled, but DataProtection:CertificatePath is not configured.");
         }
-
-        services.AddSingleton(new DataProtectionDiagnostics(dataProtectionKeysUnencrypted));
     }
 
     private static string ResolveAudioPath(IConfiguration configuration, IWebHostEnvironment environment) =>

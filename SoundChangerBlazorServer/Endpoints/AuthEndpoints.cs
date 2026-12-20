@@ -20,6 +20,8 @@ public static class AuthEndpoints
             HttpContext httpContext,
             IAuthenticationSchemeProvider schemeProvider,
             IDataProtectionProvider dataProtectionProvider,
+            IUserWorkspaceManager workspaceManager,
+            IHostEnvironment environment,
             IOptions<AccessOptions> accessOptions) =>
         {
             var safeReturnUrl = NormalizeLocalReturnUrl(returnUrl);
@@ -39,7 +41,11 @@ public static class AuthEndpoints
                 RedirectUri = safeReturnUrl
             };
 
-            var guestWorkspaceKey = TryGetCurrentGuestWorkspaceKey(httpContext, dataProtectionProvider);
+            var guestWorkspaceKey = TryGetCurrentGuestWorkspaceKey(
+                httpContext,
+                dataProtectionProvider,
+                workspaceManager,
+                environment.IsDevelopment());
             if (!string.IsNullOrEmpty(guestWorkspaceKey))
             {
                 properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = guestWorkspaceKey;
@@ -50,7 +56,8 @@ public static class AuthEndpoints
 
         endpoints.MapPost("/auth/logout", async (
             HttpContext httpContext,
-            IAntiforgery antiforgery) =>
+            IAntiforgery antiforgery,
+            IHostEnvironment environment) =>
         {
             if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
             {
@@ -60,7 +67,7 @@ public static class AuthEndpoints
             await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
                 .ConfigureAwait(false);
 
-            GuestWorkspaceCookie.Delete(httpContext);
+            GuestWorkspaceCookie.Delete(httpContext, environment.IsDevelopment());
             return Results.Redirect("/");
         }).AllowAnonymous();
 
@@ -117,7 +124,9 @@ public static class AuthEndpoints
 
     private static string? TryGetCurrentGuestWorkspaceKey(
         HttpContext httpContext,
-        IDataProtectionProvider dataProtectionProvider)
+        IDataProtectionProvider dataProtectionProvider,
+        IUserWorkspaceManager workspaceManager,
+        bool isDevelopment)
     {
         var user = CurrentUserClaims.TryRead(httpContext.User);
         if (user is { IsAuthenticated: true })
@@ -127,11 +136,14 @@ public static class AuthEndpoints
 
         if (user is not null && WorkspaceKey.IsGuest(user.WorkspaceKey))
         {
-            return user.WorkspaceKey;
+            return workspaceManager.IsGuestKeyRevoked(user.WorkspaceKey) ? null : user.WorkspaceKey;
         }
 
-        var protector = dataProtectionProvider.CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose);
-        return GuestWorkspaceCookie.TryReadKey(httpContext, protector);
+        var protector = dataProtectionProvider
+            .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
+            .ToTimeLimitedDataProtector();
+        var key = GuestWorkspaceCookie.TryReadKey(httpContext, protector, isDevelopment);
+        return key is not null && !workspaceManager.IsGuestKeyRevoked(key) ? key : null;
     }
 
     private static string RenderAuthStatusPage(

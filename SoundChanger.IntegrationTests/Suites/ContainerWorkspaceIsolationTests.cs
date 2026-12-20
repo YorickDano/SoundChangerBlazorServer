@@ -11,8 +11,8 @@ public sealed class ContainerWorkspaceIsolationTests(SoundChangerDockerFixture e
         env.RunWithFailureLogsAsync(async () =>
         {
             var ct = TestContext.Current.CancellationToken;
-            using var clientA = env.CreateClient();
-            using var clientB = env.CreateClient();
+            using var clientA = env.CreateClient(handleCookies: false);
+            using var clientB = env.CreateClient(handleCookies: false);
 
             using var firstA = await clientA.GetAsync("/", ct);
             using var firstB = await clientB.GetAsync("/", ct);
@@ -23,7 +23,10 @@ public sealed class ContainerWorkspaceIsolationTests(SoundChangerDockerFixture e
             Assert.False(string.IsNullOrWhiteSpace(cookieA));
             Assert.NotEqual(cookieA, cookieB);
 
-            using var secondA = await clientA.GetAsync("/", ct);
+            // Attach the __Host- Secure cookie explicitly because CookieContainer omits Secure cookies over HTTP.
+            using var secondReqA = new HttpRequestMessage(HttpMethod.Get, "/");
+            secondReqA.Headers.Add("Cookie", $"{HttpCookieAssertions.WorkspaceCookieName}={cookieA}");
+            using var secondA = await clientA.SendAsync(secondReqA, ct);
             Assert.Equal(HttpStatusCode.OK, secondA.StatusCode);
             Assert.False(HttpCookieAssertions.HasSetCookie(secondA, HttpCookieAssertions.WorkspaceCookieName));
         }, TestContext.Current.CancellationToken);

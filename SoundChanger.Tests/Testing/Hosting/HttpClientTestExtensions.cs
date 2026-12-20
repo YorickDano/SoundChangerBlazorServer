@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Testing.Hosting;
 
@@ -16,6 +17,40 @@ internal static class HttpClientTestExtensions
         return client;
     }
 
+    public static string GenerateAntiforgeryRequestToken(
+        SoundChangerWebAppFactory factory,
+        HttpResponseMessage tokenSourceResponse,
+        string? userId = null,
+        string? email = null)
+    {
+        var antiforgery = factory.Services.GetRequiredService<IAntiforgery>();
+        var cookiePrefix = AuthConstants.AntiforgeryCookieName + "=";
+        var (afCookieName, afCookieValue) = ParseSetCookie(tokenSourceResponse, cookiePrefix);
+
+        var claims = new List<Claim>();
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            claims.Add(new Claim(ClaimTypes.NameIdentifier, userId));
+        }
+
+        if (!string.IsNullOrWhiteSpace(email))
+        {
+            claims.Add(new Claim(ClaimTypes.Email, email));
+        }
+
+        var afHttpContext = new DefaultHttpContext
+        {
+            RequestServices = factory.Services,
+            User = claims.Count > 0
+                ? new ClaimsPrincipal(new ClaimsIdentity(claims, TestHeaderAuthHandler.SchemeName))
+                : new ClaimsPrincipal()
+        };
+        afHttpContext.Request.Headers.Cookie = $"{afCookieName}={afCookieValue}";
+
+        return antiforgery.GetTokens(afHttpContext).RequestToken
+            ?? throw new InvalidOperationException("Failed to generate antiforgery request token.");
+    }
+
     public static Task<HttpResponseMessage> PostWithAntiforgeryAsync(
         this HttpClient client,
         SoundChangerWebAppFactory factory,
@@ -26,22 +61,7 @@ internal static class HttpClientTestExtensions
         IEnumerable<KeyValuePair<string, string>>? extraFields = null,
         CancellationToken cancellationToken = default)
     {
-        var antiforgery = factory.Services.GetRequiredService<IAntiforgery>();
-        var (afCookieName, afCookieValue) = ParseSetCookie(tokenSourceResponse, ".AspNetCore.Antiforgery.");
-
-        var afHttpContext = new DefaultHttpContext
-        {
-            RequestServices = factory.Services,
-            User = new ClaimsPrincipal(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, userId),
-                new Claim(ClaimTypes.Email, email)
-            ], TestHeaderAuthHandler.SchemeName))
-        };
-        afHttpContext.Request.Headers.Cookie = $"{afCookieName}={afCookieValue}";
-
-        var requestToken = antiforgery.GetTokens(afHttpContext).RequestToken
-            ?? throw new InvalidOperationException("Failed to generate antiforgery request token.");
+        var requestToken = GenerateAntiforgeryRequestToken(factory, tokenSourceResponse, userId, email);
 
         var fields = new List<KeyValuePair<string, string>>
         {
