@@ -21,7 +21,7 @@ public sealed class YoutubeSearchCache : IDisposable
     private readonly TimeSpan _duration;
     private readonly TimeSpan _emptyDuration;
     private readonly ConcurrentDictionary<string, Lazy<Task<object>>> _inFlight = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, CancellableFlight> _cancellableInFlight = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CancellableFlight<object>> _cancellableInFlight = new(StringComparer.Ordinal);
 
     public YoutubeSearchCache(
         int sizeLimit = DefaultSizeLimit,
@@ -123,7 +123,7 @@ public sealed class YoutubeSearchCache : IDisposable
         if (key.Length > MaxCacheableKeyLength)
         {
             var uncached = factory();
-            ObserveFault(uncached);
+            CancellableFlight<object>.ObserveFault(uncached);
             return await uncached.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -136,7 +136,7 @@ public sealed class YoutubeSearchCache : IDisposable
         created = new Lazy<Task<object>>(() =>
         {
             var task = LoadAndCacheAsync(key, created!, factory, shouldCache, getCacheDuration);
-            ObserveFault(task);
+            CancellableFlight<object>.ObserveFault(task);
             return task;
         });
 
@@ -171,178 +171,36 @@ public sealed class YoutubeSearchCache : IDisposable
             return cached;
         }
 
-        CancellableFlight flight;
-        while (true)
-        {
-            flight = _cancellableInFlight.GetOrAdd(key, static _ => new CancellableFlight());
-            if (flight.TryAttachWaiter())
-            {
-                break;
-            }
-
-            // A preceding flight just transitioned to zero-waiter cancellation; replace it cleanly.
-            _cancellableInFlight.TryRemove(KeyValuePair.Create(key, flight));
-        }
-
-        try
-        {
-            var task = flight.StartOrGetTask(ct =>
-            {
-                var running = LoadAndCacheCancellableAsync(key, flight, factory, shouldCache, getCacheDuration, ct);
-                ObserveFault(running);
-                return running;
-            });
-
-            var result = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return (T)result;
-        }
-        finally
-        {
-            flight.ReleaseWaiter(() => _cancellableInFlight.TryRemove(KeyValuePair.Create(key, flight)));
-        }
+        var result = await CancellableFlight<object>.RunAsync(
+            _cancellableInFlight,
+            key,
+            ct => LoadAndCacheCancellableAsync(key, factory, shouldCache, getCacheDuration, ct),
+            cancellationToken).ConfigureAwait(false);
+        return (T)result;
     }
 
     public void Dispose() => _cache.Dispose();
 
     private async Task<object> LoadAndCacheCancellableAsync<T>(
         string key,
-        CancellableFlight flight,
         Func<CancellationToken, Task<T>> factory,
         Func<T, bool>? shouldCache,
         Func<T, TimeSpan?>? getCacheDuration,
         CancellationToken cancellationToken)
         where T : class
     {
-        try
+        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
         {
-            if (_cache.TryGetValue(key, out T? cached) && cached is not null)
-            {
-                return cached;
-            }
-
-            var value = await factory(cancellationToken).ConfigureAwait(false);
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                StoreIfCacheable(key, value, shouldCache, getCacheDuration);
-            }
-
-            return value;
-        }
-        finally
-        {
-            _cancellableInFlight.TryRemove(KeyValuePair.Create(key, flight));
-            flight.MarkCompleted();
-        }
-    }
-
-    private sealed class CancellableFlight
-    {
-        private readonly Lock _sync = new();
-        private readonly CancellationTokenSource _cts = new();
-        private Task<object>? _task;
-        private int _waiters;
-        private bool _completed;
-        private bool _cancelled;
-        private bool _cancelling;
-        private bool _disposed;
-
-        public bool TryAttachWaiter()
-        {
-            lock (_sync)
-            {
-                if (_cancelled || _disposed)
-                {
-                    return false;
-                }
-
-                _waiters++;
-                return true;
-            }
+            return cached;
         }
 
-        public Task<object> StartOrGetTask(Func<CancellationToken, Task<object>> starter)
+        var value = await factory(cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested)
         {
-            lock (_sync)
-            {
-                return _task ??= starter(_cts.Token);
-            }
+            StoreIfCacheable(key, value, shouldCache, getCacheDuration);
         }
 
-        public void ReleaseWaiter(Action removeFromRegistry)
-        {
-            var shouldCancel = false;
-            var shouldDispose = false;
-
-            lock (_sync)
-            {
-                _waiters = Math.Max(0, _waiters - 1);
-                if (_waiters == 0)
-                {
-                    if (!_completed && !_cancelled)
-                    {
-                        _cancelled = true;
-                        _cancelling = true;
-                        shouldCancel = true;
-                    }
-                    else if (_completed && !_cancelling && !_disposed)
-                    {
-                        _disposed = true;
-                        shouldDispose = true;
-                    }
-                }
-            }
-
-            if (shouldCancel)
-            {
-                removeFromRegistry();
-                try
-                {
-                    _cts.Cancel();
-                }
-                finally
-                {
-                    var disposeAfterCancel = false;
-                    lock (_sync)
-                    {
-                        _cancelling = false;
-                        if (_completed && _waiters == 0 && !_disposed)
-                        {
-                            _disposed = true;
-                            disposeAfterCancel = true;
-                        }
-                    }
-
-                    if (disposeAfterCancel)
-                    {
-                        _cts.Dispose();
-                    }
-                }
-            }
-
-            if (shouldDispose)
-            {
-                _cts.Dispose();
-            }
-        }
-
-        public void MarkCompleted()
-        {
-            var shouldDispose = false;
-            lock (_sync)
-            {
-                _completed = true;
-                if (_waiters == 0 && !_cancelling && !_disposed)
-                {
-                    _disposed = true;
-                    shouldDispose = true;
-                }
-            }
-
-            if (shouldDispose)
-            {
-                _cts.Dispose();
-            }
-        }
+        return value;
     }
 
     private async Task<object> LoadAndCacheAsync<T>(
@@ -391,11 +249,4 @@ public sealed class YoutubeSearchCache : IDisposable
             });
         }
     }
-
-    private static void ObserveFault(Task task) =>
-        _ = task.ContinueWith(
-            static t => _ = t.Exception,
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
 }

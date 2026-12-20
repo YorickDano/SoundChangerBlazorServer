@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.JSInterop;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
@@ -144,6 +145,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton(Options.Create(TestOptions.Access()));
         _services.AddSingleton(Options.Create(TestOptions.Workspace()));
         _services.AddSingleton(Workspace.UserWorkspace.Limits);
+        _services.AddSingleton<AudioJobScheduler>();
 
         _services.AddSingleton<ActionRateLimiter>();
         _services.AddSingleton<UserRefreshLockRegistry>();
@@ -165,6 +167,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
 
         _services.AddScoped<GoogleAccessTokenProvider>();
         _services.AddSingleton<AudioUploadService>();
+        _services.AddSingleton<WaveformPeaksService>();
         _services.AddSingleton<YoutubeOAuthFlowService>();
 
         _services.AddTransient<StudioViewModel>();

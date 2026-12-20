@@ -23,10 +23,14 @@ public sealed class AudioUploadService
     private const int CopyBufferSize = 81920;
 
     private readonly ILogger<AudioUploadService> _logger;
+    private readonly WaveformPeaksService? _waveformPeaks;
 
-    public AudioUploadService(ILogger<AudioUploadService>? logger = null)
+    public AudioUploadService(
+        ILogger<AudioUploadService>? logger = null,
+        WaveformPeaksService? waveformPeaks = null)
     {
         _logger = logger ?? NullLogger<AudioUploadService>.Instance;
+        _waveformPeaks = waveformPeaks;
     }
 
     public async Task<AudioFile> SaveUploadAsync(
@@ -133,6 +137,7 @@ public sealed class AudioUploadService
                 // Reference before release: add to library while nameReservation still protects the file.
                 var registered = workspace.AudioService.AddTrack(finalFile);
                 workspace.MarkActive();
+                _waveformPeaks?.ScheduleWarmup(registered.FullPath);
                 return registered;
             }
             catch (Exception ex) when (ex is UserFacingException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))

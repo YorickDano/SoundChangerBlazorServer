@@ -8,6 +8,7 @@ using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -24,6 +25,7 @@ public sealed class CutterViewModel : PageViewModel
     private readonly IAudioService _audioService;
     private readonly NavigationManager _navigationManager;
     private readonly AccessOptions _accessOptions;
+    private readonly WaveformPeaksService? _waveformPeaks;
 
     public CutterViewModel(
         IAudioService audioService,
@@ -31,12 +33,14 @@ public sealed class CutterViewModel : PageViewModel
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
         ILogger<CutterViewModel>? logger = null,
-        IOptions<AccessOptions>? accessOptions = null)
+        IOptions<AccessOptions>? accessOptions = null,
+        WaveformPeaksService? waveformPeaks = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<CutterViewModel>.Instance)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
+        _waveformPeaks = waveformPeaks;
 
         _audioService.LibraryChanged += HandleLibraryChanged;
         RefreshLibrarySnapshots();
@@ -71,6 +75,8 @@ public sealed class CutterViewModel : PageViewModel
     public bool IsCutting => IsBusy;
 
     public bool IsReady => CurrentFile is not null && string.IsNullOrEmpty(LoadError);
+
+    public bool IsWaveformUnavailable { get; private set; }
 
     public double DurationSeconds => CurrentFile?.Duration.TotalSeconds ?? 0;
 
@@ -118,6 +124,7 @@ public sealed class CutterViewModel : PageViewModel
         LoadError = null;
         ActionError = null;
         StatusMessage = null;
+        IsWaveformUnavailable = false;
 
         if (IsDisposed)
         {
@@ -297,6 +304,7 @@ public sealed class CutterViewModel : PageViewModel
                 EnsureAllowed(RateLimitedAction.Process);
 
                 var cut = await _audioService.CutAsync(source.Id, settings, ct);
+                _waveformPeaks?.ScheduleWarmup(cut.FullPath);
                 NewestCutId = cut.Id;
                 StatusMessage = $"Saved \"{cut.Title}\".";
                 RefreshLibrarySnapshots();
@@ -381,6 +389,20 @@ public sealed class CutterViewModel : PageViewModel
 
     public void ReportInteropError() => ActionError = "Could not initialize the audio cutter controls.";
 
+    public bool ReportWaveformUnavailable(string? audioUrl)
+    {
+        if (string.IsNullOrEmpty(audioUrl)
+            || CurrentFile is null
+            || !string.Equals(CurrentFile.AudioUrl, audioUrl, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        IsWaveformUnavailable = true;
+        ActionError = "Waveform preview is unavailable for this track. You can still play and cut using the time inputs.";
+        return true;
+    }
+
     protected override void OnDisposing() =>
         _audioService.LibraryChanged -= HandleLibraryChanged;
 
@@ -459,6 +481,7 @@ public sealed class CutterViewModel : PageViewModel
         CurrentFile = ready;
         ActionError = null;
         StatusMessage = statusMessage;
+        IsWaveformUnavailable = false;
         InitializeDefaultsForCurrentFile(ready);
         return true;
     }

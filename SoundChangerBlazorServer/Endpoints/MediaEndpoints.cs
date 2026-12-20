@@ -22,35 +22,60 @@ public static class MediaEndpoints
             HttpContext httpContext,
             IUserWorkspaceManager workspaceManager) =>
         {
-            var user = CurrentUserClaims.TryRead(httpContext.User);
-            if (user is null)
+            if (!TryResolveMediaFile(fileName, httpContext, workspaceManager, out var fullPath, out var contentType, out var errorResult))
             {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
+                return errorResult!;
             }
 
-            var extension = Path.GetExtension(fileName).ToLowerInvariant();
-            var contentType = extension switch
-            {
-                ".mp3" => "audio/mpeg",
-                ".wav" => "audio/wav",
-                _ => null
-            };
+            return Results.File(fullPath!, contentType, enableRangeProcessing: true);
+        });
 
-            if (contentType is null)
+        endpoints.MapGet("/media/{fileName}/peaks", async (
+            string fileName,
+            HttpContext httpContext,
+            IUserWorkspaceManager workspaceManager,
+            WaveformPeaksService peaksService,
+            ILoggerFactory loggerFactory) =>
+        {
+            if (!TryResolveMediaFile(fileName, httpContext, workspaceManager, out var fullPath, out _, out var errorResult))
+            {
+                return errorResult!;
+            }
+
+            try
+            {
+                var peaks = await peaksService.GetPeaksAsync(
+                    fullPath!,
+                    cancellationToken: httpContext.RequestAborted).ConfigureAwait(false);
+
+                return Results.Bytes(peaks, "application/octet-stream");
+            }
+            catch (OperationCanceledException) when (httpContext.RequestAborted.IsCancellationRequested)
+            {
+                return Results.StatusCode(499);
+            }
+            catch (FileNotFoundException)
             {
                 return Results.NotFound();
             }
-
-            var fullPath = workspaceManager.ResolveFilePath(user.WorkspaceKey, fileName);
-            if (fullPath is null)
+            catch (UserFacingException ex)
             {
-                return Results.NotFound();
+                var statusCode = ex.IsServerBusy
+                    ? StatusCodes.Status503ServiceUnavailable
+                    : ex.IsTimeout
+                        ? StatusCodes.Status504GatewayTimeout
+                        : StatusCodes.Status422UnprocessableEntity;
+                return Results.Json(new { error = ex.Message }, statusCode: statusCode);
             }
-
-            httpContext.Response.Headers.CacheControl = "private, no-store";
-            httpContext.Response.Headers.XContentTypeOptions = "nosniff";
-
-            return Results.File(fullPath, contentType, enableRangeProcessing: true);
+            catch (Exception ex)
+            {
+                var logger = loggerFactory.CreateLogger(typeof(MediaEndpoints).FullName!);
+                logger.LogWarning(
+                    ex,
+                    "Failed to extract waveform peaks ({FileSummary}).",
+                    LogRedaction.Summarize(fileName));
+                return Results.StatusCode(StatusCodes.Status500InternalServerError);
+            }
         });
 
         endpoints.MapPost("/media/upload", async (
@@ -168,5 +193,51 @@ public static class MediaEndpoints
         });
 
         return endpoints;
+    }
+
+    private static bool TryResolveMediaFile(
+        string fileName,
+        HttpContext httpContext,
+        IUserWorkspaceManager workspaceManager,
+        out string? fullPath,
+        out string? contentType,
+        out IResult? errorResult)
+    {
+        fullPath = null;
+        contentType = null;
+
+        httpContext.Response.Headers.CacheControl = "private, no-store";
+        httpContext.Response.Headers.XContentTypeOptions = "nosniff";
+
+        var user = CurrentUserClaims.TryRead(httpContext.User);
+        if (user is null)
+        {
+            errorResult = Results.StatusCode(StatusCodes.Status403Forbidden);
+            return false;
+        }
+
+        var extension = Path.GetExtension(fileName).ToLowerInvariant();
+        contentType = extension switch
+        {
+            ".mp3" => "audio/mpeg",
+            ".wav" => "audio/wav",
+            _ => null
+        };
+
+        if (contentType is null)
+        {
+            errorResult = Results.NotFound();
+            return false;
+        }
+
+        fullPath = workspaceManager.ResolveFilePath(user.WorkspaceKey, fileName);
+        if (fullPath is null)
+        {
+            errorResult = Results.NotFound();
+            return false;
+        }
+
+        errorResult = null;
+        return true;
     }
 }
