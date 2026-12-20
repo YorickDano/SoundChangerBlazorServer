@@ -173,6 +173,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
         services.AddSingleton<AudioUploadService>();
+        services.AddSingleton<WaveformPeaksService>();
         services.AddHostedService<StorageCleanupWorker>();
     }
 

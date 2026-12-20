@@ -9,27 +9,37 @@ const cutterModule = (() => {
   const RULER_HEIGHT = 26;
   const HANDLE_HIT_PX = 14;
   const MAX_ZOOM = 24;
-  const PEAK_BUCKETS = 3200;
 
   let dotNetRef = null;
   let abortController = null;
-  let decodeAbortController = null;
+  let peaksAbortController = null;
   let resizeObserver = null;
   let rafId = null;
-  let decodeToken = 0;
+  let redrawRafId = null;
+  let peaksToken = 0;
   let lastCurrentTimeText = '';
   let lastTotalTimeText = '';
 
   let audio = null;
   let canvas = null;
   let ctx = null;
-  let waveCacheCanvas = null;
-  let waveCacheCtx = null;
+  let waveActiveCanvas = null;
+  let waveActiveCtx = null;
+  let waveInactiveCanvas = null;
+  let waveInactiveCtx = null;
   let waveCacheKey = '';
+  let bgGrad = null;
+  let mistGrad = null;
+  let keepSelGrad = null;
+  let activeGradKeep = null;
+  let activeGradRemove = null;
+  let activeGradWaveHeight = 0;
+  let cachedMonoCharWidth = 6;
   let minimapCanvas = null;
   let minimapCtx = null;
   let minimapWrap = null;
   let loadingOverlay = null;
+  let unavailableOverlay = null;
 
   let elPlayBtn = null;
   let elPlayIcon = null;
@@ -49,6 +59,7 @@ const cutterModule = (() => {
   function createDefaultState() {
     return {
       audioUrl: '',
+      peaksUrl: '',
       duration: 0,
       start: 0,
       end: 0,
@@ -65,7 +76,8 @@ const cutterModule = (() => {
       baseVolume: 0.65,
       muted: false,
       peaks: null,
-      isDecoding: false,
+      isLoadingPeaks: false,
+      waveformFailed: false,
       hoverTime: null,
       hoverZone: null,
       drag: null,
@@ -130,94 +142,72 @@ const cutterModule = (() => {
     return clamp(state.viewStart + (x / Math.max(1, state.canvasWidth)) * vis, 0, state.duration);
   }
 
-  // ---------- Waveform Decoding ----------
+  // ---------- Server-Side Waveform Peaks ----------
 
-  async function decodeWaveform(url) {
-    decodeAbortController?.abort();
-    decodeAbortController = new AbortController();
-    const { signal } = decodeAbortController;
+  function invalidateWaveCache() {
+    waveCacheKey = '';
+  }
 
-    const myToken = ++decodeToken;
-    state.peaks = null;
-    state.isDecoding = true;
-    setLoadingOverlay(true);
-    draw();
+  function requestRedraw() {
+    if (redrawRafId !== null || !ctx || !canvas) return;
+    redrawRafId = requestAnimationFrame(() => {
+      redrawRafId = null;
+      draw();
+    });
+  }
 
-    try {
-      const response = await fetch(url, { signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const arrayBuffer = await response.arrayBuffer();
-      if (myToken !== decodeToken || signal.aborted) return;
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) throw new Error('Web Audio API not supported');
-
-      const audioCtx = new AudioCtx();
-      try {
-        const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-        if (myToken !== decodeToken) return;
-
-        if (audioBuffer.duration > 0 && (!state.duration || Math.abs(audioBuffer.duration - state.duration) > 0.25)) {
-          state.duration = audioBuffer.duration;
-          state.end = clamp(state.end || state.duration, MIN_SELECTION_SEC, state.duration);
-          state.start = clamp(state.start, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
-          updateReadouts();
-        }
-
-        state.peaks = computePeaks(audioBuffer, PEAK_BUCKETS);
-      } finally {
-        audioCtx.close().catch(() => {});
-      }
-    } catch {
-      if (myToken !== decodeToken) return;
-      state.peaks = null;
-    } finally {
-      if (myToken === decodeToken) {
-        state.isDecoding = false;
-        setLoadingOverlay(false);
-        draw();
-      }
+  function cancelPendingRedraw() {
+    if (redrawRafId !== null) {
+      cancelAnimationFrame(redrawRafId);
+      redrawRafId = null;
     }
   }
 
-  function computePeaks(audioBuffer, bucketCount) {
-    const channels = audioBuffer.numberOfChannels;
-    const length = audioBuffer.length;
-    const peaks = new Float32Array(bucketCount);
-    const blockSize = Math.max(1, Math.floor(length / bucketCount));
-    const stride = Math.max(1, Math.floor(blockSize / 64));
+  async function loadPeaks(peaksUrl, expectedAudioUrl) {
+    peaksAbortController?.abort();
+    peaksAbortController = new AbortController();
+    const { signal } = peaksAbortController;
 
-    const channelData = [];
-    for (let c = 0; c < channels; c++) {
-      channelData.push(audioBuffer.getChannelData(c));
-    }
+    const myToken = ++peaksToken;
+    state.peaks = null;
+    state.waveformFailed = false;
+    state.isLoadingPeaks = true;
+    setLoadingOverlay(true);
+    setUnavailableOverlay(false);
+    invalidateWaveCache();
+    requestRedraw();
 
-    let globalMax = 0.0001;
-
-    for (let i = 0; i < bucketCount; i++) {
-      const start = Math.floor((i / bucketCount) * length);
-      const end = Math.min(length, Math.floor(((i + 1) / bucketCount) * length));
-      let peak = 0;
-
-      for (let j = start; j < end; j += stride) {
-        let sample = 0;
-        for (let c = 0; c < channels; c++) {
-          const v = Math.abs(channelData[c][j]);
-          if (v > sample) sample = v;
-        }
-        if (sample > peak) peak = sample;
+    try {
+      const response = await fetch(peaksUrl, { signal, credentials: 'same-origin' });
+      if (!response.ok || response.redirected) throw new Error(`HTTP ${response.status}`);
+      const contentType = (response.headers?.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/octet-stream')) {
+        throw new Error('Unexpected waveform peaks content type');
       }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length === 0) throw new Error('Empty waveform peaks payload');
+      if (myToken !== peaksToken || signal.aborted || state.audioUrl !== expectedAudioUrl) return;
 
-      peaks[i] = peak;
-      if (peak > globalMax) globalMax = peak;
+      state.peaks = bytes;
+      state.waveformFailed = false;
+      invalidateWaveCache();
+      setUnavailableOverlay(false);
+    } catch (err) {
+      if (signal.aborted || err?.name === 'AbortError') return;
+      if (myToken !== peaksToken || state.audioUrl !== expectedAudioUrl) return;
+
+      state.peaks = null;
+      state.waveformFailed = true;
+      invalidateWaveCache();
+      setUnavailableOverlay(true);
+      dotNetRef?.invokeMethodAsync('OnWaveformFailed', expectedAudioUrl).catch(() => {});
+    } finally {
+      if (myToken === peaksToken) {
+        state.isLoadingPeaks = false;
+        setLoadingOverlay(false);
+        requestRedraw();
+      }
     }
-
-    const invMax = 1 / globalMax;
-    for (let i = 0; i < bucketCount; i++) {
-      peaks[i] = Math.pow(peaks[i] * invMax, 0.85);
-    }
-
-    return peaks;
   }
 
   function setLoadingOverlay(visible) {
@@ -226,7 +216,56 @@ const cutterModule = (() => {
     }
   }
 
+  function setUnavailableOverlay(visible) {
+    if (unavailableOverlay) {
+      unavailableOverlay.classList.toggle('is-visible', visible);
+    }
+  }
+
   // ---------- Canvas Sizing & Rendering ----------
+
+  function rebuildStaticGraphics() {
+    if (!ctx) return;
+    const w = state.canvasWidth;
+    const h = state.canvasHeight;
+    const waveTop = RULER_HEIGHT;
+    const waveHeight = Math.max(1, h - RULER_HEIGHT);
+
+    bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0, '#0b0b0e');
+    bgGrad.addColorStop(1, '#060608');
+
+    mistGrad = ctx.createRadialGradient(w * 0.5, waveTop, 10, w * 0.5, waveTop, Math.max(11, w * 0.55));
+    mistGrad.addColorStop(0, 'rgba(255, 255, 255, 0.045)');
+    mistGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+    keepSelGrad = ctx.createLinearGradient(0, waveTop, w, h);
+    keepSelGrad.addColorStop(0, 'rgba(247, 245, 240, 0.11)');
+    keepSelGrad.addColorStop(0.55, 'rgba(236, 234, 229, 0.065)');
+    keepSelGrad.addColorStop(1, 'rgba(247, 245, 240, 0.095)');
+
+    ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
+    cachedMonoCharWidth = Math.max(5, ctx.measureText('0').width);
+
+    if (waveActiveCtx && activeGradWaveHeight !== waveHeight) {
+      rebuildWaveActiveGradients(waveHeight);
+    }
+  }
+
+  function rebuildWaveActiveGradients(waveHeight) {
+    if (!waveActiveCtx) return;
+    activeGradWaveHeight = waveHeight;
+
+    activeGradKeep = waveActiveCtx.createLinearGradient(0, 0, 0, waveHeight);
+    activeGradKeep.addColorStop(0, '#f7f5f0');
+    activeGradKeep.addColorStop(0.5, '#d6d3cc');
+    activeGradKeep.addColorStop(1, '#9e9b94');
+
+    activeGradRemove = waveActiveCtx.createLinearGradient(0, 0, 0, waveHeight);
+    activeGradRemove.addColorStop(0, '#f7f5f0');
+    activeGradRemove.addColorStop(0.5, '#cfccc4');
+    activeGradRemove.addColorStop(1, '#f7f5f0');
+  }
 
   function resizeCanvases() {
     if (canvas && ctx) {
@@ -239,6 +278,8 @@ const cutterModule = (() => {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rebuildStaticGraphics();
+      invalidateWaveCache();
     }
 
     if (minimapCanvas && minimapCtx) {
@@ -268,6 +309,7 @@ const cutterModule = (() => {
   }
 
   function draw() {
+    cancelPendingRedraw();
     if (!ctx || !canvas) return;
     const w = state.canvasWidth;
     const h = state.canvasHeight;
@@ -275,19 +317,17 @@ const cutterModule = (() => {
     const waveHeight = h - RULER_HEIGHT;
     const midY = waveTop + waveHeight / 2;
 
+    if (!bgGrad || !mistGrad || !keepSelGrad) {
+      rebuildStaticGraphics();
+    }
+
     ctx.clearRect(0, 0, w, h);
 
     // 1. Deep sumi-ink studio background matching main.css tokens
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-    bgGrad.addColorStop(0, '#0b0b0e');
-    bgGrad.addColorStop(1, '#060608');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
     // Subtle diffused ink mist at top center
-    const mistGrad = ctx.createRadialGradient(w * 0.5, waveTop, 10, w * 0.5, waveTop, w * 0.55);
-    mistGrad.addColorStop(0, 'rgba(255, 255, 255, 0.045)');
-    mistGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = mistGrad;
     ctx.fillRect(0, waveTop, w, waveHeight);
 
@@ -329,11 +369,7 @@ const cutterModule = (() => {
 
     if (isKeep) {
       if (selW > 0) {
-        const selGrad = ctx.createLinearGradient(selLeft, waveTop, selRight, h);
-        selGrad.addColorStop(0, 'rgba(247, 245, 240, 0.11)');
-        selGrad.addColorStop(0.55, 'rgba(236, 234, 229, 0.065)');
-        selGrad.addColorStop(1, 'rgba(247, 245, 240, 0.095)');
-        ctx.fillStyle = selGrad;
+        ctx.fillStyle = keepSelGrad;
         ctx.fillRect(selLeft, waveTop, selW, waveHeight);
       }
     } else {
@@ -406,7 +442,7 @@ const cutterModule = (() => {
 
         const label = formatTime(state.hoverTime);
         ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
-        const tw = ctx.measureText(label).width + 12;
+        const tw = label.length * cachedMonoCharWidth + 12;
         const bx = clamp(hx - tw / 2, 4, w - tw - 4);
         ctx.fillStyle = 'rgba(16, 16, 20, 0.94)';
         roundRect(ctx, bx, h - 23, tw, 18, 9);
@@ -421,12 +457,22 @@ const cutterModule = (() => {
       }
     }
 
-    // 11. Playhead (crimson bleeding ink droplet)
+    // 11. Playhead (crimson bleeding ink droplet — translucent halo instead of shadowBlur)
     const px = timeToX(state.playhead);
     if (px >= -2 && px <= w + 2) {
       ctx.save();
-      ctx.shadowColor = 'rgba(214, 40, 40, 0.9)';
-      ctx.shadowBlur = 10;
+      ctx.strokeStyle = 'rgba(214, 40, 40, 0.28)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(px, 12);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(214, 40, 40, 0.28)';
+      ctx.beginPath();
+      ctx.arc(px, 11, 9, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.strokeStyle = '#d62828';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -478,25 +524,56 @@ const cutterModule = (() => {
     }
   }
 
-  function drawWaveformBars(w, waveTop, waveHeight, midY, startX, endX, isKeep) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cacheKey = `${w}|${waveHeight}|${dpr}|${state.zoom}|${state.viewStart}|${startX.toFixed(2)}|${endX.toFixed(2)}|${isKeep ? 1 : 0}|${state.peaks ? state.peaks.length : 0}|${state.duration}|${decodeToken}`;
+  function resizeOffscreenCanvas(offscreen, pixelW, pixelH) {
+    if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
+      offscreen.width = pixelW;
+      offscreen.height = pixelH;
+    }
+  }
 
-    if (waveCacheKey !== cacheKey || !waveCacheCanvas || !waveCacheCtx) {
-      if (!waveCacheCanvas) {
-        waveCacheCanvas = document.createElement('canvas');
-        waveCacheCtx = waveCacheCanvas.getContext('2d');
+  function drawWaveformBars(w, waveTop, waveHeight, midY, startX, endX, isKeep) {
+    const peaks = state.peaks;
+    if (!peaks || peaks.length === 0) {
+      if (state.waveformFailed) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(244, 241, 235, 0.28)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, midY);
+        ctx.lineTo(w, midY);
+        ctx.stroke();
+        ctx.restore();
+      }
+      return;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cacheKey = `${w}|${waveHeight}|${dpr}|${state.zoom}|${state.viewStart}|${isKeep ? 1 : 0}|${peaks.length}|${state.duration}|${peaksToken}`;
+
+    if (waveCacheKey !== cacheKey || !waveActiveCanvas || !waveActiveCtx || !waveInactiveCanvas || !waveInactiveCtx) {
+      if (!waveActiveCanvas) {
+        waveActiveCanvas = document.createElement('canvas');
+        waveActiveCtx = waveActiveCanvas.getContext('2d');
+      }
+      if (!waveInactiveCanvas) {
+        waveInactiveCanvas = document.createElement('canvas');
+        waveInactiveCtx = waveInactiveCanvas.getContext('2d');
       }
 
       const pixelW = Math.max(1, Math.round(w * dpr));
       const pixelH = Math.max(1, Math.round(waveHeight * dpr));
-      if (waveCacheCanvas.width !== pixelW || waveCacheCanvas.height !== pixelH) {
-        waveCacheCanvas.width = pixelW;
-        waveCacheCanvas.height = pixelH;
+      resizeOffscreenCanvas(waveActiveCanvas, pixelW, pixelH);
+      resizeOffscreenCanvas(waveInactiveCanvas, pixelW, pixelH);
+
+      if (activeGradWaveHeight !== waveHeight || !activeGradKeep || !activeGradRemove) {
+        rebuildWaveActiveGradients(waveHeight);
       }
 
-      waveCacheCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      waveCacheCtx.clearRect(0, 0, w, waveHeight);
+      waveActiveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      waveActiveCtx.clearRect(0, 0, w, waveHeight);
+      waveInactiveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      waveInactiveCtx.clearRect(0, 0, w, waveHeight);
 
       const barWidth = 2;
       const barGap = 1;
@@ -504,55 +581,67 @@ const cutterModule = (() => {
       const maxBarHalf = (waveHeight / 2) - 10;
       const localMidY = waveHeight / 2;
       const visDur = getVisibleDuration();
-
-      const activeGrad = waveCacheCtx.createLinearGradient(0, 0, 0, waveHeight);
-      if (isKeep) {
-        activeGrad.addColorStop(0, '#f7f5f0');
-        activeGrad.addColorStop(0.5, '#d6d3cc');
-        activeGrad.addColorStop(1, '#9e9b94');
-      } else {
-        activeGrad.addColorStop(0, '#f7f5f0');
-        activeGrad.addColorStop(0.5, '#cfccc4');
-        activeGrad.addColorStop(1, '#f7f5f0');
-      }
-
-      const inactiveColor = isKeep
-        ? 'rgba(244, 241, 235, 0.24)'
-        : 'rgba(214, 40, 40, 0.50)';
-
-      const peaks = state.peaks;
-      const peakLen = peaks ? peaks.length : 0;
+      const peakLen = peaks.length;
+      const path = new Path2D();
 
       for (let x = 0; x < w; x += step) {
         const t0 = state.viewStart + (x / w) * visDur;
         const t1 = state.viewStart + ((x + step) / w) * visDur;
-        let amp = 0.18;
+        let amp = 0;
 
-        if (peaks && state.duration > 0) {
+        if (state.duration > 0) {
           const idx0 = clamp(Math.floor((t0 / state.duration) * peakLen), 0, peakLen - 1);
           const idx1 = clamp(Math.ceil((t1 / state.duration) * peakLen), idx0 + 1, peakLen);
           let maxP = 0;
           for (let i = idx0; i < idx1; i++) {
-            if (peaks[i] > maxP) maxP = peaks[i];
+            const p = peaks[i];
+            if (p > maxP) maxP = p;
           }
-          amp = Math.max(0.04, maxP);
-        } else {
-          amp = 0.22 + 0.12 * Math.sin(t0 * 2.5) * Math.cos(t0 * 0.7);
+          amp = Math.max(0.04, maxP / 255);
         }
 
         const halfH = Math.max(2, amp * maxBarHalf);
-        const insideSelection = x + barWidth >= startX && x <= endX;
-        const isActiveBar = isKeep ? insideSelection : !insideSelection;
-
-        waveCacheCtx.fillStyle = isActiveBar ? activeGrad : inactiveColor;
-        roundRect(waveCacheCtx, x, localMidY - halfH, barWidth, halfH * 2, 1);
-        waveCacheCtx.fill();
+        addRoundedRectToPath(path, x, localMidY - halfH, barWidth, halfH * 2, 1);
       }
+
+      const activeGrad = isKeep ? activeGradKeep : activeGradRemove;
+      const inactiveColor = isKeep
+        ? 'rgba(244, 241, 235, 0.24)'
+        : 'rgba(214, 40, 40, 0.50)';
+
+      waveActiveCtx.fillStyle = activeGrad;
+      waveActiveCtx.fill(path);
+
+      waveInactiveCtx.fillStyle = inactiveColor;
+      waveInactiveCtx.fill(path);
 
       waveCacheKey = cacheKey;
     }
 
-    ctx.drawImage(waveCacheCanvas, 0, waveTop, w, waveHeight);
+    const baseCanvas = isKeep ? waveInactiveCanvas : waveActiveCanvas;
+    const selCanvas = isKeep ? waveActiveCanvas : waveInactiveCanvas;
+    const selLeft = clamp(startX, 0, w);
+    const selRight = clamp(endX, 0, w);
+    const selW = Math.max(0, selRight - selLeft);
+
+    if (selLeft > 0 || selRight < w) {
+      ctx.save();
+      ctx.beginPath();
+      if (selLeft > 0) ctx.rect(0, waveTop, selLeft, waveHeight);
+      if (selRight < w) ctx.rect(selRight, waveTop, w - selRight, waveHeight);
+      ctx.clip();
+      ctx.drawImage(baseCanvas, 0, waveTop, w, waveHeight);
+      ctx.restore();
+    }
+
+    if (selW > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(selLeft, waveTop, selW, waveHeight);
+      ctx.clip();
+      ctx.drawImage(selCanvas, 0, waveTop, w, waveHeight);
+      ctx.restore();
+    }
   }
 
   function drawDiagonalHatch(x, y, width, height) {
@@ -663,17 +752,19 @@ const cutterModule = (() => {
       : '#d62828';
 
     ctx.save();
+    const pillW = isHovered ? 14 : 11;
+    const pillH = 38;
+    const pillY = waveTop + (waveHeight - pillH) / 2;
+
     if (isHovered) {
-      ctx.shadowColor = isKeep ? 'rgba(255, 255, 255, 0.55)' : 'rgba(214, 40, 40, 0.75)';
-      ctx.shadowBlur = 14;
+      ctx.fillStyle = isKeep ? 'rgba(255, 255, 255, 0.16)' : 'rgba(214, 40, 40, 0.26)';
+      roundRect(ctx, x - pillW / 2 - 4, pillY - 4, pillW + 8, pillH + 8, pillW / 2 + 4);
+      ctx.fill();
     }
 
     ctx.fillStyle = color;
     ctx.fillRect(x - 1.5, waveTop, 3, waveHeight);
 
-    const pillW = isHovered ? 14 : 11;
-    const pillH = 38;
-    const pillY = waveTop + (waveHeight - pillH) / 2;
     roundRect(ctx, x - pillW / 2, pillY, pillW, pillH, pillW / 2);
     ctx.fill();
 
@@ -696,8 +787,8 @@ const cutterModule = (() => {
     ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
     const badgeH = 18;
     const padX = 7;
-    const sw = ctx.measureText(startText).width + padX * 2;
-    const ew = ctx.measureText(endText).width + padX * 2;
+    const sw = startText.length * cachedMonoCharWidth + padX * 2;
+    const ew = endText.length * cachedMonoCharWidth + padX * 2;
 
     let sx = clamp(startX + 6, 4, w - sw - 4);
     let ex = clamp(endX - ew - 6, 4, w - ew - 4);
@@ -745,7 +836,7 @@ const cutterModule = (() => {
       const bw = w / bars;
       minimapCtx.fillStyle = 'rgba(244, 241, 235, 0.34)';
       for (let i = 0; i < bars; i++) {
-        const p = peaks[Math.floor((i / bars) * peaks.length)];
+        const p = peaks[Math.floor((i / bars) * peaks.length)] / 255;
         const bh = Math.max(2, p * (h - 6));
         minimapCtx.fillRect(i * bw, (h - bh) / 2, Math.max(1, bw - 0.5), bh);
       }
@@ -771,14 +862,23 @@ const cutterModule = (() => {
     minimapCtx.fillRect(px - 1, 0, 2, h);
   }
 
+  function addRoundedRectToPath(path, x, y, w, h, r) {
+    if (typeof path.roundRect === 'function') {
+      path.roundRect(x, y, w, h, r);
+      return;
+    }
+    const radius = Math.min(r, w / 2, h / 2);
+    path.moveTo(x + radius, y);
+    path.arcTo(x + w, y, x + w, y + h, radius);
+    path.arcTo(x + w, y + h, x, y + h, radius);
+    path.arcTo(x, y + h, x, y, radius);
+    path.arcTo(x, y, x + w, y, radius);
+    path.closePath();
+  }
+
   function roundRect(c, x, y, w, h, r) {
     c.beginPath();
-    c.moveTo(x + r, y);
-    c.arcTo(x + w, y, x + w, y + h, r);
-    c.arcTo(x + w, y + h, x, y + h, r);
-    c.arcTo(x, y + h, x, y, r);
-    c.arcTo(x, y, x + w, y, r);
-    c.closePath();
+    addRoundedRectToPath(c, x, y, w, h, r);
   }
 
   // ---------- Pointer Interactions ----------
@@ -866,7 +966,7 @@ const cutterModule = (() => {
     }
 
     updateCursor(zone);
-    draw();
+    requestRedraw();
   }
 
   function onCanvasPointerMove(e) {
@@ -881,7 +981,7 @@ const cutterModule = (() => {
     if (!state.drag) {
       state.hoverZone = hitTest(x, y);
       updateCursor(state.hoverZone);
-      draw();
+      requestRedraw();
       return;
     }
 
@@ -919,7 +1019,7 @@ const cutterModule = (() => {
       seekTo(t);
     }
 
-    draw();
+    requestRedraw();
   }
 
   function onCanvasPointerUp(e) {
@@ -938,34 +1038,44 @@ const cutterModule = (() => {
     }
 
     updateCursor(state.hoverZone);
-    draw();
+    requestRedraw();
   }
 
   function onCanvasPointerLeave() {
     if (!state.drag) {
       state.hoverTime = null;
       state.hoverZone = null;
-      draw();
+      requestRedraw();
     }
   }
 
   function onCanvasWheel(e) {
     if (state.duration <= 0) return;
-    e.preventDefault();
 
     const rect = canvas.getBoundingClientRect();
     const x = clamp(e.clientX - rect.left, 0, state.canvasWidth);
 
-    if (e.shiftKey && state.zoom > 1) {
+    if (e.shiftKey && state.zoom > 1 && !(e.ctrlKey || e.altKey)) {
+      e.preventDefault();
       const panSec = (e.deltaY / 300) * getVisibleDuration();
       state.viewStart += panSec;
       clampViewStart();
-      draw();
+      requestRedraw();
       return;
     }
 
+    if (!(e.ctrlKey || e.altKey)) {
+      return;
+    }
+
+    e.preventDefault();
+    let deltaY = e.deltaY;
+    if (e.deltaMode === 1) deltaY *= 16;
+    else if (e.deltaMode === 2) deltaY *= 120;
+    deltaY = clamp(deltaY, -300, 300);
+
     const anchorTime = xToTime(x);
-    const factor = e.deltaY < 0 ? 1.25 : 0.8;
+    const factor = Math.exp(-deltaY * 0.0015);
     applyZoom(state.zoom * factor, anchorTime, x / Math.max(1, state.canvasWidth));
   }
 
@@ -998,7 +1108,7 @@ const cutterModule = (() => {
     const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
     state.viewStart = ratio * state.duration - getVisibleDuration() / 2;
     clampViewStart();
-    draw();
+    requestRedraw();
   }
 
   // ---------- Zoom Helpers ----------
@@ -1013,7 +1123,7 @@ const cutterModule = (() => {
     state.viewStart = targetTime - getVisibleDuration() * anchorRatio;
     clampViewStart();
     updateZoomLabel();
-    draw();
+    requestRedraw();
   }
 
   function zoomIn() {
@@ -1029,7 +1139,7 @@ const cutterModule = (() => {
     state.zoom = 1;
     state.viewStart = 0;
     updateZoomLabel();
-    draw();
+    requestRedraw();
   }
 
   function zoomToSelection() {
@@ -1038,7 +1148,7 @@ const cutterModule = (() => {
     state.viewStart = (state.start + state.end) / 2 - getVisibleDuration() / 2;
     clampViewStart();
     updateZoomLabel();
-    draw();
+    requestRedraw();
   }
 
   function updateZoomLabel() {
@@ -1060,7 +1170,7 @@ const cutterModule = (() => {
       }
     }
     updateTimecodeOnly();
-    draw();
+    requestRedraw();
   }
 
   function pauseOtherAudioElements() {
@@ -1105,7 +1215,7 @@ const cutterModule = (() => {
     state.splicePreviewEnd = null;
     updatePlayButton();
     stopRafLoop();
-    draw();
+    requestRedraw();
   }
 
   function playPause() {
@@ -1262,7 +1372,7 @@ const cutterModule = (() => {
     if (state.duration <= 0) return;
     state.start = clamp(state.playhead, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
     updateReadouts();
-    draw();
+    requestRedraw();
     notifyRangeChanged();
   }
 
@@ -1270,7 +1380,7 @@ const cutterModule = (() => {
     if (state.duration <= 0) return;
     state.end = clamp(state.playhead, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
     updateReadouts();
-    draw();
+    requestRedraw();
     notifyRangeChanged();
   }
 
@@ -1282,7 +1392,7 @@ const cutterModule = (() => {
       state.end = clamp(state.end + deltaSec, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
     }
     updateReadouts();
-    draw();
+    requestRedraw();
     notifyRangeChanged();
   }
 
@@ -1377,8 +1487,7 @@ const cutterModule = (() => {
   // ---------- Keyboard Shortcuts ----------
 
   function onKeyDown(e) {
-    const tag = (e.target?.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+    if (e.target instanceof Element && (e.target.isContentEditable || e.target.closest('input, textarea, select, button, a, [role="slider"], [role="button"], [contenteditable]:not([contenteditable="false"])'))) {
       return;
     }
     if (e.ctrlKey || e.metaKey) return;
@@ -1443,7 +1552,7 @@ const cutterModule = (() => {
         state.end = clamp(parsed, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
       }
       updateReadouts();
-      draw();
+      requestRedraw();
       notifyRangeChanged();
     };
 
@@ -1468,6 +1577,7 @@ const cutterModule = (() => {
     minimapCanvas = document.getElementById('cutterMinimap');
     minimapWrap = document.getElementById('cutterMinimapWrap');
     loadingOverlay = document.getElementById('cutterWaveLoading');
+    unavailableOverlay = document.getElementById('cutterWaveUnavailable');
 
     elPlayBtn = document.getElementById('cutterPlayBtn');
     elPlayIcon = document.getElementById('cutterPlayIcon');
@@ -1511,7 +1621,7 @@ const cutterModule = (() => {
         }
         state.start = clamp(state.start, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
         updateReadouts();
-        draw();
+        requestRedraw();
       }
     }, { signal });
 
@@ -1547,6 +1657,10 @@ const cutterModule = (() => {
   function loadTrack(config) {
     if (!config) return;
     pausePlayback();
+    peaksToken++;
+    peaksAbortController?.abort();
+    peaksAbortController = null;
+    state.isLoadingPeaks = false;
 
     const duration = Math.max(0, Number(config.duration) || 0);
     const defaultStart = Number.isFinite(config.start)
@@ -1557,6 +1671,7 @@ const cutterModule = (() => {
       : duration;
 
     state.audioUrl = config.audioUrl || '';
+    state.peaksUrl = config.peaksUrl || '';
     state.duration = duration;
     state.start = defaultStart;
     state.end = defaultEnd;
@@ -1569,6 +1684,10 @@ const cutterModule = (() => {
     state.playhead = defaultStart;
     state.hoverTime = null;
     state.drag = null;
+    state.peaks = null;
+    state.waveformFailed = false;
+    invalidateWaveCache();
+    setUnavailableOverlay(false);
 
     if (audio) {
       audio.src = state.audioUrl;
@@ -1582,8 +1701,10 @@ const cutterModule = (() => {
     updateReadouts();
     resizeCanvases();
 
-    if (state.audioUrl) {
-      decodeWaveform(state.audioUrl);
+    if (state.peaksUrl) {
+      loadPeaks(state.peaksUrl, state.audioUrl);
+    } else {
+      setLoadingOverlay(false);
     }
   }
 
@@ -1597,7 +1718,7 @@ const cutterModule = (() => {
     if (Number.isFinite(options.crossfade)) state.crossfade = Math.max(0, options.crossfade);
 
     updateReadouts();
-    draw();
+    requestRedraw();
   }
 
   function setRange(startSec, endSec) {
@@ -1607,7 +1728,7 @@ const cutterModule = (() => {
     state.start = s;
     state.end = e;
     updateReadouts();
-    draw();
+    requestRedraw();
   }
 
   function getRange() {
@@ -1618,10 +1739,11 @@ const cutterModule = (() => {
   }
 
   function dispose() {
-    decodeToken++;
-    decodeAbortController?.abort();
-    decodeAbortController = null;
+    peaksToken++;
+    peaksAbortController?.abort();
+    peaksAbortController = null;
     stopRafLoop();
+    cancelPendingRedraw();
     if (audio) audio.pause();
     abortController?.abort();
     abortController = null;
@@ -1631,13 +1753,23 @@ const cutterModule = (() => {
     audio = null;
     canvas = null;
     ctx = null;
-    waveCacheCanvas = null;
-    waveCacheCtx = null;
+    waveActiveCanvas = null;
+    waveActiveCtx = null;
+    waveInactiveCanvas = null;
+    waveInactiveCtx = null;
     waveCacheKey = '';
+    bgGrad = null;
+    mistGrad = null;
+    keepSelGrad = null;
+    activeGradKeep = null;
+    activeGradRemove = null;
+    activeGradWaveHeight = 0;
+    cachedMonoCharWidth = 6;
     minimapCanvas = null;
     minimapCtx = null;
     minimapWrap = null;
     loadingOverlay = null;
+    unavailableOverlay = null;
     elPlayBtn = null;
     elPlayIcon = null;
     elCurrentTime = null;

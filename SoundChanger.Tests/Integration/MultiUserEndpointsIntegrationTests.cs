@@ -74,6 +74,58 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
+    public async Task MediaPeaksEndpoint_ReturnsQuantizedPeaks_IsolatesWorkspaces_AndRejectsInvalidRequests()
+    {
+        var factory = defaultFixture.Factory;
+        var clientA = factory.CreateNoRedirectClient();
+        var clientB = factory.CreateNoRedirectClient();
+        var ct = TestContext.Current.CancellationToken;
+
+        var homeA = await clientA.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, homeA.StatusCode);
+        var homeB = await clientB.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, homeB.StatusCode);
+
+        var keyA = factory.ReadGuestWorkspaceKey(homeA);
+        var wavBytes = AudioTestFiles.GetWaveBytes(seconds: 0.5);
+        await factory.SeedWorkspaceFileAsync(keyA, "sample.wav", wavBytes, ct);
+        await factory.SeedWorkspaceFileAsync(keyA, "corrupt.wav", [0xDE, 0xAD, 0xBE, 0xEF], ct);
+        await factory.SeedWorkspaceFileAsync(keyA, "notes.txt", "hello"u8.ToArray(), ct);
+
+        // Guest A receives 200 OK with 3200 quantized bytes and strict cache/security headers.
+        var peaksA = await clientA.GetAsync("/media/sample.wav/peaks", ct);
+        Assert.Equal(HttpStatusCode.OK, peaksA.StatusCode);
+        Assert.Equal("application/octet-stream", peaksA.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("no-store", peaksA.Headers.CacheControl?.ToString() ?? string.Empty);
+        Assert.True(peaksA.Headers.CacheControl?.Private ?? false);
+        Assert.Equal("nosniff", peaksA.Headers.GetValues("X-Content-Type-Options").Single());
+        var payload = await peaksA.Content.ReadAsByteArrayAsync(ct);
+        Assert.Equal(SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount, payload.Length);
+        Assert.Contains(payload, b => b > 0);
+
+        // Guest B gets 404 for the exact same file.
+        var peaksB = await clientB.GetAsync("/media/sample.wav/peaks", ct);
+        Assert.Equal(HttpStatusCode.NotFound, peaksB.StatusCode);
+
+        // Path traversal and disallowed extensions return 404.
+        Assert.Equal(HttpStatusCode.NotFound, (await clientA.GetAsync("/media/..%2fappsettings.json/peaks", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientA.GetAsync("/media/notes.txt/peaks", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientA.GetAsync("/media/data.json/peaks", ct)).StatusCode);
+        var missingResp = await clientA.GetAsync("/media/missing.wav/peaks", ct);
+        Assert.Equal(HttpStatusCode.NotFound, missingResp.StatusCode);
+        Assert.Contains("no-store", missingResp.Headers.CacheControl?.ToString() ?? string.Empty);
+        Assert.True(missingResp.Headers.CacheControl?.Private ?? false);
+        Assert.Equal("nosniff", missingResp.Headers.GetValues("X-Content-Type-Options").Single());
+
+        // Corrupt existing audio fails closed with 422 and retains strict cache/security headers.
+        var corruptResp = await clientA.GetAsync("/media/corrupt.wav/peaks", ct);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, corruptResp.StatusCode);
+        Assert.Contains("no-store", corruptResp.Headers.CacheControl?.ToString() ?? string.Empty);
+        Assert.True(corruptResp.Headers.CacheControl?.Private ?? false);
+        Assert.Equal("nosniff", corruptResp.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    [Fact]
     public async Task YoutubeOAuthEndpoints_EnforceSingleUseCookieAndRejectReplay()
     {
         var factory = defaultFixture.Factory;

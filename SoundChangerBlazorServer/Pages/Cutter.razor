@@ -113,13 +113,19 @@
 
                 <!-- Unified single interactive waveform bar -->
                 <div class="cutter-timeline">
-                    <audio id="cutterAudio" preload="auto"></audio>
+                    <audio id="cutterAudio" preload="metadata"></audio>
 
                     <div class="cutter-waveform-stage">
                         <canvas id="cutterWaveform" class="cutter-waveform-canvas"></canvas>
                         <div id="cutterWaveLoading" class="cutter-wave-loading">
                             <span class="cutter-spinner" aria-hidden="true"></span>
                             <span>Analyzing waveform…</span>
+                        </div>
+                        <div id="cutterWaveUnavailable"
+                             class="cutter-wave-unavailable @(ViewModel.IsWaveformUnavailable ? "is-visible" : string.Empty)"
+                             role="status"
+                             aria-live="polite">
+                            <span>Waveform unavailable</span>
                         </div>
                     </div>
 
@@ -337,7 +343,7 @@
                     <span><kbd>L</kbd> Loop</span>
                     <span><kbd>←</kbd><kbd>→</kbd> Seek</span>
                     <span><kbd>Shift+Drag</kbd> Draw range</span>
-                    <span><kbd>Scroll</kbd> Zoom</span>
+                    <span><kbd>Ctrl/Alt+Scroll</kbd> Zoom</span>
                 </div>
 
                 @if (!string.IsNullOrEmpty(ViewModel.StatusMessage))
@@ -532,9 +538,24 @@
     public void OnRangeUpdated(double startSec, double endSec) =>
         ViewModel.SyncRangeFromTimeline(startSec, endSec);
 
+    [JSInvokable]
+    public void OnWaveformFailed(string? audioUrl)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (ViewModel.ReportWaveformUnavailable(audioUrl))
+        {
+            StateHasChanged();
+        }
+    }
+
     private object BuildJsConfig() => new
     {
         audioUrl = ViewModel.CurrentFile!.AudioUrl,
+        peaksUrl = ViewModel.CurrentFile!.PeaksUrl,
         duration = ViewModel.DurationSeconds,
         start = ViewModel.StartSeconds,
         end = ViewModel.EndSeconds,

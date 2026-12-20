@@ -129,6 +129,22 @@ public sealed class AudioInput : ISampleProvider, IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens an uncompressed WAV or AIFF file directly in-process with permissive sharing
+    /// (<see cref="FileShare.ReadWrite"/> | <see cref="FileShare.Delete"/>) for peak extraction,
+    /// returning <see langword="null"/> for compressed or non-standard files so callers fall back to FFmpeg.
+    /// </summary>
+    internal static AudioInput? OpenDirectForPeaksOrNull(
+        string path,
+        out long exactTotalFrames,
+        CancellationToken cancellationToken = default) =>
+        OpenDirectCore(
+            path,
+            startOffset: null,
+            FileShare.ReadWrite | FileShare.Delete,
+            out exactTotalFrames,
+            cancellationToken);
+
     public int Read(Span<float> buffer)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -149,40 +165,54 @@ public sealed class AudioInput : ISampleProvider, IDisposable
     private static AudioInput? OpenDirectOrNull(
         string path,
         TimeSpan? startOffset,
+        CancellationToken cancellationToken) =>
+        OpenDirectCore(
+            path,
+            startOffset,
+            FileShare.Read,
+            out _,
+            cancellationToken);
+
+    private static AudioInput? OpenDirectCore(
+        string path,
+        TimeSpan? startOffset,
+        FileShare fileShare,
+        out long exactTotalFrames,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        exactTotalFrames = 0;
 
         var extension = Path.GetExtension(path).ToLowerInvariant();
-
-        if (extension == ".wav" && TryOpenDirect(() => new WaveFileReader(path), startOffset, out var wavInput))
+        if (extension is not (".wav" or ".aiff" or ".aif"))
         {
-            return wavInput;
+            return null;
         }
 
-        if (extension is ".aiff" or ".aif" && TryOpenDirect(() => new AiffFileReader(path), startOffset, out var aiffInput))
-        {
-            return aiffInput;
-        }
-
-        return null;
-    }
-
-    private static bool TryOpenDirect(
-        Func<WaveStream> openStream,
-        TimeSpan? startOffset,
-        out AudioInput? input)
-    {
+        FileStream? fileStream = null;
         WaveStream? stream = null;
         try
         {
-            stream = openStream();
+            fileStream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                fileShare);
+
+            stream = extension == ".wav"
+                ? new WaveFileReader(fileStream)
+                : new AiffFileReader(fileStream);
+
             if (!TryCreateSampleChannel(stream, out var samples))
             {
                 stream.Dispose();
-                input = null;
-                return false;
+                fileStream.Dispose();
+                return null;
             }
+
+            exactTotalFrames = stream.WaveFormat.BlockAlign > 0
+                ? stream.Length / stream.WaveFormat.BlockAlign
+                : 0;
 
             var actualOffset = TimeSpan.Zero;
             if (startOffset is { } requested && requested > TimeSpan.Zero && stream.CanSeek && stream.WaveFormat.BlockAlign > 0)
@@ -195,19 +225,21 @@ public sealed class AudioInput : ISampleProvider, IDisposable
                 actualOffset = TimeSpan.FromSeconds((double)actualFrames / stream.WaveFormat.SampleRate);
             }
 
-            input = new AudioInput(samples!, stream, stream.TotalTime, actualOffset);
-            return true;
+            var owner = new CompositeDisposable(stream, fileStream);
+            return new AudioInput(samples!, owner, stream.TotalTime, actualOffset);
         }
         catch (Exception ex) when (ex is FormatException or NotSupportedException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
             // Non-standard, renamed, or compressed WAV/AIFF (e.g. ADPCM, mu-law, AIFC, non-RIFF) falls back to FFmpeg.
             stream?.Dispose();
-            input = null;
-            return false;
+            fileStream?.Dispose();
+            exactTotalFrames = 0;
+            return null;
         }
         catch
         {
             stream?.Dispose();
+            fileStream?.Dispose();
             throw;
         }
     }
@@ -295,5 +327,20 @@ public sealed class AudioInput : ISampleProvider, IDisposable
         public WaveFormat WaveFormat => standardFormat;
 
         public int Read(Span<byte> buffer) => source.Read(buffer);
+    }
+
+    private sealed class CompositeDisposable(IDisposable first, IDisposable second) : IDisposable
+    {
+        public void Dispose()
+        {
+            try
+            {
+                first.Dispose();
+            }
+            finally
+            {
+                second.Dispose();
+            }
+        }
     }
 }

@@ -12,6 +12,7 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -45,6 +46,7 @@ public sealed class StudioViewModel : PageViewModel
     private readonly IJSRuntime? _jsRuntime;
     private readonly AudioLimitsOptions _limits;
     private readonly AccessOptions _accessOptions;
+    private readonly WaveformPeaksService? _waveformPeaks;
 
     private string? _youtubeSearchQuery;
 
@@ -58,7 +60,8 @@ public sealed class StudioViewModel : PageViewModel
         ILogger<StudioViewModel>? logger = null,
         IOptions<AccessOptions>? accessOptions = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
-        IJSRuntime? jsRuntime = null)
+        IJSRuntime? jsRuntime = null,
+        WaveformPeaksService? waveformPeaks = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<StudioViewModel>.Instance)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
@@ -68,6 +71,7 @@ public sealed class StudioViewModel : PageViewModel
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
         _antiforgeryToken = antiforgeryToken;
         _jsRuntime = jsRuntime;
+        _waveformPeaks = waveformPeaks;
 
         _audioService.LibraryChanged += HandleLibraryChanged;
     }
@@ -382,6 +386,7 @@ public sealed class StudioViewModel : PageViewModel
                 {
                     CurrentTrack = loaded;
                     PendingScrollToEditor = true;
+                    _waveformPeaks?.ScheduleWarmup(loaded.FullPath);
                 }
                 else
                 {
@@ -449,6 +454,7 @@ public sealed class StudioViewModel : PageViewModel
                 var snapshot = Settings.Normalized();
                 var rendered = await _audioService.ApplyEffectsAsync(sourceTrackId, snapshot, ct);
                 CurrentTrack = rendered;
+                _waveformPeaks?.ScheduleWarmup(rendered.FullPath);
                 // Reset live preview sliders back to neutral so the newly rendered
                 // track is not double-processed when played immediately.
                 Settings = Settings.WithResetEffects();

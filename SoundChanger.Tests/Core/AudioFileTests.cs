@@ -20,6 +20,7 @@ public class AudioFileTests
         Assert.Equal(Path.Combine(root, "my song.mp3"), file.FullPath);
         Assert.Equal("my song.mp3", file.FileName);
         Assert.Equal("/media/my%20song.mp3", file.AudioUrl);
+        Assert.Equal("/media/my%20song.mp3/peaks", file.PeaksUrl);
     }
 
     [Fact]

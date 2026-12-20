@@ -269,4 +269,44 @@ public class CutterViewModelTests
         Assert.False(vm.IsReady);
         Assert.NotNull(vm.LoadError);
     }
+
+    [Fact]
+    public async Task ReportWaveformUnavailable_SetsFlagAndError_AndResetsOnTrackSwitchOrInit()
+    {
+        using var harness = new CutterTestHarness();
+        var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 2.0);
+        harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
+
+        await vm.InitializeAsync(ct);
+        Assert.False(vm.IsWaveformUnavailable);
+
+        // Null or empty audioUrl is rejected by the stale-track guard.
+        Assert.False(vm.ReportWaveformUnavailable(null));
+        Assert.False(vm.ReportWaveformUnavailable(string.Empty));
+        Assert.False(vm.IsWaveformUnavailable);
+        Assert.Null(vm.ActionError);
+
+        Assert.True(vm.ReportWaveformUnavailable(vm.CurrentFile!.AudioUrl));
+        Assert.True(vm.IsWaveformUnavailable);
+        Assert.NotNull(vm.ActionError);
+
+        Assert.True(await vm.SelectTrackAsync(first.Id, ct));
+        Assert.False(vm.IsWaveformUnavailable);
+        Assert.Null(vm.ActionError);
+
+        // Stale-track guard ignores a failure callback for a previously loaded track.
+        var secondUrl = harness.Workspace.AudioService.GetTracks().Last(t => t.Id != first.Id).AudioUrl;
+        Assert.False(vm.ReportWaveformUnavailable(secondUrl));
+        Assert.False(vm.IsWaveformUnavailable);
+        Assert.Null(vm.ActionError);
+
+        Assert.True(vm.ReportWaveformUnavailable(first.AudioUrl));
+        Assert.True(vm.IsWaveformUnavailable);
+
+        await vm.InitializeAsync(ct);
+        Assert.False(vm.IsWaveformUnavailable);
+        Assert.Null(vm.ActionError);
+    }
 }

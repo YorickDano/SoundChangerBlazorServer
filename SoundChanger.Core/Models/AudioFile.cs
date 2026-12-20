@@ -35,6 +35,11 @@ public sealed record AudioFile
     /// </summary>
     public string AudioUrl => "/media/" + Uri.EscapeDataString(FileName);
 
+    /// <summary>
+    /// URL-safe path for the server-extracted waveform peaks payload.
+    /// </summary>
+    public string PeaksUrl => AudioUrl + "/peaks";
+
     public AudioMediaInfo MediaInfo => new(Duration, SampleRateHz, Channels);
 
     public static AudioFile FromFilePath(string fullPath, string? directoryPath = null)

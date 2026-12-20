@@ -29,6 +29,10 @@ public class UserFacingException : Exception
 
     public bool IsPayloadTooLarge { get; init; }
 
+    public bool IsServerBusy { get; init; }
+
+    public bool IsTimeout { get; init; }
+
     public static UserFacingException UnreadableAudio() =>
         new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.");
 
@@ -75,16 +79,22 @@ public class UserFacingException : Exception
     public static UserFacingException DownloadTimedOut(TimeSpan timeout) =>
         new(string.Create(
             CultureInfo.InvariantCulture,
-            $"YouTube download timed out after {FormatTimeout(timeout)}. Please try again."));
+            $"YouTube download timed out after {FormatTimeout(timeout)}. Please try again."))
+        {
+            IsTimeout = true
+        };
 
     public static UserFacingException ProcessingTimedOut(TimeSpan timeout) =>
         new(string.Create(
             CultureInfo.InvariantCulture,
-            $"Audio processing timed out after {FormatTimeout(timeout)}. Try a shorter track or simpler export settings."));
+            $"Audio processing timed out after {FormatTimeout(timeout)}. Try a shorter track or simpler export settings."))
+        {
+            IsTimeout = true
+        };
 
     public static UserFacingException WorkspaceBusy() => new(WorkspaceBusyMessage);
 
-    public static UserFacingException ServerBusy() => new(ServerBusyMessage);
+    public static UserFacingException ServerBusy() => new(ServerBusyMessage) { IsServerBusy = true };
 
     public static UserFacingException RateLimited(TimeSpan? retryAfter) =>
         new(BuildRateLimitMessage(retryAfter)) { RetryAfter = retryAfter };
