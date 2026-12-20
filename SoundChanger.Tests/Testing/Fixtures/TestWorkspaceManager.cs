@@ -58,8 +58,7 @@ internal sealed class TestWorkspaceManager : IDisposable
     {
         var path = AudioTestFiles.WriteWave(workspace.RootPath, name, seconds);
         var file = AudioFile.FromFilePath(path, workspace.RootPath);
-        workspace.AudioService.AddTrack(file);
-        return file;
+        return workspace.AudioService.AddTrack(file);
     }
 
     public AudioFile AddTextFile(IUserWorkspace workspace, string name, string content)
@@ -68,8 +67,7 @@ internal sealed class TestWorkspaceManager : IDisposable
         var path = Path.Combine(workspace.RootPath, name);
         File.WriteAllText(path, content);
         var file = AudioFile.FromFilePath(path, workspace.RootPath);
-        workspace.AudioService.AddTrack(file);
-        return file;
+        return workspace.AudioService.AddTrack(file);
     }
 
     public void Dispose()

@@ -91,7 +91,7 @@ public class AudioFileNameTests
 
         var result = AudioFileName.ForCut("My/Song", settings);
 
-        Assert.StartsWith("My_Song Cutter_Remove_2.5-14.75_mp3-256k ", result);
+        Assert.StartsWith("My_Song Cut_Remove_2.5-14.75_mp3-256k ", result);
     }
 
     [Theory]
@@ -105,16 +105,5 @@ public class AudioFileNameTests
 
         Assert.NotEqual(reserved, result, StringComparer.OrdinalIgnoreCase);
         Assert.StartsWith("_", result);
-    }
-
-    [Fact]
-    public void IsGeneratedCutFileName_MatchesGeneratedCutsAndIgnoresArbitraryTitles()
-    {
-        var cut = AudioFileName.ForCut("Song", new AudioCutSettings { StartSeconds = 1, EndSeconds = 5 }) + ".mp3";
-
-        Assert.True(AudioFileName.IsGeneratedCutFileName(cut));
-        Assert.False(AudioFileName.IsGeneratedCutFileName("Cutter demo.mp3"));
-        Assert.False(AudioFileName.IsGeneratedCutFileName("Track cutter.wav"));
-        Assert.False(AudioFileName.IsGeneratedCutFileName(null));
     }
 }

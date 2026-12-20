@@ -68,7 +68,7 @@ public class WorkspaceIdentityMiddlewareTests
 
         await middleware.InvokeAsync(context);
 
-        Assert.Equal(expectedKey, context.User.FindFirstValue(AuthConstants.WorkspaceKeyClaim));
+        Assert.Equal(expectedKey, CurrentUserClaims.TryRead(context.User)?.WorkspaceKey);
         Assert.Equal(clock.GetUtcNow(), ((UserWorkspace)existingWs).LastAccessedUtc);
     }
 

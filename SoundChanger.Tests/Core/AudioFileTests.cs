@@ -30,7 +30,16 @@ public class AudioFileTests
     }
 
     [Fact]
-    public void Clone_CopiesMetadataWithoutId()
+    public void IsProcessed_DerivesFromKind()
+    {
+        Assert.False(new AudioFile { Kind = AudioFileKind.Original }.IsProcessed);
+        Assert.True(new AudioFile { Kind = AudioFileKind.Effect }.IsProcessed);
+        Assert.True(new AudioFile { Kind = AudioFileKind.Cut }.IsProcessed);
+        Assert.True(new AudioFile { Kind = AudioFileKind.Converted }.IsProcessed);
+    }
+
+    [Fact]
+    public void WithExpression_CopiesMetadataImmutably()
     {
         var source = new AudioFile
         {
@@ -42,32 +51,36 @@ public class AudioFileTests
             ThumbnailUrl = "image",
             Author = "author",
             DirectoryPath = @"C:\audio",
+            Kind = AudioFileKind.Effect,
+            ParentId = 2,
             Tempo = 1.2,
             Pitch = 0.8,
             Duration = TimeSpan.FromSeconds(12),
             SampleRateHz = 48_000,
             Channels = 2,
-            SizeBytes = 1234,
-            IsProcessed = true
+            SizeBytes = 1234
         };
 
-        var clone = source.Clone();
+        var copy = source with { Id = 0 };
 
-        Assert.Equal(0, clone.Id);
-        Assert.Equal(source.FileNameWithoutExtension, clone.FileNameWithoutExtension);
-        Assert.Equal(source.Title, clone.Title);
-        Assert.Equal(source.Extension, clone.Extension);
-        Assert.Equal(source.VideoId, clone.VideoId);
-        Assert.Equal(source.ThumbnailUrl, clone.ThumbnailUrl);
-        Assert.Equal(source.Author, clone.Author);
-        Assert.Equal(source.DirectoryPath, clone.DirectoryPath);
-        Assert.Equal(source.Tempo, clone.Tempo);
-        Assert.Equal(source.Pitch, clone.Pitch);
-        Assert.Equal(source.Duration, clone.Duration);
-        Assert.Equal(source.SampleRateHz, clone.SampleRateHz);
-        Assert.Equal(source.Channels, clone.Channels);
-        Assert.Equal(source.SizeBytes, clone.SizeBytes);
-        Assert.Equal(source.IsProcessed, clone.IsProcessed);
+        Assert.Equal(0, copy.Id);
+        Assert.Equal(7, source.Id);
+        Assert.Equal(source.FileNameWithoutExtension, copy.FileNameWithoutExtension);
+        Assert.Equal(source.Title, copy.Title);
+        Assert.Equal(source.Extension, copy.Extension);
+        Assert.Equal(source.VideoId, copy.VideoId);
+        Assert.Equal(source.ThumbnailUrl, copy.ThumbnailUrl);
+        Assert.Equal(source.Author, copy.Author);
+        Assert.Equal(source.DirectoryPath, copy.DirectoryPath);
+        Assert.Equal(source.Kind, copy.Kind);
+        Assert.Equal(source.ParentId, copy.ParentId);
+        Assert.Equal(source.Tempo, copy.Tempo);
+        Assert.Equal(source.Pitch, copy.Pitch);
+        Assert.Equal(source.Duration, copy.Duration);
+        Assert.Equal(source.SampleRateHz, copy.SampleRateHz);
+        Assert.Equal(source.Channels, copy.Channels);
+        Assert.Equal(source.SizeBytes, copy.SizeBytes);
+        Assert.True(copy.IsProcessed);
     }
 
     [Fact]
@@ -81,5 +94,6 @@ public class AudioFileTests
         Assert.Equal("Track Name", file.Title);
         Assert.Equal(".mp3", file.Extension);
         Assert.Equal(root, file.DirectoryPath);
+        Assert.Equal(AudioFileKind.Original, file.Kind);
     }
 }

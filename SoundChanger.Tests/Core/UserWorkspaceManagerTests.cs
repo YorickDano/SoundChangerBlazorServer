@@ -304,12 +304,112 @@ public class UserWorkspaceManagerTests
 
         // Open circuit still holding the evicted IUserWorkspace reference must not write or run jobs.
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.EnsureSpaceAvailable(1024));
-        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.ReserveSpace(1024));
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.ReserveWrite(1024));
         await Assert.ThrowsAsync<SoundChanger.Core.Services.UserFacingException>(() =>
             activeGuest.RunJobAsync(
                 SoundChanger.Core.Jobs.AudioJobKind.Processing,
                 _ => Task.FromResult(true),
                 TestContext.Current.CancellationToken));
         Assert.False(Directory.Exists(activeGuest.RootPath));
+    }
+
+    [Fact]
+    public async Task RemoveInactiveWorkspacesAsync_SkipsWorkspaceWithActiveJobOrReservation()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o => o.GuestMaxLifetimeMinutes = 60);
+        using var workspaces = new TestWorkspaceManager(clock, limits: limits);
+        var ct = TestContext.Current.CancellationToken;
+
+        var reservedGuest = workspaces.CreateGuestWorkspace(out var reservedKey);
+        workspaces.AddTextFile(reservedGuest, "held.wav", "data");
+        using var reservation = reservedGuest.ReserveWrite(0, Path.Combine(reservedGuest.RootPath, "inflight.wav"));
+
+        clock.Advance(TimeSpan.FromHours(3));
+        var removedWhileReserved = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
+            TimeSpan.FromHours(1),
+            TimeSpan.FromHours(12),
+            ct);
+
+        Assert.Equal(0, removedWhileReserved);
+        Assert.True(workspaces.Instance.TryGet(reservedKey, out _));
+
+        reservation.Dispose();
+        var removedAfterRelease = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
+            TimeSpan.FromHours(1),
+            TimeSpan.FromHours(12),
+            ct);
+
+        Assert.Equal(1, removedAfterRelease);
+        Assert.False(workspaces.Instance.TryGet(reservedKey, out _));
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_SkipsBusyGuest_PurgesTempAndConverted_AndRaisesMoved()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager();
+
+        // Busy guest with active reservation is skipped without closing or deleting.
+        var busyGuest = workspaces.CreateGuestWorkspace(out var busyKey);
+        workspaces.AddTextFile(busyGuest, "busy.wav", "audio");
+        using (busyGuest.ReserveWrite(0, Path.Combine(busyGuest.RootPath, "writing.wav")))
+        {
+            var skipped = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(
+                busyKey,
+                WorkspaceKey.ForUser("google:busy-user"),
+                ct);
+            Assert.Equal(0, skipped.FilesMoved);
+            Assert.True(workspaces.Instance.TryGet(busyKey, out _));
+        }
+
+        // Idle guest raises Moved, skips .upload/.part/.ytdl, and purges Converted cache entries.
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var movedRaised = 0;
+        guest.Moved += () => Interlocked.Increment(ref movedRaised);
+
+        var original = workspaces.AddTextFile(guest, "track.wav", "real-audio");
+        var convertedPath = Path.Combine(guest.RootPath, "track.mp3");
+        File.WriteAllText(convertedPath, "cached-mp3");
+        guest.AudioService.AddTrack(SoundChanger.Core.Models.AudioFile.FromFilePath(convertedPath, guest.RootPath) with
+        {
+            Kind = SoundChanger.Core.Models.AudioFileKind.Converted,
+            ParentId = original.Id
+        });
+        File.WriteAllText(Path.Combine(guest.RootPath, "partial.upload"), "incomplete");
+        File.WriteAllText(Path.Combine(guest.RootPath, "video.part"), "incomplete");
+
+        var userKey = WorkspaceKey.ForUser("google:clean-user");
+        var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+
+        Assert.Equal(1, movedRaised);
+        Assert.Equal(1, result.FilesMoved);
+        Assert.Equal(0, result.FilesDroppedForQuota);
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        var migrated = Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Equal("track", migrated.FileNameWithoutExtension);
+        Assert.Equal(".wav", migrated.Extension);
+        Assert.False(File.Exists(Path.Combine(userWs.RootPath, "partial.upload")));
+        Assert.False(File.Exists(Path.Combine(userWs.RootPath, "track.mp3")));
+    }
+
+    [Fact]
+    public void ResolveFilePath_ValidatesContainmentAndMarksWorkspaceActive()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero));
+        using var workspaces = new TestWorkspaceManager(clock);
+        var ws = workspaces.CreateGuestWorkspace(out var key);
+        var track = workspaces.AddTextFile(ws, "song.mp3", "audio");
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        var resolved = workspaces.Instance.ResolveFilePath(key, "song.mp3");
+        Assert.Equal(Path.GetFullPath(track.FullPath), resolved);
+        Assert.Equal(clock.GetUtcNow(), ((UserWorkspace)ws).LastAccessedUtc);
+
+        Assert.Null(workspaces.Instance.ResolveFilePath(key, "../song.mp3"));
+        Assert.Null(workspaces.Instance.ResolveFilePath("invalid-key", "song.mp3"));
+        Assert.Null(workspaces.Instance.ResolveFilePath(key, "missing.mp3"));
     }
 }

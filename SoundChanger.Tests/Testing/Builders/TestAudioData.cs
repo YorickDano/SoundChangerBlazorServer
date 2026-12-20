@@ -10,14 +10,15 @@ internal static class TestAudioData
         long sizeBytes = 0,
         bool isProcessed = false,
         string? videoId = null,
-        string? title = null) =>
+        string? title = null,
+        AudioFileKind? kind = null) =>
         new()
         {
             FileNameWithoutExtension = fileNameWithoutExtension,
             Extension = extension,
             Title = title ?? fileNameWithoutExtension,
             SizeBytes = sizeBytes,
-            IsProcessed = isProcessed,
+            Kind = kind ?? (isProcessed ? AudioFileKind.Effect : AudioFileKind.Original),
             VideoId = videoId
         };
 

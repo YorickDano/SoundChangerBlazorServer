@@ -54,7 +54,8 @@ public sealed class StorageCleanupWorker : BackgroundService
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (!WorkspaceKey.IsValid(subdirectory.Name))
+                if (!WorkspaceKey.IsValid(subdirectory.Name)
+                    && !UserWorkspaceManager.IsTombstoneDirectoryName(subdirectory.Name))
                 {
                     continue;
                 }

@@ -1,8 +1,6 @@
-using System.Diagnostics;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
@@ -10,606 +8,361 @@ using SoundChanger.Core.Utils;
 namespace SoundChanger.Core.Services;
 
 /// <summary>
-/// Thread-safe in-memory audio library scoped to a single workspace.
+/// Thread-safe audio operations backed by a workspace's unified <see cref="AudioLibrary"/>
+/// and <see cref="IUserWorkspace.RenderNewFileAsync"/> write pipeline.
 /// </summary>
 public sealed class AudioService : IAudioService
 {
-    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
-    private static readonly StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
-
-    private readonly List<AudioFile> _tracks = [];
-    private readonly Dictionary<string, AudioFile> _convertedMp3Cache = new(PathComparer);
-    private readonly Lock _sync = new();
     private readonly string _workspaceRootPath;
+    private readonly AudioLibrary _library;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly IUserWorkspace _workspace;
-    private AudioFile? _currentTrack;
-    private int _nextId;
 
     internal AudioService(
         string workspaceRootPath,
+        AudioLibrary library,
         IYoutubeDownloader youtubeDownloader,
         IUserWorkspace workspace)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRootPath);
 
         _workspaceRootPath = Path.GetFullPath(workspaceRootPath);
+        _library = library ?? throw new ArgumentNullException(nameof(library));
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
     }
 
-    /// <summary>
-    /// Raised after the in-memory library grows or shrinks so layouts can keep
-    /// derived values such as workspace storage usage in sync.
-    /// </summary>
-    public event Action? LibraryChanged;
-
-    public bool HasTracks
+    public event Action? LibraryChanged
     {
-        get
-        {
-            lock (_sync)
-            {
-                return _tracks.Count > 0;
-            }
-        }
+        add => _library.Changed += value;
+        remove => _library.Changed -= value;
     }
 
-    public AudioFile? GetCurrentTrack()
-    {
-        lock (_sync)
-        {
-            return _currentTrack;
-        }
-    }
+    public bool HasTracks => _library.HasTracks;
 
-    public AudioFile? TryGetById(int id)
-    {
-        lock (_sync)
-        {
-            return _tracks.FirstOrDefault(x => x.Id == id);
-        }
-    }
+    public AudioFile? TryGetById(int id) => _library.TryGetById(id);
 
-    public IReadOnlyList<AudioFile> GetTracks()
-    {
-        lock (_sync)
-        {
-            return _tracks.ToList();
-        }
-    }
+    public IReadOnlyList<AudioFile> GetTracks() => _library.GetTracks();
 
-    public bool CanSelectPreviousTrack()
-    {
-        lock (_sync)
-        {
-            return _currentTrack is not null && _tracks.IndexOf(_currentTrack) > 0;
-        }
-    }
-
-    public void SelectTrack(int id)
-    {
-        lock (_sync)
-        {
-            _currentTrack = _tracks.FirstOrDefault(x => x.Id == id)
-                            ?? throw new KeyNotFoundException($"Audio track with id {id} was not found.");
-        }
-    }
-
-    public void SelectPreviousTrack()
-    {
-        lock (_sync)
-        {
-            if (_currentTrack is null)
-            {
-                return;
-            }
-
-            var currentIndex = _tracks.IndexOf(_currentTrack);
-            if (currentIndex > 0)
-            {
-                _currentTrack = _tracks[currentIndex - 1];
-            }
-        }
-    }
+    public IReadOnlyList<AudioFile> GetTracks(AudioFileKind kind) => _library.GetTracks(kind);
 
     public void DeleteTrack(int id)
     {
-        string? pathToDelete = null;
-        string? cachedMp3ToDelete = null;
+        var pathsToDelete = _library.Remove(
+            id,
+            canRemove: track => string.IsNullOrWhiteSpace(track.FullPath)
+                                || !_workspace.IsPathReserved(track.FullPath));
 
-        lock (_sync)
+        foreach (var path in pathsToDelete)
         {
-            var trackToRemove = _tracks.FirstOrDefault(x => x.Id == id)
-                                ?? throw new KeyNotFoundException($"Audio track with id {id} was not found.");
-
-            var wasCurrent = ReferenceEquals(_currentTrack, trackToRemove);
-
-            _tracks.Remove(trackToRemove);
-
-            if (!IsPathReferenced(trackToRemove.FullPath))
-            {
-                pathToDelete = trackToRemove.FullPath;
-
-                if (_convertedMp3Cache.Remove(trackToRemove.FullPath, out var cachedMp3)
-                    && !IsPathReferenced(cachedMp3.FullPath))
-                {
-                    cachedMp3ToDelete = cachedMp3.FullPath;
-                }
-            }
-
-            if (wasCurrent)
-            {
-                _currentTrack = _tracks.LastOrDefault();
-            }
+            StorageFileHelper.TryDeleteFile(path);
         }
-
-        StorageFileHelper.TryDeleteFile(pathToDelete);
-        StorageFileHelper.TryDeleteFile(cachedMp3ToDelete);
-
-        LibraryChanged?.Invoke();
     }
 
     public AudioFile AddTrack(AudioFile track)
     {
         ArgumentNullException.ThrowIfNull(track);
-
-        // Compute file metadata before acquiring the lock so disk or FFmpeg probing
-        // never blocks concurrent readers or library operations.
-        PopulateFileMetadata(track);
-
-        var added = false;
-        AudioFile result;
-
-        lock (_sync)
-        {
-            var existing = _tracks.FirstOrDefault(file =>
-                string.Equals(file.FullPath, track.FullPath, PathComparison));
-
-            if (existing is not null)
-            {
-                _currentTrack = existing;
-                return existing;
-            }
-
-            track.Id = ++_nextId;
-            _tracks.Add(track);
-            _currentTrack = track;
-            result = track;
-            added = true;
-        }
-
-        if (added)
-        {
-            LibraryChanged?.Invoke();
-        }
-
-        return result;
+        return _library.Add(NormalizeForWorkspace(track));
     }
 
-    public void ImportTracks(IEnumerable<AudioFile> tracks, AudioFile? preferredCurrent = null)
+    public IReadOnlyList<AudioFile> ImportTracks(IEnumerable<AudioFile> tracks)
     {
         ArgumentNullException.ThrowIfNull(tracks);
 
-        var importedList = tracks.Where(track => track is not null).ToList();
-        if (importedList.Count == 0)
-        {
-            return;
-        }
+        var normalized = tracks
+            .Where(static t => t is not null)
+            .Select(NormalizeForWorkspace)
+            .ToList();
 
-        foreach (var track in importedList)
-        {
-            PopulateFileMetadata(track);
-        }
-
-        var changed = false;
-
-        lock (_sync)
-        {
-            AudioFile? resolvedPreferred = null;
-
-            foreach (var track in importedList)
-            {
-                var existing = _tracks.FirstOrDefault(item =>
-                    string.Equals(item.FullPath, track.FullPath, PathComparison));
-
-                if (existing is not null)
-                {
-                    if (ReferenceEquals(track, preferredCurrent))
-                    {
-                        resolvedPreferred = existing;
-                    }
-
-                    continue;
-                }
-
-                track.Id = ++_nextId;
-                _tracks.Add(track);
-                changed = true;
-
-                if (ReferenceEquals(track, preferredCurrent))
-                {
-                    resolvedPreferred = track;
-                }
-            }
-
-            if (resolvedPreferred is not null)
-            {
-                _currentTrack = resolvedPreferred;
-            }
-            else if (_currentTrack is null && _tracks.Count > 0)
-            {
-                _currentTrack = _tracks[^1];
-            }
-        }
-
-        if (changed)
-        {
-            LibraryChanged?.Invoke();
-        }
+        return _library.ImportRange(normalized);
     }
 
-    public async Task<bool> LoadYoutubeVideoAsync(string videoId, CancellationToken cancellationToken = default)
+    public async Task<AudioFile?> LoadYoutubeVideoAsync(string videoId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(videoId);
 
-        lock (_sync)
+        var existing = _library.FindOriginalByVideoId(videoId);
+        if (existing is not null)
         {
-            var existing = _tracks.FirstOrDefault(f => f.VideoId == videoId && !f.IsProcessed);
-
-            if (existing is not null)
+            if (File.Exists(existing.FullPath))
             {
-                if (File.Exists(existing.FullPath))
-                {
-                    _currentTrack = existing;
-                    return true;
-                }
+                return existing;
+            }
 
-                _tracks.Remove(existing);
+            if (_library.RemoveStale(existing.Id, out var orphanChildPaths))
+            {
+                foreach (var childPath in orphanChildPaths)
+                {
+                    StorageFileHelper.TryDeleteFile(childPath);
+                }
             }
         }
 
         return await DownloadAndRegisterAsync(videoId, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task ApplyEffectsAsync(
+    public async Task<AudioFile> ApplyEffectsAsync(
         int sourceId,
         AudioEffectsSettings settings,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var snapshot = settings.Normalized();
+        var source = GetRequiredSource(sourceId);
 
-        string sourcePath;
-        bool sourceIsProcessed;
-        AudioMediaInfo cachedSourceInfo;
-        AudioFile outputTrack;
+        using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
 
-        lock (_sync)
+        var info = await MediaProbe.GetOrProbeAsync(
+            source.FullPath,
+            source.MediaInfo,
+            snapshot.OutputFormat,
+            cancellationToken).ConfigureAwait(false);
+
+        var limits = _workspace.Limits;
+        var outputDuration = info.Duration / snapshot.Tempo;
+        if (outputDuration > limits.MaxOutputDuration)
         {
-            if (_tracks.Count == 0)
-            {
-                throw new InvalidOperationException("No audio file is loaded.");
-            }
-
-            var source = _tracks.FirstOrDefault(x => x.Id == sourceId)
-                         ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
-
-            sourcePath = source.FullPath;
-            sourceIsProcessed = source.IsProcessed;
-            cachedSourceInfo = new AudioMediaInfo(source.Duration, source.SampleRateHz, source.Channels);
-            outputTrack = source.Clone();
-
-            outputTrack.DirectoryPath = _workspaceRootPath;
-            outputTrack.Extension = snapshot.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav";
-            outputTrack.FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, snapshot);
-            ReserveUniqueFileName(outputTrack);
+            throw UserFacingException.OutputTooLong(outputDuration, limits.MaxOutputDuration);
         }
 
-        try
+        var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+            outputDuration,
+            snapshot.OutputFormat,
+            snapshot.Mp3BitrateKbps,
+            snapshot.Quality,
+            info.SampleRateHz,
+            info.Channels);
+
+        AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
+
+        var processingOptions = BuildProcessingOptions(source.IsProcessed, info);
+        var target = source with
         {
-            // Validate duration and quota before queueing so nobody waits in line just to be rejected.
-            var info = await MediaProbe.GetOrProbeAsync(
-                sourcePath,
-                cachedSourceInfo,
-                snapshot.OutputFormat,
-                cancellationToken).ConfigureAwait(false);
+            Id = 0,
+            DirectoryPath = _workspaceRootPath,
+            Extension = snapshot.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
+            FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, snapshot),
+            Kind = AudioFileKind.Effect,
+            ParentId = source.Id,
+            Tempo = snapshot.Tempo,
+            Pitch = snapshot.Pitch
+        };
 
-            // Tempo stretches the output: 0.1x turns 6 minutes into an hour.
-            var limits = _workspace.Limits;
-            var outputDuration = info.Duration / snapshot.Tempo;
-            if (outputDuration > limits.MaxOutputDuration)
-            {
-                throw UserFacingException.OutputTooLong(outputDuration, limits.MaxOutputDuration);
-            }
-
-            var estimatedBytes = AudioSizeEstimator.EstimateBytes(
-                outputDuration,
-                snapshot.OutputFormat,
-                snapshot.Mp3BitrateKbps,
-                snapshot.Quality,
-                info.SampleRateHz,
-                info.Channels);
-
-            AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
-            _workspace.EnsureSpaceAvailable(estimatedBytes);
-
-            // Processed tracks (e.g. a 30-min source slowed to 0.5x = 60 min) are legitimately
-            // allowed up to MaxOutputDuration when re-edited.
-            var maxInputDuration = sourceIsProcessed
-                ? TimeSpan.FromTicks(Math.Max(limits.MaxTrackDuration.Ticks, limits.MaxOutputDuration.Ticks))
-                : limits.MaxTrackDuration;
-            var processingOptions = new AudioProcessingOptions(
-                MaxInputDuration: maxInputDuration,
-                MaxOutputDuration: limits.MaxOutputDuration,
-                MaxOutputBytes: _workspace.QuotaBytes,
-                KnownSourceInfo: info);
-
-            var renderedInfo = await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
-            {
-                _workspace.EnsureSpaceAvailable(estimatedBytes);
-                Directory.CreateDirectory(_workspaceRootPath);
-
-                var rendered = await AudioProcessor.ApplyEffectsAsync(
-                    sourcePath,
-                    outputTrack.FullPath,
-                    snapshot,
-                    processingOptions,
-                    cancellationToken: ct).ConfigureAwait(false);
-
-                EnsureWithinQuotaOrDelete(outputTrack.FullPath);
-                return rendered;
-            }, cancellationToken).ConfigureAwait(false);
-
-            outputTrack.Tempo = snapshot.Tempo;
-            outputTrack.Pitch = snapshot.Pitch;
-            outputTrack.SizeBytes = new FileInfo(outputTrack.FullPath).Length;
-            outputTrack.IsProcessed = true;
-            outputTrack.Duration = renderedInfo.Duration;
-            outputTrack.SampleRateHz = renderedInfo.SampleRateHz;
-            outputTrack.Channels = renderedInfo.Channels;
-
-            lock (_sync)
-            {
-                outputTrack.Id = ++_nextId;
-                _tracks.Add(outputTrack);
-                _currentTrack = outputTrack;
-            }
-
-            ReleaseReservedPath(outputTrack.FullPath);
-            LibraryChanged?.Invoke();
-        }
-        catch
-        {
-            ReleaseReservedPath(outputTrack.FullPath);
-            throw;
-        }
+        return await _workspace.RenderNewFileAsync(
+            target,
+            estimatedBytes,
+            AudioJobKind.Processing,
+            async (outputPath, ct) => await AudioProcessor.ApplyEffectsAsync(
+                source.FullPath,
+                outputPath,
+                snapshot,
+                processingOptions,
+                ct).ConfigureAwait(false),
+            protectedInputPaths: [source.FullPath],
+            cancellationToken).ConfigureAwait(false);
     }
 
-    public Task<AudioFile> ConvertCurrentToMp3Async(CancellationToken cancellationToken = default)
+    public async Task<AudioFile> CutAsync(
+        int sourceId,
+        AudioCutSettings settings,
+        CancellationToken cancellationToken = default)
     {
-        int currentId;
-        lock (_sync)
+        ArgumentNullException.ThrowIfNull(settings);
+        var snapshot = settings.Normalized();
+        var source = GetRequiredSource(sourceId);
+
+        using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
+
+        var info = await MediaProbe.GetOrProbeAsync(
+            source.FullPath,
+            source.MediaInfo,
+            snapshot.OutputFormat,
+            cancellationToken).ConfigureAwait(false);
+
+        var expectedDuration = EstimateCutDuration(info.Duration, snapshot);
+        var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+            expectedDuration,
+            snapshot.OutputFormat,
+            snapshot.Mp3BitrateKbps,
+            sampleRateHz: info.SampleRateHz,
+            channels: info.Channels);
+
+        AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
+
+        var modeLabel = snapshot.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
+        var cutOptions = BuildProcessingOptions(source.IsProcessed, info);
+        var target = source with
         {
-            if (_tracks.Count == 0 || _currentTrack is null)
-            {
-                throw new InvalidOperationException("No audio file is loaded.");
-            }
+            Id = 0,
+            Title = $"{source.Title} ({modeLabel})",
+            DirectoryPath = _workspaceRootPath,
+            Extension = snapshot.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
+            FileNameWithoutExtension = AudioFileName.ForCut(source.Title, snapshot),
+            Kind = AudioFileKind.Cut,
+            ParentId = source.Id
+        };
 
-            currentId = _currentTrack.Id;
-        }
-
-        return ConvertToMp3Async(currentId, cancellationToken);
+        return await _workspace.RenderNewFileAsync(
+            target,
+            estimatedBytes,
+            AudioJobKind.Processing,
+            async (outputPath, ct) => await AudioProcessor.CutAsync(
+                source.FullPath,
+                outputPath,
+                snapshot,
+                cutOptions,
+                ct).ConfigureAwait(false),
+            protectedInputPaths: [source.FullPath],
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<AudioFile> ConvertToMp3Async(int sourceId, CancellationToken cancellationToken = default)
     {
-        AudioFile sourceSnapshot;
-
-        lock (_sync)
+        var source = GetRequiredSource(sourceId);
+        if (source.IsMp3)
         {
-            if (_tracks.Count == 0)
-            {
-                throw new InvalidOperationException("No audio file is loaded.");
-            }
+            return source;
+        }
 
-            var source = _tracks.FirstOrDefault(x => x.Id == sourceId)
-                         ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
-
-            if (source.IsMp3)
-            {
-                return source;
-            }
-
-            if (_convertedMp3Cache.TryGetValue(source.FullPath, out var cached)
-                && File.Exists(cached.FullPath))
+        var cached = _library.FindConvertedFor(source.Id);
+        if (cached is not null)
+        {
+            if (File.Exists(cached.FullPath))
             {
                 return cached;
             }
 
-            sourceSnapshot = source.Clone();
+            _library.RemoveStale(cached.Id, out _);
         }
 
-        return await ConvertAndCacheMp3Async(sourceSnapshot, cancellationToken).ConfigureAwait(false);
+        using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
+
+        var sourceInfo = source.Duration > TimeSpan.Zero
+            ? source.MediaInfo
+            : await MediaProbe.ProbeOrThrowAsync(source.FullPath, cancellationToken).ConfigureAwait(false);
+        var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
+
+        var targetChannels = FfmpegProcessHelper.ClampInternalChannels(sourceInfo.Channels);
+        var targetSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(sourceInfo.SampleRateHz);
+        var conversionOptions = new AudioProcessingOptions(
+            MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
+            MaxOutputBytes: _workspace.QuotaBytes,
+            KnownSourceInfo: sourceInfo);
+
+        var target = source with
+        {
+            Id = 0,
+            DirectoryPath = _workspaceRootPath,
+            Extension = ".mp3",
+            Kind = AudioFileKind.Converted,
+            ParentId = source.Id,
+            Duration = sourceInfo.Duration,
+            SampleRateHz = targetSampleRate ?? sourceInfo.SampleRateHz,
+            Channels = targetChannels
+        };
+
+        var resultInfo = new AudioMediaInfo(
+            sourceInfo.Duration,
+            targetSampleRate ?? sourceInfo.SampleRateHz,
+            targetChannels);
+
+        return await _workspace.RenderNewFileAsync(
+            target,
+            estimatedBytes,
+            AudioJobKind.Processing,
+            async (outputPath, ct) =>
+            {
+                await AudioProcessor.ConvertToMp3Async(
+                    source.FullPath,
+                    outputPath,
+                    AudioRanges.DefaultMp3BitrateKbps,
+                    targetChannels,
+                    conversionOptions,
+                    ct).ConfigureAwait(false);
+                return resultInfo;
+            },
+            protectedInputPaths: [source.FullPath],
+            cancellationToken).ConfigureAwait(false);
     }
 
     public bool HasLoadedVideo(string videoId)
     {
-        if (string.IsNullOrWhiteSpace(videoId))
+        var existing = _library.FindOriginalByVideoId(videoId);
+        return existing is not null && File.Exists(existing.FullPath);
+    }
+
+    public bool NeedsMp3Conversion(int sourceId)
+    {
+        var source = _library.TryGetById(sourceId);
+        if (source is null || source.IsMp3)
         {
             return false;
         }
 
-        lock (_sync)
-        {
-            return _tracks.Any(file =>
-                file.VideoId == videoId
-                && !file.IsProcessed
-                && File.Exists(file.FullPath));
-        }
+        var cached = _library.FindConvertedFor(source.Id);
+        return cached is null || !File.Exists(cached.FullPath);
     }
 
-    public bool NeedsMp3Conversion(int? sourceId = null)
+    public IReadOnlySet<string> GetReferencedPaths() => _library.GetReferencedPaths();
+
+    private AudioFile GetRequiredSource(int sourceId)
     {
-        lock (_sync)
+        if (!_library.HasTracks)
         {
-            if (_tracks.Count == 0)
-            {
-                return false;
-            }
-
-            var source = sourceId is > 0
-                ? _tracks.FirstOrDefault(x => x.Id == sourceId.Value)
-                : _currentTrack;
-
-            if (source is null || source.IsMp3)
-            {
-                return false;
-            }
-
-            return !(_convertedMp3Cache.TryGetValue(source.FullPath, out var cached)
-                     && File.Exists(cached.FullPath));
+            throw new InvalidOperationException("No audio file is loaded.");
         }
+
+        return _library.TryGetById(sourceId)
+               ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
     }
 
-    public IReadOnlySet<string> GetReferencedPaths()
+    private AudioProcessingOptions BuildProcessingOptions(bool sourceIsProcessed, AudioMediaInfo knownSourceInfo)
     {
-        lock (_sync)
-        {
-            var paths = new HashSet<string>(PathComparer);
+        var limits = _workspace.Limits;
+        // Processed tracks (e.g. a 30-min source slowed to 0.5x = 60 min) are legitimately
+        // allowed up to MaxOutputDuration when re-edited or cut.
+        var maxInputDuration = sourceIsProcessed
+            ? TimeSpan.FromTicks(Math.Max(limits.MaxTrackDuration.Ticks, limits.MaxOutputDuration.Ticks))
+            : limits.MaxTrackDuration;
 
-            foreach (var file in _tracks)
-            {
-                if (!string.IsNullOrWhiteSpace(file.FullPath))
-                {
-                    paths.Add(Path.GetFullPath(file.FullPath));
-                }
-            }
-
-            foreach (var cached in _convertedMp3Cache.Values)
-            {
-                if (!string.IsNullOrWhiteSpace(cached.FullPath))
-                {
-                    paths.Add(Path.GetFullPath(cached.FullPath));
-                }
-            }
-
-            return paths;
-        }
+        return new AudioProcessingOptions(
+            MaxInputDuration: maxInputDuration,
+            MaxOutputDuration: limits.MaxOutputDuration,
+            MaxOutputBytes: _workspace.QuotaBytes,
+            KnownSourceInfo: knownSourceInfo);
     }
 
-    private async Task<AudioFile> ConvertAndCacheMp3Async(AudioFile sourceSnapshot, CancellationToken cancellationToken)
+    private static TimeSpan EstimateCutDuration(TimeSpan sourceDuration, AudioCutSettings settings)
     {
-        var mp3Track = sourceSnapshot.Clone();
-        mp3Track.DirectoryPath = _workspaceRootPath;
-        mp3Track.Extension = ".mp3";
+        var totalSeconds = Math.Max(0, sourceDuration.TotalSeconds);
+        var start = Math.Clamp(settings.StartSeconds, 0, totalSeconds);
+        var end = Math.Clamp(settings.EndSeconds, start, totalSeconds);
+        var selection = Math.Max(0, end - start);
 
-        lock (_sync)
-        {
-            if (_convertedMp3Cache.TryGetValue(sourceSnapshot.FullPath, out var cached)
-                && File.Exists(cached.FullPath))
-            {
-                return cached;
-            }
-
-            ReserveUniqueFileName(mp3Track);
-        }
-
-        try
-        {
-            var sourceInfo = sourceSnapshot.Duration > TimeSpan.Zero
-                ? new AudioMediaInfo(sourceSnapshot.Duration, sourceSnapshot.SampleRateHz, sourceSnapshot.Channels)
-                : await MediaProbe.ProbeOrThrowAsync(sourceSnapshot.FullPath, cancellationToken).ConfigureAwait(false);
-            var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
-
-            // Fail fast before waiting in queue, then re-verify once a slot is acquired.
-            _workspace.EnsureSpaceAvailable(estimatedBytes);
-
-            var targetChannels = FfmpegProcessHelper.ClampInternalChannels(sourceInfo.Channels);
-            var targetSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(sourceInfo.SampleRateHz);
-            var conversionOptions = new AudioProcessingOptions(
-                MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
-                MaxOutputBytes: _workspace.QuotaBytes,
-                KnownSourceInfo: sourceInfo);
-
-            await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
-            {
-                _workspace.EnsureSpaceAvailable(estimatedBytes);
-                Directory.CreateDirectory(_workspaceRootPath);
-
-                await AudioProcessor.ConvertToMp3Async(
-                    sourceSnapshot.FullPath,
-                    mp3Track.FullPath,
-                    AudioProcessor.DefaultMp3BitrateKbps,
-                    targetChannels,
-                    conversionOptions,
-                    cancellationToken: ct).ConfigureAwait(false);
-
-                EnsureWithinQuotaOrDelete(mp3Track.FullPath);
-                return true;
-            }, cancellationToken).ConfigureAwait(false);
-
-            mp3Track.SizeBytes = new FileInfo(mp3Track.FullPath).Length;
-            mp3Track.Duration = sourceInfo.Duration;
-            mp3Track.SampleRateHz = targetSampleRate ?? sourceInfo.SampleRateHz;
-            mp3Track.Channels = targetChannels;
-
-            var orphaned = false;
-
-            lock (_sync)
-            {
-                if (IsPathReferenced(sourceSnapshot.FullPath))
-                {
-                    _convertedMp3Cache[sourceSnapshot.FullPath] = mp3Track;
-                }
-                else
-                {
-                    // Source track was deleted while conversion ran; avoid leaking an orphan file.
-                    orphaned = true;
-                }
-            }
-
-            ReleaseReservedPath(mp3Track.FullPath);
-
-            if (orphaned)
-            {
-                StorageFileHelper.TryDeleteFile(mp3Track.FullPath);
-                throw new InvalidOperationException("The source audio file was removed during conversion.");
-            }
-
-            _workspace.NotifyStorageChanged();
-            return mp3Track;
-        }
-        catch
-        {
-            ReleaseReservedPath(mp3Track.FullPath);
-            throw;
-        }
+        var expectedSeconds = settings.Mode == AudioCutMode.RemoveSelection
+            ? Math.Max(0, totalSeconds - selection)
+            : selection;
+        return TimeSpan.FromSeconds(expectedSeconds);
     }
 
-    private async Task<bool> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
+    private async Task<AudioFile?> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
     {
-        // Fail fast before waiting in the download queue using MaxDownloadBytes as the estimate,
-        // then reserve space + staging prefix inside the slot so concurrent cleanup cannot evict
-        // intermediate yt-dlp files and partial artifacts are always cleaned up in finally.
         var reserveEstimate = _workspace.Limits.MaxDownloadBytes;
         _workspace.EnsureSpaceAvailable(reserveEstimate);
 
-        string? reservedDownloadPath = null;
+        WriteReservation? finalPathReservation = null;
+        string? finalFilePath = null;
+
         try
         {
             var downloaded = await _workspace.RunJobAsync<(YoutubeVideo Video, string FilePath)>(AudioJobKind.Download, async ct =>
             {
-                using var spaceReservation = _workspace.ReserveSpace(reserveEstimate);
-                Directory.CreateDirectory(_workspaceRootPath);
-
                 var stagingDir = Path.Combine(_workspaceRootPath, ".dl", Guid.NewGuid().ToString("N"));
-                _workspace.ReservePaths(stagingDir);
+                using var stagingReservation = _workspace.ReserveWrite(reserveEstimate, stagingDir);
+                Directory.CreateDirectory(stagingDir);
 
                 try
                 {
-                    Directory.CreateDirectory(stagingDir);
-
                     var result = await _youtubeDownloader
                         .DownloadAudioAsync(videoId, stagingDir, ct)
                         .ConfigureAwait(false);
@@ -619,90 +372,91 @@ public sealed class AudioService : IAudioService
                         return result;
                     }
 
-                    var finalPath = MoveDownloadedFileToRoot(result.FilePath, stagingDir);
-                    Volatile.Write(ref reservedDownloadPath, finalPath);
+                    var (movedPath, movedReservation) = MoveDownloadedFileToRoot(result.FilePath, stagingDir);
+                    finalPathReservation = movedReservation;
+                    finalFilePath = movedPath;
 
                     // Clean up staging remnants and release the upfront byte estimate before
                     // verifying actual on-disk usage against the workspace quota.
                     StorageFileHelper.TryDeleteDirectory(stagingDir);
-                    spaceReservation.Dispose();
+                    stagingReservation.ReleaseBytes();
 
                     try
                     {
-                        EnsureWithinQuotaOrDelete(finalPath);
+                        _workspace.VerifyWithinQuota();
                     }
-                    catch
+                    catch (UserFacingException)
                     {
-                        var failedPath = Interlocked.Exchange(ref reservedDownloadPath, null);
-                        if (!string.IsNullOrEmpty(failedPath))
-                        {
-                            ReleaseReservedPath(failedPath);
-                        }
-
+                        StorageFileHelper.TryDeleteFile(movedPath);
                         throw;
                     }
 
-                    return (result.Video, finalPath);
+                    return (result.Video, movedPath);
                 }
                 finally
                 {
                     StorageFileHelper.TryDeleteDirectory(stagingDir);
-                    _workspace.ReleaseReservedPaths(stagingDir);
                 }
             }, cancellationToken).ConfigureAwait(false);
 
             if (string.IsNullOrEmpty(downloaded.FilePath))
             {
-                return false;
+                return null;
             }
 
-            var audioFile = AudioFile.FromFilePath(downloaded.FilePath, _workspaceRootPath);
-            audioFile.VideoId = videoId;
-            audioFile.Author = downloaded.Video.ChannelTitle?.Replace("- Topic", string.Empty).Trim();
-            audioFile.ThumbnailUrl = string.IsNullOrWhiteSpace(downloaded.Video.ThumbnailUrl)
-                ? null
-                : downloaded.Video.ThumbnailUrl;
-            audioFile.Title = string.IsNullOrWhiteSpace(downloaded.Video.Title)
-                ? Path.GetFileNameWithoutExtension(downloaded.FilePath)
-                : downloaded.Video.Title;
-            audioFile.SizeBytes = new FileInfo(audioFile.FullPath).Length;
-            await TrySetAudioInfoAsync(audioFile, cancellationToken).ConfigureAwait(false);
-
-            lock (_sync)
+            // Post-job probe and registration use CancellationToken.None (CORE-13).
+            var probed = await MediaProbe.ProbeAsync(downloaded.FilePath, CancellationToken.None)
+                .ConfigureAwait(false);
+            var baseFile = AudioFile.FromFilePath(downloaded.FilePath, _workspaceRootPath);
+            var candidate = baseFile with
             {
-                var existing = _tracks.FirstOrDefault(f => f.VideoId == videoId && !f.IsProcessed);
-                if (existing is not null && File.Exists(existing.FullPath))
+                VideoId = videoId,
+                Kind = AudioFileKind.Original,
+                Author = downloaded.Video.ChannelTitle?.Replace("- Topic", string.Empty).Trim(),
+                ThumbnailUrl = string.IsNullOrWhiteSpace(downloaded.Video.ThumbnailUrl)
+                    ? null
+                    : downloaded.Video.ThumbnailUrl,
+                Title = string.IsNullOrWhiteSpace(downloaded.Video.Title)
+                    ? Path.GetFileNameWithoutExtension(downloaded.FilePath)
+                    : downloaded.Video.Title,
+                SizeBytes = new FileInfo(downloaded.FilePath).Length,
+                Duration = probed?.Duration is { Ticks: > 0 } d ? d : TimeSpan.Zero,
+                SampleRateHz = probed?.SampleRateHz ?? 0,
+                Channels = probed?.Channels ?? 0
+            };
+
+            var existing = _library.FindOriginalByVideoId(videoId);
+            if (existing is not null && File.Exists(existing.FullPath))
+            {
+                if (!string.Equals(Path.GetFullPath(existing.FullPath), Path.GetFullPath(candidate.FullPath), StringComparison.OrdinalIgnoreCase))
                 {
-                    _currentTrack = existing;
-                    return true;
+                    StorageFileHelper.TryDeleteFile(candidate.FullPath);
                 }
 
-                audioFile.Id = ++_nextId;
-                _tracks.Add(audioFile);
-                _currentTrack = audioFile;
+                return existing;
             }
 
-            LibraryChanged?.Invoke();
-            return true;
+            return _library.Add(candidate);
+        }
+        catch
+        {
+            StorageFileHelper.TryDeleteFile(finalFilePath);
+            throw;
         }
         finally
         {
-            var pathToRelease = Interlocked.Exchange(ref reservedDownloadPath, null);
-            if (!string.IsNullOrEmpty(pathToRelease))
-            {
-                ReleaseReservedPath(pathToRelease);
-            }
+            finalPathReservation?.Dispose();
         }
     }
 
-    private string MoveDownloadedFileToRoot(string downloadedFilePath, string stagingDir)
+    private (string FinalPath, WriteReservation Reservation) MoveDownloadedFileToRoot(string downloadedFilePath, string stagingDir)
     {
         var fullDownloadedPath = Path.GetFullPath(downloadedFilePath);
         if (!WorkspacePathGuard.IsWithinRoot(stagingDir, fullDownloadedPath))
         {
-            // Already outside the staging folder (e.g., pre-populated test double path).
-            _workspace.ReservePaths(fullDownloadedPath);
-            return fullDownloadedPath;
+            // Already outside the staging folder (e.g. pre-populated test double path).
+            var existingReservation = _workspace.ReserveWrite(0, fullDownloadedPath);
+            return (fullDownloadedPath, existingReservation);
         }
 
         var baseName = Path.GetFileNameWithoutExtension(fullDownloadedPath);
@@ -712,102 +466,40 @@ public sealed class AudioService : IAudioService
             baseName = "download";
         }
 
-        var candidate = new AudioFile
-        {
-            DirectoryPath = _workspaceRootPath,
-            FileNameWithoutExtension = baseName,
-            Extension = extension
-        };
-
-        lock (_sync)
-        {
-            ReserveUniqueFileName(candidate);
-        }
-
-        var destinationPath = candidate.FullPath;
+        var (uniqueBaseName, reservation) = _workspace.ReserveUniqueFileName(
+            baseName,
+            _library.IsPathReferenced,
+            extension);
+        var destinationPath = Path.Combine(_workspaceRootPath, uniqueBaseName + extension);
 
         try
         {
             File.Move(fullDownloadedPath, destinationPath);
-            return destinationPath;
+            return (destinationPath, reservation);
         }
         catch
         {
             StorageFileHelper.TryDeleteFile(destinationPath);
-            ReleaseReservedPath(destinationPath);
+            reservation.Dispose();
             throw;
         }
     }
 
-    /// <summary>
-    /// Verifies the workspace is still within its quota after a write; removes
-    /// the new file and rethrows when it is not.
-    /// </summary>
-    private void EnsureWithinQuotaOrDelete(string path)
-    {
-        try
-        {
-            _workspace.VerifyWithinQuota();
-        }
-        catch (UserFacingException)
-        {
-            StorageFileHelper.TryDeleteFile(path);
-            throw;
-        }
-    }
-
-    private bool IsPathReferenced(string filePath) =>
-        _tracks.Any(file => string.Equals(file.FullPath, filePath, PathComparison));
-
-    private void ReserveUniqueFileName(AudioFile file)
-    {
-        file.FileNameWithoutExtension = _workspace.ReserveUniqueFileName(
-            file.FileNameWithoutExtension,
-            IsPathReferenced,
-            file.Extension);
-    }
-
-    private void ReleaseReservedPath(string filePath) =>
-        _workspace.ReleaseReservedPaths(filePath);
-
-    private void PopulateFileMetadata(AudioFile file)
+    private AudioFile NormalizeForWorkspace(AudioFile file)
     {
         if (file.Duration < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(file), "Track duration cannot be negative.");
         }
 
-        file.DirectoryPath = _workspaceRootPath;
-        if (string.IsNullOrEmpty(file.FullPath) || !File.Exists(file.FullPath))
+        var normalized = file with { DirectoryPath = _workspaceRootPath };
+        if (normalized.SizeBytes <= 0
+            && !string.IsNullOrEmpty(normalized.FullPath)
+            && File.Exists(normalized.FullPath))
         {
-            return;
+            normalized = normalized with { SizeBytes = new FileInfo(normalized.FullPath).Length };
         }
 
-        if (file.SizeBytes <= 0)
-        {
-            file.SizeBytes = new FileInfo(file.FullPath).Length;
-        }
-    }
-
-    private static async Task TrySetAudioInfoAsync(AudioFile file, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var info = await MediaProbe.ProbeAsync(file.FullPath, cancellationToken).ConfigureAwait(false);
-            if (info is { Duration.Ticks: > 0 } resolved)
-            {
-                file.Duration = resolved.Duration;
-                file.SampleRateHz = resolved.SampleRateHz;
-                file.Channels = resolved.Channels;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Could not read audio metadata for '{file.FullPath}': {ex.Message}");
-        }
+        return normalized;
     }
 }

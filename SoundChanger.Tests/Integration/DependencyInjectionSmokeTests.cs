@@ -49,7 +49,6 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<YoutubeOAuthFlowService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<AudioUploadService>());
-        Assert.NotNull(sp.GetRequiredService<CutterService>());
 
         // IDisposable page ViewModels are instantiated via ActivatorUtilities so the circuit scope does not retain them.
         Assert.Null(sp.GetService<StudioViewModel>());

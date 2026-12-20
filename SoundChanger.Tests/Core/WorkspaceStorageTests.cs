@@ -83,7 +83,7 @@ public class WorkspaceStorageTests
 
         var referencedPath = testWs.AddWaveTrack("referenced.wav", seconds: 0.5).FullPath;
 
-        var reservedName = testWs.UserWorkspace.ReserveUniqueFileName("reserved", null, ".wav");
+        var (reservedName, reservedHandle) = testWs.UserWorkspace.ReserveUniqueFileName("reserved", null, ".wav");
         var reservedPath = testWs.Directory.WriteBytes(reservedName + ".wav", new byte[4096]);
         var staleOrphanPath = testWs.Directory.WriteBytes("stale-orphan.mp3", new byte[8192]);
         var freshOrphanPath = testWs.Directory.WriteBytes("fresh-orphan.mp3", new byte[8192]);
@@ -107,7 +107,7 @@ public class WorkspaceStorageTests
         Assert.True(File.Exists(freshOrphanPath));
         Assert.True(File.Exists(activePartPath));
 
-        testWs.UserWorkspace.ReleaseReservedPaths(reservedPath);
+        reservedHandle.Dispose();
     }
 
     [Fact]
@@ -268,23 +268,30 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void ReserveSpace_PreventsConcurrentWritesFromExceedingQuota()
+    public void ReserveWrite_PreventsConcurrentWritesFromExceedingQuotaAndSupportsReleaseBytes()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1));
+        var protectedPath = Path.Combine(testWs.RootPath, "active.wav");
 
-        using var first = testWs.UserWorkspace.ReserveSpace(700 * 1024);
+        using var first = testWs.UserWorkspace.ReserveWrite(700 * 1024, protectedPath);
         Assert.Equal(1024 * 1024, first.RemainingBytes);
+        Assert.True(testWs.UserWorkspace.IsPathReserved(protectedPath));
 
-        Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.ReserveSpace(400 * 1024));
+        Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.ReserveWrite(400 * 1024));
+
+        // ReleaseBytes frees byte quota while keeping path reservation active until Dispose.
+        first.ReleaseBytes();
+        Assert.True(testWs.UserWorkspace.IsPathReserved(protectedPath));
+
+        using var second = testWs.UserWorkspace.ReserveWrite(400 * 1024);
+        Assert.Equal(1024 * 1024, second.RemainingBytes);
 
         first.Dispose();
-
-        using var second = testWs.UserWorkspace.ReserveSpace(400 * 1024);
-        Assert.Equal(1024 * 1024, second.RemainingBytes);
+        Assert.False(testWs.UserWorkspace.IsPathReserved(protectedPath));
     }
 
     [Fact]
-    public void EnsureSpaceAvailable_AndReserveSpace_RejectWhenHostFreeDiskSpaceIsInsufficient()
+    public void EnsureSpaceAvailable_AndReserveWrite_RejectWhenHostFreeDiskSpaceIsInsufficient()
     {
         using var dir = new TestDirectory();
         var storage = new WorkspaceStorage(
@@ -296,14 +303,16 @@ public class WorkspaceStorageTests
             ensureGlobalCapacity: null,
             getAvailableFreeSpace: static _ => 4096);
 
+        var rejectedPath = Path.Combine(dir.RootPath, "rejected.wav");
         Assert.Throws<UserFacingException>(() => storage.EnsureSpaceAvailable(8192));
-        Assert.Throws<UserFacingException>(() => storage.ReserveSpace(8192));
+        Assert.Throws<UserFacingException>(() => storage.ReserveWrite(8192, rejectedPath));
 
-        // Reservation must have rolled back on disk-full rejection.
+        // Both bytes and paths must have rolled back on disk-full rejection.
         Assert.Equal(0, storage.CachedCommittedBytes);
+        Assert.False(storage.HasReservedPaths);
 
         // Smaller write that fits in available free disk space succeeds.
-        using var reservation = storage.ReserveSpace(2048);
+        using var reservation = storage.ReserveWrite(2048);
         Assert.Equal(2048, storage.CachedCommittedBytes);
     }
 
@@ -323,13 +332,13 @@ public class WorkspaceStorageTests
         File.SetLastWriteTimeUtc(webm, oldTime);
         File.SetLastWriteTimeUtc(tempMp3, oldTime);
 
-        testWs.UserWorkspace.ReservePaths(stagingDir);
+        var reservation = testWs.UserWorkspace.ReserveWrite(0, stagingDir);
         var whileReserved = testWs.UserWorkspace.DeleteUnusedFiles(minAge: TimeSpan.Zero);
         Assert.Equal(0, whileReserved.FilesRemoved);
         Assert.True(File.Exists(webm));
         Assert.True(File.Exists(tempMp3));
 
-        testWs.UserWorkspace.ReleaseReservedPaths(stagingDir);
+        reservation.Dispose();
         var afterRelease = testWs.UserWorkspace.DeleteUnusedFiles(minAge: TimeSpan.Zero);
         Assert.Equal(2, afterRelease.FilesRemoved);
         Assert.False(File.Exists(webm));
@@ -354,13 +363,13 @@ public class WorkspaceStorageTests
         guestB.OnTabOpened();
 
         // Guest A holds an in-flight 700 KB reservation with 0 bytes written to disk yet.
-        using var resA = guestA.ReserveSpace(700 * 1024);
+        using var resA = guestA.ReserveWrite(700 * 1024);
 
         // Guest B's 500 KB reservation would push combined guest reservations to 1200 KB > 1024 KB.
-        Assert.Throws<UserFacingException>(() => guestB.ReserveSpace(500 * 1024));
+        Assert.Throws<UserFacingException>(() => guestB.ReserveWrite(500 * 1024));
 
         // After Guest A releases its reservation, Guest B succeeds.
         resA.Dispose();
-        using var resB = guestB.ReserveSpace(500 * 1024);
+        using var resB = guestB.ReserveWrite(500 * 1024);
     }
 }

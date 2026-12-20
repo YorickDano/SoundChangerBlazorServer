@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Jobs;
 
@@ -183,22 +183,8 @@ public sealed class AudioJobScheduler : IDisposable
         }
     }
 
-    private static void NotifyStateChanged(Action<AudioJobState>? onStateChanged, AudioJobState state)
-    {
-        if (onStateChanged is null)
-        {
-            return;
-        }
-
-        try
-        {
-            onStateChanged(state);
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"AudioJobScheduler state callback failed for {state}: {ex.Message}");
-        }
-    }
+    private static void NotifyStateChanged(Action<AudioJobState>? onStateChanged, AudioJobState state) =>
+        SafeEvents.Raise(onStateChanged, state, $"AudioJobScheduler.StateChanged({state})");
 
     private readonly record struct WorkspaceJobSlot(string WorkspaceKey, AudioJobKind Kind);
 

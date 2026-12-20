@@ -87,6 +87,9 @@ public class UserFacingException : Exception
     public static UserFacingException SignInRequiredForDownloadsAndExports() =>
         new("Please sign in with Google to download or export audio.");
 
+    public static UserFacingException TrackInUse() =>
+        new("This track is currently in use by an active audio operation. Wait for it to finish before deleting.");
+
     private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
 
     private static string FormatTimeout(TimeSpan timeout) =>

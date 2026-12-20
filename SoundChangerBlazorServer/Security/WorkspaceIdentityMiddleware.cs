@@ -64,12 +64,10 @@ public sealed class WorkspaceIdentityMiddleware
 
         if (context.User.Identity?.IsAuthenticated == true)
         {
-            var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (!string.IsNullOrWhiteSpace(userId))
+            var user = CurrentUserClaims.TryRead(context.User);
+            if (user is not null)
             {
-                var workspaceKey = WorkspaceKey.ForUser(userId);
-                AttachWorkspaceIdentity(context, workspaceKey, cookiesUnavailable: false);
-                MarkActiveIfPresent(workspaceKey);
+                MarkActiveIfPresent(user.WorkspaceKey);
             }
         }
         else

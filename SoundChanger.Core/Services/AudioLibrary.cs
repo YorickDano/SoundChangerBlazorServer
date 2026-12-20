@@ -1,0 +1,345 @@
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
+
+namespace SoundChanger.Core.Services;
+
+/// <summary>
+/// Thread-safe unified track list for a single workspace covering original uploads/downloads,
+/// Studio effect renders, Cutter outputs, and cached MP3 download conversions.
+/// </summary>
+public sealed class AudioLibrary
+{
+    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
+    private static readonly StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
+
+    private readonly List<AudioFile> _tracks = [];
+    private readonly Lock _sync = new();
+    private readonly TimeProvider _timeProvider;
+    private int _nextId;
+
+    public AudioLibrary(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public event Action? Changed;
+
+    public bool HasTracks
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _tracks.Any(static t => t.Kind != AudioFileKind.Converted);
+            }
+        }
+    }
+
+    public AudioFile? TryGetById(int id)
+    {
+        lock (_sync)
+        {
+            return _tracks.FirstOrDefault(x => x.Id == id);
+        }
+    }
+
+    public AudioFile? FindOriginalByVideoId(string videoId)
+    {
+        if (string.IsNullOrWhiteSpace(videoId))
+        {
+            return null;
+        }
+
+        lock (_sync)
+        {
+            return _tracks.FirstOrDefault(f =>
+                f.Kind == AudioFileKind.Original
+                && string.Equals(f.VideoId, videoId, StringComparison.Ordinal));
+        }
+    }
+
+    public AudioFile? FindConvertedFor(int parentId)
+    {
+        lock (_sync)
+        {
+            return _tracks.FirstOrDefault(f =>
+                f.Kind == AudioFileKind.Converted
+                && f.ParentId == parentId);
+        }
+    }
+
+    /// <summary>
+    /// Returns an immutable snapshot of user-facing tracks (all kinds except internal MP3 conversions).
+    /// </summary>
+    public IReadOnlyList<AudioFile> GetTracks()
+    {
+        lock (_sync)
+        {
+            return _tracks
+                .Where(static t => t.Kind != AudioFileKind.Converted)
+                .ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Returns an immutable snapshot of tracks of a specific <see cref="AudioFileKind"/>.
+    /// </summary>
+    public IReadOnlyList<AudioFile> GetTracks(AudioFileKind kind)
+    {
+        lock (_sync)
+        {
+            return _tracks
+                .Where(t => t.Kind == kind)
+                .ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Returns an immutable snapshot of all tracks in the library including internal conversions.
+    /// </summary>
+    public IReadOnlyList<AudioFile> Snapshot()
+    {
+        lock (_sync)
+        {
+            return [.. _tracks];
+        }
+    }
+
+    public bool IsPathReferenced(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return false;
+        }
+
+        var fullPath = Path.GetFullPath(filePath);
+        lock (_sync)
+        {
+            return IsPathReferencedLocked(fullPath);
+        }
+    }
+
+    public IReadOnlySet<string> GetReferencedPaths()
+    {
+        lock (_sync)
+        {
+            var paths = new HashSet<string>(PathComparer);
+            foreach (var file in _tracks)
+            {
+                if (!string.IsNullOrWhiteSpace(file.FullPath))
+                {
+                    paths.Add(Path.GetFullPath(file.FullPath));
+                }
+            }
+
+            return paths;
+        }
+    }
+
+    public AudioFile Add(AudioFile track)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+
+        var added = false;
+        AudioFile result;
+
+        lock (_sync)
+        {
+            var existing = FindByPathLocked(track.FullPath);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            result = track with
+            {
+                Id = ++_nextId,
+                CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
+            };
+            _tracks.Add(result);
+            added = true;
+        }
+
+        if (added)
+        {
+            RaiseChanged();
+        }
+
+        return result;
+    }
+
+    public IReadOnlyList<AudioFile> ImportRange(IEnumerable<AudioFile> tracks)
+    {
+        ArgumentNullException.ThrowIfNull(tracks);
+
+        var importedList = tracks.Where(static t => t is not null).ToList();
+        if (importedList.Count == 0)
+        {
+            return [];
+        }
+
+        var added = new List<AudioFile>(importedList.Count);
+        var idMap = new Dictionary<int, int>();
+
+        lock (_sync)
+        {
+            foreach (var track in importedList)
+            {
+                var existing = FindByPathLocked(track.FullPath);
+                if (existing is not null)
+                {
+                    if (track.Id > 0)
+                    {
+                        idMap[track.Id] = existing.Id;
+                    }
+
+                    continue;
+                }
+
+                int? mappedParentId = track.ParentId is { } oldParentId && idMap.TryGetValue(oldParentId, out var newParentId)
+                    ? newParentId
+                    : null;
+
+                var created = track with
+                {
+                    Id = ++_nextId,
+                    ParentId = mappedParentId,
+                    CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
+                };
+
+                if (track.Id > 0)
+                {
+                    idMap[track.Id] = created.Id;
+                }
+
+                _tracks.Add(created);
+                added.Add(created);
+            }
+        }
+
+        if (added.Count > 0)
+        {
+            RaiseChanged();
+        }
+
+        return added;
+    }
+
+    /// <summary>
+    /// Removes the track with <paramref name="id"/> (and any <see cref="AudioFileKind.Converted"/>
+    /// children whose <see cref="AudioFile.ParentId"/> matches it) and returns file paths that are
+    /// no longer referenced by any remaining library entry.
+    /// </summary>
+    public IReadOnlyList<string> Remove(int id, Func<AudioFile, bool>? canRemove = null)
+    {
+        List<string> pathsToDelete;
+
+        lock (_sync)
+        {
+            var target = _tracks.FirstOrDefault(x => x.Id == id)
+                         ?? throw new KeyNotFoundException($"Audio track with id {id} was not found.");
+
+            if (canRemove is not null && !canRemove(target))
+            {
+                throw UserFacingException.TrackInUse();
+            }
+
+            var children = _tracks
+                .Where(x => x.Kind == AudioFileKind.Converted && x.ParentId == target.Id)
+                .ToList();
+
+            if (canRemove is not null && children.Any(child => !canRemove(child)))
+            {
+                throw UserFacingException.TrackInUse();
+            }
+
+            _tracks.Remove(target);
+            foreach (var child in children)
+            {
+                _tracks.Remove(child);
+            }
+
+            pathsToDelete = new List<string>(1 + children.Count);
+            if (!string.IsNullOrWhiteSpace(target.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(target.FullPath)))
+            {
+                pathsToDelete.Add(target.FullPath);
+            }
+
+            foreach (var child in children)
+            {
+                if (!string.IsNullOrWhiteSpace(child.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(child.FullPath)))
+                {
+                    pathsToDelete.Add(child.FullPath);
+                }
+            }
+        }
+
+        RaiseChanged();
+        return pathsToDelete;
+    }
+
+    /// <summary>
+    /// Removes a stale track whose backing file is missing on disk along with any
+    /// converted MP3 children, raising <see cref="Changed"/> when removed.
+    /// </summary>
+    public bool RemoveStale(int id, out IReadOnlyList<string> orphanChildPaths)
+    {
+        var childPaths = new List<string>();
+        var removed = false;
+
+        lock (_sync)
+        {
+            var target = _tracks.FirstOrDefault(x => x.Id == id);
+            if (target is null)
+            {
+                orphanChildPaths = [];
+                return false;
+            }
+
+            var children = _tracks
+                .Where(x => x.Kind == AudioFileKind.Converted && x.ParentId == target.Id)
+                .ToList();
+
+            _tracks.Remove(target);
+            foreach (var child in children)
+            {
+                _tracks.Remove(child);
+                if (!string.IsNullOrWhiteSpace(child.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(child.FullPath)))
+                {
+                    childPaths.Add(child.FullPath);
+                }
+            }
+
+            removed = true;
+        }
+
+        orphanChildPaths = childPaths;
+        if (removed)
+        {
+            RaiseChanged();
+        }
+
+        return true;
+    }
+
+    private AudioFile? FindByPathLocked(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return null;
+        }
+
+        var normalized = Path.GetFullPath(fullPath);
+        return _tracks.FirstOrDefault(f =>
+            !string.IsNullOrWhiteSpace(f.FullPath)
+            && string.Equals(Path.GetFullPath(f.FullPath), normalized, PathComparison));
+    }
+
+    private bool IsPathReferencedLocked(string normalizedFullPath) =>
+        _tracks.Any(f =>
+            !string.IsNullOrWhiteSpace(f.FullPath)
+            && string.Equals(Path.GetFullPath(f.FullPath), normalizedFullPath, PathComparison));
+
+    private void RaiseChanged() =>
+        SafeEvents.Raise(Changed, "AudioLibrary.Changed");
+}

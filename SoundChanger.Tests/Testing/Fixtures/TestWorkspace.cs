@@ -76,37 +76,25 @@ internal sealed class TestWorkspace : IDisposable
         bool populateDuration = false)
     {
         var path = AudioTestFiles.WriteWave(RootPath, name, seconds);
-        var file = AudioFile.FromFilePath(path, RootPath);
-        if (videoId is not null)
+        var file = AudioFile.FromFilePath(path, RootPath) with
         {
-            file.VideoId = videoId;
-        }
+            VideoId = videoId,
+            Title = title ?? Path.GetFileNameWithoutExtension(path),
+            Duration = populateDuration ? TimeSpan.FromSeconds(seconds) : TimeSpan.Zero
+        };
 
-        if (title is not null)
-        {
-            file.Title = title;
-        }
-
-        if (populateDuration)
-        {
-            file.Duration = TimeSpan.FromSeconds(seconds);
-        }
-
-        AudioService.AddTrack(file);
-        return file;
+        return AudioService.AddTrack(file);
     }
 
     public AudioFile AddMp3StubTrack(string name = "ready.mp3", int? sizeBytes = null, string? videoId = null)
     {
         var path = AudioTestFiles.WriteMp3Stub(RootPath, name, sizeBytes);
-        var file = AudioFile.FromFilePath(path, RootPath);
-        if (videoId is not null)
+        var file = AudioFile.FromFilePath(path, RootPath) with
         {
-            file.VideoId = videoId;
-        }
+            VideoId = videoId
+        };
 
-        AudioService.AddTrack(file);
-        return file;
+        return AudioService.AddTrack(file);
     }
 
     public AudioFile AddMetadataTrack(
@@ -122,8 +110,7 @@ internal sealed class TestWorkspace : IDisposable
             sizeBytes: sizeBytes,
             isProcessed: isProcessed,
             videoId: videoId);
-        AudioService.AddTrack(file);
-        return file;
+        return AudioService.AddTrack(file);
     }
 
     public void Dispose()

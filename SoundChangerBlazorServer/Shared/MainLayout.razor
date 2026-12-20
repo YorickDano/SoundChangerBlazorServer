@@ -11,6 +11,7 @@
 @inject IUserWorkspace Workspace
 @inject IOptions<GoogleOAuthOptions> GoogleOptions
 @inject CircuitAntiforgeryToken AntiforgeryToken
+@inject NavigationManager NavigationManager
 
 <PageTitle>SoundChanger</PageTitle>
 
@@ -121,6 +122,7 @@
     {
         Workspace.JobStateChanged += HandleWorkspaceChanged;
         Workspace.StorageChanged += HandleWorkspaceChanged;
+        Workspace.Moved += HandleWorkspaceMoved;
     }
 
     private void HandleWorkspaceChanged()
@@ -140,10 +142,27 @@
         }
     }
 
+    private void HandleWorkspaceMoved()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() => NavigationManager.NavigateTo(NavigationManager.Uri, forceLoad: true));
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     public void Dispose()
     {
         _disposed = true;
         Workspace.JobStateChanged -= HandleWorkspaceChanged;
         Workspace.StorageChanged -= HandleWorkspaceChanged;
+        Workspace.Moved -= HandleWorkspaceMoved;
     }
 }

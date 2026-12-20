@@ -14,7 +14,8 @@ namespace SoundChangerBlazorServer.Services;
 /// Handles the browser-only file upload and conversion flow scoped to a single
 /// user or guest workspace. All uploads stage into a reserved <c>.upload</c> file,
 /// are inspected via <see cref="MediaProbe"/> before promotion or transcoding,
-/// and the resulting <see cref="AudioFile"/> is registered by the page.
+/// and the resulting <see cref="AudioFile"/> is registered in the workspace library
+/// before path reservations are released.
 /// </summary>
 public sealed class AudioUploadService
 {
@@ -36,7 +37,7 @@ public sealed class AudioUploadService
         ArgumentNullException.ThrowIfNull(file);
 
         // The browser-declared size is checked up front for a friendly error;
-        // ReserveSpace prevents concurrent uploads from racing past the quota,
+        // ReserveWrite prevents concurrent uploads from racing past the quota,
         // and OpenReadStream(maxAllowedSize) enforces the real byte count.
         var maxUploadBytes = _workspace.Limits.MaxUploadBytes;
         if (file.Size > maxUploadBytes)
@@ -46,7 +47,7 @@ public sealed class AudioUploadService
 
         var originalName = Path.GetFileName(file.Name);
         var title = Path.GetFileNameWithoutExtension(originalName);
-        var uniqueBaseName = _workspace.ReserveUniqueFileName(
+        var (uniqueBaseName, nameReservation) = _workspace.ReserveUniqueFileName(
             AudioFileName.Sanitize(title),
             isPathInUse: null,
             StagingExtension,
@@ -57,85 +58,90 @@ public sealed class AudioUploadService
         var mp3Path = Path.Combine(_workspace.RootPath, uniqueBaseName + ".mp3");
         var wavPath = Path.Combine(_workspace.RootPath, uniqueBaseName + ".wav");
 
-        var audioFile = new AudioFile
+        var baseFile = new AudioFile
         {
             Title = title,
             FileNameWithoutExtension = uniqueBaseName,
             DirectoryPath = _workspace.RootPath,
+            Kind = AudioFileKind.Original,
             SizeBytes = file.Size
         };
 
-        try
+        using (nameReservation)
         {
-            await WriteUploadedFileWithReservationAsync(file, stagingPath, maxUploadBytes, cancellationToken)
-                .ConfigureAwait(false);
-
-            var inspection = await MediaProbe.InspectUploadAsync(stagingPath, cancellationToken)
-                .ConfigureAwait(false);
-            if (inspection.MediaInfo.Duration > _workspace.Limits.MaxTrackDuration)
+            try
             {
-                throw UserFacingException.TrackTooLong(
-                    inspection.MediaInfo.Duration,
-                    _workspace.Limits.MaxTrackDuration);
-            }
-
-            if (inspection.Disposition == MediaUploadDisposition.KeepAsMp3)
-            {
-                // Verify the actual packet stream duration under the processing job lane
-                // so forged Xing/VBRI headers cannot smuggle decompression bombs or bypass
-                // concurrency/timeout limits.
-                await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
-                {
-                    await MediaProbe.VerifyMp3DurationAsync(
-                        stagingPath,
-                        inspection.MediaInfo.Duration,
-                        _workspace.Limits.MaxTrackDuration,
-                        ct).ConfigureAwait(false);
-                    return true;
-                }, cancellationToken).ConfigureAwait(false);
-
-                audioFile.Extension = ".mp3";
-                File.Move(stagingPath, audioFile.FullPath);
-                RecordValidatedFile(audioFile, inspection.MediaInfo);
-            }
-            else if (inspection.Disposition == MediaUploadDisposition.KeepAsWav)
-            {
-                audioFile.Extension = ".wav";
-                File.Move(stagingPath, audioFile.FullPath);
-                RecordValidatedFile(audioFile, inspection.MediaInfo);
-            }
-            else
-            {
-                audioFile.Extension = ".mp3";
-                await TranscodeStagingToMp3Async(stagingPath, audioFile, inspection.MediaInfo, cancellationToken)
+                await WriteUploadedFileWithReservationAsync(file, stagingPath, maxUploadBytes, cancellationToken)
                     .ConfigureAwait(false);
+
+                var inspection = await MediaProbe.InspectUploadAsync(stagingPath, cancellationToken)
+                    .ConfigureAwait(false);
+                if (inspection.MediaInfo.Duration > _workspace.Limits.MaxTrackDuration)
+                {
+                    throw UserFacingException.TrackTooLong(
+                        inspection.MediaInfo.Duration,
+                        _workspace.Limits.MaxTrackDuration);
+                }
+
+                AudioFile finalFile;
+                if (inspection.Disposition == MediaUploadDisposition.KeepAsMp3)
+                {
+                    // Verify the actual packet stream duration under the processing job lane
+                    // so forged Xing/VBRI headers cannot smuggle decompression bombs or bypass
+                    // concurrency/timeout limits.
+                    await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
+                    {
+                        await MediaProbe.VerifyMp3DurationAsync(
+                            stagingPath,
+                            inspection.MediaInfo.Duration,
+                            _workspace.Limits.MaxTrackDuration,
+                            ct).ConfigureAwait(false);
+                        return true;
+                    }, cancellationToken).ConfigureAwait(false);
+
+                    File.Move(stagingPath, mp3Path);
+                    finalFile = BuildValidatedFile(baseFile with { Extension = ".mp3" }, inspection.MediaInfo);
+                }
+                else if (inspection.Disposition == MediaUploadDisposition.KeepAsWav)
+                {
+                    File.Move(stagingPath, wavPath);
+                    finalFile = BuildValidatedFile(baseFile with { Extension = ".wav" }, inspection.MediaInfo);
+                }
+                else
+                {
+                    finalFile = await TranscodeStagingToMp3Async(
+                        stagingPath,
+                        baseFile with { Extension = ".mp3" },
+                        inspection.MediaInfo,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                // Reference before release: add to library while nameReservation still protects the file.
+                var registered = _workspace.AudioService.AddTrack(finalFile);
+                _workspace.MarkActive();
+                return registered;
+            }
+            catch (Exception ex) when (ex is UserFacingException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            {
+                CleanupOutputFiles(mp3Path, wavPath);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to process uploaded audio file ({FileSummary}).", LogRedaction.Summarize(originalName));
+                CleanupOutputFiles(mp3Path, wavPath);
+                throw;
+            }
+            finally
+            {
+                StorageFileHelper.TryDeleteFile(stagingPath);
             }
         }
-        catch (Exception ex) when (ex is UserFacingException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
-        {
-            CleanupOutputFiles(mp3Path, wavPath);
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to process uploaded audio file ({FileSummary}).", LogRedaction.Summarize(originalName));
-            CleanupOutputFiles(mp3Path, wavPath);
-            throw;
-        }
-        finally
-        {
-            StorageFileHelper.TryDeleteFile(stagingPath);
-            _workspace.ReleaseReservedPaths(stagingPath, mp3Path, wavPath);
-        }
-
-        _workspace.MarkActive();
-        _workspace.NotifyStorageChanged();
-        return audioFile;
     }
 
-    private async Task TranscodeStagingToMp3Async(
+    private async Task<AudioFile> TranscodeStagingToMp3Async(
         string stagingPath,
-        AudioFile audioFile,
+        AudioFile targetFile,
         AudioMediaInfo sourceInfo,
         CancellationToken cancellationToken)
     {
@@ -157,20 +163,25 @@ public sealed class AudioUploadService
 
         await _workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
         {
-            _workspace.EnsureSpaceAvailable(netAdditionalBytes);
+            using var byteReservation = _workspace.ReserveWrite(netAdditionalBytes);
             await AudioProcessor.ConvertToMp3Async(
                 stagingPath,
-                audioFile.FullPath,
-                AudioProcessor.DefaultMp3BitrateKbps,
+                targetFile.FullPath,
+                AudioRanges.DefaultMp3BitrateKbps,
                 channels: null,
                 transcodeOptions,
                 cancellationToken: ct).ConfigureAwait(false);
+
+            // Drop the staging file and release upfront estimate before quota check.
+            StorageFileHelper.TryDeleteFile(stagingPath);
+            byteReservation.ReleaseBytes();
+            _workspace.VerifyWithinQuota();
             return true;
         }, cancellationToken).ConfigureAwait(false);
 
-        // Drop the staging file first so the quota check counts only the stored MP3.
-        StorageFileHelper.TryDeleteFile(stagingPath);
-        await ValidateStoredFileAsync(audioFile, sourceInfo.Duration, cancellationToken).ConfigureAwait(false);
+        // Post-job probe uses CancellationToken.None so completed transcodes are not orphaned (CORE-13).
+        return await ValidateStoredFileAsync(targetFile, sourceInfo.Duration, CancellationToken.None)
+            .ConfigureAwait(false);
     }
 
     private async Task WriteUploadedFileWithReservationAsync(
@@ -179,7 +190,7 @@ public sealed class AudioUploadService
         long maxUploadBytes,
         CancellationToken cancellationToken)
     {
-        using var reservation = _workspace.ReserveSpace(file.Size);
+        using var reservation = _workspace.ReserveWrite(file.Size);
         var maxAllowedBytes = Math.Min(maxUploadBytes, reservation.RemainingBytes);
 
         // Lazily create the workspace directory only after quota reservation succeeds.
@@ -201,7 +212,7 @@ public sealed class AudioUploadService
     /// Rejects stored files that push the workspace over its quota, cannot be probed,
     /// or exceed the maximum track duration; records metadata otherwise.
     /// </summary>
-    private async Task ValidateStoredFileAsync(
+    private async Task<AudioFile> ValidateStoredFileAsync(
         AudioFile audioFile,
         TimeSpan expectedDuration,
         CancellationToken cancellationToken)
@@ -214,12 +225,12 @@ public sealed class AudioUploadService
             throw UserFacingException.UnreadableAudio();
         }
 
-        RecordValidatedFile(audioFile, info);
+        return BuildValidatedFile(audioFile, info);
     }
 
-    private void RecordValidatedFile(AudioFile audioFile, AudioMediaInfo info)
+    private AudioFile BuildValidatedFile(AudioFile audioFile, AudioMediaInfo info)
     {
-        audioFile.SizeBytes = new FileInfo(audioFile.FullPath).Length;
+        var sizeBytes = new FileInfo(audioFile.FullPath).Length;
         _workspace.VerifyWithinQuota();
 
         if (info.Duration > _workspace.Limits.MaxTrackDuration)
@@ -227,9 +238,13 @@ public sealed class AudioUploadService
             throw UserFacingException.TrackTooLong(info.Duration, _workspace.Limits.MaxTrackDuration);
         }
 
-        audioFile.Duration = info.Duration;
-        audioFile.SampleRateHz = info.SampleRateHz;
-        audioFile.Channels = info.Channels;
+        return audioFile with
+        {
+            SizeBytes = sizeBytes,
+            Duration = info.Duration,
+            SampleRateHz = info.SampleRateHz,
+            Channels = info.Channels
+        };
     }
 
     private static void CleanupOutputFiles(string mp3Path, string wavPath)

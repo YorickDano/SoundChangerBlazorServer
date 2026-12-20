@@ -69,15 +69,15 @@ public static class GoogleSignInHandler
         var userId = sub.StartsWith("google:", StringComparison.Ordinal)
             ? sub
             : "google:" + sub;
-        var userWorkspaceKey = WorkspaceKey.ForUser(userId);
 
         ReplaceClaim(identity, ClaimTypes.NameIdentifier, userId);
-        ReplaceClaim(identity, AuthConstants.WorkspaceKeyClaim, userWorkspaceKey);
 
         if (!string.IsNullOrWhiteSpace(avatarUrl))
         {
             ReplaceClaim(identity, AuthConstants.AvatarUrlClaim, avatarUrl);
         }
+
+        var userWorkspaceKey = CurrentUserClaims.TryRead(new ClaimsPrincipal(identity))!.WorkspaceKey;
 
         var cancellationToken = context.HttpContext.RequestAborted;
 

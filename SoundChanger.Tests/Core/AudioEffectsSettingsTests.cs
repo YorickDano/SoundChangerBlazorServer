@@ -8,47 +8,44 @@ namespace SoundChanger.Tests.Core;
 public class AudioEffectsSettingsTests
 {
     [Fact]
-    public void Normalize_ClampsAndRoundsValues()
+    public void Create_ClampsAndRoundsValues()
     {
-        var settings = new AudioEffectsSettings
-        {
-            Tempo = 5.123,
-            Pitch = 0.001,
-            Volume = -2,
-            BassGainDb = 25.5,
-            Quality = 1.5,
-            Mp3BitrateKbps = 999
-        };
+        var settings = AudioEffectsSettings.Create(
+            tempo: 5.123,
+            pitch: 0.001,
+            volume: -2,
+            bassGainDb: 25.5,
+            quality: 1.5,
+            mp3BitrateKbps: 999);
 
-        settings.Normalize();
-
-        Assert.Equal(AudioProcessor.MaxTempo, settings.Tempo);
-        Assert.Equal(AudioProcessor.MinPitch, settings.Pitch);
+        Assert.Equal(AudioRanges.MaxTempo, settings.Tempo);
+        Assert.Equal(AudioRanges.MinPitch, settings.Pitch);
         Assert.Equal(0.0, settings.Volume);
-        Assert.Equal(AudioProcessor.MaxBassGainDb, settings.BassGainDb);
+        Assert.Equal(AudioRanges.MaxBassGainDb, settings.BassGainDb);
         Assert.Equal(1.0, settings.Quality);
-        Assert.Equal(AudioProcessor.MaxMp3BitrateKbps, settings.Mp3BitrateKbps);
+        Assert.Equal(AudioRanges.MaxMp3BitrateKbps, settings.Mp3BitrateKbps);
     }
 
     [Fact]
-    public void Normalize_ClampsLowTempoHighPitchAndNegativeBassUsingDedicatedBounds()
+    public void Create_ClampsLowTempoHighPitchNegativeBassAndMinimumBitrate()
     {
-        var settings = new AudioEffectsSettings
-        {
-            Tempo = 0.05,
-            Pitch = 4.0,
-            BassGainDb = -25.0
-        };
+        var settings = AudioEffectsSettings.Create(
+            tempo: 0.05,
+            pitch: 4.0,
+            bassGainDb: -25.0,
+            mp3BitrateKbps: 64);
 
-        settings.Normalize();
-
-        Assert.Equal(AudioProcessor.MinTempo, settings.Tempo);
-        Assert.Equal(AudioProcessor.MaxPitch, settings.Pitch);
-        Assert.Equal(AudioProcessor.MinBassGainDb, settings.BassGainDb);
+        Assert.Equal(AudioRanges.MinTempo, settings.Tempo);
+        Assert.Equal(AudioRanges.MaxPitch, settings.Pitch);
+        Assert.Equal(AudioRanges.MinBassGainDb, settings.BassGainDb);
+        Assert.Equal(AudioRanges.MinMp3BitrateKbps, settings.Mp3BitrateKbps);
+        Assert.Equal(128, AudioRanges.MinMp3BitrateKbps);
+        Assert.Equal(192, AudioEffectsSettings.Default.Mp3BitrateKbps);
+        Assert.Equal(192, new AudioCutSettings().Mp3BitrateKbps);
     }
 
     [Fact]
-    public void ResetEffects_RestoresNeutralDefaults()
+    public void WithResetEffects_RestoresNeutralDefaultsAndPreservesFormat()
     {
         var settings = new AudioEffectsSettings
         {
@@ -56,16 +53,20 @@ public class AudioEffectsSettingsTests
             Pitch = 0.8,
             Volume = 2.0,
             BassGainDb = 6.0,
-            Quality = 0.5
+            Quality = 0.5,
+            OutputFormat = AudioOutputFormat.Wav,
+            Mp3BitrateKbps = 256
         };
 
-        settings.ResetEffects();
+        var reset = settings.WithResetEffects();
 
-        Assert.Equal(1.0, settings.Tempo);
-        Assert.Equal(1.0, settings.Pitch);
-        Assert.Equal(1.0, settings.Volume);
-        Assert.Equal(0.0, settings.BassGainDb);
-        Assert.Equal(1.0, settings.Quality);
+        Assert.Equal(1.0, reset.Tempo);
+        Assert.Equal(1.0, reset.Pitch);
+        Assert.Equal(1.0, reset.Volume);
+        Assert.Equal(0.0, reset.BassGainDb);
+        Assert.Equal(1.0, reset.Quality);
+        Assert.Equal(AudioOutputFormat.Wav, reset.OutputFormat);
+        Assert.Equal(256, reset.Mp3BitrateKbps);
     }
 
     [Theory]

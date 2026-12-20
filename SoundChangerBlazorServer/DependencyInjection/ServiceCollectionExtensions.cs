@@ -182,7 +182,6 @@ public static class ServiceCollectionExtensions
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
         services.AddScoped<AudioUploadService>();
-        services.AddScoped<CutterService>();
         services.AddHostedService<StorageCleanupWorker>();
     }
 

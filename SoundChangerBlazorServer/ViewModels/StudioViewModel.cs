@@ -33,8 +33,8 @@ public enum YoutubeSearchKind
 }
 
 /// <summary>
-/// State and commands for the Studio page. The page binds controls to the
-/// properties and commands exposed here.
+/// State and commands for the Studio page. Holds per-tab track selection so
+/// opening or editing tracks in another tab never mutates this view.
 /// </summary>
 public sealed class StudioViewModel : IDisposable
 {
@@ -77,7 +77,11 @@ public sealed class StudioViewModel : IDisposable
         _accessOptions = accessOptions?.Value ?? new AccessOptions();
         _jsRuntime = jsRuntime;
         _disposedToken = _cts.Token;
+
+        _audioService.LibraryChanged += HandleLibraryChanged;
     }
+
+    public event Action? StateChanged;
 
     public AudioFile? CurrentTrack { get; private set; }
 
@@ -85,7 +89,19 @@ public sealed class StudioViewModel : IDisposable
 
     public IReadOnlyList<YoutubeVideo>? YoutubeSearchResults { get; private set; }
 
-    public AudioEffectsSettings Settings { get; } = new();
+    public AudioEffectsSettings Settings { get; private set; } = AudioEffectsSettings.Default;
+
+    public AudioOutputFormat OutputFormat
+    {
+        get => Settings.OutputFormat;
+        set => Settings = Settings with { OutputFormat = value };
+    }
+
+    public int Mp3BitrateKbps
+    {
+        get => Settings.Mp3BitrateKbps;
+        set => Settings = Settings with { Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(value) };
+    }
 
     public StudioOperation ActiveOperation { get; private set; } = StudioOperation.None;
 
@@ -137,35 +153,35 @@ public sealed class StudioViewModel : IDisposable
 
     public bool HasVersionHistory => SessionTracks.Count > 0;
 
-    public bool CanRevertToPreviousVersion => _audioService.CanSelectPreviousTrack();
+    public bool CanRevertToPreviousVersion => GetCurrentTrackIndex() > 0;
 
     public bool ShowMp3Bitrate => Settings.OutputFormat == AudioOutputFormat.Mp3;
 
     public double MaxUploadMegabytes => _limits.MaxUploadMegabytes;
 
-    public double MinTempo => AudioProcessor.MinTempo;
+    public double MinTempo => AudioRanges.MinTempo;
 
-    public double MaxTempo => AudioProcessor.MaxTempo;
+    public double MaxTempo => AudioRanges.MaxTempo;
 
-    public double MinPitch => AudioProcessor.MinPitch;
+    public double MinPitch => AudioRanges.MinPitch;
 
-    public double MaxPitch => AudioProcessor.MaxPitch;
+    public double MaxPitch => AudioRanges.MaxPitch;
 
-    public double MinVolume => AudioProcessor.MinVolume;
+    public double MinVolume => AudioRanges.MinVolume;
 
-    public double MaxVolume => AudioProcessor.MaxVolume;
+    public double MaxVolume => AudioRanges.MaxVolume;
 
-    public double MinBassGainDb => AudioProcessor.MinBassGainDb;
+    public double MinBassGainDb => AudioRanges.MinBassGainDb;
 
-    public double MaxBassGainDb => AudioProcessor.MaxBassGainDb;
+    public double MaxBassGainDb => AudioRanges.MaxBassGainDb;
 
-    public double MinQuality => AudioProcessor.MinQuality;
+    public double MinQuality => AudioRanges.MinQuality;
 
-    public double MaxQuality => AudioProcessor.MaxQuality;
+    public double MaxQuality => AudioRanges.MaxQuality;
 
-    public double MinLivePreviewTempo => AudioProcessor.MinLivePreviewFactor;
+    public double MinLivePreviewTempo => AudioRanges.MinLivePreviewFactor;
 
-    public double MinLivePreviewPitch => AudioProcessor.MinLivePreviewFactor;
+    public double MinLivePreviewPitch => AudioRanges.MinLivePreviewFactor;
 
     public bool ShowTempoPreviewClampHint => IsLivePreviewEnabled && Settings.Tempo < MinLivePreviewTempo;
 
@@ -184,7 +200,7 @@ public sealed class StudioViewModel : IDisposable
         return true;
     }
 
-    public async Task InitializeAsync(string? videoId)
+    public async Task InitializeAsync(string? videoId, int? trackId = null)
     {
         if (_disposed)
         {
@@ -192,6 +208,23 @@ public sealed class StudioViewModel : IDisposable
         }
 
         RefreshLibrary();
+
+        if (trackId is > 0)
+        {
+            var requested = SessionTracks.FirstOrDefault(file => file.Id == trackId.Value);
+            if (requested is not null)
+            {
+                CurrentTrack = requested;
+                PendingScrollToEditor = true;
+            }
+
+            if (!_disposedToken.IsCancellationRequested)
+            {
+                _navigationManager.NavigateTo("/", forceLoad: false);
+            }
+
+            return;
+        }
 
         if (!YoutubeIds.IsValidVideoId(videoId))
         {
@@ -203,20 +236,8 @@ public sealed class StudioViewModel : IDisposable
         if (existing is not null)
         {
             YoutubeSearchError = null;
-            try
-            {
-                _audioService.SelectTrack(existing.Id);
-                PendingScrollToEditor = true;
-            }
-            catch (Exception ex)
-            {
-                YoutubeSearchError = UiErrorFormatting.WithCorrelationId(
-                    "Could not switch to the selected track.",
-                    out var correlationId);
-                _logger.LogWarning(ex, "Could not switch to existing track '{VideoId}' (ref: {CorrelationId}).", videoId, correlationId);
-            }
-
-            RefreshLibrary();
+            CurrentTrack = existing;
+            PendingScrollToEditor = true;
         }
         else
         {
@@ -265,7 +286,7 @@ public sealed class StudioViewModel : IDisposable
         {
             EnsureAllowed(RateLimitedAction.Upload);
             var audioFile = await _audioUploadService.SaveUploadAsync(file, _disposedToken);
-            _audioService.AddTrack(audioFile);
+            CurrentTrack = audioFile;
             PendingScrollToEditor = true;
         }
         catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
@@ -392,8 +413,9 @@ public sealed class StudioViewModel : IDisposable
 
             var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, _disposedToken);
 
-            if (loaded)
+            if (loaded is not null)
             {
+                CurrentTrack = loaded;
                 PendingScrollToEditor = true;
             }
             else
@@ -427,17 +449,15 @@ public sealed class StudioViewModel : IDisposable
     {
         LibraryError = null;
 
-        try
+        var target = _audioService.TryGetById(trackId);
+        if (target is null)
         {
-            _audioService.SelectTrack(trackId);
-            PendingScrollToEditor = true;
+            LibraryError = "Could not switch to the selected version.";
         }
-        catch (Exception ex)
+        else
         {
-            LibraryError = UiErrorFormatting.WithCorrelationId(
-                "Could not switch to the selected version.",
-                out var correlationId);
-            _logger.LogWarning(ex, "Could not switch to audio id {AudioId} (ref: {CorrelationId}).", trackId, correlationId);
+            CurrentTrack = target;
+            PendingScrollToEditor = true;
         }
 
         RefreshLibrary();
@@ -446,20 +466,13 @@ public sealed class StudioViewModel : IDisposable
     public void RevertToPreviousVersion()
     {
         EffectsError = null;
-
-        try
-        {
-            _audioService.SelectPreviousTrack();
-        }
-        catch (Exception ex)
-        {
-            EffectsError = UiErrorFormatting.WithCorrelationId(
-                "Could not revert to the previous version.",
-                out var correlationId);
-            _logger.LogWarning(ex, "Could not revert to previous audio version (ref: {CorrelationId}).", correlationId);
-        }
-
         RefreshLibrary();
+
+        var index = GetCurrentTrackIndex();
+        if (index > 0)
+        {
+            CurrentTrack = SessionTracks[index - 1];
+        }
     }
 
     public async Task ApplyEffectsAsync()
@@ -477,10 +490,11 @@ public sealed class StudioViewModel : IDisposable
             EnsureSignedInForDownloadsIfRequired();
             EnsureAllowed(RateLimitedAction.Process);
             var snapshot = Settings.Normalized();
-            await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _disposedToken);
+            var rendered = await _audioService.ApplyEffectsAsync(CurrentTrack.Id, snapshot, _disposedToken);
+            CurrentTrack = rendered;
             // Reset live preview sliders back to neutral so the newly rendered
             // track is not double-processed when played immediately.
-            Settings.ResetEffects();
+            Settings = Settings.WithResetEffects();
         }
         catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
         {
@@ -512,6 +526,10 @@ public sealed class StudioViewModel : IDisposable
         {
             _audioService.DeleteTrack(trackId);
         }
+        catch (UserFacingException ex)
+        {
+            LibraryError = ex.Message;
+        }
         catch (Exception ex)
         {
             LibraryError = UiErrorFormatting.WithCorrelationId(
@@ -523,7 +541,7 @@ public sealed class StudioViewModel : IDisposable
         RefreshLibrary();
     }
 
-    public void ResetEffects() => Settings.ResetEffects();
+    public void ResetEffects() => Settings = Settings.WithResetEffects();
 
     public void ToggleLivePreview() => IsLivePreviewEnabled = !IsLivePreviewEnabled;
 
@@ -531,7 +549,7 @@ public sealed class StudioViewModel : IDisposable
     {
         if (value is { } tempo && double.IsFinite(tempo))
         {
-            Settings.Tempo = tempo;
+            Settings = Settings with { Tempo = tempo };
         }
     }
 
@@ -539,7 +557,7 @@ public sealed class StudioViewModel : IDisposable
     {
         if (value is { } pitch && double.IsFinite(pitch))
         {
-            Settings.Pitch = pitch;
+            Settings = Settings with { Pitch = pitch };
         }
     }
 
@@ -547,7 +565,7 @@ public sealed class StudioViewModel : IDisposable
     {
         if (value is { } volume && double.IsFinite(volume))
         {
-            Settings.Volume = volume;
+            Settings = Settings with { Volume = volume };
         }
     }
 
@@ -555,7 +573,7 @@ public sealed class StudioViewModel : IDisposable
     {
         if (value is { } bassGainDb && double.IsFinite(bassGainDb))
         {
-            Settings.BassGainDb = bassGainDb;
+            Settings = Settings with { BassGainDb = bassGainDb };
         }
     }
 
@@ -563,9 +581,15 @@ public sealed class StudioViewModel : IDisposable
     {
         if (value is { } quality && double.IsFinite(quality))
         {
-            Settings.Quality = quality;
+            Settings = Settings with { Quality = quality };
         }
     }
+
+    public void SetOutputFormat(AudioOutputFormat format) =>
+        Settings = Settings with { OutputFormat = format };
+
+    public void SetMp3BitrateKbps(int bitrateKbps) =>
+        Settings = Settings with { Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(bitrateKbps) };
 
     public void DismissUploadError() => UploadError = null;
 
@@ -588,6 +612,15 @@ public sealed class StudioViewModel : IDisposable
             return;
         }
 
+        var targetId = sourceId is > 0
+            ? sourceId.Value
+            : CurrentTrack?.Id ?? _audioService.GetTracks().LastOrDefault()?.Id ?? 0;
+
+        if (targetId <= 0)
+        {
+            return;
+        }
+
         IsDownloading = true;
         DownloadError = null;
 
@@ -595,14 +628,12 @@ public sealed class StudioViewModel : IDisposable
         {
             EnsureSignedInForDownloadsIfRequired();
 
-            if (_audioService.NeedsMp3Conversion(sourceId))
+            if (_audioService.NeedsMp3Conversion(targetId))
             {
                 EnsureAllowed(RateLimitedAction.Process);
             }
 
-            var mp3File = sourceId is > 0
-                ? await _audioService.ConvertToMp3Async(sourceId.Value, _disposedToken)
-                : await _audioService.ConvertCurrentToMp3Async(_disposedToken);
+            var mp3File = await _audioService.ConvertToMp3Async(targetId, _disposedToken);
 
             if (_jsRuntime is not null && !_disposedToken.IsCancellationRequested)
             {
@@ -638,8 +669,38 @@ public sealed class StudioViewModel : IDisposable
         }
 
         _disposed = true;
+        _audioService.LibraryChanged -= HandleLibraryChanged;
         _cts.Cancel();
         _cts.Dispose();
+    }
+
+    private void HandleLibraryChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        RefreshLibrary();
+        StateChanged?.Invoke();
+    }
+
+    private int GetCurrentTrackIndex()
+    {
+        if (CurrentTrack is null)
+        {
+            return -1;
+        }
+
+        for (var i = 0; i < SessionTracks.Count; i++)
+        {
+            if (SessionTracks[i].Id == CurrentTrack.Id)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private void EnsureAllowed(RateLimitedAction action) =>
@@ -650,7 +711,17 @@ public sealed class StudioViewModel : IDisposable
 
     private void RefreshLibrary()
     {
-        CurrentTrack = _audioService.GetCurrentTrack();
-        SessionTracks = _audioService.GetTracks();
+        var tracks = _audioService.GetTracks();
+        SessionTracks = tracks;
+
+        if (CurrentTrack is not null)
+        {
+            var refreshed = tracks.FirstOrDefault(t => t.Id == CurrentTrack.Id);
+            CurrentTrack = refreshed ?? tracks.LastOrDefault();
+        }
+        else if (tracks.Count > 0)
+        {
+            CurrentTrack = tracks[^1];
+        }
     }
 }

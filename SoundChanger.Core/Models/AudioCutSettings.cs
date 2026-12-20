@@ -3,51 +3,48 @@ using SoundChanger.Core.Audio;
 namespace SoundChanger.Core.Models;
 
 /// <summary>
-/// Parameters for cutting an audio file, including mode, fades, splice crossfade, and output encoding.
+/// Immutable parameters for cutting an audio file, including mode, fades, splice crossfade, and output encoding.
+/// Construct via <see cref="Create"/> (or call <see cref="Normalized"/>) for normalized values.
 /// </summary>
-public sealed class AudioCutSettings
+public sealed record AudioCutSettings
 {
-    public double StartSeconds { get; set; }
-    public double EndSeconds { get; set; }
-    public AudioCutMode Mode { get; set; } = AudioCutMode.KeepSelection;
-    public double FadeInSeconds { get; set; }
-    public double FadeOutSeconds { get; set; }
-    public double CrossfadeSeconds { get; set; }
-    public AudioOutputFormat OutputFormat { get; set; } = AudioOutputFormat.Mp3;
-    public int Mp3BitrateKbps { get; set; } = AudioProcessor.DefaultMp3BitrateKbps;
+    public double StartSeconds { get; init; }
+    public double EndSeconds { get; init; }
+    public AudioCutMode Mode { get; init; } = AudioCutMode.KeepSelection;
+    public double FadeInSeconds { get; init; }
+    public double FadeOutSeconds { get; init; }
+    public double CrossfadeSeconds { get; init; }
+    public AudioOutputFormat OutputFormat { get; init; } = AudioOutputFormat.Mp3;
+    public int Mp3BitrateKbps { get; init; } = AudioRanges.DefaultMp3BitrateKbps;
 
-    public void Normalize()
-    {
-        FadeInSeconds = double.IsFinite(FadeInSeconds)
-            ? Math.Clamp(FadeInSeconds, 0, AudioCutSampleProvider.MaxFadeSeconds)
-            : 0;
-        FadeOutSeconds = double.IsFinite(FadeOutSeconds)
-            ? Math.Clamp(FadeOutSeconds, 0, AudioCutSampleProvider.MaxFadeSeconds)
-            : 0;
-        CrossfadeSeconds = double.IsFinite(CrossfadeSeconds)
-            ? Math.Clamp(CrossfadeSeconds, 0, AudioCutSampleProvider.MaxCrossfadeSeconds)
-            : 0;
-        Mp3BitrateKbps = Math.Clamp(Mp3BitrateKbps, AudioProcessor.MinMp3BitrateKbps, AudioProcessor.MaxMp3BitrateKbps);
-    }
-
-    /// <summary>
-    /// Returns a normalized snapshot copy so async cut jobs are isolated from
-    /// concurrent mutations to the caller's settings instance.
-    /// </summary>
-    public AudioCutSettings Normalized()
-    {
-        var copy = new AudioCutSettings
+    public static AudioCutSettings Create(
+        double startSeconds,
+        double endSeconds,
+        AudioCutMode mode = AudioCutMode.KeepSelection,
+        double fadeInSeconds = 0,
+        double fadeOutSeconds = 0,
+        double crossfadeSeconds = 0,
+        AudioOutputFormat outputFormat = AudioOutputFormat.Mp3,
+        int mp3BitrateKbps = AudioRanges.DefaultMp3BitrateKbps) =>
+        new()
         {
-            StartSeconds = StartSeconds,
-            EndSeconds = EndSeconds,
-            Mode = Mode,
-            FadeInSeconds = FadeInSeconds,
-            FadeOutSeconds = FadeOutSeconds,
-            CrossfadeSeconds = CrossfadeSeconds,
-            OutputFormat = OutputFormat,
-            Mp3BitrateKbps = Mp3BitrateKbps
+            StartSeconds = double.IsFinite(startSeconds) ? Math.Round(startSeconds, 3) : startSeconds,
+            EndSeconds = double.IsFinite(endSeconds) ? Math.Round(endSeconds, 3) : endSeconds,
+            Mode = mode,
+            FadeInSeconds = ClampFinite(fadeInSeconds, 0, AudioRanges.MaxFadeSeconds, 2),
+            FadeOutSeconds = ClampFinite(fadeOutSeconds, 0, AudioRanges.MaxFadeSeconds, 2),
+            CrossfadeSeconds = mode == AudioCutMode.RemoveSelection
+                ? ClampFinite(crossfadeSeconds, 0, AudioRanges.MaxCrossfadeSeconds, 2)
+                : 0,
+            OutputFormat = outputFormat,
+            Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(mp3BitrateKbps)
         };
-        copy.Normalize();
-        return copy;
-    }
+
+    public AudioCutSettings Normalized() =>
+        Create(StartSeconds, EndSeconds, Mode, FadeInSeconds, FadeOutSeconds, CrossfadeSeconds, OutputFormat, Mp3BitrateKbps);
+
+    private static double ClampFinite(double value, double min, double max, int digits) =>
+        double.IsFinite(value)
+            ? Math.Round(Math.Clamp(value, min, max), digits)
+            : 0;
 }
