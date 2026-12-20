@@ -436,7 +436,7 @@ public sealed class CutterViewModel : IDisposable
         _cts.Dispose();
     }
 
-    private void HandleLibraryChanged()
+    public void SyncFromLibrary()
     {
         if (_disposed)
         {
@@ -444,6 +444,15 @@ public sealed class CutterViewModel : IDisposable
         }
 
         RefreshLibrarySnapshots();
+    }
+
+    private void HandleLibraryChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
         StateChanged?.Invoke();
     }
 
@@ -453,6 +462,18 @@ public sealed class CutterViewModel : IDisposable
         SavedCuts = _audioService.GetTracks(AudioFileKind.Cut)
             .OrderByDescending(static t => t.Id)
             .ToArray();
+
+        if (NewestCutId is { } newestId && !SavedCuts.Any(t => t.Id == newestId))
+        {
+            NewestCutId = null;
+        }
+
+        if (CurrentFile is not null && !LibraryTracks.Any(t => t.Id == CurrentFile.Id))
+        {
+            CurrentFile = null;
+            StatusMessage = null;
+            LoadError = "The loaded track was removed. Open a track in Studio before using the cutter.";
+        }
     }
 
     private async Task<bool> LoadSourceAsync(

@@ -105,20 +105,6 @@ public sealed class AudioLibrary
         }
     }
 
-    public bool IsPathReferenced(string filePath)
-    {
-        if (string.IsNullOrWhiteSpace(filePath))
-        {
-            return false;
-        }
-
-        var fullPath = Path.GetFullPath(filePath);
-        lock (_sync)
-        {
-            return IsPathReferencedLocked(fullPath);
-        }
-    }
-
     public IReadOnlySet<string> GetReferencedPaths()
     {
         lock (_sync)
@@ -288,7 +274,7 @@ public sealed class AudioLibrary
     /// converted MP3 children, running <paramref name="beforeNotify"/> before raising
     /// <see cref="Changed"/> when removed.
     /// </summary>
-    public bool RemoveStale(int id, out IReadOnlyList<string> orphanChildPaths, Action<IReadOnlyList<string>>? beforeNotify = null)
+    public bool RemoveStale(int id, Action<IReadOnlyList<string>>? beforeNotify = null)
     {
         var childPaths = new List<string>();
         var removed = false;
@@ -298,7 +284,6 @@ public sealed class AudioLibrary
             var target = _tracks.FirstOrDefault(x => x.Id == id);
             if (target is null)
             {
-                orphanChildPaths = [];
                 return false;
             }
 
@@ -319,7 +304,6 @@ public sealed class AudioLibrary
             removed = true;
         }
 
-        orphanChildPaths = childPaths;
         if (removed)
         {
             beforeNotify?.Invoke(childPaths);

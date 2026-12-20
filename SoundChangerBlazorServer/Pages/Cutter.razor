@@ -460,6 +460,13 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_jsInitialized && !ViewModel.IsReady)
+        {
+            _jsInitialized = false;
+            await _cutterModule.TryInvokeVoidAsync("dispose");
+            return;
+        }
+
         // Wait until ViewModel.IsReady is true (which may happen on a later render
         // after LoadAsync completes asynchronously) before wiring JS controls.
         if (_jsInitialized || _jsInitializing || !ViewModel.IsReady)
@@ -647,7 +654,16 @@
 
         try
         {
-            _ = InvokeAsync(StateHasChanged);
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ViewModel.SyncFromLibrary();
+                StateHasChanged();
+            });
         }
         catch (ObjectDisposedException)
         {

@@ -243,4 +243,30 @@ public class CutterViewModelTests
         Assert.Contains("sign in", vm.ActionError, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(vm.SavedCuts);
     }
+
+    [Fact]
+    public async Task SyncFromLibrary_ClearsCurrentFileAndSetsLoadErrorWhenActiveTrackDeletedExternally()
+    {
+        using var harness = new CutterTestHarness();
+        var source = harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var stateNotifications = 0;
+        vm.StateChanged += () => Interlocked.Increment(ref stateNotifications);
+        var ct = TestContext.Current.CancellationToken;
+
+        await vm.InitializeAsync(ct);
+        Assert.True(vm.IsReady);
+
+        // External deletion raises StateChanged without mutating ViewModel off-thread;
+        // SyncFromLibrary on the UI dispatcher clears CurrentFile and sets LoadError.
+        harness.Workspace.AudioService.DeleteTrack(source.Id);
+        Assert.Equal(1, stateNotifications);
+        Assert.NotNull(vm.CurrentFile);
+
+        vm.SyncFromLibrary();
+
+        Assert.Null(vm.CurrentFile);
+        Assert.False(vm.IsReady);
+        Assert.NotNull(vm.LoadError);
+    }
 }

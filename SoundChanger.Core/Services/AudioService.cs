@@ -85,7 +85,7 @@ public sealed class AudioService : IAudioService
                 return existing;
             }
 
-            _library.RemoveStale(existing.Id, out _, beforeNotify: DeleteFiles);
+            _library.RemoveStale(existing.Id, beforeNotify: DeleteFiles);
         }
 
         return await DownloadAndRegisterAsync(videoId, cancellationToken).ConfigureAwait(false);
@@ -228,7 +228,7 @@ public sealed class AudioService : IAudioService
                 return cached;
             }
 
-            _library.RemoveStale(cached.Id, out _);
+            _library.RemoveStale(cached.Id);
         }
 
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
@@ -427,9 +427,10 @@ public sealed class AudioService : IAudioService
             var existing = _library.FindOriginalByVideoId(videoId);
             if (existing is not null && File.Exists(existing.FullPath))
             {
-                if (!string.Equals(Path.GetFullPath(existing.FullPath), Path.GetFullPath(candidate.FullPath), StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(Path.GetFullPath(existing.FullPath), Path.GetFullPath(candidate.FullPath), StringComparison.OrdinalIgnoreCase)
+                    && StorageFileHelper.TryDeleteFile(candidate.FullPath))
                 {
-                    StorageFileHelper.TryDeleteFile(candidate.FullPath);
+                    _workspace.NotifyStorageChanged();
                 }
 
                 return existing;

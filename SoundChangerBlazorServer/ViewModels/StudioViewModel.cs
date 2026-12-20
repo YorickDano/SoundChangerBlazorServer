@@ -674,7 +674,7 @@ public sealed class StudioViewModel : IDisposable
         _cts.Dispose();
     }
 
-    private void HandleLibraryChanged()
+    public void SyncFromLibrary()
     {
         if (_disposed)
         {
@@ -682,6 +682,15 @@ public sealed class StudioViewModel : IDisposable
         }
 
         RefreshLibrary();
+    }
+
+    private void HandleLibraryChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
         StateChanged?.Invoke();
     }
 

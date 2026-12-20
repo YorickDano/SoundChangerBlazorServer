@@ -624,7 +624,16 @@
 
         try
         {
-            _ = InvokeAsync(StateHasChanged);
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ViewModel.SyncFromLibrary();
+                StateHasChanged();
+            });
         }
         catch (ObjectDisposedException)
         {
