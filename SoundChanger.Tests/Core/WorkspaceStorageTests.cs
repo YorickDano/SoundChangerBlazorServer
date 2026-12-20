@@ -83,7 +83,7 @@ public class WorkspaceStorageTests
 
         var referencedPath = testWs.AddWaveTrack("referenced.wav", seconds: 0.5).FullPath;
 
-        var (reservedName, reservedHandle) = testWs.UserWorkspace.ReserveUniqueFileName("reserved", null, ".wav");
+        var (reservedName, reservedHandle) = testWs.UserWorkspace.ReserveUniqueFileName("reserved", ".wav");
         var reservedPath = testWs.Directory.WriteBytes(reservedName + ".wav", new byte[4096]);
         var staleOrphanPath = testWs.Directory.WriteBytes("stale-orphan.mp3", new byte[8192]);
         var freshOrphanPath = testWs.Directory.WriteBytes("fresh-orphan.mp3", new byte[8192]);

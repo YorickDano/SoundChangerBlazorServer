@@ -218,8 +218,43 @@ public class AudioServiceTests
         Assert.True(rendered.IsProcessed);
         Assert.Equal(AudioFileKind.Effect, rendered.Kind);
         Assert.Equal(source.Id, rendered.ParentId);
+        Assert.True(rendered.CreatedAt >= source.CreatedAt);
         Assert.Contains("T-1.1_P-1_V-1_Q-1_wav", rendered.FileNameWithoutExtension);
         Assert.True(File.Exists(rendered.FullPath));
+    }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_StampsFreshCreatedAtTimestampDistinctFromSource()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        using var workspace = new TestWorkspace(clock: clock);
+        var source = workspace.AddWaveTrack("source.wav", seconds: 1.0, title: "Source");
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var rendered = await workspace.AudioService.ApplyEffectsAsync(
+            source.Id,
+            TestAudioData.WavEffects(tempo: 1.1),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero), source.CreatedAt);
+        Assert.Equal(new DateTimeOffset(2030, 1, 1, 12, 5, 0, TimeSpan.Zero), rendered.CreatedAt);
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 1.0)]
+    [InlineData(0.5, double.PositiveInfinity)]
+    [InlineData(-1.0, 1.0)]
+    [InlineData(2.0, 1.0)]
+    public async Task CutAsync_RejectsInvalidBoundsWithArgumentOutOfRangeException(double start, double end)
+    {
+        using var testWs = new TestWorkspace();
+        var source = testWs.AddWaveTrack("source.wav", seconds: 2.0, populateDuration: true);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            testWs.AudioService.CutAsync(
+                source.Id,
+                AudioCutSettings.Create(start, end, outputFormat: AudioOutputFormat.Wav),
+                TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -379,6 +414,7 @@ public class AudioServiceTests
         Assert.Empty(testWs.Files);
         Assert.Empty(testWs.AudioService.GetTracks());
         Assert.Empty(testWs.UserWorkspace.GetReservedPaths());
+        Assert.Equal(0, testWs.UserWorkspace.CachedUsedBytes);
     }
 
     [Fact]

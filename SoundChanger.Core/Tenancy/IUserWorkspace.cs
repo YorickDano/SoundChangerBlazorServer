@@ -57,7 +57,6 @@ public interface IUserWorkspace
 
     (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
-        Func<string, bool>? isPathInUse,
         params string[] extensions);
 
     /// <summary>

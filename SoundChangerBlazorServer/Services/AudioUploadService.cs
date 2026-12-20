@@ -49,7 +49,6 @@ public sealed class AudioUploadService
         var title = Path.GetFileNameWithoutExtension(originalName);
         var (uniqueBaseName, nameReservation) = _workspace.ReserveUniqueFileName(
             AudioFileName.Sanitize(title),
-            isPathInUse: _workspace.Library.IsPathReferenced,
             StagingExtension,
             ".mp3",
             ".wav");
@@ -134,7 +133,10 @@ public sealed class AudioUploadService
             }
             finally
             {
-                StorageFileHelper.TryDeleteFile(stagingPath);
+                if (StorageFileHelper.TryDeleteFile(stagingPath))
+                {
+                    _workspace.NotifyStorageChanged();
+                }
             }
         }
     }
@@ -247,9 +249,13 @@ public sealed class AudioUploadService
         };
     }
 
-    private static void CleanupOutputFiles(string mp3Path, string wavPath)
+    private void CleanupOutputFiles(string mp3Path, string wavPath)
     {
-        StorageFileHelper.TryDeleteFile(mp3Path);
-        StorageFileHelper.TryDeleteFile(wavPath);
+        var deletedMp3 = StorageFileHelper.TryDeleteFile(mp3Path);
+        var deletedWav = StorageFileHelper.TryDeleteFile(wavPath);
+        if (deletedMp3 || deletedWav)
+        {
+            _workspace.NotifyStorageChanged();
+        }
     }
 }

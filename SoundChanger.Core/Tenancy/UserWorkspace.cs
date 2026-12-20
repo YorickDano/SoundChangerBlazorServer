@@ -153,11 +153,10 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
-        Func<string, bool>? isPathInUse,
         params string[] extensions)
     {
         EnsureOpen();
-        return _storage.ReserveUniqueFileName(baseName, isPathInUse, extensions);
+        return _storage.ReserveUniqueFileName(baseName, extensions);
     }
 
     public WriteReservation ReserveWrite(long bytes, params string[] paths)
@@ -229,7 +228,6 @@ public sealed class UserWorkspace : IUserWorkspace
 
         var (uniqueBaseName, outputPathReservation) = _storage.ReserveUniqueFileName(
             target.FileNameWithoutExtension,
-            _library.IsPathReferenced,
             target.Extension);
 
         using (outputPathReservation)
@@ -263,6 +261,7 @@ public sealed class UserWorkspace : IUserWorkspace
                 var finalized = target with
                 {
                     Id = 0,
+                    CreatedAt = default,
                     DirectoryPath = RootPath,
                     FileNameWithoutExtension = uniqueBaseName,
                     SizeBytes = new FileInfo(outputPath).Length,
@@ -276,7 +275,11 @@ public sealed class UserWorkspace : IUserWorkspace
             }
             catch
             {
-                StorageFileHelper.TryDeleteFile(outputPath);
+                if (StorageFileHelper.TryDeleteFile(outputPath))
+                {
+                    _storage.NotifyStorageChanged();
+                }
+
                 throw;
             }
         }

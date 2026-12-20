@@ -78,7 +78,6 @@ internal sealed class WorkspaceStorage
 
     public (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
-        Func<string, bool>? isPathInUse,
         params string[] extensions)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseName);
@@ -87,6 +86,9 @@ internal sealed class WorkspaceStorage
             throw new ArgumentException("At least one extension is required.", nameof(extensions));
         }
 
+        // Snapshot referenced library paths BEFORE acquiring _reservationLock so we never
+        // invert lock ordering with AudioLibrary._sync -> WorkspaceStorage._reservationLock.
+        var referenced = _getReferencedPaths();
         string candidate;
         string[] fullPaths;
 
@@ -100,7 +102,7 @@ internal sealed class WorkspaceStorage
                        var path = Path.GetFullPath(Path.Combine(RootPath, candidate + extension));
                        return File.Exists(path)
                               || _reservedPaths.ContainsKey(path)
-                              || (isPathInUse?.Invoke(path) ?? false);
+                              || referenced.Contains(path);
                    }))
             {
                 candidate = $"{baseName}_{++suffix}";

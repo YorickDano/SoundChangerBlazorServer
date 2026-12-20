@@ -378,6 +378,7 @@ public class UserWorkspaceManagerTests
         });
         File.WriteAllText(Path.Combine(guest.RootPath, "partial.upload"), "incomplete");
         File.WriteAllText(Path.Combine(guest.RootPath, "video.part"), "incomplete");
+        File.WriteAllText(Path.Combine(guest.RootPath, "orphan-unreferenced.mp3"), "orphan");
 
         var userKey = WorkspaceKey.ForUser("google:clean-user");
         var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
@@ -395,6 +396,7 @@ public class UserWorkspaceManagerTests
         Assert.Equal(".wav", migrated.Extension);
         Assert.False(File.Exists(Path.Combine(userWs.RootPath, "partial.upload")));
         Assert.False(File.Exists(Path.Combine(userWs.RootPath, "track.mp3")));
+        Assert.False(File.Exists(Path.Combine(userWs.RootPath, "orphan-unreferenced.mp3")));
     }
 
     [Fact]

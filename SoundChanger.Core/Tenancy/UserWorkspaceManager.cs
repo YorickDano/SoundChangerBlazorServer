@@ -11,12 +11,6 @@ namespace SoundChanger.Core.Tenancy;
 public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
-    private static readonly HashSet<string> SkippedMigrationExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".upload",
-        ".part",
-        ".ytdl"
-    };
 
     private const int KeyLockStripeCount = 64;
     private const string TombstoneMarker = ".deleting-";
@@ -186,6 +180,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         return Task.Run(() =>
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var guestRootPath = Path.Combine(_baseRootPath, guestWorkspaceKey);
             UserWorkspace? guestWorkspace;
             IReadOnlyList<AudioFile> guestSnapshot = [];
@@ -214,12 +210,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                 if (Directory.Exists(guestRootPath))
                 {
-                    var tombstone = TryMoveToTombstone(guestRootPath);
+                    // Track the tombstone path BEFORE Directory.Move so concurrent orphan cleanup
+                    // can never see an untracked tombstone and delete it mid-migration.
+                    var tombstone = TryMoveToActiveMigrationTombstone(guestRootPath);
                     if (tombstone is not null)
                     {
                         migrationSourceRoot = tombstone;
                         detachedToTombstone = true;
-                        _activeMigrationTombstones[Path.GetFullPath(tombstone)] = 0;
                     }
                     else
                     {
@@ -229,24 +226,28 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
 
             Action? notifyMoved = guestWorkspace is not null ? guestWorkspace.NotifyMoved : null;
+            var userTracksToImport = guestSnapshot
+                .Where(static t => t.Kind != AudioFileKind.Converted)
+                .ToList();
 
-            var hasGuestFiles = guestSnapshot.Count > 0 || migrationSourceRoot is not null;
-            if (!hasGuestFiles)
-            {
-                return new GuestAdoptionResult(0, 0, 0, notifyMoved);
-            }
-
-            var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
-            userWorkspace.MarkActive();
-
-            var shouldDeleteSourceDirectory = true;
+            var shouldDeleteSourceDirectory = false;
             try
             {
+                if (userTracksToImport.Count == 0)
+                {
+                    shouldDeleteSourceDirectory = true;
+                    return new GuestAdoptionResult(0, 0, 0, notifyMoved);
+                }
+
+                // Past the point of no return: finish local file moves and ImportTracks without
+                // aborting mid-loop so a browser disconnect never orphans files or drops tracks.
+                var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
+                userWorkspace.MarkActive();
+
                 var (allMigrated, result) = MoveGuestContentsIntoUserWorkspace(
-                    guestSnapshot,
+                    userTracksToImport,
                     migrationSourceRoot,
-                    userWorkspace,
-                    cancellationToken);
+                    userWorkspace);
                 shouldDeleteSourceDirectory = allMigrated;
                 userWorkspace.NotifyStorageChanged();
                 return new GuestAdoptionResult(
@@ -272,7 +273,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     }
                 }
             }
-        }, cancellationToken);
+        }, CancellationToken.None);
     }
 
     public Task<int> RemoveInactiveWorkspacesAsync(
@@ -816,31 +817,16 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         (int)((uint)StringComparer.Ordinal.GetHashCode(workspaceKey) % KeyLockStripeCount);
 
     private static (bool AllFilesMigrated, GuestAdoptionResult Result) MoveGuestContentsIntoUserWorkspace(
-        IReadOnlyList<AudioFile> guestTracks,
+        IReadOnlyList<AudioFile> userTracksToImport,
         string? migrationSourceRoot,
-        UserWorkspace userWorkspace,
-        CancellationToken cancellationToken)
+        UserWorkspace userWorkspace)
     {
         Directory.CreateDirectory(userWorkspace.RootPath);
 
-        var existingUserPaths = userWorkspace.Library
-            .GetReferencedPaths()
-            .ToHashSet(PathComparer);
-
         var trackOrderByFileName = new Dictionary<string, int>(PathComparer);
-        var convertedFileNames = new HashSet<string>(PathComparer);
-        foreach (var track in guestTracks)
+        foreach (var track in userTracksToImport)
         {
-            if (string.IsNullOrWhiteSpace(track.FileName))
-            {
-                continue;
-            }
-
-            if (track.Kind == AudioFileKind.Converted)
-            {
-                convertedFileNames.Add(track.FileName);
-            }
-            else
+            if (!string.IsNullOrWhiteSpace(track.FileName))
             {
                 trackOrderByFileName[track.FileName] = track.Id;
             }
@@ -858,7 +844,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             if (migrationSourceRoot is not null && Directory.Exists(migrationSourceRoot))
             {
-                // Move newest guest files first so quota-bounded adoption keeps the user's most recent work.
+                // Move newest referenced guest tracks first so quota-bounded adoption keeps the user's most recent work.
                 var guestDiskFiles = new DirectoryInfo(migrationSourceRoot)
                     .EnumerateFiles()
                     .OrderByDescending(static f => f.LastWriteTimeUtc)
@@ -868,26 +854,18 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                 foreach (var fileInfo in guestDiskFiles)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-
                     var sourcePath = fileInfo.FullName;
-                    var extension = Path.GetExtension(sourcePath);
 
-                    // Skip in-progress upload/download staging artifacts (CORE-05).
-                    if (SkippedMigrationExtensions.Contains(extension))
-                    {
-                        StorageFileHelper.TryDeleteFile(sourcePath);
-                        continue;
-                    }
-
-                    // Purge internal converted MP3 cache files instead of spending user quota on them (CORE-05).
-                    if (convertedFileNames.Contains(fileInfo.Name))
+                    // Only migrate files referenced by real guest tracks; purge unreferenced leftovers,
+                    // staging artifacts (.upload/.part/.ytdl), and internal Converted MP3 cache files.
+                    if (!trackOrderByFileName.ContainsKey(fileInfo.Name))
                     {
                         StorageFileHelper.TryDeleteFile(sourcePath);
                         continue;
                     }
 
                     var baseName = Path.GetFileNameWithoutExtension(sourcePath);
+                    var extension = Path.GetExtension(sourcePath);
                     if (string.IsNullOrWhiteSpace(baseName))
                     {
                         continue;
@@ -913,14 +891,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                     var (uniqueBaseName, destReservation) = userWorkspace.ReserveUniqueFileName(
                         baseName,
-                        path => existingUserPaths.Contains(path),
                         extension);
                     var destinationPath = Path.Combine(userWorkspace.RootPath, uniqueBaseName + extension);
 
                     try
                     {
                         MoveOrCopyFile(sourcePath, destinationPath);
-                        existingUserPaths.Add(Path.GetFullPath(destinationPath));
                         // Keep destination reservation alive until ImportTracks finishes (CORE-05).
                         destinationReservations.Add(destReservation);
                         movedMap[fileInfo.Name] = (uniqueBaseName, destinationPath);
@@ -941,40 +917,32 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
             var adoptionResult = new GuestAdoptionResult(filesMoved, filesDroppedForQuota, bytesDroppedForQuota);
 
-            var userTracksToImport = guestTracks
-                .Where(static t => t.Kind != AudioFileKind.Converted)
-                .ToList();
-
-            if (userTracksToImport.Count > 0)
+            var imported = new List<AudioFile>(userTracksToImport.Count);
+            foreach (var sourceFile in userTracksToImport)
             {
-                var imported = new List<AudioFile>(userTracksToImport.Count);
-
-                foreach (var sourceFile in userTracksToImport)
+                if (string.IsNullOrWhiteSpace(sourceFile.FileName)
+                    || !movedMap.TryGetValue(sourceFile.FileName, out var moved))
                 {
-                    if (string.IsNullOrWhiteSpace(sourceFile.FileName)
-                        || !movedMap.TryGetValue(sourceFile.FileName, out var moved))
-                    {
-                        continue;
-                    }
-
-                    var migrated = sourceFile with
-                    {
-                        DirectoryPath = userWorkspace.RootPath,
-                        FileNameWithoutExtension = moved.NewFileName
-                    };
-
-                    if (!File.Exists(migrated.FullPath))
-                    {
-                        continue;
-                    }
-
-                    imported.Add(migrated);
+                    continue;
                 }
 
-                if (imported.Count > 0)
+                var migrated = sourceFile with
                 {
-                    userWorkspace.AudioService.ImportTracks(imported);
+                    DirectoryPath = userWorkspace.RootPath,
+                    FileNameWithoutExtension = moved.NewFileName
+                };
+
+                if (!File.Exists(migrated.FullPath))
+                {
+                    continue;
                 }
+
+                imported.Add(migrated);
+            }
+
+            if (imported.Count > 0)
+            {
+                userWorkspace.AudioService.ImportTracks(imported);
             }
 
             return (allFilesMigrated, adoptionResult);
@@ -985,6 +953,32 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             {
                 reservation.Dispose();
             }
+        }
+    }
+
+    private string? TryMoveToActiveMigrationTombstone(string directoryPath)
+    {
+        if (!Directory.Exists(directoryPath))
+        {
+            return null;
+        }
+
+        var tombstone = $"{directoryPath}{TombstoneMarker}{Guid.NewGuid():N}";
+        var fullTombstone = Path.GetFullPath(tombstone);
+        _activeMigrationTombstones[fullTombstone] = 0;
+
+        try
+        {
+            Directory.Move(directoryPath, tombstone);
+            return tombstone;
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            _activeMigrationTombstones.TryRemove(fullTombstone, out _);
+            CoreDiagnostics.Warn(
+                $"Could not detach workspace directory '{Path.GetFileName(directoryPath)}' via rename: {ex.Message}",
+                ex);
+            return null;
         }
     }
 

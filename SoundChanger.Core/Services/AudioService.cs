@@ -158,6 +158,14 @@ public sealed class AudioService : IAudioService
     {
         ArgumentNullException.ThrowIfNull(settings);
         var snapshot = settings.Normalized();
+        if (!double.IsFinite(snapshot.StartSeconds)
+            || !double.IsFinite(snapshot.EndSeconds)
+            || snapshot.StartSeconds < 0
+            || snapshot.EndSeconds <= snapshot.StartSeconds)
+        {
+            throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
+        }
+
         var source = GetRequiredSource(sourceId);
 
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
@@ -374,7 +382,11 @@ public sealed class AudioService : IAudioService
                     }
                     catch (UserFacingException)
                     {
-                        StorageFileHelper.TryDeleteFile(movedPath);
+                        if (StorageFileHelper.TryDeleteFile(movedPath))
+                        {
+                            _workspace.NotifyStorageChanged();
+                        }
+
                         throw;
                     }
 
@@ -427,7 +439,11 @@ public sealed class AudioService : IAudioService
         }
         catch
         {
-            StorageFileHelper.TryDeleteFile(finalFilePath);
+            if (StorageFileHelper.TryDeleteFile(finalFilePath))
+            {
+                _workspace.NotifyStorageChanged();
+            }
+
             throw;
         }
         finally
@@ -455,7 +471,6 @@ public sealed class AudioService : IAudioService
 
         var (uniqueBaseName, reservation) = _workspace.ReserveUniqueFileName(
             baseName,
-            _library.IsPathReferenced,
             extension);
         var destinationPath = Path.Combine(_workspaceRootPath, uniqueBaseName + extension);
 
