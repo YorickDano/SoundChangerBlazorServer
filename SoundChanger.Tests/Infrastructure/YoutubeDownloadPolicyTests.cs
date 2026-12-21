@@ -50,31 +50,62 @@ public class YoutubeDownloadPolicyTests
     }
 
     [Fact]
-    public void BuildDownloadOptions_SetsFilesizeDurationNoPlaylistAndSocketTimeout()
+    public void BuildDownloadArguments_EnforcesLimitsAndSeparator()
     {
         var limits = new AudioLimitsOptions
         {
-            MaxDownloadMegabytes = 150,
+            MaxDownloadMegabytes = 200,
             MaxTrackDurationMinutes = 25
         };
 
-        var options = YoutubeDownloadPolicy.BuildDownloadOptions(limits);
+        var args = YoutubeDownloadPolicy.BuildDownloadArguments(limits, "dQw4w9WgXcQ", "/usr/bin/ffmpeg");
 
-        Assert.Equal("150M", options.MaxFilesize);
-        Assert.Equal(["duration <=? 1500 & !is_live"], options.MatchFilters.Values);
-        Assert.True(options.NoPlaylist);
-        Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
-        Assert.True(options.IgnoreConfig);
+        AssertFlagValue(args, "--max-filesize", "200M");
+        AssertFlagValue(args, "--match-filters", "duration <=? 1500 & !is_live");
+        AssertFlagValue(args, "--socket-timeout", YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds.ToString());
+        AssertFlagValue(args, "--ffmpeg-location", "/usr/bin/ffmpeg");
+        AssertFlagValue(args, "--print", "after_move:filepath");
+        Assert.Contains("--no-playlist", args);
+        Assert.Contains("--ignore-config", args);
+        Assert.Contains("--no-plugin-dirs", args);
+        Assert.Contains("--no-part", args);
+        Assert.Contains("--no-progress", args);
+        Assert.Equal("--", args[^2]);
+        Assert.Equal("https://www.youtube.com/watch?v=dQw4w9WgXcQ", args[^1]);
+
+        var pathlessArgs = YoutubeDownloadPolicy.BuildDownloadArguments(limits, "dQw4w9WgXcQ", "ffmpeg");
+        Assert.DoesNotContain("--ffmpeg-location", pathlessArgs);
     }
 
     [Fact]
-    public void BuildPlaylistOptions_SetsSocketTimeoutPlaylistEndAndIgnoreConfig()
+    public void BuildPlaylistArguments_LimitsItemsAndSeparator()
     {
         var limits = new AudioLimitsOptions { MaxPlaylistItems = 75 };
-        var options = YoutubeDownloadPolicy.BuildPlaylistOptions(limits);
+        var args = YoutubeDownloadPolicy.BuildPlaylistArguments(limits, "PL1234567890");
 
-        Assert.Equal(YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds, options.SocketTimeout);
-        Assert.Equal("1:75", options.PlaylistItems);
-        Assert.True(options.IgnoreConfig);
+        Assert.Contains("--ignore-config", args);
+        Assert.Contains("--no-plugin-dirs", args);
+        Assert.Contains("--flat-playlist", args);
+        Assert.Contains("-J", args);
+        AssertFlagValue(args, "--socket-timeout", YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds.ToString());
+        AssertFlagValue(args, "--playlist-items", "1:75");
+        Assert.Equal("--", args[^2]);
+        Assert.Equal("https://www.youtube.com/playlist?list=PL1234567890", args[^1]);
+    }
+
+    private static void AssertFlagValue(IReadOnlyList<string> args, string flag, string expectedValue)
+    {
+        var idx = -1;
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (args[i] == flag)
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        Assert.True(idx >= 0 && idx + 1 < args.Count, $"Expected flag '{flag}' with a value.");
+        Assert.Equal(expectedValue, args[idx + 1]);
     }
 }

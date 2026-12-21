@@ -31,6 +31,9 @@ public sealed class SoundChangerDockerFixture : IAsyncLifetime
 
     public bool SupportsContainerControl => !_config.IsExternalMode;
 
+    public Task<string> GetAppImageNameAsync(CancellationToken cancellationToken = default) =>
+        DockerImageProvider.EnsureImageAsync(_config, cancellationToken);
+
     public async ValueTask InitializeAsync()
     {
         if (_config.IsExternalMode)

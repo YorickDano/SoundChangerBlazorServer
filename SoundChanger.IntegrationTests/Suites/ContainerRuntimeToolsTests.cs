@@ -9,6 +9,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
     [InlineData("ffmpeg", "-version")]
     [InlineData("ffprobe", "-version")]
     [InlineData("yt-dlp", "--version")]
+    [InlineData("deno", "--version")]
     public Task LinuxContainer_HasRequiredAudioCliToolsInstalledOnPath(string binary, string versionFlag) =>
         RunContainerExecTestAsync(async ct =>
         {
@@ -66,6 +67,45 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
                 result.ExitCode == 0,
                 $"Expected exactly one libe_sqlite3.so under /app, got exit {result.ExitCode}. STDOUT: {result.Stdout} STDERR: {result.Stderr}");
         });
+
+    [Fact]
+    public Task Pid1_IsInit() =>
+        RunContainerExecTestAsync(async ct =>
+        {
+            var result = await env.ExecInAppContainerAsync(["cat", "/proc/1/comm"], ct);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal("tini", result.Stdout.Trim());
+        });
+
+    [Fact]
+    public async Task YtDlp_RunsWithNoexecTmp()
+    {
+        Assert.SkipUnless(
+            env.SupportsContainerControl,
+            "Hardened runtime container tests require Testcontainers mode.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var imageName = await env.GetAppImageNameAsync(ct);
+
+        await using var volumes = await ContainerVolumePair.CreateAsync(ct);
+        await using var container = new SoundChangerContainerBuilder(imageName)
+            .WithVolumes(volumes)
+            .WithHardenedRuntime("rw,size=64m,noexec,nosuid,nodev")
+            .WithContainerHealthcheckWait()
+            .Build();
+
+        await container.StartAsync(ct);
+        await container.RunWithFailureLogsAsync(async () =>
+        {
+            var result = await container.ExecAsync(["yt-dlp", "--version"], ct);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.False(
+                string.IsNullOrWhiteSpace(result.Stdout),
+                $"Expected version output from 'yt-dlp --version', stderr: {result.Stderr}");
+        }, ct);
+    }
 
     private Task RunContainerExecTestAsync(Func<CancellationToken, Task> testBody)
     {

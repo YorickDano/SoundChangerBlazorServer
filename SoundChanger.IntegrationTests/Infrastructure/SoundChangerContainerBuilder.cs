@@ -115,7 +115,7 @@ public sealed class SoundChangerContainerBuilder
         return this;
     }
 
-    public SoundChangerContainerBuilder WithHardenedRuntime(string tmpfsOptions = "rw,size=64m,exec,nosuid,nodev")
+    public SoundChangerContainerBuilder WithHardenedRuntime(string tmpfsOptions = "rw,size=64m,noexec,nosuid,nodev")
     {
         _hardenedTmpfsOptions = tmpfsOptions;
         return this;

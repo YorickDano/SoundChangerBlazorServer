@@ -246,10 +246,10 @@ public static class MediaProbe
 
         using var ctRegistration = cancellationToken.Register(static state =>
         {
-            FfmpegProcessHelper.TryKillProcessTree((Process)state!);
+            ProcessTree.TryKill((Process)state!);
         }, process);
 
-        var stderrTask = FfmpegProcessHelper.DrainBoundedAsync(process.StandardError);
+        var stderrTask = ProcessTree.DrainBoundedAsync(process.StandardError);
         long? lastOutTimeUs = null;
 
         try
@@ -275,12 +275,12 @@ public static class MediaProbe
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            FfmpegProcessHelper.TryKillProcessTree(process);
+            ProcessTree.TryKill(process);
             throw;
         }
         catch
         {
-            FfmpegProcessHelper.TryKillProcessTree(process);
+            ProcessTree.TryKill(process);
             throw;
         }
 
