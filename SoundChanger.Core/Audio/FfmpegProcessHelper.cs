@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using FFMpegCore;
 using SoundChanger.Core.Models;
 
@@ -13,8 +12,6 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 internal static class FfmpegProcessHelper
 {
-    public const int MaxStderrCaptureChars = 16_384;
-
     public static int ClampInternalChannels(int? channels) =>
         channels is > 0
             ? Math.Clamp(channels.Value, 1, MediaProbe.MaxInternalChannels)
@@ -91,53 +88,6 @@ internal static class FfmpegProcessHelper
         startInfo.ArgumentList.Add("0:a:0");
 
         return startInfo;
-    }
-
-    public static void TryKillProcessTree(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch
-        {
-            // Process may have exited concurrently.
-        }
-    }
-
-    public static async Task<string> DrainBoundedAsync(
-        StreamReader reader,
-        int maxChars = MaxStderrCaptureChars)
-    {
-        var buffer = new char[1024];
-        var captured = new StringBuilder(Math.Min(maxChars, 1024));
-
-        try
-        {
-            while (true)
-            {
-                var read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
-                if (read <= 0)
-                {
-                    break;
-                }
-
-                var remaining = maxChars - captured.Length;
-                if (remaining > 0)
-                {
-                    captured.Append(buffer, 0, Math.Min(read, remaining));
-                }
-            }
-        }
-        catch
-        {
-            // Ignore stream teardown errors when process is terminated.
-        }
-
-        return captured.ToString();
     }
 }
 

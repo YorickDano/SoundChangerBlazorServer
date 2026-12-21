@@ -150,7 +150,7 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
         await using var volumes = await ContainerVolumePair.CreateAsync(ct);
         await using var container = new SoundChangerContainerBuilder(imageName)
             .WithVolumes(volumes)
-            .WithHardenedRuntime("rw,size=32m,exec,nosuid,nodev")
+            .WithHardenedRuntime("rw,size=32m,noexec,nosuid,nodev")
             .WithContainerHealthcheckWait()
             .Build();
 

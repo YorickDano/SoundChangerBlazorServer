@@ -72,10 +72,11 @@ public sealed class ExternalToolsOptions
         return string.IsNullOrWhiteSpace(BinaryFolder) ? null : BinaryFolder.Trim();
     }
 
-    private static bool IsExplicitPath(string value) =>
-        Path.IsPathRooted(value)
-        || value.Contains(Path.DirectorySeparatorChar)
-        || value.Contains(Path.AltDirectorySeparatorChar);
+    internal static bool IsExplicitPath(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && (Path.IsPathRooted(value)
+            || value.Contains(Path.DirectorySeparatorChar)
+            || value.Contains(Path.AltDirectorySeparatorChar));
 
     private string ResolveToolPath(string? explicitOverride, string defaultBinaryName)
     {

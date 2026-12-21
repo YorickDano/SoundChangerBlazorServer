@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
@@ -9,21 +10,24 @@ using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
-using YoutubeDLSharp;
-using YoutubeDLSharp.Options;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
 public sealed class YoutubeDownloader : IYoutubeDownloader
 {
+    private static readonly JsonSerializerOptions PlaylistJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeSearchCache _searchCache;
     private readonly YoutubeQuotaBudget _quotaBudget;
     private readonly AudioJobScheduler _jobScheduler;
     private readonly YoutubeApiOptions _apiOptions;
     private readonly AudioLimitsOptions _limits;
-    private readonly string _ytDlpPath;
     private readonly string _ffmpegPath;
+    private readonly YtDlpRunner _ytDlp;
     private readonly ILogger<YoutubeDownloader> _logger;
 
     public YoutubeDownloader(
@@ -47,8 +51,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-        _ytDlpPath = externalTools.ResolveYtDlpPath(YoutubeDLSharp.Utils.YtDlpBinaryName);
-        _ffmpegPath = externalTools.ResolveFFmpegPath(YoutubeDLSharp.Utils.FfmpegBinaryName);
+        var ytDlpPath = externalTools.ResolveYtDlpPath(OperatingSystem.IsWindows() ? "yt-dlp.exe" : "yt-dlp");
+        _ffmpegPath = externalTools.ResolveFFmpegPath(OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg");
+        _ytDlp = new YtDlpRunner(ytDlpPath, _logger);
     }
 
     public async Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
@@ -78,27 +83,25 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
 
         try
         {
-            var youtubeDl = CreateYoutubeDl(workDir);
-            var overrides = YoutubeDownloadPolicy.BuildDownloadOptions(_limits);
+            var result = await _ytDlp.RunAsync(
+                YoutubeDownloadPolicy.BuildDownloadArguments(_limits, videoId, _ffmpegPath),
+                workDir,
+                cancellationToken).ConfigureAwait(false);
 
-            var result = await youtubeDl.RunAudioDownload(
-                YoutubeIds.VideoUrl(videoId),
-                AudioConversionFormat.Mp3,
-                cancellationToken,
-                overrideOptions: overrides).ConfigureAwait(false);
-
-            if (!result.Success || string.IsNullOrWhiteSpace(result.Data) || !File.Exists(result.Data))
+            var downloadedPath = TryGetPrintedFilePath(result.StandardOutput, workDir);
+            if (result.ExitCode != 0 || downloadedPath is null)
             {
                 _logger.LogWarning(
-                    "yt-dlp failed to download YouTube video '{VideoId}': {ErrorOutput}",
+                    "yt-dlp failed to download YouTube video '{VideoId}' (exit {ExitCode}): {ErrorOutput}",
                     videoId,
-                    FormatErrorOutput(result.ErrorOutput));
+                    result.ExitCode,
+                    FormatErrorOutput(result.StandardError));
                 throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
             }
 
             var finalPath = callerProvidedStaging
-                ? result.Data
-                : MoveToOutputDirectory(result.Data, outputDirectory);
+                ? downloadedPath
+                : MoveToOutputDirectory(downloadedPath, outputDirectory);
             return (video, finalPath);
         }
         finally
@@ -308,20 +311,14 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         string playlistId,
         CancellationToken cancellationToken)
     {
-        var playlistUrl = YoutubeIds.PlaylistUrl(playlistId);
-
         var result = await _jobScheduler.RunUnscopedAsync(
             AudioJobKind.Download,
             ct => AsyncTimeout.RunAsync(
                 _limits.DownloadTimeout,
-                timeoutCt =>
-                {
-                    var youtubeDl = CreateYoutubeDl(outputDirectory: null);
-                    return youtubeDl.RunVideoDataFetch(
-                        playlistUrl,
-                        timeoutCt,
-                        overrideOptions: YoutubeDownloadPolicy.BuildPlaylistOptions(_limits));
-                },
+                timeoutCt => _ytDlp.RunAsync(
+                    YoutubeDownloadPolicy.BuildPlaylistArguments(_limits, playlistId),
+                    Path.GetTempPath(),
+                    timeoutCt),
                 timeout =>
                 {
                     _logger.LogWarning(
@@ -333,29 +330,95 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 ct),
             cancellationToken).ConfigureAwait(false);
 
-        if (!result.Success || result.Data?.Entries is null)
+        var playlist = result.ExitCode == 0
+            ? MapPlaylistJson(playlistId, result.StandardOutput, _limits.MaxPlaylistItems)
+            : null;
+        if (playlist is null)
         {
             _logger.LogWarning(
-                "yt-dlp failed to fetch YouTube playlist '{PlaylistId}': {ErrorOutput}",
+                "yt-dlp failed to fetch YouTube playlist '{PlaylistId}' (exit {ExitCode}): {ErrorOutput}",
                 playlistId,
-                FormatErrorOutput(result.ErrorOutput));
+                result.ExitCode,
+                FormatErrorOutput(result.StandardError));
             throw new UserFacingException("Could not load that YouTube playlist. It may be private or unavailable.");
+        }
+
+        return playlist;
+    }
+
+    internal static string? TryGetPrintedFilePath(string stdout, string workDir)
+    {
+        if (string.IsNullOrWhiteSpace(stdout) || string.IsNullOrWhiteSpace(workDir))
+        {
+            return null;
+        }
+
+        string? lastLine = null;
+        foreach (var rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length > 0)
+            {
+                lastLine = trimmed;
+            }
+        }
+
+        if (lastLine is null)
+        {
+            return null;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(lastLine, workDir);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        return WorkspacePathGuard.IsWithinRoot(workDir, fullPath) && File.Exists(fullPath)
+            ? fullPath
+            : null;
+    }
+
+    internal static YoutubePlaylist? MapPlaylistJson(string playlistId, string json, int maxItems)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        YtDlpPlaylistJson? parsed;
+        try
+        {
+            parsed = JsonSerializer.Deserialize<YtDlpPlaylistJson>(json, PlaylistJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (parsed?.Entries is null)
+        {
+            return null;
         }
 
         return new YoutubePlaylist
         {
             Id = playlistId,
-            Title = result.Data.Title ?? string.Empty,
-            Url = playlistUrl,
-            ThumbnailUrl = result.Data.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
-            Videos = result.Data.Entries
-                .Where(x => YoutubeIds.IsValidVideoId(x.ID))
-                .Take(Math.Max(1, _limits.MaxPlaylistItems))
+            Title = parsed.Title ?? string.Empty,
+            Url = YoutubeIds.PlaylistUrl(playlistId),
+            ThumbnailUrl = parsed.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
+            Videos = parsed.Entries
+                .Where(x => x is not null && YoutubeIds.IsValidVideoId(x.Id))
+                .Take(Math.Max(1, maxItems))
                 .Select(x => new YoutubeVideo
                 {
-                    Id = x.ID,
+                    Id = x.Id!,
                     Title = x.Title ?? string.Empty,
-                    Url = YoutubeIds.VideoUrl(x.ID),
+                    Url = YoutubeIds.VideoUrl(x.Id!),
                     ThumbnailUrl = x.Thumbnails?.FirstOrDefault()?.Url ?? string.Empty,
                     ChannelTitle = x.Channel ?? x.Uploader ?? string.Empty
                 })
@@ -363,6 +426,20 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 .AsReadOnly()
         };
     }
+
+    internal sealed record YtDlpPlaylistJson(
+        string? Title,
+        IReadOnlyList<YtDlpThumbnailJson>? Thumbnails,
+        IReadOnlyList<YtDlpEntryJson>? Entries);
+
+    internal sealed record YtDlpEntryJson(
+        string? Id,
+        string? Title,
+        IReadOnlyList<YtDlpThumbnailJson>? Thumbnails,
+        string? Channel,
+        string? Uploader);
+
+    internal sealed record YtDlpThumbnailJson(string? Url);
 
     private static string MoveToOutputDirectory(string sourcePath, string outputDirectory)
     {
@@ -392,27 +469,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             && string.Equals(Path.GetFileName(parent), ".dl", StringComparison.OrdinalIgnoreCase);
     }
 
-    private YoutubeDL CreateYoutubeDl(string? outputDirectory)
-    {
-        var youtubeDl = new YoutubeDL
-        {
-            YoutubeDLPath = _ytDlpPath,
-            FFmpegPath = _ffmpegPath,
-            // Video IDs are unique, URL-safe and avoid collisions between
-            // tracks with identical titles.
-            OutputFileTemplate = "%(id)s.%(ext)s"
-        };
-
-        if (!string.IsNullOrWhiteSpace(outputDirectory))
-        {
-            youtubeDl.OutputFolder = outputDirectory;
-        }
-
-        return youtubeDl;
-    }
-
-    private static string FormatErrorOutput(string[]? errorOutput) =>
-        errorOutput is { Length: > 0 }
-            ? string.Join(" | ", errorOutput)
+    private static string FormatErrorOutput(string stderr) =>
+        !string.IsNullOrWhiteSpace(stderr)
+            ? stderr.Trim()
             : "No error output reported.";
 }

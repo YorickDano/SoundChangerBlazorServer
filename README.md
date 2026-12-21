@@ -29,7 +29,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 
 - **Backend:** .NET 11, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
 - **Audio:** NAudio.Core, SoundTouch.Net, FFMpegCore
-- **YouTube:** Google.Apis.YouTube.v3, YoutubeDLSharp (`yt-dlp`)
+- **YouTube:** Google.Apis.YouTube.v3, `yt-dlp` (direct process runner)
 - **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v5)
 - **UI:** Custom Sumi-e Ink Noir dark CSS design system (`main.css`), Web Audio real-time preview
 
@@ -111,7 +111,7 @@ Named Docker volumes persist `/app/DataProtectionKeys` and `/app/App_Data` acros
 
 ### Container hardening & upgrading existing volumes
 
-The container runs as the built-in non-root .NET app user (`$APP_UID`, UID/GID `1654`) without `curl` or `python3`. `docker-compose.yml` enables `read_only: true`, `no-new-privileges:true`, `cap_drop: ["ALL"]`, `restart: unless-stopped`, JSON log rotation (`10m` x `3`), and an executable `/tmp` `tmpfs` (`size=256m,exec,nosuid,nodev` — required because standalone onefile `yt-dlp` extracts itself to `/tmp` at runtime).
+The container runs as the built-in non-root .NET app user (`$APP_UID`, UID/GID `1654`) under `/usr/bin/tini` (PID 1 zombie reaper), with onedir `yt-dlp`, `quickjs` (`qjs`) as JS runtime for YouTube extraction, and without `curl` or `python3`. `docker-compose.yml` enables `read_only: true`, `no-new-privileges:true`, `cap_drop: ["ALL"]`, `restart: unless-stopped`, JSON log rotation (`10m` x `3`), and a non-executable `/tmp` `tmpfs` (`size=64m,noexec,nosuid,nodev` — onedir `yt-dlp` runs from `/opt/yt-dlp` without extracting to `/tmp`, and uploads stream directly to the workspace).
 
 If you are upgrading from an older root-owned deployment with existing Docker volumes, fix ownership once before starting the new image:
 
@@ -128,14 +128,14 @@ docker compose up -d --build
 
 ### Bumping the pinned `yt-dlp` version
 
-`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for both `yt-dlp_linux` (`amd64`) and `yt-dlp_linux_aarch64` (`arm64`) in a throwaway build stage. The build verifies the downloaded binary directly against the pinned `ARG` digest (`SHA2-256SUMS` is used only by humans when updating the pinned hashes):
+`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for the onedir archives `yt-dlp_linux.zip` (`amd64`) and `yt-dlp_linux_aarch64.zip` (`arm64`) in a throwaway build stage. The build verifies the downloaded archive directly against its pinned `ARG` digest (`SHA2-256SUMS` is used only by humans when updating the pinned hashes):
 
-1. Check the latest release tag on <https://github.com/yt-dlp/yt-dlp/releases> and fetch its `SHA2-256SUMS`:
+1. Check the latest `yt-dlp` release tag on <https://github.com/yt-dlp/yt-dlp/releases> and fetch its `SHA2-256SUMS`:
    ```bash
    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/<VERSION>/SHA2-256SUMS" \
-     | grep -E '  yt-dlp_linux(_aarch64)?$'
+     | grep -E '  yt-dlp_linux(_aarch64)?\.zip$'
    ```
-2. Update `ARG YTDLP_VERSION`, `ARG YTDLP_SHA256_AMD64`, and `ARG YTDLP_SHA256_ARM64` in `SoundChangerBlazorServer/Dockerfile`.
+2. Update `ARG YTDLP_VERSION`, `ARG YTDLP_ZIP_SHA256_AMD64`, and `ARG YTDLP_ZIP_SHA256_ARM64` in `SoundChangerBlazorServer/Dockerfile`.
 3. Rebuild and verify: `docker compose up --build` (or `docker buildx build --platform linux/amd64,linux/arm64 -f SoundChangerBlazorServer/Dockerfile .`).
 
 ## Project structure

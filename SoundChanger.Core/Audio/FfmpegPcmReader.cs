@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using NAudio.Wave;
 using SoundChanger.Core.Services;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Audio;
 
@@ -70,7 +71,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
 
         _cancellationRegistration = cancellationToken.Register(static state =>
         {
-            FfmpegProcessHelper.TryKillProcessTree((Process)state!);
+            ProcessTree.TryKill((Process)state!);
         }, _process);
     }
 
@@ -142,7 +143,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
             throw;
         }
 
-        var stderrTask = FfmpegProcessHelper.DrainBoundedAsync(process.StandardError);
+        var stderrTask = ProcessTree.DrainBoundedAsync(process.StandardError);
         var waveFormat = WaveFormat.CreateIeeeFloatWaveFormat(effectiveSampleRate, effectiveChannels);
 
         return new FfmpegPcmReader(
@@ -221,7 +222,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
     {
         if (_maxAllowedFrames is { } limitFrames && _decodedFrames > limitFrames)
         {
-            FfmpegProcessHelper.TryKillProcessTree(_process);
+            ProcessTree.TryKill(_process);
             var actual = TimeSpan.FromSeconds((double)_decodedFrames / WaveFormat.SampleRate);
             throw UserFacingException.TrackTooLong(actual, _maxDuration!.Value);
         }
@@ -233,7 +234,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
             var actualSeconds = (double)_decodedFrames / WaveFormat.SampleRate;
             if (actualSeconds > upperBoundSeconds)
             {
-                FfmpegProcessHelper.TryKillProcessTree(_process);
+                ProcessTree.TryKill(_process);
                 throw UserFacingException.UnreadableAudio();
             }
         }
@@ -245,7 +246,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
 
         if (!_process.WaitForExit(ProcessExitWaitMs))
         {
-            FfmpegProcessHelper.TryKillProcessTree(_process);
+            ProcessTree.TryKill(_process);
             _process.WaitForExit(1_000);
         }
 
@@ -325,7 +326,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
             // Early disposal (e.g. KeepSelection stopped at endFrame, or consumer failed) kills ffmpeg cleanly.
             if (!_process.HasExited)
             {
-                FfmpegProcessHelper.TryKillProcessTree(_process);
+                ProcessTree.TryKill(_process);
                 _process.WaitForExit(1_000);
             }
         }

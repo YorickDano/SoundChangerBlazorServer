@@ -8,6 +8,7 @@ using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 
 namespace SoundChanger.Tests.Infrastructure;
@@ -105,6 +106,82 @@ public class YoutubeDownloaderTests
 
         Assert.Equal(1, searchCalls);
         Assert.Equal(100, budget.UnitsUsedToday);
+    }
+
+    [Fact]
+    public void TryGetPrintedFilePath_RejectsPathOutsideWorkDir()
+    {
+        using var dir = new TestDirectory();
+        var workDir = dir.SubDirectory("work");
+        var outsideFile = dir.WriteBytes("x.mp3", [1, 2, 3]);
+        var insideFile = dir.WriteBytes(Path.Combine("work", "dQw4w9WgXcQ.mp3"), [1, 2, 3]);
+
+        Assert.Null(YoutubeDownloader.TryGetPrintedFilePath("../x.mp3\n", workDir));
+        Assert.Null(YoutubeDownloader.TryGetPrintedFilePath(outsideFile + "\n", workDir));
+        Assert.Null(YoutubeDownloader.TryGetPrintedFilePath(Path.Combine(workDir, "missing.mp3"), workDir));
+        Assert.Null(YoutubeDownloader.TryGetPrintedFilePath(string.Empty, workDir));
+
+        var accepted = YoutubeDownloader.TryGetPrintedFilePath("warning line\n" + insideFile + "\n", workDir);
+        Assert.Equal(Path.GetFullPath(insideFile), accepted);
+
+        var acceptedRelative = YoutubeDownloader.TryGetPrintedFilePath("dQw4w9WgXcQ.mp3\n", workDir);
+        Assert.Equal(Path.GetFullPath(insideFile), acceptedRelative);
+    }
+
+    [Fact]
+    public void MapPlaylistJson_MapsEntriesAndSkipsInvalidIds()
+    {
+        const string json = """
+            {
+              "title": "Synthwave Mix",
+              "thumbnails": [
+                { "url": "https://img.example/pl-1.jpg" },
+                { "url": "https://img.example/pl-2.jpg" }
+              ],
+              "entries": [
+                {
+                  "id": "dQw4w9WgXcQ",
+                  "title": "Track One",
+                  "thumbnails": [{ "url": "https://img.example/t1.jpg" }],
+                  "channel": "Artist Channel",
+                  "uploader": "Fallback Uploader"
+                },
+                {
+                  "id": "not-valid!",
+                  "title": "Corrupt Entry",
+                  "channel": "Bad"
+                },
+                {
+                  "id": "jNQXAC9IVRw",
+                  "title": "Track Two",
+                  "thumbnails": [{ "url": "https://img.example/t2.jpg" }],
+                  "uploader": "Uploader Only"
+                }
+              ]
+            }
+            """;
+
+        var playlist = YoutubeDownloader.MapPlaylistJson("PL9876543210", json, maxItems: 10);
+
+        Assert.NotNull(playlist);
+        Assert.Equal("PL9876543210", playlist.Id);
+        Assert.Equal("Synthwave Mix", playlist.Title);
+        Assert.Equal("https://www.youtube.com/playlist?list=PL9876543210", playlist.Url);
+        Assert.Equal("https://img.example/pl-1.jpg", playlist.ThumbnailUrl);
+        Assert.Equal(2, playlist.Videos.Count);
+
+        Assert.Equal("dQw4w9WgXcQ", playlist.Videos[0].Id);
+        Assert.Equal("Track One", playlist.Videos[0].Title);
+        Assert.Equal("https://img.example/t1.jpg", playlist.Videos[0].ThumbnailUrl);
+        Assert.Equal("Artist Channel", playlist.Videos[0].ChannelTitle);
+
+        Assert.Equal("jNQXAC9IVRw", playlist.Videos[1].Id);
+        Assert.Equal("Track Two", playlist.Videos[1].Title);
+        Assert.Equal("https://img.example/t2.jpg", playlist.Videos[1].ThumbnailUrl);
+        Assert.Equal("Uploader Only", playlist.Videos[1].ChannelTitle);
+
+        Assert.Null(YoutubeDownloader.MapPlaylistJson("PL9876543210", "{not json", maxItems: 10));
+        Assert.Null(YoutubeDownloader.MapPlaylistJson("PL9876543210", """{"title":"Empty"}""", maxItems: 10));
     }
 
     private static TestServiceContainer CreateContainer(

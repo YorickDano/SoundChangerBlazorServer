@@ -1,12 +1,14 @@
+using System.Globalization;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
-using YoutubeDLSharp.Options;
+using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Options;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
 /// Decides whether a YouTube video may be downloaded, based on metadata from
-/// the Data API, and builds belt-and-braces yt-dlp download options so limits
+/// the Data API, and builds belt-and-braces yt-dlp argument lists so limits
 /// are enforced even when upstream metadata is missing or stale.
 /// </summary>
 public static class YoutubeDownloadPolicy
@@ -14,39 +16,65 @@ public static class YoutubeDownloadPolicy
     public const int DefaultSocketTimeoutSeconds = 30;
 
     /// <summary>
-    /// Builds per-download yt-dlp <see cref="OptionSet"/> overrides enforcing
-    /// file size, duration, non-live, single-video, and socket timeout limits.
+    /// Builds per-download yt-dlp arguments enforcing file size, duration,
+    /// non-live, single-video, plugin-disabled, and socket timeout limits.
     /// </summary>
-    public static OptionSet BuildDownloadOptions(AudioLimitsOptions limits)
+    public static IReadOnlyList<string> BuildDownloadArguments(
+        AudioLimitsOptions limits,
+        string videoId,
+        string? ffmpegLocation)
     {
         ArgumentNullException.ThrowIfNull(limits);
+        ArgumentException.ThrowIfNullOrWhiteSpace(videoId);
 
         var maxFilesizeMb = Math.Max(1, (long)Math.Ceiling(limits.MaxDownloadBytes / (1024.0 * 1024.0)));
         var maxDurationSeconds = Math.Max(1, (int)Math.Floor(limits.MaxTrackDuration.TotalSeconds));
 
-        return new OptionSet
+        var args = new List<string>(26)
         {
-            MaxFilesize = $"{maxFilesizeMb}M",
-            MatchFilters = $"duration <=? {maxDurationSeconds} & !is_live",
-            NoPlaylist = true,
-            SocketTimeout = DefaultSocketTimeoutSeconds,
-            IgnoreConfig = true
+            "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-part", "--no-progress",
+            "--js-runtimes", "quickjs",
+            "--socket-timeout", DefaultSocketTimeoutSeconds.ToString(CultureInfo.InvariantCulture),
+            "--max-filesize", $"{maxFilesizeMb}M",
+            "--match-filters", $"duration <=? {maxDurationSeconds} & !is_live",
+            "-f", "bestaudio/best", "-x", "--audio-format", "mp3"
         };
+
+        // Pass --ffmpeg-location only for explicit filesystem paths; yt-dlp treats bare
+        // command names like "ffmpeg" as relative paths instead of searching PATH.
+        if (ExternalToolsOptions.IsExplicitPath(ffmpegLocation))
+        {
+            args.Add("--ffmpeg-location");
+            args.Add(ffmpegLocation!.Trim());
+        }
+
+        args.Add("-o");
+        args.Add("%(id)s.%(ext)s");
+        args.Add("--print");
+        args.Add("after_move:filepath");
+        args.Add("--");
+        args.Add(YoutubeIds.VideoUrl(videoId));
+
+        return args;
     }
 
     /// <summary>
-    /// Builds yt-dlp <see cref="OptionSet"/> overrides for playlist metadata fetches.
+    /// Builds yt-dlp arguments for playlist metadata fetches.
     /// </summary>
-    public static OptionSet BuildPlaylistOptions(AudioLimitsOptions limits)
+    public static IReadOnlyList<string> BuildPlaylistArguments(
+        AudioLimitsOptions limits,
+        string playlistId)
     {
         ArgumentNullException.ThrowIfNull(limits);
+        ArgumentException.ThrowIfNullOrWhiteSpace(playlistId);
 
-        return new OptionSet
-        {
-            SocketTimeout = DefaultSocketTimeoutSeconds,
-            PlaylistItems = $"1:{Math.Max(1, limits.MaxPlaylistItems)}",
-            IgnoreConfig = true
-        };
+        return
+        [
+            "--ignore-config", "--no-plugin-dirs",
+            "--socket-timeout", DefaultSocketTimeoutSeconds.ToString(CultureInfo.InvariantCulture),
+            "--flat-playlist", "--playlist-items", $"1:{Math.Max(1, limits.MaxPlaylistItems)}", "-J",
+            "--", YoutubeIds.PlaylistUrl(playlistId)
+        ];
     }
 
     /// <summary>

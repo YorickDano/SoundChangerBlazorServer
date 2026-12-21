@@ -18,42 +18,44 @@ RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
          -o /app/publish -p:UseAppHost=false \
          -p:EnableSourceControlManagerQueries=false -p:SourceRevisionId="${GIT_SHA}"
 
-# Stage 2: Download & verify pinned standalone yt-dlp binary for target architecture
+# Stage 2: Download & verify pinned onedir yt-dlp bundle for target architecture
 FROM --platform=${BUILDPLATFORM:-linux/amd64} mcr.microsoft.com/dotnet/sdk:11.0@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01 AS ytdlp
 ARG TARGETARCH
 ARG YTDLP_VERSION=2026.12.12
-ARG YTDLP_SHA256_AMD64=57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a
-ARG YTDLP_SHA256_ARM64=13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a
+ARG YTDLP_ZIP_SHA256_AMD64=37490532c844b62736f0625b355ef7af7f9006ffc7a7fcb51a4a0edd07294367
+ARG YTDLP_ZIP_SHA256_ARM64=e8d0d7891d24b558aa8d99bcd159b0bc9673c07c85c3fb3ba492df8ebae08d16
 
 RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-        amd64) asset="yt-dlp_linux"; expected_sha="${YTDLP_SHA256_AMD64}" ;; \
-        arm64) asset="yt-dlp_linux_aarch64"; expected_sha="${YTDLP_SHA256_ARM64}" ;; \
+        amd64) asset="yt-dlp_linux.zip"; exe="yt-dlp_linux"; expected_sha="${YTDLP_ZIP_SHA256_AMD64}" ;; \
+        arm64) asset="yt-dlp_linux_aarch64.zip"; exe="yt-dlp_linux_aarch64"; expected_sha="${YTDLP_ZIP_SHA256_ARM64}" ;; \
         *) echo "Unsupported TARGETARCH: ${arch}" >&2; exit 1 ;; \
     esac; \
-    base_url="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}"; \
-    curl -fsSL "${base_url}/${asset}" -o "/tmp/${asset}"; \
+    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${asset}" -o "/tmp/${asset}"; \
     echo "${expected_sha}  /tmp/${asset}" | sha256sum -c -; \
-    install -m 0755 "/tmp/${asset}" /yt-dlp
+    mkdir -p /opt/yt-dlp; \
+    unzip -q "/tmp/${asset}" -d /opt/yt-dlp; \
+    chmod 0755 "/opt/yt-dlp/${exe}"; \
+    ln -s "${exe}" /opt/yt-dlp/yt-dlp
 
 # Stage 3: Minimal non-root runtime
 FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:5cc5fe85eb117efd296c76547c44d24ff2aea1e90000a881f0a1c15748efda60 AS final
 
-# Install ffmpeg (with ffprobe); ca-certificates is already included in the aspnet base image.
-# python3 and curl are intentionally omitted; yt-dlp is copied as a verified standalone binary.
+# ffmpeg/ffprobe for audio, tini as PID 1 zombie reaper, quickjs (qjs) for yt-dlp JS challenges.
+# python3 and curl are intentionally omitted.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg tini quickjs \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ytdlp /yt-dlp /usr/local/bin/yt-dlp
-
 WORKDIR /app
+COPY --from=ytdlp /opt/yt-dlp /opt/yt-dlp
 COPY --from=build /app/publish .
-
-# Writable runtime dirs for the non-root app user ($APP_UID = 1654) and the curl-free healthcheck probe.
 COPY SoundChangerBlazorServer/docker/healthcheck.sh /usr/local/bin/healthcheck
+
 RUN chmod 0755 /usr/local/bin/healthcheck \
+    && ln -s /opt/yt-dlp/yt-dlp /usr/local/bin/yt-dlp \
     && mkdir -p /app/App_Data/Audio /app/DataProtectionKeys \
     && chown -R "$APP_UID:$APP_UID" /app/App_Data /app/DataProtectionKeys
 
@@ -61,7 +63,6 @@ ARG GIT_SHA=
 LABEL org.opencontainers.image.source="https://github.com/YorickDano/SoundChangerBlazorServer" \
       org.opencontainers.image.revision="${GIT_SHA}"
 
-# Keep user caches/home in /tmp so read_only rootfs + tmpfs /tmp works cleanly.
 ENV HOME=/tmp \
     XDG_CACHE_HOME=/tmp/.cache
 
@@ -71,4 +72,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/healthcheck"]
 
-ENTRYPOINT ["dotnet", "SoundChangerBlazorServer.dll"]
+ENTRYPOINT ["/usr/bin/tini", "--", "dotnet", "SoundChangerBlazorServer.dll"]

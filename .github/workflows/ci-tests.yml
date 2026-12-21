@@ -94,7 +94,7 @@ jobs:
         run: |
           docker run --rm \
             --read-only \
-            --tmpfs /tmp:size=256m,exec,nosuid,nodev \
+            --tmpfs /tmp:size=64m,noexec,nosuid,nodev \
             --security-opt no-new-privileges:true \
             --cap-drop ALL \
             --entrypoint /bin/bash \

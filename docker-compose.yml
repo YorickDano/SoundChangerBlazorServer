@@ -15,7 +15,7 @@ services:
       HttpsRedirection__Enabled: "false"   # TLS terminates at the proxy
     read_only: true
     tmpfs:
-      - /tmp:size=256m,exec,nosuid,nodev   # onefile yt-dlp unpacks here; see DEV-54
+      - /tmp:size=64m,noexec,nosuid,nodev   # onedir yt-dlp; uploads stream to workspace; /tmp holds only caches and .NET sockets
     mem_limit: 2g
     cpus: 2.0
     pids_limit: 256
