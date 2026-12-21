@@ -1,14 +1,21 @@
 services:
   soundchangerblazorserver:
-    image: ${DOCKER_REGISTRY-}soundchangerblazorserver
+    image: soundchanger:local
     build:
       context: .
       dockerfile: SoundChangerBlazorServer/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - path: .env          # git-ignored, see .env.example
+        required: false     # Compose >= 2.24
+    environment:            # wins over env_file
+      ASPNETCORE_ENVIRONMENT: Production
+      HttpsRedirection__Enabled: "false"   # TLS terminates at the proxy
     read_only: true
     tmpfs:
-      # PyInstaller standalone yt-dlp extracts to /tmp at runtime, so /tmp requires exec.
-      # Audio processing streams PCM over pipes (zero temp WAVs), so 256m is ample.
-      - /tmp:size=256m,exec,nosuid,nodev
+      - /tmp:size=256m,exec,nosuid,nodev   # onefile yt-dlp unpacks here; see DEV-54
     mem_limit: 2g
     cpus: 2.0
     pids_limit: 256
@@ -16,6 +23,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - dataprotection-keys:/app/DataProtectionKeys
       - app-data:/app/App_Data

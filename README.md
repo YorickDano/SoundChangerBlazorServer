@@ -83,10 +83,12 @@ Open `https://localhost:7242`.
 
 ## Run with Docker
 
-Default `docker compose` runs in `Production` mode and binds strictly to loopback (`127.0.0.1:8080`) for local use or behind a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel):
+`docker-compose.yml` is the single production Compose definition. It runs in `Production` mode, binds strictly to loopback (`127.0.0.1:8080`) for local use or behind a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel), enables `restart: unless-stopped` and JSON log rotation, disables in-app HTTPS redirection, and optionally loads secrets from an untracked `.env` file:
 
 ```bash
-docker compose up --build
+cp .env.example .env
+# Edit .env and uncomment/fill only the keys you need (never leave keys with empty values)
+docker compose up -d --build
 ```
 
 For local container development with `ASPNETCORE_ENVIRONMENT=Development` and detailed errors:
@@ -95,9 +97,10 @@ For local container development with `ASPNETCORE_ENVIRONMENT=Development` and de
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
-When hosting behind a reverse proxy, pass environment variables such as:
+When hosting behind a reverse proxy, uncomment and configure variables in `.env` such as:
 
 - `AllowedHosts=audio.example.com`
+  The Docker healthcheck probes `/health` over loopback with an empty `Host` header, so it works with any `AllowedHosts`. Never set `AllowedHosts` to `*` or leave it empty.
 - `ReverseProxy__Enabled=true`
 - `ReverseProxy__KnownProxies__0=172.18.0.2` (or `ReverseProxy__KnownNetworks__0=172.16.0.0/12`)
 - `Google__ClientId`, `Google__ClientSecret` (`Google__RedirectUri` is derived automatically from the forwarded host/scheme unless explicitly overridden)
@@ -108,7 +111,7 @@ Named Docker volumes persist `/app/DataProtectionKeys` and `/app/App_Data` acros
 
 ### Container hardening & upgrading existing volumes
 
-The container runs as the built-in non-root .NET app user (`$APP_UID`, UID/GID `1654`) without `curl` or `python3`. `docker-compose.yml` enables `read_only: true`, `no-new-privileges:true`, `cap_drop: ["ALL"]`, and an executable `/tmp` `tmpfs` (`size=1g,exec,nosuid,nodev` — required because standalone `yt-dlp` extracts itself to `/tmp` at runtime).
+The container runs as the built-in non-root .NET app user (`$APP_UID`, UID/GID `1654`) without `curl` or `python3`. `docker-compose.yml` enables `read_only: true`, `no-new-privileges:true`, `cap_drop: ["ALL"]`, `restart: unless-stopped`, JSON log rotation (`10m` x `3`), and an executable `/tmp` `tmpfs` (`size=256m,exec,nosuid,nodev` — required because standalone onefile `yt-dlp` extracts itself to `/tmp` at runtime).
 
 If you are upgrading from an older root-owned deployment with existing Docker volumes, fix ownership once before starting the new image:
 
@@ -125,7 +128,7 @@ docker compose up -d --build
 
 ### Bumping the pinned `yt-dlp` version
 
-`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact `SHA2-256SUMS` digests for both `yt-dlp_linux` (`amd64`) and `yt-dlp_linux_aarch64` (`arm64`) in a throwaway build stage:
+`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for both `yt-dlp_linux` (`amd64`) and `yt-dlp_linux_aarch64` (`arm64`) in a throwaway build stage. The build verifies the downloaded binary directly against the pinned `ARG` digest (`SHA2-256SUMS` is used only by humans when updating the pinned hashes):
 
 1. Check the latest release tag on <https://github.com/yt-dlp/yt-dlp/releases> and fetch its `SHA2-256SUMS`:
    ```bash
