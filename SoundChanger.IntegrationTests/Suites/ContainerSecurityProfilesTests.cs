@@ -72,6 +72,33 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
     }
 
     [Fact]
+    public async Task RestrictiveAllowedHostsProfile_HealthcheckSucceeds_WhileUnlistedHostIsRejected()
+    {
+        Assert.SkipUnless(
+            env.SupportsContainerControl,
+            "Custom container security profile tests require Testcontainers mode.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var imageName = await env.GetAppImageNameAsync(ct);
+
+        await using var container = new SoundChangerContainerBuilder(imageName)
+            .WithEnvironment("AllowedHosts", "audio.example.com")
+            .WithContainerHealthcheckWait()
+            .Build();
+
+        await container.StartAsync(ct);
+        await container.RunWithFailureLogsAsync(async () =>
+        {
+            var probe = await container.ExecAsync(["/usr/local/bin/healthcheck"], ct);
+            Assert.Equal(0, probe.ExitCode);
+
+            using var client = ContainerClientFactory.Create(container, handleCookies: false);
+            using var response = await client.GetAsync("/health", ct);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }, ct);
+    }
+
+    [Fact]
     public async Task ReverseProxyProfile_EnforcesNetworkAllowlistUsingForwardedClientIp()
     {
         Assert.SkipUnless(
@@ -162,7 +189,9 @@ public sealed class ContainerSecurityProfilesTests(IsolatedDockerFixture env)
                 test -z "$(find /tmp -maxdepth 1 -name 'soundchanger-*.wav')"
                 """;
 
-            var result = await container.ExecAsync(["/bin/bash", "-c", script, "--", probeBase64], ct);
+            var result = await container.ExecAsync(
+                ["/bin/bash", "-c", script.ReplaceLineEndings("\n"), "--", probeBase64],
+                ct);
             Assert.True(
                 result.ExitCode == 0,
                 $"Hardened app pipeline streaming export failed (exit {result.ExitCode}). STDOUT: {result.Stdout} STDERR: {result.Stderr}");

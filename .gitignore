@@ -381,3 +381,8 @@ FodyWeavers.xsd
 # Local config overrides that may contain real credentials
 SoundChangerBlazorServer/appsettings.Development.json
 SoundChangerBlazorServer/appsettings.Local.json
+
+# Docker Compose environment secrets
+.env
+.env.*
+!.env.example

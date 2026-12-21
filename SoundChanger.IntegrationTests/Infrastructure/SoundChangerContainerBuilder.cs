@@ -19,8 +19,7 @@ public sealed class SoundChangerContainerBuilder
     {
         ["ASPNETCORE_ENVIRONMENT"] = "Production",
         ["ASPNETCORE_HTTP_PORTS"] = ContainerHttpPort.ToString(),
-        ["HttpsRedirection__Enabled"] = "false",
-        ["AllowedHosts"] = "*"
+        ["HttpsRedirection__Enabled"] = "false"
     };
     private readonly List<(IVolume Volume, string ContainerPath)> _volumeMounts = [];
     private INetwork? _network;
@@ -165,7 +164,9 @@ public sealed class SoundChangerContainerBuilder
         builder = _useContainerHealthcheckWait
             ? builder.WithWaitStrategy(
                 Wait.ForUnixContainer()
-                    .UntilCommandIsCompleted("/usr/local/bin/healthcheck"))
+                    .UntilCommandIsCompleted(
+                        "/usr/local/bin/healthcheck",
+                        w => w.WithTimeout(TimeSpan.FromMinutes(1))))
             : builder.WithWaitStrategy(
                 Wait.ForUnixContainer()
                     .UntilHttpRequestIsSucceeded(r => r

@@ -54,6 +54,19 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
                 $"Expected /usr/local/bin/healthcheck to succeed, got exit {result.ExitCode}. STDERR: {result.Stderr}");
         });
 
+    [Fact]
+    public Task LinuxContainer_PublishesOnlyTargetRidNativeAssets() =>
+        RunContainerExecTestAsync(async ct =>
+        {
+            var result = await env.ExecInAppContainerAsync(
+                ["/bin/sh", "-c", "test \"$(find /app -name libe_sqlite3.so | wc -l)\" -eq 1"],
+                ct);
+
+            Assert.True(
+                result.ExitCode == 0,
+                $"Expected exactly one libe_sqlite3.so under /app, got exit {result.ExitCode}. STDOUT: {result.Stdout} STDERR: {result.Stderr}");
+        });
+
     private Task RunContainerExecTestAsync(Func<CancellationToken, Task> testBody)
     {
         var ct = TestContext.Current.CancellationToken;
