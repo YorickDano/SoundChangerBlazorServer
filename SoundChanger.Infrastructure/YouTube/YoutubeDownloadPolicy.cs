@@ -30,10 +30,9 @@ public static class YoutubeDownloadPolicy
         var maxFilesizeMb = Math.Max(1, (long)Math.Ceiling(limits.MaxDownloadBytes / (1024.0 * 1024.0)));
         var maxDurationSeconds = Math.Max(1, (int)Math.Floor(limits.MaxTrackDuration.TotalSeconds));
 
-        var args = new List<string>(26)
+        var args = new List<string>(24)
         {
             "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-part", "--no-progress",
-            "--js-runtimes", "quickjs",
             "--socket-timeout", DefaultSocketTimeoutSeconds.ToString(CultureInfo.InvariantCulture),
             "--max-filesize", $"{maxFilesizeMb}M",
             "--match-filters", $"duration <=? {maxDurationSeconds} & !is_live",

@@ -111,7 +111,7 @@ Named Docker volumes persist `/app/DataProtectionKeys` and `/app/App_Data` acros
 
 ### Container hardening & upgrading existing volumes
 
-The container runs as the built-in non-root .NET app user (`$APP_UID`, UID/GID `1654`) under `/usr/bin/tini` (PID 1 zombie reaper), with onedir `yt-dlp`, `quickjs` (`qjs`) as JS runtime for YouTube extraction, and without `curl` or `python3`. `docker-compose.yml` enables `read_only: true`, `no-new-privileges:true`, `cap_drop: ["ALL"]`, `restart: unless-stopped`, JSON log rotation (`10m` x `3`), and a non-executable `/tmp` `tmpfs` (`size=64m,noexec,nosuid,nodev` — onedir `yt-dlp` runs from `/opt/yt-dlp` without extracting to `/tmp`, and uploads stream directly to the workspace).
+The container runs as the built-in non-root .NET app user (`$APP_UID`, UID/GID `1654`) under `/usr/bin/tini` (PID 1 zombie reaper), with onedir `yt-dlp`, a digest-pinned `deno` JS runtime (`denoland/deno:bin-*`) for YouTube extraction, and without `curl` or `python3`. `docker-compose.yml` enables `read_only: true`, `no-new-privileges:true`, `cap_drop: ["ALL"]`, `restart: unless-stopped`, JSON log rotation (`10m` x `3`), and a non-executable `/tmp` `tmpfs` (`size=64m,noexec,nosuid,nodev` — onedir `yt-dlp` runs from `/opt/yt-dlp` without extracting to `/tmp`, and uploads stream directly to the workspace).
 
 If you are upgrading from an older root-owned deployment with existing Docker volumes, fix ownership once before starting the new image:
 

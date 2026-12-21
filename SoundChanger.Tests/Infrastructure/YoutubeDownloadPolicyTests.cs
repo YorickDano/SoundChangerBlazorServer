@@ -62,7 +62,6 @@ public class YoutubeDownloadPolicyTests
 
         AssertFlagValue(args, "--max-filesize", "200M");
         AssertFlagValue(args, "--match-filters", "duration <=? 1500 & !is_live");
-        AssertFlagValue(args, "--js-runtimes", "quickjs");
         AssertFlagValue(args, "--socket-timeout", YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds.ToString());
         AssertFlagValue(args, "--ffmpeg-location", "/usr/bin/ffmpeg");
         AssertFlagValue(args, "--print", "after_move:filepath");
