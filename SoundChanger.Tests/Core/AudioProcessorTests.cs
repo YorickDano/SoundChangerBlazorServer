@@ -88,7 +88,7 @@ public class AudioProcessorTests
         var input = AudioTestFiles.WriteWave(dir.RootPath, "s.wav", seconds: 1.0, sampleRate: 37_800);
         var output = dir.GetFilePath("out.mp3");
 
-        await AudioProcessor.ConvertToMp3Async(
+        var converted = await AudioProcessor.ConvertToMp3Async(
             input,
             output,
             bitrateKbps: 128,
@@ -98,6 +98,16 @@ public class AudioProcessorTests
 
         var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
         Assert.Equal(32_000, probed.SampleRateHz);
+        Assert.NotNull(converted);
+        Assert.Equal(32_000, converted.Value.SampleRateHz);
+        Assert.Equal(1, converted.Value.Channels);
+
+        var withoutKnownInfo = await AudioProcessor.ConvertToMp3Async(
+            input,
+            dir.GetFilePath("out-unknown.mp3"),
+            bitrateKbps: 128,
+            cancellationToken: ct);
+        Assert.Null(withoutKnownInfo);
     }
 
     [Fact]

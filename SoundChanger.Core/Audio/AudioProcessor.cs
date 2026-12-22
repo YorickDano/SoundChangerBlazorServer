@@ -67,7 +67,7 @@ public static class AudioProcessor
             cancellationToken);
     }
 
-    public static async Task<AudioMediaInfo> ConvertToMp3Async(
+    public static async Task<AudioMediaInfo?> ConvertToMp3Async(
         string inputPath,
         string outputPath,
         int bitrateKbps = AudioRanges.DefaultMp3BitrateKbps,
@@ -121,10 +121,12 @@ public static class AudioProcessor
                 throw new InvalidOperationException($"FFmpeg could not convert '{inputPath}' to MP3.");
             }
 
-            return new AudioMediaInfo(
-                processingOptions.KnownSourceInfo?.Duration ?? TimeSpan.Zero,
-                mp3SampleRate ?? processingOptions.KnownSourceInfo?.SampleRateHz ?? 0,
-                normalizedChannels);
+            return processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } known
+                ? new AudioMediaInfo(
+                    known.Duration,
+                    mp3SampleRate ?? known.SampleRateHz,
+                    normalizedChannels)
+                : null;
         }
         catch
         {
