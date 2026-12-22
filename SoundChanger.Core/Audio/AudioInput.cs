@@ -7,9 +7,10 @@ namespace SoundChanger.Core.Audio;
 /// <summary>
 /// Opens audio files for the NAudio.Core sample pipeline identically on every platform
 /// without writing temporary WAV files to disk.
-/// Standard uncompressed WAV and AIFF files (including WAVE_FORMAT_EXTENSIBLE PCM/IEEE float)
-/// are read directly in-process; all compressed or non-standard formats (MP3, OGG, FLAC, M4A,
-/// AIFC, ADPCM WAV, etc.) are streamed directly from FFmpeg as 32-bit IEEE float PCM over stdout.
+/// Standard uncompressed WAV and AIFF files (including WAVE_FORMAT_EXTENSIBLE PCM/IEEE float,
+/// ≤ 2 channels, 8–48 kHz) are read directly in-process; all compressed, multichannel, hi-res,
+/// or non-standard formats (MP3, OGG, FLAC, M4A, AIFC, ADPCM WAV, etc.) are streamed directly
+/// from FFmpeg as 32-bit IEEE float PCM over stdout.
 /// </summary>
 public sealed class AudioInput : ISampleProvider, IDisposable
 {
@@ -252,8 +253,9 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             return false;
         }
 
-        // FFmpeg and modern DAWs emit WAVE_FORMAT_EXTENSIBLE for >2 channels or >48 kHz;
-        // unwrap to its standard PCM/IEEE float WaveFormat so SampleChannel accepts it directly.
+        // FFmpeg and modern DAWs emit WAVE_FORMAT_EXTENSIBLE for formats like 24-bit stereo;
+        // unwrap to its standard PCM/IEEE float WaveFormat so SampleChannel accepts it directly
+        // (>2 channels and rates outside 8–48 kHz are routed to FFmpeg in TryGetDirectStandardFormat).
         IWaveProvider waveSource = ReferenceEquals(standardFormat, stream.WaveFormat)
             ? stream
             : new StandardWaveFormatProvider(stream, standardFormat!);
@@ -265,7 +267,9 @@ public sealed class AudioInput : ISampleProvider, IDisposable
     private static bool TryGetDirectStandardFormat(WaveFormat format, out WaveFormat? standardFormat)
     {
         standardFormat = null;
-        if (format.Channels <= 0 || format.SampleRate <= 0)
+        // Direct in-process path only for the internal format; everything else goes through FFmpeg (-ac <= 2, -ar 8–48 kHz).
+        if (format.Channels is <= 0 or > MediaProbe.MaxInternalChannels
+            || format.SampleRate is < MediaProbe.MinInternalSampleRateHz or > MediaProbe.MaxInternalSampleRateHz)
         {
             return false;
         }

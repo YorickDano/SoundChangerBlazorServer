@@ -1,3 +1,4 @@
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -523,5 +524,29 @@ public class AudioServiceTests
         Assert.Equal("dQw4w9WgXcQ_2", loaded.FileNameWithoutExtension);
         Assert.True(File.Exists(loaded.FullPath));
         Assert.Equal(1024, new FileInfo(userUpload.FullPath).Length);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ConvertToMp3Async_Source37800Hz_RecordsSnappedSampleRate()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var wavPath = AudioTestFiles.WriteWave(testWs.RootPath, "legacy37800.wav", seconds: 1.0, sampleRate: 37_800);
+        var source = testWs.AudioService.AddTrack(AudioFile.FromFilePath(wavPath, testWs.RootPath) with
+        {
+            Title = "Legacy",
+            Kind = AudioFileKind.Original,
+            Duration = TimeSpan.FromSeconds(1.0),
+            SampleRateHz = 37_800,
+            Channels = 1
+        });
+
+        var converted = await testWs.AudioService.ConvertToMp3Async(source.Id, ct);
+        var probed = await MediaProbe.ProbeOrThrowAsync(converted.FullPath, ct);
+
+        Assert.Equal(32_000, converted.SampleRateHz);
+        Assert.Equal(probed.SampleRateHz, converted.SampleRateHz);
     }
 }

@@ -12,6 +12,9 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 internal static class FfmpegProcessHelper
 {
+    /// <summary>Valid MPEG-1 / MPEG-2 / MPEG-2.5 Layer III sample rates, descending.</summary>
+    private static readonly int[] MpegSampleRates = [48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+
     public static int ClampInternalChannels(int? channels) =>
         channels is > 0
             ? Math.Clamp(channels.Value, 1, MediaProbe.MaxInternalChannels)
@@ -21,6 +24,46 @@ internal static class FfmpegProcessHelper
         sampleRateHz is > 0
             ? Math.Clamp(sampleRateHz.Value, MediaProbe.MinInternalSampleRateHz, MediaProbe.MaxInternalSampleRateHz)
             : null;
+
+    /// <summary>
+    /// Snaps a scaled target sample rate to the nearest valid MPEG Layer III rate
+    /// (at or below <paramref name="sourceSampleRateHz"/>) so LAME never inserts an
+    /// uncontrolled second resample stage.
+    /// </summary>
+    public static int SnapToMpegSampleRate(int targetSampleRateHz, int sourceSampleRateHz)
+    {
+        var ceiling = Math.Max(MediaProbe.MinInternalSampleRateHz, sourceSampleRateHz);
+        var clamped = Math.Clamp(targetSampleRateHz, MediaProbe.MinInternalSampleRateHz, ceiling);
+
+        var best = MediaProbe.MinInternalSampleRateHz;
+        var bestDistance = int.MaxValue;
+
+        foreach (var candidate in MpegSampleRates)
+        {
+            if (candidate > ceiling)
+            {
+                continue;
+            }
+
+            var distance = Math.Abs(candidate - clamped);
+            if (distance == 0)
+            {
+                return candidate;
+            }
+
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = candidate;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>Clamps to the internal 8–48 kHz range and snaps down to a libmp3lame-supported MPEG rate (never upsamples within 8–48 kHz).</summary>
+    public static int? ResolveMp3SampleRate(int? sampleRateHz) =>
+        ClampInternalSampleRate(sampleRateHz) is { } rate ? SnapToMpegSampleRate(rate, rate) : null;
 
     /// <summary>
     /// Computes an FFmpeg <c>-t</c> cap slightly above the permitted deviation / maxDuration

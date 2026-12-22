@@ -35,7 +35,8 @@ public static class MediaProbe
     /// <summary>
     /// Allowed FFmpeg audio decoder names. FFmpeg matches exact decoder names (wildcards are
     /// not expanded), so explicit PCM variants and both <c>mp3</c>/<c>mp3float</c> are listed
-    /// while all video, image, and subtitle decoders (h264, hevc, png, mjpeg, etc.) are blocked.
+    /// while video, image, and subtitle decoders (h264, hevc, png, mjpeg, etc.) are blocked
+    /// for decoding; cover-art image decoders are allowed for ffprobe only (see <see cref="ProbeArgs"/>).
     /// </summary>
     public const string AllowedCodecWhitelist =
         "mp3,mp3float,aac,aac_fixed,flac,vorbis,opus,libopus,alac," +
@@ -45,6 +46,16 @@ public static class MediaProbe
 
     public const string SafeInputArgs =
         $"-protocol_whitelist file -format_whitelist {AllowedFormatWhitelist} -codec_whitelist {AllowedCodecWhitelist}";
+
+    /// <summary>
+    /// Image decoders for embedded cover art (ID3v2 APIC, MP4 <c>covr</c>, FLAC PICTURE). ffprobe opens a decoder
+    /// for every stream, so these are allowed for probing only; ffmpeg decode uses <c>-vn -map 0:a:0</c> and never opens them.
+    /// </summary>
+    private const string CoverArtCodecs = "mjpeg,png,bmp";
+
+    /// <summary><see cref="SafeInputArgs"/> for ffprobe: same protocol/format whitelists, audio plus cover-art decoders.</summary>
+    internal const string ProbeArgs =
+        $"-protocol_whitelist file -format_whitelist {AllowedFormatWhitelist} -codec_whitelist {AllowedCodecWhitelist},{CoverArtCodecs}";
 
     public const int MaxInternalChannels = 2;
     public const int MaxInternalSampleRateHz = 48_000;
@@ -100,7 +111,7 @@ public static class MediaProbe
     /// <summary>
     /// Probes audio metadata asynchronously. Standard uncompressed WAV/AIFF headers are read
     /// directly in-process without decoding; compressed formats are probed via FFProbe with
-    /// <see cref="SafeInputArgs"/>. Returns <see langword="null"/> if the file cannot be probed
+    /// <see cref="ProbeArgs"/>. Returns <see langword="null"/> if the file cannot be probed
     /// or reports a non-positive duration (fail-closed; no full-file decode fallback).
     /// </summary>
     public static async Task<AudioMediaInfo?> ProbeAsync(
@@ -168,7 +179,7 @@ public static class MediaProbe
     }
 
     /// <summary>
-    /// Probes an untrusted upload with <see cref="SafeInputArgs"/> (ignoring filename extension),
+    /// Probes an untrusted upload with <see cref="ProbeArgs"/> (ignoring filename extension),
     /// requiring a valid duration and audio stream, and classifies whether the file can be kept
     /// directly as MP3/WAV or must be transcoded to MP3.
     /// </summary>
@@ -317,7 +328,7 @@ public static class MediaProbe
     internal static Task<IMediaAnalysis> AnalyseAsync(
         string path,
         CancellationToken cancellationToken = default) =>
-        FFProbe.AnalyseAsync(path, customArguments: SafeInputArgs, cancellationToken: cancellationToken);
+        FFProbe.AnalyseAsync(path, customArguments: ProbeArgs, cancellationToken: cancellationToken);
 
     internal static bool TryExtractMediaInfo(IMediaAnalysis? mediaInfo, out AudioMediaInfo result)
     {

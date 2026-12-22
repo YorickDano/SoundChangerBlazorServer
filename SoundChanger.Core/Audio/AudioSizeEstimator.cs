@@ -17,7 +17,6 @@ public static class AudioSizeEstimator
     public const long MaxSafeWavBytes = 3_800L * 1024 * 1024;
 
     private const int AssumedSampleRateHz = 48_000;
-    private const int AssumedChannels = 2;
     private const int Pcm16BytesPerSample = 2;
     private const int WavHeaderBytes = 44;
 
@@ -37,7 +36,7 @@ public static class AudioSizeEstimator
             return (long)(seconds * bitrate * 1000 / 8);
         }
 
-        var sourceRate = sampleRateHz is > 0 ? sampleRateHz.Value : AssumedSampleRateHz;
+        var sourceRate = FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) ?? AssumedSampleRateHz;
         var clampedQuality = Math.Clamp(quality, AudioRanges.MinQuality, AudioRanges.MaxQuality);
         var effectiveSampleRate = sourceRate;
         if (clampedQuality < 0.999)
@@ -50,7 +49,7 @@ public static class AudioSizeEstimator
             }
         }
 
-        var effectiveChannels = channels is > 0 ? channels.Value : AssumedChannels;
+        var effectiveChannels = FfmpegProcessHelper.ClampInternalChannels(channels);
         return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + WavHeaderBytes;
     }
 

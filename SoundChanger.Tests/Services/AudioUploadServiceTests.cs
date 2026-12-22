@@ -351,4 +351,68 @@ public class AudioUploadServiceTests
         Assert.True(File.Exists(stored.FullPath));
         Assert.Single(testWs.Files);
     }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_Mp3WithCoverArt_KeepsDirectlyWithoutReencoding()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var tempDir = new TestDirectory();
+        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            tempDir.RootPath,
+            "cover.mp3",
+            audioCodec: "libmp3lame",
+            imageCodec: "mjpeg",
+            forceFormat: null,
+            ct);
+        var mp3Bytes = await File.ReadAllBytesAsync(mp3Path, ct);
+
+        using var testWs = new TestWorkspace();
+        var uploads = new AudioUploadService();
+
+        var stored = await SaveAsync(
+            uploads,
+            testWs.UserWorkspace,
+            FakeBrowserFile.FromBytes("cover.mp3", mp3Bytes, "audio/mpeg"),
+            ct);
+
+        Assert.Equal(".mp3", stored.Extension);
+        Assert.Equal(mp3Bytes.Length, stored.SizeBytes);
+        Assert.Equal(mp3Bytes, await File.ReadAllBytesAsync(stored.FullPath, ct));
+        Assert.Single(testWs.AudioService.GetTracks());
+        Assert.Single(testWs.Files);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_FlacWithCoverArt_TranscodesToMp3()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var tempDir = new TestDirectory();
+        var flacPath = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            tempDir.RootPath,
+            "cover.flac",
+            audioCodec: "flac",
+            imageCodec: "png",
+            forceFormat: null,
+            ct);
+        var flacBytes = await File.ReadAllBytesAsync(flacPath, ct);
+
+        using var testWs = new TestWorkspace();
+        var uploads = new AudioUploadService();
+
+        var stored = await SaveAsync(
+            uploads,
+            testWs.UserWorkspace,
+            FakeBrowserFile.FromBytes("cover.flac", flacBytes, "audio/flac"),
+            ct);
+
+        Assert.Equal(".mp3", stored.Extension);
+        Assert.True(File.Exists(stored.FullPath));
+        Assert.InRange(stored.Duration.TotalSeconds, 0.85, 1.15);
+        Assert.Single(testWs.AudioService.GetTracks());
+        Assert.Single(testWs.Files);
+    }
 }

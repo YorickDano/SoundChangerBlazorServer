@@ -202,4 +202,47 @@ public class WaveformPeaksExtractorTests
 
         FfmpegTestHelpers.AssertNoNewTempWavs(tempWavsBefore);
     }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ExtractFromFileAsync_Mp3WithCoverArt_ReturnsPeaks()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            dir.RootPath,
+            "cover.mp3",
+            audioCodec: "libmp3lame",
+            imageCodec: "png",
+            forceFormat: null,
+            ct);
+
+        var peaks = await WaveformPeaksExtractor.ExtractFromFileAsync(mp3Path, cancellationToken: ct);
+
+        Assert.Equal(WaveformPeaksExtractor.DefaultBucketCount, peaks.Length);
+        Assert.Contains(peaks, b => b > 0);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ExtractFromFileAsync_SixChannelWav_UsesFfmpegPath()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var wavPath = AudioTestFiles.WritePcmWave(
+            dir.RootPath,
+            "surround51.wav",
+            seconds: 0.5,
+            sampleRate: 48_000,
+            channels: 6);
+
+        Assert.Null(AudioInput.OpenDirectForPeaksOrNull(wavPath, out _, ct));
+
+        var peaks = await WaveformPeaksExtractor.ExtractFromFileAsync(wavPath, cancellationToken: ct);
+
+        Assert.Equal(WaveformPeaksExtractor.DefaultBucketCount, peaks.Length);
+        Assert.Contains(peaks, b => b > 0);
+    }
 }

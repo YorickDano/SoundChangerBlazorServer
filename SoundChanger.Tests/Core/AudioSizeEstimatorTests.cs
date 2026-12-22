@@ -22,7 +22,7 @@ public class AudioSizeEstimatorTests
     }
 
     [Fact]
-    public void EstimateBytes_UsesExplicitSampleRateAndChannelsForWav()
+    public void EstimateBytes_ClampsWavEstimateToInternalFormat()
     {
         var duration = TimeSpan.FromSeconds(10);
 
@@ -32,9 +32,15 @@ public class AudioSizeEstimatorTests
             AudioOutputFormat.Wav,
             sampleRateHz: 96_000,
             channels: 6);
+        var mono22k = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Wav,
+            sampleRateHz: 22_050,
+            channels: 1);
 
         Assert.Equal(10L * 48_000 * 2 * 2 + 44, defaultStereo48k);
-        Assert.Equal(10L * 96_000 * 6 * 2 + 44, surround96k);
+        Assert.Equal(10L * 48_000 * 2 * 2 + 44, surround96k);
+        Assert.Equal(10L * 22_050 * 1 * 2 + 44, mono22k);
     }
 
     [Fact]

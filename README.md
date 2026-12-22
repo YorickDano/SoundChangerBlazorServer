@@ -13,7 +13,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 ## Features
 
 ### Audio processing
-- Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg)
+- Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg; embedded cover art is fine; files with standard video or subtitle tracks are rejected)
 - Real-time live preview for tempo, pitch, volume, and bass boost in the Studio player (Web Audio API + SoundTouch AudioWorklet)
 - Independent tempo and pitch export with SoundTouch
 - Volume, bass boost, quality (output sample rate), output format, and MP3 bitrate controls

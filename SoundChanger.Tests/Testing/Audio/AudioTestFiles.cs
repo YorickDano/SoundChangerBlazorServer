@@ -44,6 +44,41 @@ internal static class AudioTestFiles
         return path;
     }
 
+    public static string WritePcmWave(
+        string directory,
+        string name,
+        double seconds,
+        int sampleRate,
+        int channels,
+        int bitsPerSample = 16,
+        bool extensible = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(seconds);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
+
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name);
+        WaveFormat format = extensible
+            ? new WaveFormatExtensible(sampleRate, bitsPerSample, channels)
+            : new WaveFormat(sampleRate, bitsPerSample, channels);
+
+        var frameCount = (int)(sampleRate * seconds);
+        var samples = new float[frameCount * channels];
+        for (var frame = 0; frame < frameCount; frame++)
+        {
+            var value = (float)(0.25 * Math.Sin(2 * Math.PI * 440 * frame / sampleRate));
+            for (var ch = 0; ch < channels; ch++)
+            {
+                samples[frame * channels + ch] = value;
+            }
+        }
+
+        using var writer = new WaveFileWriter(path, format);
+        writer.WriteSamples(samples, 0, samples.Length);
+        return path;
+    }
+
     public static string WriteAiff(
         string directory,
         string name = "tone.aiff",
