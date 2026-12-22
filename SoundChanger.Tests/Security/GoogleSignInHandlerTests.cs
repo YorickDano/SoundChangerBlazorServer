@@ -50,6 +50,8 @@ public class GoogleSignInHandlerTests
 
         var userWs = harness.WorkspaceManager.Instance.GetOrCreate(WorkspaceKey.ForUser("google:123456"));
         Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Null(userWs.AdoptionNotice);
+        Assert.True(harness.WorkspaceManager.Instance.IsGuestKeyRevoked(guestKey));
         Assert.False(Directory.Exists(guestWs.RootPath));
         Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
 
@@ -203,6 +205,97 @@ public class GoogleSignInHandlerTests
         Assert.Equal(2, messages.Count(m => m.Level == Microsoft.Extensions.Logging.LogLevel.Warning));
         Assert.All(messages, m => Assert.DoesNotContain(deniedEmail, m.Message, StringComparison.OrdinalIgnoreCase));
         Assert.Contains(messages, m => m.Message.Contains("sha256=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task HandleCreatingTicketAsync_AdoptionThrows_StillSignsInAndDeletesGuestCookie()
+    {
+        var messages = new List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)>();
+        var logger = new RecordingLogger(messages);
+        var loggerFactory = Substitute.For<Microsoft.Extensions.Logging.ILoggerFactory>();
+        loggerFactory.CreateLogger(Arg.Any<string>()).Returns(logger);
+
+        var failingManager = Substitute.For<IUserWorkspaceManager>();
+        failingManager
+            .MoveGuestWorkspaceToUserAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<GuestAdoptionResult>>(_ => Task.FromException<GuestAdoptionResult>(new IOException("disk error")));
+
+        using var harness = new GoogleSignInTestHarness(
+            loggerFactory: loggerFactory,
+            workspaceManager: failingManager);
+
+        var httpContext = harness.CreateHttpContext();
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "555"),
+            new Claim(ClaimTypes.Email, "alice@example.com")
+        ], "Google");
+        var properties = new AuthenticationProperties();
+        properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = WorkspaceKey.CreateGuest();
+
+        var context = harness.CreateTicketContext(
+            httpContext,
+            identity,
+            """{"sub":"555","email_verified":true}""",
+            properties);
+
+        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+
+        Assert.Null(context.Result);
+        Assert.Equal("google:555", identity.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+        Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
+        Assert.Contains(messages, m => m.Level == Microsoft.Extensions.Logging.LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task HandleCreatingTicketAsync_BusyGuest_CompletesSignInWithDeferredAdoption()
+    {
+        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        using var harness = new GoogleSignInTestHarness(clock: clock);
+
+        var guestWs = harness.WorkspaceManager.CreateGuestWorkspace(out var guestKey);
+        harness.WorkspaceManager.AddTextFile(guestWs, "inflight.mp3", "guest-audio");
+        var reservation = guestWs.ReserveWrite(0, Path.Combine(guestWs.RootPath, "active.mp3"));
+
+        var httpContext = harness.CreateHttpContext();
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "777"),
+            new Claim(ClaimTypes.Email, "busy@example.com")
+        ], "Google");
+        var properties = new AuthenticationProperties();
+        properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = guestKey;
+
+        var context = harness.CreateTicketContext(
+            httpContext,
+            identity,
+            """{"sub":"777","email_verified":true}""",
+            properties);
+
+        try
+        {
+            await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+
+            Assert.Null(context.Result);
+            Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
+            Assert.True(harness.WorkspaceManager.Instance.TryGet(guestKey, out _));
+
+            var userWs = harness.WorkspaceManager.Instance.GetOrCreate(WorkspaceKey.ForUser("google:777"));
+            Assert.Equal(GuestAdoptionStatus.Deferred, userWs.AdoptionNotice?.Status);
+        }
+        finally
+        {
+            reservation.Dispose();
+        }
+
+        var pending = harness.WorkspaceManager.Instance.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pending;
+
+        var finalUserWs = harness.WorkspaceManager.Instance.GetOrCreate(WorkspaceKey.ForUser("google:777"));
+        Assert.Single(finalUserWs.AudioService.GetTracks());
+        Assert.Equal(GuestAdoptionStatus.Completed, finalUserWs.AdoptionNotice?.Status);
     }
 
     private sealed class RecordingLogger(List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> entries)

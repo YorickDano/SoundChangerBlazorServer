@@ -415,4 +415,18 @@ public class AudioUploadServiceTests
         Assert.Single(testWs.AudioService.GetTracks());
         Assert.Single(testWs.Files);
     }
+
+    [Fact]
+    public async Task SaveUploadAsync_SealedWorkspace_ThrowsWorkspaceMoving()
+    {
+        using var testWs = new TestWorkspace();
+        testWs.UserWorkspace.SealForAdoption();
+        var uploads = new AudioUploadService();
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            SaveAsync(uploads, testWs.UserWorkspace, FakeBrowserFile.FromBytes("song.mp3", 1024), TestContext.Current.CancellationToken));
+
+        Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
+        Assert.Empty(testWs.Files);
+    }
 }

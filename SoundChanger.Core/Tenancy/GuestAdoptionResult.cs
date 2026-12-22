@@ -1,36 +1,35 @@
 namespace SoundChanger.Core.Tenancy;
 
+public enum GuestAdoptionStatus
+{
+    NothingToAdopt,
+    Completed,
+    Deferred,
+    Failed
+}
+
 /// <summary>
 /// Summary of a guest-to-user workspace adoption during sign-in.
 /// </summary>
-public readonly record struct GuestAdoptionResult(
-    int FilesMoved,
-    int FilesDroppedForQuota,
-    long BytesDroppedForQuota)
+public sealed record GuestAdoptionResult(
+    GuestAdoptionStatus Status,
+    int FilesMoved = 0,
+    int FilesDroppedForQuota = 0,
+    long BytesDroppedForQuota = 0,
+    int FilesFailed = 0)
 {
-    private readonly Action? _notifyMoved;
+    public static GuestAdoptionResult Nothing { get; } = new(GuestAdoptionStatus.NothingToAdopt);
 
-    internal GuestAdoptionResult(
-        int filesMoved,
-        int filesDroppedForQuota,
-        long bytesDroppedForQuota,
-        Action? notifyMoved)
-        : this(filesMoved, filesDroppedForQuota, bytesDroppedForQuota)
-    {
-        _notifyMoved = notifyMoved;
-    }
+    public bool HasDataLoss => FilesDroppedForQuota > 0 || FilesFailed > 0;
+
+    public bool RequiresAttention =>
+        Status is GuestAdoptionStatus.Deferred or GuestAdoptionStatus.Failed || HasDataLoss;
+
+    internal Action? NotifyMovedCallback { get; init; }
 
     /// <summary>
     /// Notifies any remaining guest tabs that their workspace was adopted so they can
     /// reload cleanly after the sign-in response has written the new auth cookie.
     /// </summary>
-    public void NotifyMoved() => _notifyMoved?.Invoke();
-
-    public bool Equals(GuestAdoptionResult other) =>
-        FilesMoved == other.FilesMoved
-        && FilesDroppedForQuota == other.FilesDroppedForQuota
-        && BytesDroppedForQuota == other.BytesDroppedForQuota;
-
-    public override int GetHashCode() =>
-        HashCode.Combine(FilesMoved, FilesDroppedForQuota, BytesDroppedForQuota);
+    public void NotifyMoved() => NotifyMovedCallback?.Invoke();
 }

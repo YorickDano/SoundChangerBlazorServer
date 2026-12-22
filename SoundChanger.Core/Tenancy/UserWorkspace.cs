@@ -18,8 +18,10 @@ public sealed class UserWorkspace : IUserWorkspace
     private long _lastAccessedUtcTicks;
     private int _activeTabs;
     private int _closed;
+    private int _sealedForAdoption;
     private int _processingJobState;
     private int _downloadJobState;
+    private GuestAdoptionResult? _adoptionNotice;
 
     public UserWorkspace(
         string workspaceKey,
@@ -80,6 +82,12 @@ public sealed class UserWorkspace : IUserWorkspace
     public int ActiveTabs => Volatile.Read(ref _activeTabs);
 
     public bool IsClosed => Volatile.Read(ref _closed) != 0;
+
+    internal bool IsSealedForAdoption => Volatile.Read(ref _sealedForAdoption) != 0;
+
+    internal bool HasWorkInFlight => JobState != AudioJobState.Idle || HasReservedPaths;
+
+    public GuestAdoptionResult? AdoptionNotice => Volatile.Read(ref _adoptionNotice);
 
     public AudioLimitsOptions Limits { get; }
 
@@ -187,6 +195,75 @@ public sealed class UserWorkspace : IUserWorkspace
     }
 
     public void NotifyStorageChanged() => _storage.NotifyStorageChanged();
+
+    /// <summary>Entry gate for new user operations; in-flight work is not affected.</summary>
+    public void EnsureAcceptingNewWork()
+    {
+        EnsureOpen();
+        if (IsSealedForAdoption)
+        {
+            throw UserFacingException.WorkspaceMoving();
+        }
+    }
+
+    internal void SealForAdoption() => Interlocked.Exchange(ref _sealedForAdoption, 1);
+
+    internal void UnsealAfterFailedAdoption() => Interlocked.Exchange(ref _sealedForAdoption, 0);
+
+    internal void ApplyAdoptionNotice(GuestAdoptionResult result)
+    {
+        var sanitized = SanitizeAdoptionNotice(result)!;
+
+        while (true)
+        {
+            var current = Volatile.Read(ref _adoptionNotice);
+            GuestAdoptionResult? next;
+
+            if (sanitized.Status == GuestAdoptionStatus.NothingToAdopt)
+            {
+                if (current?.Status != GuestAdoptionStatus.Deferred)
+                {
+                    return;
+                }
+
+                next = null;
+            }
+            else if (sanitized.RequiresAttention)
+            {
+                next = sanitized;
+            }
+            else if (sanitized.FilesMoved > 0 && current?.Status == GuestAdoptionStatus.Deferred)
+            {
+                next = sanitized;
+            }
+            else
+            {
+                if (current is null)
+                {
+                    return;
+                }
+
+                next = null;
+            }
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _adoptionNotice, next, current), current))
+            {
+                NotifyStorageChanged();
+                return;
+            }
+        }
+    }
+
+    public void DismissAdoptionNotice()
+    {
+        Volatile.Write(ref _adoptionNotice, null);
+        NotifyStorageChanged();
+    }
+
+    private static GuestAdoptionResult? SanitizeAdoptionNotice(GuestAdoptionResult? notice) =>
+        notice is null || notice.NotifyMovedCallback is null
+            ? notice
+            : notice with { NotifyMovedCallback = null };
 
     public async Task<T> RunJobAsync<T>(
         AudioJobKind kind,

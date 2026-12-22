@@ -98,6 +98,7 @@ public sealed class AudioService : IAudioService
     {
         ArgumentNullException.ThrowIfNull(settings);
         var snapshot = settings.Normalized();
+        _workspace.EnsureAcceptingNewWork();
         var source = GetRequiredSource(sourceId);
 
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
@@ -166,6 +167,7 @@ public sealed class AudioService : IAudioService
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
 
+        _workspace.EnsureAcceptingNewWork();
         var source = GetRequiredSource(sourceId);
 
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
@@ -231,6 +233,7 @@ public sealed class AudioService : IAudioService
             _library.RemoveStale(cached.Id);
         }
 
+        _workspace.EnsureAcceptingNewWork();
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
 
         var sourceInfo = source.Duration > TimeSpan.Zero
@@ -327,6 +330,7 @@ public sealed class AudioService : IAudioService
 
     private async Task<AudioFile?> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
     {
+        _workspace.EnsureAcceptingNewWork();
         var reserveEstimate = _workspace.Limits.MaxDownloadBytes;
         _workspace.EnsureSpaceAvailable(reserveEstimate);
 

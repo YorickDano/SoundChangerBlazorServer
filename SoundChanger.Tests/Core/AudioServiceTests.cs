@@ -549,4 +549,20 @@ public class AudioServiceTests
         Assert.Equal(32_000, converted.SampleRateHz);
         Assert.Equal(probed.SampleRateHz, converted.SampleRateHz);
     }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_SealedWorkspace_ThrowsWorkspaceMoving()
+    {
+        using var workspace = new TestWorkspace();
+        var source = workspace.AddWaveTrack("source.wav", seconds: 1.0, title: "Source");
+        workspace.UserWorkspace.SealForAdoption();
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            workspace.AudioService.ApplyEffectsAsync(
+                source.Id,
+                TestAudioData.WavEffects(tempo: 1.1),
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
+    }
 }

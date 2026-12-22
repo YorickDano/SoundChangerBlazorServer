@@ -43,6 +43,7 @@ public sealed class AudioUploadService
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         ArgumentNullException.ThrowIfNull(contentStream);
+        workspace.EnsureAcceptingNewWork();
 
         // Check declared size up front for a friendly error; ReserveWrite prevents
         // concurrent uploads from racing past the quota, and WriteUploadedFileWithReservationAsync enforces

@@ -99,10 +99,21 @@ public static class GoogleSignInHandler
             var workspaceManager = context.HttpContext.RequestServices
                 .GetRequiredService<IUserWorkspaceManager>();
 
-            var adoption = await workspaceManager.MoveGuestWorkspaceToUserAsync(
-                guestWorkspaceKey!,
-                userWorkspaceKey,
-                cancellationToken).ConfigureAwait(false);
+            GuestAdoptionResult adoption;
+            var adoptionThrew = false;
+            try
+            {
+                adoption = await workspaceManager.MoveGuestWorkspaceToUserAsync(
+                    guestWorkspaceKey!,
+                    userWorkspaceKey,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                adoptionThrew = true;
+                logger?.LogError(ex, "Guest workspace adoption failed; continuing sign-in.");
+                adoption = new GuestAdoptionResult(GuestAdoptionStatus.Failed);
+            }
 
             // Notify other guest tabs only after ASP.NET Core finishes SignInAsync and flushes
             // Set-Cookie headers (sc_auth + sc_ws delete) so reloaded tabs pick up the new identity.
@@ -112,18 +123,20 @@ public static class GoogleSignInHandler
                 return Task.CompletedTask;
             });
 
-            if (adoption.FilesDroppedForQuota > 0)
+            if (!adoptionThrew && adoption.RequiresAttention)
             {
                 logger?.LogInformation(
-                    "Guest workspace adoption dropped {DroppedFiles} file(s) ({DroppedMegabytes:F2} MB) due to user storage quota; moved {MovedFiles} file(s).",
+                    "Guest workspace adoption finished with status {Status}: moved {MovedFiles} file(s), dropped {DroppedFiles} file(s) ({DroppedMegabytes:F2} MB) for quota, failed {FailedFiles} file(s).",
+                    adoption.Status,
+                    adoption.FilesMoved,
                     adoption.FilesDroppedForQuota,
                     Format.Megabytes(adoption.BytesDroppedForQuota),
-                    adoption.FilesMoved);
+                    adoption.FilesFailed);
             }
         }
 
-        // Always delete sc_ws on sign-in so the browser cleanly switches to sc_auth
-        // even if the Google challenge did not originate via /auth/google/login.
+        // Always delete sc_ws on sign-in: adoption is tracked server-side by guest key,
+        // so the browser no longer needs sc_ws and cleanly switches to sc_auth.
         var isDevelopment = context.HttpContext.RequestServices
             .GetService<IHostEnvironment>()?.IsDevelopment() == true;
         GuestWorkspaceCookie.Delete(context.HttpContext, isDevelopment);

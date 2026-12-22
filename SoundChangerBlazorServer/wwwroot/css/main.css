@@ -3926,7 +3926,8 @@ audio {
 }
 
 .workspace-cookie-banner,
-.job-queue-banner {
+.job-queue-banner,
+.adoption-notice-banner {
     width: 100%;
     max-width: 1340px;
     margin: 0.75rem auto 0;
@@ -3938,14 +3939,29 @@ audio {
     text-align: center;
 }
 
-.workspace-cookie-banner {
+.workspace-cookie-banner,
+.adoption-notice-banner--error {
     background: var(--crimson-14);
     border-color: rgba(214, 40, 40, 0.35);
 }
 
-.job-queue-banner {
+.job-queue-banner,
+.adoption-notice-banner--warning {
     background: rgba(214, 170, 40, 0.12);
     border-color: rgba(214, 170, 40, 0.35);
+}
+
+.adoption-notice-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.adoption-notice-banner--info {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.16);
 }
 
 .yt-connected-actions {

@@ -93,6 +93,14 @@
         </div>
     }
 
+    @if (AdoptionNoticeFormatter.FormatBanner(Workspace.AdoptionNotice) is { } adoptionBanner)
+    {
+        <div class="adoption-notice-banner @adoptionBanner.CssModifier" role="status" aria-live="polite">
+            <span>@adoptionBanner.Text</span>
+            <button type="button" class="btn btn-ghost btn-xs" @onclick="Workspace.DismissAdoptionNotice">Dismiss</button>
+        </div>
+    }
+
     <main class="app-main">
         @Body
     </main>

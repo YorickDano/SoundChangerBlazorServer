@@ -14,6 +14,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
     private const int KeyLockStripeCount = 64;
     private const string TombstoneMarker = ".deleting-";
+    private const int ForcedAdoptionAttempts = 30;
+    private static readonly TimeSpan AdoptionPollInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DefaultGuestRevocationTtl = TimeSpan.FromDays(7);
     public const string UnknownClientIpKey = "unknown";
 
@@ -24,7 +26,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _activeMigrationTombstones = new(PathComparer);
+    private readonly ConcurrentDictionary<string, string> _preservedFailedTombstones = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _revokedGuestKeys = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _adoptionsInProgress = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task> _pendingAdoptions = new(StringComparer.Ordinal);
     private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
     private readonly Lock _globalCapacityLock = new();
     private readonly Lock _guestCreationLock = new();
@@ -186,6 +191,19 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return fullPath;
     }
 
+    private enum AdoptionAttemptStatus
+    {
+        Completed,
+        AlreadyInProgress,
+        RetryLater
+    }
+
+    internal TimeSpan AdoptionMaxWait =>
+        2 * (_limits.DownloadTimeout > _limits.ProcessingTimeout ? _limits.DownloadTimeout : _limits.ProcessingTimeout);
+
+    internal Task? GetPendingAdoptionTask(string guestKey) =>
+        _pendingAdoptions.TryGetValue(guestKey, out var task) ? task : null;
+
     public Task<GuestAdoptionResult> MoveGuestWorkspaceToUserAsync(
         string guestWorkspaceKey,
         string userWorkspaceKey,
@@ -193,7 +211,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     {
         if (!WorkspaceKey.IsValid(guestWorkspaceKey) || !WorkspaceKey.IsGuest(guestWorkspaceKey))
         {
-            return Task.FromResult(default(GuestAdoptionResult));
+            return Task.FromResult(GuestAdoptionResult.Nothing);
         }
 
         if (!WorkspaceKey.IsValid(userWorkspaceKey) || !WorkspaceKey.IsUser(userWorkspaceKey))
@@ -205,98 +223,332 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var guestRootPath = Path.Combine(_baseRootPath, guestWorkspaceKey);
+            // If another sign-in already claimed deferred adoption for this guest, do not steal
+            // the guest during the poll interval or set a competing Deferred banner.
+            if (_pendingAdoptions.ContainsKey(guestWorkspaceKey))
+            {
+                return new GuestAdoptionResult(GuestAdoptionStatus.Deferred);
+            }
+
+            var (attemptStatus, immediate) = TryAdoptNow(guestWorkspaceKey, userWorkspaceKey, force: false);
+            if (attemptStatus == AdoptionAttemptStatus.Completed)
+            {
+                var completed = immediate!;
+                ApplyAdoptionNotice(userWorkspaceKey, completed);
+                return completed;
+            }
+
+            var deferred = new GuestAdoptionResult(GuestAdoptionStatus.Deferred);
+            if (attemptStatus == AdoptionAttemptStatus.AlreadyInProgress)
+            {
+                return deferred;
+            }
+
+            // Claim the pending slot and publish the Deferred notice BEFORE starting the
+            // polling loop so deferred completion always observes Deferred and a second
+            // racing account cannot get a stuck Deferred banner.
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_pendingAdoptions.TryAdd(guestWorkspaceKey, completion.Task))
+            {
+                try
+                {
+                    ApplyAdoptionNotice(userWorkspaceKey, deferred);
+                    _ = RunDeferredAdoptionAsync(guestWorkspaceKey, userWorkspaceKey, completion);
+                }
+                catch
+                {
+                    _pendingAdoptions.TryRemove(guestWorkspaceKey, out _);
+                    completion.TrySetResult();
+                    throw;
+                }
+            }
+
+            return deferred;
+        }, CancellationToken.None);
+    }
+
+    private (AdoptionAttemptStatus Status, GuestAdoptionResult? Result) TryAdoptNow(
+        string guestKey,
+        string userKey,
+        bool force)
+    {
+        if (!_adoptionsInProgress.TryAdd(guestKey, 0))
+        {
+            return (AdoptionAttemptStatus.AlreadyInProgress, null);
+        }
+
+        try
+        {
+            var guestRootPath = Path.Combine(_baseRootPath, guestKey);
             UserWorkspace? guestWorkspace;
             IReadOnlyList<AudioFile> guestSnapshot = [];
-            string? migrationSourceRoot = null;
-            var detachedToTombstone = false;
+            string? tombstone = null;
 
-            // Keep key lock scope strictly O(1): check busy state, detach workspace, close, and rename directory.
-            // All file moves/copies, track import, and tombstone deletion happen outside locks (CORE-06).
-            var guestLock = GetKeyLock(guestWorkspaceKey);
+            // Keep key lock scope strictly O(1): seal guest, verify idle state, snapshot library,
+            // and rename directory to a tracked tombstone. Close/revoke happens only after migration succeeds.
+            var guestLock = GetKeyLock(guestKey);
             lock (guestLock)
             {
-                if (_workspaces.TryGetValue(guestWorkspaceKey, out guestWorkspace)
-                    && IsBusyForEviction(guestWorkspace))
+                var hasWorkspace = _workspaces.TryGetValue(guestKey, out guestWorkspace);
+                var hasPreservedTombstone = _preservedFailedTombstones.TryGetValue(guestKey, out var existingTombstone);
+                var dirExists = Directory.Exists(guestRootPath);
+
+                if (!hasWorkspace && !dirExists && !hasPreservedTombstone)
                 {
-                    CoreDiagnostics.Warn(
-                        $"Skipped adopting guest workspace '{guestWorkspaceKey}' because a job or write reservation is still active.");
-                    return default;
+                    return (AdoptionAttemptStatus.Completed, GuestAdoptionResult.Nothing);
                 }
 
-                _workspaces.TryRemove(guestWorkspaceKey, out guestWorkspace);
-                _revokedGuestKeys[guestWorkspaceKey] = _timeProvider.GetUtcNow().Add(GetGuestRevocationTtl());
                 if (guestWorkspace is not null)
                 {
+                    guestWorkspace.SealForAdoption();
+                    if (!force && guestWorkspace.HasWorkInFlight)
+                    {
+                        return (AdoptionAttemptStatus.RetryLater, null);
+                    }
+
                     guestSnapshot = guestWorkspace.Library.Snapshot();
-                    guestWorkspace.Close();
                 }
 
-                if (Directory.Exists(guestRootPath))
+                if (hasPreservedTombstone && existingTombstone is not null)
+                {
+                    // Reuse a tombstone left behind by a failed rollback rather than reporting
+                    // false completion with zero files.
+                    tombstone = existingTombstone;
+                }
+                else if (dirExists)
                 {
                     // Track the tombstone path BEFORE Directory.Move so concurrent orphan cleanup
                     // can never see an untracked tombstone and delete it mid-migration.
-                    var tombstone = TryMoveToActiveMigrationTombstone(guestRootPath);
-                    if (tombstone is not null)
+                    tombstone = TryMoveToActiveMigrationTombstone(guestRootPath);
+                    if (tombstone is null)
                     {
-                        migrationSourceRoot = tombstone;
-                        detachedToTombstone = true;
-                    }
-                    else
-                    {
-                        migrationSourceRoot = guestRootPath;
+                        return (AdoptionAttemptStatus.RetryLater, null);
                     }
                 }
             }
 
-            Action? notifyMoved = guestWorkspace is not null ? guestWorkspace.NotifyMoved : null;
             var userTracksToImport = guestSnapshot
                 .Where(static t => t.Kind != AudioFileKind.Converted)
                 .ToList();
 
+            var movedTrackIds = new List<int>();
+            GuestAdoptionResult migrationResult;
+
             try
             {
-                if (userTracksToImport.Count == 0)
+                if (userTracksToImport.Count > 0)
                 {
-                    return new GuestAdoptionResult(0, 0, 0, notifyMoved);
+                    var userWorkspace = (UserWorkspace)GetOrCreate(userKey);
+                    userWorkspace.MarkActive();
+
+                    migrationResult = MoveGuestContentsIntoUserWorkspace(
+                        userTracksToImport,
+                        tombstone,
+                        userWorkspace,
+                        movedTrackIds);
+                    userWorkspace.NotifyStorageChanged();
                 }
-
-                // Past the point of no return: finish local file moves and ImportTracks without
-                // aborting mid-loop so a browser disconnect never orphans files or drops tracks.
-                var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
-                userWorkspace.MarkActive();
-
-                var result = MoveGuestContentsIntoUserWorkspace(
-                    userTracksToImport,
-                    migrationSourceRoot,
-                    userWorkspace);
-                userWorkspace.NotifyStorageChanged();
-                return new GuestAdoptionResult(
-                    result.FilesMoved,
-                    result.FilesDroppedForQuota,
-                    result.BytesDroppedForQuota,
-                    notifyMoved);
+                else
+                {
+                    migrationResult = guestWorkspace is not null
+                        ? new GuestAdoptionResult(GuestAdoptionStatus.Completed)
+                        : GuestAdoptionResult.Nothing;
+                }
             }
-            finally
+            catch (Exception ex)
             {
-                // Always clean up the detached/revoked guest directory, even if migration
-                // failed partway through, so leftover files cannot linger on disk.
+                CoreDiagnostics.Warn(
+                    $"Guest workspace adoption failed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.Message}",
+                    ex);
+                RestoreFailedAdoption(guestKey, guestRootPath, guestWorkspace, tombstone, movedTrackIds);
+                return (AdoptionAttemptStatus.RetryLater, null);
+            }
+
+            lock (guestLock)
+            {
+                _workspaces.TryRemove(guestKey, out var removed);
+                _revokedGuestKeys[guestKey] = _timeProvider.GetUtcNow().Add(GetGuestRevocationTtl());
+                (removed ?? guestWorkspace)?.Close();
+            }
+
+            if (tombstone is not null)
+            {
                 try
                 {
-                    if (migrationSourceRoot is not null)
-                    {
-                        TryDeleteDirectory(migrationSourceRoot);
-                    }
+                    TryDeleteDirectory(tombstone);
                 }
                 finally
                 {
-                    if (detachedToTombstone && migrationSourceRoot is not null)
-                    {
-                        _activeMigrationTombstones.TryRemove(Path.GetFullPath(migrationSourceRoot), out _);
-                    }
+                    _preservedFailedTombstones.TryRemove(guestKey, out _);
+                    _activeMigrationTombstones.TryRemove(Path.GetFullPath(tombstone), out _);
                 }
             }
-        }, CancellationToken.None);
+
+            var notifyMoved = guestWorkspace is not null ? guestWorkspace.NotifyMoved : (Action?)null;
+            return (AdoptionAttemptStatus.Completed, migrationResult with { NotifyMovedCallback = notifyMoved });
+        }
+        finally
+        {
+            _adoptionsInProgress.TryRemove(guestKey, out _);
+        }
+    }
+
+    private async Task RunDeferredAdoptionAsync(
+        string guestKey,
+        string userKey,
+        TaskCompletionSource completion)
+    {
+        try
+        {
+            var deadline = _timeProvider.GetUtcNow() + AdoptionMaxWait;
+            var forcedAttempts = 0;
+
+            while (true)
+            {
+                await Task.Delay(AdoptionPollInterval, _timeProvider).ConfigureAwait(false);
+
+                var force = _timeProvider.GetUtcNow() >= deadline;
+                var (attemptStatus, result) = await Task.Run(() => TryAdoptNow(guestKey, userKey, force))
+                    .ConfigureAwait(false);
+                if (attemptStatus == AdoptionAttemptStatus.Completed)
+                {
+                    var completed = result!;
+                    ApplyAdoptionNotice(userKey, completed);
+                    // Auth cookie was already written during sign-in; notify remaining guest tabs now.
+                    completed.NotifyMoved();
+                    return;
+                }
+
+                if (force && ++forcedAttempts >= ForcedAdoptionAttempts)
+                {
+                    GiveUpAdoption(guestKey, userKey, $"after {ForcedAdoptionAttempts} forced attempts");
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreDiagnostics.Warn(
+                $"Deferred guest adoption crashed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.Message}",
+                ex);
+            try
+            {
+                GiveUpAdoption(guestKey, userKey, "after an unexpected error");
+            }
+            catch (Exception giveUpEx)
+            {
+                CoreDiagnostics.Warn(
+                    $"Failed to clean up after deferred adoption crash ({LogRedaction.Summarize(guestKey)}): {giveUpEx.Message}",
+                    giveUpEx);
+            }
+        }
+        finally
+        {
+            _pendingAdoptions.TryRemove(guestKey, out _);
+            completion.TrySetResult();
+        }
+    }
+
+    private void RestoreFailedAdoption(
+        string guestKey,
+        string guestRootPath,
+        UserWorkspace? guestWorkspace,
+        string? tombstone,
+        List<int> movedTrackIds)
+    {
+        if (tombstone is not null)
+        {
+            var fullTombstone = Path.GetFullPath(tombstone);
+            var guestLock = GetKeyLock(guestKey);
+            lock (guestLock)
+            {
+                TryRestoreTombstoneDirectory(tombstone, guestRootPath, guestKey, context: null);
+
+                // Keep the tombstone tracked by guestKey if rollback rename failed so orphan cleanup
+                // cannot delete unmigrated files and the next retry can pick it up in O(1).
+                if (!Directory.Exists(tombstone))
+                {
+                    _preservedFailedTombstones.TryRemove(guestKey, out _);
+                    _activeMigrationTombstones.TryRemove(fullTombstone, out _);
+                }
+                else
+                {
+                    _preservedFailedTombstones[guestKey] = fullTombstone;
+                }
+            }
+        }
+
+        if (guestWorkspace is not null && movedTrackIds.Count > 0)
+        {
+            foreach (var trackId in movedTrackIds)
+            {
+                guestWorkspace.Library.RemoveStale(trackId);
+            }
+        }
+    }
+
+    private void GiveUpAdoption(string guestKey, string userKey, string reason)
+    {
+        var guestRootPath = Path.Combine(_baseRootPath, guestKey);
+        var guestLock = GetKeyLock(guestKey);
+        lock (guestLock)
+        {
+            if (_workspaces.TryGetValue(guestKey, out var guest))
+            {
+                guest.UnsealAfterFailedAdoption();
+            }
+
+            if (_preservedFailedTombstones.TryRemove(guestKey, out var strandedTombstone))
+            {
+                TryRestoreTombstoneDirectory(strandedTombstone, guestRootPath, guestKey, context: "on give-up");
+
+                // Always release tracking on give-up so orphan cleanup can reclaim disk space if restore failed.
+                _activeMigrationTombstones.TryRemove(strandedTombstone, out _);
+            }
+        }
+
+        ApplyAdoptionNotice(userKey, new GuestAdoptionResult(GuestAdoptionStatus.Failed));
+        CoreDiagnostics.Warn(
+            $"Gave up adopting guest workspace ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}) {reason}.");
+    }
+
+    private static void TryRestoreTombstoneDirectory(
+        string tombstonePath,
+        string guestRootPath,
+        string guestKey,
+        string? context)
+    {
+        if (!Directory.Exists(tombstonePath) || Directory.Exists(guestRootPath))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.Move(tombstonePath, guestRootPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            var suffix = string.IsNullOrEmpty(context) ? string.Empty : $" {context}";
+            CoreDiagnostics.Warn(
+                $"Could not restore guest workspace directory{suffix} ({LogRedaction.Summarize(guestKey)}): {ex.Message}",
+                ex);
+        }
+    }
+
+    private void ApplyAdoptionNotice(string userWorkspaceKey, GuestAdoptionResult result)
+    {
+        if (result.RequiresAttention)
+        {
+            var userWorkspace = (UserWorkspace)GetOrCreate(userWorkspaceKey);
+            userWorkspace.ApplyAdoptionNotice(result);
+            return;
+        }
+
+        if (_workspaces.TryGetValue(userWorkspaceKey, out var existingUserWorkspace))
+        {
+            existingUserWorkspace.ApplyAdoptionNotice(result);
+        }
     }
 
     public Task<int> RemoveInactiveWorkspacesAsync(
@@ -493,7 +745,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         TimeSpan.FromTicks(Math.Max(DefaultGuestRevocationTtl.Ticks, _limits.GuestMaxLifetime.Ticks));
 
     private static bool IsBusyForEviction(UserWorkspace workspace) =>
-        workspace.JobState != AudioJobState.Idle || workspace.HasReservedPaths;
+        workspace.HasWorkInFlight || workspace.IsSealedForAdoption;
 
     private UserWorkspace CreateWorkspace(string workspaceKey, string rootPath, string? ownerClientIp)
     {
@@ -853,7 +1105,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private static GuestAdoptionResult MoveGuestContentsIntoUserWorkspace(
         IReadOnlyList<AudioFile> userTracksToImport,
         string? migrationSourceRoot,
-        UserWorkspace userWorkspace)
+        UserWorkspace userWorkspace,
+        List<int> movedTrackIds)
     {
         Directory.CreateDirectory(userWorkspace.RootPath);
 
@@ -866,12 +1119,15 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
 
-        var remainingQuotaBytes = Math.Max(0, userWorkspace.QuotaBytes - userWorkspace.GetUsedBytes());
+        var remainingQuotaBytes = Math.Max(
+            0,
+            userWorkspace.QuotaBytes - userWorkspace.GetUsedBytes() - userWorkspace.ReservedBytes);
         var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
         var destinationReservations = new List<WriteReservation>();
         var filesMoved = 0;
         var filesDroppedForQuota = 0;
         long bytesDroppedForQuota = 0;
+        var filesFailed = 0;
 
         try
         {
@@ -889,11 +1145,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 {
                     var sourcePath = fileInfo.FullName;
 
-                    // Only migrate files referenced by real guest tracks; purge unreferenced leftovers,
-                    // staging artifacts (.upload/.part/.ytdl), and internal Converted MP3 cache files.
+                    // Only migrate files referenced by real guest tracks; leave unreferenced leftovers,
+                    // staging artifacts (.upload/.part/.ytdl), and internal Converted MP3 cache files in
+                    // the tombstone so they are removed only when adoption succeeds.
                     if (!trackOrderByFileName.ContainsKey(fileInfo.Name))
                     {
-                        StorageFileHelper.TryDeleteFile(sourcePath);
                         continue;
                     }
 
@@ -916,30 +1172,35 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
                     if (fileLength > remainingQuotaBytes)
                     {
+                        // Leave quota-dropped files untouched in the tombstone so a mid-adoption
+                        // failure never destroys source files before retry; tombstone deletion cleans
+                        // them up once adoption succeeds.
                         filesDroppedForQuota++;
                         bytesDroppedForQuota += fileLength;
-                        StorageFileHelper.TryDeleteFile(sourcePath);
                         continue;
                     }
 
                     var (uniqueBaseName, destReservation) = userWorkspace.ReserveUniqueFileName(
                         baseName,
                         extension);
+                    // Track destination reservation immediately so it can never leak; keep it alive
+                    // until ImportTracks finishes (CORE-05).
+                    destinationReservations.Add(destReservation);
                     var destinationPath = Path.Combine(userWorkspace.RootPath, uniqueBaseName + extension);
 
                     try
                     {
                         MoveOrCopyFile(sourcePath, destinationPath);
-                        // Keep destination reservation alive until ImportTracks finishes (CORE-05).
-                        destinationReservations.Add(destReservation);
                         movedMap[fileInfo.Name] = (uniqueBaseName, destinationPath);
                         remainingQuotaBytes = Math.Max(0, remainingQuotaBytes - fileLength);
                         filesMoved++;
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
+                        destinationReservations.Remove(destReservation);
                         destReservation.Dispose();
                         StorageFileHelper.TryDeleteFile(destinationPath);
+                        filesFailed++;
                         CoreDiagnostics.Warn(
                             $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: {ex.Message}",
                             ex);
@@ -947,43 +1208,55 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 }
             }
 
-            var adoptionResult = new GuestAdoptionResult(filesMoved, filesDroppedForQuota, bytesDroppedForQuota);
-
-            var imported = new List<AudioFile>(userTracksToImport.Count);
-            foreach (var sourceFile in userTracksToImport)
-            {
-                if (string.IsNullOrWhiteSpace(sourceFile.FileName)
-                    || !movedMap.TryGetValue(sourceFile.FileName, out var moved))
-                {
-                    continue;
-                }
-
-                var migrated = sourceFile with
-                {
-                    DirectoryPath = userWorkspace.RootPath,
-                    FileNameWithoutExtension = moved.NewFileName
-                };
-
-                if (!File.Exists(migrated.FullPath))
-                {
-                    continue;
-                }
-
-                imported.Add(migrated);
-            }
-
-            if (imported.Count > 0)
-            {
-                userWorkspace.AudioService.ImportTracks(imported);
-            }
-
-            return adoptionResult;
+            return new GuestAdoptionResult(
+                GuestAdoptionStatus.Completed,
+                filesMoved,
+                filesDroppedForQuota,
+                bytesDroppedForQuota,
+                filesFailed);
         }
         finally
         {
-            foreach (var reservation in destinationReservations)
+            try
             {
-                reservation.Dispose();
+                if (movedMap.Count > 0)
+                {
+                    var imported = new List<AudioFile>(movedMap.Count);
+                    foreach (var sourceFile in userTracksToImport)
+                    {
+                        if (string.IsNullOrWhiteSpace(sourceFile.FileName)
+                            || !movedMap.TryGetValue(sourceFile.FileName, out var moved))
+                        {
+                            continue;
+                        }
+
+                        var migrated = sourceFile with
+                        {
+                            DirectoryPath = userWorkspace.RootPath,
+                            FileNameWithoutExtension = moved.NewFileName
+                        };
+
+                        if (!File.Exists(migrated.FullPath))
+                        {
+                            continue;
+                        }
+
+                        imported.Add(migrated);
+                        movedTrackIds.Add(sourceFile.Id);
+                    }
+
+                    if (imported.Count > 0)
+                    {
+                        userWorkspace.AudioService.ImportTracks(imported);
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var reservation in destinationReservations)
+                {
+                    reservation.Dispose();
+                }
             }
         }
     }
@@ -1008,7 +1281,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             _activeMigrationTombstones.TryRemove(fullTombstone, out _);
             CoreDiagnostics.Warn(
-                $"Could not detach workspace directory '{Path.GetFileName(directoryPath)}' via rename: {ex.Message}",
+                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: {ex.Message}",
                 ex);
             return null;
         }
@@ -1030,7 +1303,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
         {
             CoreDiagnostics.Warn(
-                $"Could not detach workspace directory '{Path.GetFileName(directoryPath)}' via rename: {ex.Message}",
+                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: {ex.Message}",
                 ex);
             return null;
         }
