@@ -18,44 +18,13 @@ public static class AudioProcessor
     /// <summary>Default safety ceiling for FFmpeg <c>-t</c> output duration caps when callers omit explicit limits.</summary>
     public static readonly TimeSpan DefaultMaxOutputDuration = TimeSpan.FromMinutes(60);
 
-    /// <summary>Valid MPEG-1 / MPEG-2 / MPEG-2.5 Layer III sample rates, descending.</summary>
-    private static readonly int[] MpegSampleRates = [48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
-
     /// <summary>
     /// Snaps a scaled target sample rate to the nearest valid MPEG Layer III rate
     /// (at or below <paramref name="sourceSampleRateHz"/>) so LAME never inserts an
     /// uncontrolled second resample stage.
     /// </summary>
-    public static int SnapToMpegSampleRate(int targetSampleRateHz, int sourceSampleRateHz)
-    {
-        var ceiling = Math.Max(8000, sourceSampleRateHz);
-        var clamped = Math.Clamp(targetSampleRateHz, 8000, ceiling);
-
-        var best = 8000;
-        var bestDistance = int.MaxValue;
-
-        foreach (var candidate in MpegSampleRates)
-        {
-            if (candidate > ceiling)
-            {
-                continue;
-            }
-
-            var distance = Math.Abs(candidate - clamped);
-            if (distance == 0)
-            {
-                return candidate;
-            }
-
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                best = candidate;
-            }
-        }
-
-        return best;
-    }
+    public static int SnapToMpegSampleRate(int targetSampleRateHz, int sourceSampleRateHz) =>
+        FfmpegProcessHelper.SnapToMpegSampleRate(targetSampleRateHz, sourceSampleRateHz);
 
     /// <summary>
     /// Points FFMpegCore at an explicit directory containing ffmpeg/ffprobe binaries.
@@ -98,7 +67,7 @@ public static class AudioProcessor
             cancellationToken);
     }
 
-    public static async Task ConvertToMp3Async(
+    public static async Task<AudioMediaInfo> ConvertToMp3Async(
         string inputPath,
         string outputPath,
         int bitrateKbps = AudioRanges.DefaultMp3BitrateKbps,
@@ -118,7 +87,7 @@ public static class AudioProcessor
         var normalizedBitrate = AudioRanges.ClampMp3Bitrate(bitrateKbps);
         var normalizedChannels = FfmpegProcessHelper.ClampInternalChannels(
             channels ?? processingOptions.KnownSourceInfo?.Channels);
-        var cappedSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(
+        var mp3SampleRate = FfmpegProcessHelper.ResolveMp3SampleRate(
             processingOptions.KnownSourceInfo?.SampleRateHz);
         var effectiveMaxDuration = processingOptions.MaxOutputDuration is { } d && d > TimeSpan.Zero
             ? d
@@ -133,7 +102,7 @@ public static class AudioProcessor
             var outputArgs = BuildMp3OutputArgs(
                 normalizedBitrate,
                 normalizedChannels,
-                cappedSampleRate,
+                mp3SampleRate,
                 effectiveMaxDuration,
                 effectiveMaxBytes,
                 includeMapFirstAudio: true);
@@ -151,6 +120,11 @@ public static class AudioProcessor
             {
                 throw new InvalidOperationException($"FFmpeg could not convert '{inputPath}' to MP3.");
             }
+
+            return new AudioMediaInfo(
+                processingOptions.KnownSourceInfo?.Duration ?? TimeSpan.Zero,
+                mp3SampleRate ?? processingOptions.KnownSourceInfo?.SampleRateHz ?? 0,
+                normalizedChannels);
         }
         catch
         {
@@ -239,15 +213,17 @@ public static class AudioProcessor
                 samples = new CancellableSampleProvider(samples, cancellationToken);
             }
 
+            var channels = FfmpegProcessHelper.ClampInternalChannels(samples.WaveFormat.Channels);
+            var mp3SampleRate = FfmpegProcessHelper.ResolveMp3SampleRate(samples.WaveFormat.SampleRate);
+
             if (writeMp3)
             {
-                var channels = FfmpegProcessHelper.ClampInternalChannels(samples.WaveFormat.Channels);
                 var effectiveMaxBytes = ResolveMaxMp3Bytes(maxOutputDuration, normalizedBitrate, options.MaxOutputBytes);
                 var pipeSource = new SampleProviderPipeSource(samples);
                 var outputArgs = BuildMp3OutputArgs(
                     normalizedBitrate,
                     channels,
-                    sampleRateHz: null,
+                    sampleRateHz: mp3SampleRate,
                     maxOutputDuration,
                     effectiveMaxBytes,
                     includeMapFirstAudio: false);
@@ -272,7 +248,13 @@ public static class AudioProcessor
                     .ConfigureAwait(false);
             }
 
-            return counter.MediaInfo;
+            return writeMp3
+                ? counter.MediaInfo with
+                {
+                    SampleRateHz = mp3SampleRate ?? counter.MediaInfo.SampleRateHz,
+                    Channels = channels
+                }
+                : counter.MediaInfo;
         }
         catch
         {

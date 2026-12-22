@@ -238,8 +238,6 @@ public sealed class AudioService : IAudioService
             : await MediaProbe.ProbeOrThrowAsync(source.FullPath, cancellationToken).ConfigureAwait(false);
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
 
-        var targetChannels = FfmpegProcessHelper.ClampInternalChannels(sourceInfo.Channels);
-        var targetSampleRate = FfmpegProcessHelper.ClampInternalSampleRate(sourceInfo.SampleRateHz);
         var conversionOptions = new AudioProcessingOptions(
             MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
             MaxOutputBytes: _workspace.QuotaBytes,
@@ -252,31 +250,20 @@ public sealed class AudioService : IAudioService
             Extension = ".mp3",
             Kind = AudioFileKind.Converted,
             ParentId = source.Id,
-            Duration = sourceInfo.Duration,
-            SampleRateHz = targetSampleRate ?? sourceInfo.SampleRateHz,
-            Channels = targetChannels
+            Duration = sourceInfo.Duration
         };
-
-        var resultInfo = new AudioMediaInfo(
-            sourceInfo.Duration,
-            targetSampleRate ?? sourceInfo.SampleRateHz,
-            targetChannels);
 
         return await _workspace.RenderNewFileAsync(
             target,
             estimatedBytes,
             AudioJobKind.Processing,
-            async (outputPath, ct) =>
-            {
-                await AudioProcessor.ConvertToMp3Async(
-                    source.FullPath,
-                    outputPath,
-                    AudioRanges.DefaultMp3BitrateKbps,
-                    targetChannels,
-                    conversionOptions,
-                    ct).ConfigureAwait(false);
-                return resultInfo;
-            },
+            async (outputPath, ct) => await AudioProcessor.ConvertToMp3Async(
+                source.FullPath,
+                outputPath,
+                AudioRanges.DefaultMp3BitrateKbps,
+                channels: null,
+                conversionOptions,
+                ct).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false);
     }
 

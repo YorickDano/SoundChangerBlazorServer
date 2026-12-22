@@ -187,6 +187,83 @@ public class AudioInputTests
         Assert.ThrowsAny<OperationCanceledException>(() => input.Read(buffer));
     }
 
+    [Theory]
+    [InlineData(6, 48_000, 16, false)]
+    [InlineData(6, 48_000, 24, true)]
+    [InlineData(2, 96_000, 16, false)]
+    [InlineData(1, 6_000, 16, false)]
+    public void TryProbeDirect_OutsideInternalFormat_ReturnsFalse(
+        int channels,
+        int sampleRate,
+        int bitsPerSample,
+        bool extensible)
+    {
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WritePcmWave(
+            dir.RootPath,
+            $"outside-{channels}ch-{sampleRate}.wav",
+            seconds: 0.25,
+            sampleRate: sampleRate,
+            channels: channels,
+            bitsPerSample: bitsPerSample,
+            extensible: extensible);
+
+        Assert.False(AudioInput.TryProbeDirect(path, out _));
+    }
+
+    [Fact]
+    public void TryProbeDirect_WithinInternalFormat_StaysDirect()
+    {
+        using var dir = new TestDirectory();
+        var stereo24Path = AudioTestFiles.WritePcmWave(
+            dir.RootPath,
+            "stereo-24-extensible.wav",
+            seconds: 0.25,
+            sampleRate: 48_000,
+            channels: 2,
+            bitsPerSample: 24,
+            extensible: true);
+        var mono8kPath = AudioTestFiles.WritePcmWave(
+            dir.RootPath,
+            "mono-8k.wav",
+            seconds: 0.25,
+            sampleRate: 8_000,
+            channels: 1,
+            bitsPerSample: 16,
+            extensible: false);
+
+        Assert.True(AudioInput.TryProbeDirect(stereo24Path, out var stereoInfo));
+        Assert.Equal(2, stereoInfo.Channels);
+        Assert.Equal(48_000, stereoInfo.SampleRateHz);
+
+        Assert.True(AudioInput.TryProbeDirect(mono8kPath, out var monoInfo));
+        Assert.Equal(1, monoInfo.Channels);
+        Assert.Equal(8_000, monoInfo.SampleRateHz);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task OpenAsync_SixChannelWav_DownmixesViaFfmpeg()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var path = AudioTestFiles.WritePcmWave(
+            dir.RootPath,
+            "surround51.wav",
+            seconds: 0.5,
+            sampleRate: 48_000,
+            channels: 6);
+
+        using var input = await AudioInput.OpenAsync(path, ct);
+
+        Assert.Equal(2, input.WaveFormat.Channels);
+        Assert.Equal(48_000, input.WaveFormat.SampleRate);
+
+        var buffer = new float[2048];
+        Assert.True(input.Read(buffer) > 0);
+    }
+
     private static string WriteStereoPcm16Wave(string path, WaveFormat format)
     {
         using var writer = new WaveFileWriter(path, format);

@@ -38,6 +38,96 @@ public class AudioProcessorTests
 
     [Fact]
     [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_SixChannelPcmWav_DownmixesToStereo()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WritePcmWave(dir.RootPath, "surround51.wav", seconds: 0.5, sampleRate: 48_000, channels: 6);
+        var output = dir.GetFilePath("processed.wav");
+
+        var rendered = await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            TestAudioData.WavEffects(tempo: 1.1),
+            cancellationToken: ct);
+
+        Assert.True(File.Exists(output));
+        Assert.Equal(2, rendered.Channels);
+        Assert.Equal(48_000, rendered.SampleRateHz);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_Stereo96kWav_RendersAt48k()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WritePcmWave(dir.RootPath, "hires96k.wav", seconds: 0.5, sampleRate: 96_000, channels: 2);
+        var output = dir.GetFilePath("processed.wav");
+
+        var rendered = await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            TestAudioData.WavEffects(tempo: 1.1),
+            cancellationToken: ct);
+
+        Assert.True(File.Exists(output));
+        Assert.Equal(2, rendered.Channels);
+        Assert.Equal(48_000, rendered.SampleRateHz);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ConvertToMp3Async_Source37800Hz_SnapsTo32000()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WriteWave(dir.RootPath, "s.wav", seconds: 1.0, sampleRate: 37_800);
+        var output = dir.GetFilePath("out.mp3");
+
+        await AudioProcessor.ConvertToMp3Async(
+            input,
+            output,
+            bitrateKbps: 128,
+            options: new AudioProcessingOptions(
+                KnownSourceInfo: new AudioMediaInfo(TimeSpan.FromSeconds(1.0), 37_800, 1)),
+            cancellationToken: ct);
+
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.Equal(32_000, probed.SampleRateHz);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_Mp3Output_Source37800Hz_MetadataMatchesFile()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WriteWave(dir.RootPath, "s37800.wav", seconds: 1.0, sampleRate: 37_800);
+        var output = dir.GetFilePath("out.mp3");
+
+        var rendered = await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            new AudioEffectsSettings
+            {
+                Tempo = 1.0,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 128
+            },
+            cancellationToken: ct);
+
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.Equal(32_000, rendered.SampleRateHz);
+        Assert.Equal(rendered.SampleRateHz, probed.SampleRateHz);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
     public async Task ApplyEffectsAsync_Mp3ToMp3_StreamsWithoutCreatingAnyTempWavs()
     {
         FfmpegTestHelpers.SkipIfMissing();

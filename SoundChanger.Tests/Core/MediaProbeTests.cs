@@ -22,6 +22,28 @@ public class MediaProbeTests
         Assert.DoesNotContain("amr", MediaProbe.AllowedFormatWhitelist, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void ProbeArgs_AllowCoverArtDecoders_DecodeArgsStayAudioOnly()
+    {
+        Assert.Contains("-protocol_whitelist file", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+        Assert.Contains("-format_whitelist ", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+        Assert.Contains("-codec_whitelist ", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+        Assert.Contains("mjpeg", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+        Assert.Contains("png", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+        Assert.Contains("bmp", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("mjpeg", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("png", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("bmp", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
+
+        Assert.All(MediaProbe.SafeInputArguments, arg =>
+        {
+            Assert.DoesNotContain("mjpeg", arg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("png", arg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("bmp", arg, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
     [Theory]
     [InlineData("pcm_u8", MediaUploadDisposition.KeepAsWav)]
     [InlineData("pcm_s16le", MediaUploadDisposition.KeepAsWav)]
@@ -201,5 +223,129 @@ public class MediaProbeTests
             {
             }
         });
+    }
+
+    [Theory]
+    [InlineData("png")]
+    [InlineData("mjpeg")]
+    [RequiresFfmpeg]
+    public async Task InspectUploadAsync_Mp3WithCoverArt_KeepsAsMp3(string imageCodec)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            dir.RootPath,
+            $"cover-{imageCodec}.mp3",
+            audioCodec: "libmp3lame",
+            imageCodec: imageCodec,
+            forceFormat: null,
+            ct);
+
+        var result = await MediaProbe.InspectUploadAsync(mp3Path, ct);
+
+        Assert.Equal(MediaUploadDisposition.KeepAsMp3, result.Disposition);
+        Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task InspectUploadAsync_FlacWithCoverArt_TranscodesToMp3()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var flacPath = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            dir.RootPath,
+            "cover.flac",
+            audioCodec: "flac",
+            imageCodec: "png",
+            forceFormat: null,
+            ct);
+
+        var result = await MediaProbe.InspectUploadAsync(flacPath, ct);
+
+        Assert.Equal(MediaUploadDisposition.TranscodeToMp3, result.Disposition);
+        Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task InspectUploadAsync_M4aWithCoverArt_TranscodesToMp3()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var m4aPath = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            dir.RootPath,
+            "cover.m4a",
+            audioCodec: "aac",
+            imageCodec: "mjpeg",
+            forceFormat: "ipod",
+            ct);
+
+        var result = await MediaProbe.InspectUploadAsync(m4aPath, ct);
+
+        Assert.Equal(MediaUploadDisposition.TranscodeToMp3, result.Disposition);
+        Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ProbeAsync_Mp3WithCoverArt_ReturnsInfo()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            dir.RootPath,
+            "probe-cover.mp3",
+            audioCodec: "libmp3lame",
+            imageCodec: "png",
+            forceFormat: null,
+            ct);
+
+        var info = await MediaProbe.ProbeAsync(mp3Path, ct);
+
+        Assert.NotNull(info);
+        Assert.InRange(info.Value.Duration.TotalSeconds, 0.85, 1.15);
+        Assert.True(info.Value.SampleRateHz > 0);
+        Assert.True(info.Value.Channels > 0);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task VerifyMp3DurationAsync_Mp3WithCoverArt_Passes()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
+            dir.RootPath,
+            "verify-cover.mp3",
+            audioCodec: "libmp3lame",
+            imageCodec: "png",
+            forceFormat: null,
+            ct);
+
+        var inspection = await MediaProbe.InspectUploadAsync(mp3Path, ct);
+        var actualDuration = await MediaProbe.VerifyMp3DurationAsync(
+            mp3Path,
+            inspection.MediaInfo.Duration,
+            TimeSpan.FromMinutes(30),
+            ct);
+
+        Assert.InRange(actualDuration.TotalSeconds, 0.85, 1.15);
+
+        using var reader = await AudioInput.OpenAsync(mp3Path, ct);
+        var buffer = new float[4096];
+        var totalRead = 0;
+        int read;
+        while ((read = reader.Read(buffer)) > 0)
+        {
+            totalRead += read;
+        }
+
+        Assert.True(totalRead > 0);
     }
 }
