@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;
@@ -18,13 +19,15 @@ internal sealed class GoogleSignInTestHarness : IDisposable
 
     public GoogleSignInTestHarness(
         Action<AccessOptions>? configureAccess = null,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        IUserWorkspaceManager? workspaceManager = null,
+        FakeTimeProvider? clock = null)
     {
-        WorkspaceManager = Track(new TestWorkspaceManager());
+        WorkspaceManager = Track(new TestWorkspaceManager(clock));
 
         var services = new ServiceCollection()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
-            .AddSingleton<IUserWorkspaceManager>(WorkspaceManager.Instance);
+            .AddSingleton<IUserWorkspaceManager>(workspaceManager ?? WorkspaceManager.Instance);
         if (loggerFactory is not null)
         {
             services.AddSingleton(loggerFactory);

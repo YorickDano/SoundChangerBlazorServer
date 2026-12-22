@@ -53,6 +53,9 @@ public class UserFacingException : Exception
     public static UserFacingException WorkspaceExpired() =>
         new("Your temporary guest session has expired. Refresh the page or sign in with Google to start a new session.");
 
+    public static UserFacingException WorkspaceMoving() =>
+        new("Your files are being moved to your Google account. Reload the page in a few seconds.");
+
     public static UserFacingException TrackTooLong(TimeSpan duration, TimeSpan limit) =>
         new(string.Create(
             CultureInfo.InvariantCulture,

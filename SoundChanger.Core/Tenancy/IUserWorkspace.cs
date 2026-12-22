@@ -34,6 +34,9 @@ public interface IUserWorkspace
     /// <summary>True while any file or staging directory path is reserved in this workspace.</summary>
     bool HasReservedPaths { get; }
 
+    /// <summary>Latest guest-to-user adoption notice for UI display, or null when none is active.</summary>
+    GuestAdoptionResult? AdoptionNotice { get; }
+
     /// <summary>Raised (on any thread) when <see cref="JobState"/> changes.</summary>
     event Action? JobStateChanged;
 
@@ -51,6 +54,12 @@ public interface IUserWorkspace
     void OnTabOpened();
 
     void OnTabClosed();
+
+    /// <summary>Entry gate for new user operations; in-flight work is not affected.</summary>
+    void EnsureAcceptingNewWork();
+
+    /// <summary>Clears the current <see cref="AdoptionNotice"/> and notifies storage listeners.</summary>
+    void DismissAdoptionNotice();
 
     (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,

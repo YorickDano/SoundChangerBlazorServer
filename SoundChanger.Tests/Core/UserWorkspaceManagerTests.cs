@@ -103,15 +103,31 @@ public class UserWorkspaceManagerTests
     [Fact]
     public async Task MoveGuestWorkspaceToUserAsync_MigratesReadSharedStreamingFileWithoutDataLoss()
     {
-        using var workspaces = new TestWorkspaceManager();
+        var clock = TestClock.Create();
+        using var workspaces = new TestWorkspaceManager(clock);
         var guestWs = workspaces.CreateGuestWorkspace(out var guestKey);
         var userKey = WorkspaceKey.ForUser("google:streamer");
         var guestTrack = workspaces.AddTextFile(guestWs, "playing.mp3", "streaming-audio");
 
+        GuestAdoptionResult result;
         // Hold an open read-shared handle to simulate active browser playback during sign-in.
         await using (var _ = new FileStream(guestTrack.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+            result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        }
+
+        // On Windows, Directory.Move fails while a file inside the directory is open, so adoption
+        // defers cleanly and completes once the handle closes instead of reading an unprotected live dir.
+        if (result.Status == GuestAdoptionStatus.Deferred)
+        {
+            var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+            Assert.NotNull(pending);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await pending;
+        }
+        else
+        {
+            Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
         }
 
         var userWs = workspaces.Instance.GetOrCreate(userKey);
@@ -346,23 +362,10 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task MoveGuestWorkspaceToUserAsync_SkipsBusyGuest_PurgesTempAndConverted_AndRaisesMoved()
+    public async Task MoveGuestWorkspaceToUserAsync_PurgesTempAndConverted_AndDefersMovedNotification()
     {
         var ct = TestContext.Current.CancellationToken;
         using var workspaces = new TestWorkspaceManager();
-
-        // Busy guest with active reservation is skipped without closing or deleting.
-        var busyGuest = workspaces.CreateGuestWorkspace(out var busyKey);
-        workspaces.AddTextFile(busyGuest, "busy.wav", "audio");
-        using (busyGuest.ReserveWrite(0, Path.Combine(busyGuest.RootPath, "writing.wav")))
-        {
-            var skipped = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(
-                busyKey,
-                WorkspaceKey.ForUser("google:busy-user"),
-                ct);
-            Assert.Equal(0, skipped.FilesMoved);
-            Assert.True(workspaces.Instance.TryGet(busyKey, out _));
-        }
 
         // Idle guest raises Moved, skips .upload/.part/.ytdl, and purges Converted cache entries.
         var guest = workspaces.CreateGuestWorkspace(out var guestKey);
@@ -384,6 +387,7 @@ public class UserWorkspaceManagerTests
         var userKey = WorkspaceKey.ForUser("google:clean-user");
         var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
 
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
         // Moved notification is deferred until the HTTP sign-in response completes.
         Assert.Equal(0, movedRaised);
         result.NotifyMoved();
@@ -398,6 +402,328 @@ public class UserWorkspaceManagerTests
         Assert.False(File.Exists(Path.Combine(userWs.RootPath, "partial.upload")));
         Assert.False(File.Exists(Path.Combine(userWs.RootPath, "track.mp3")));
         Assert.False(File.Exists(Path.Combine(userWs.RootPath, "orphan-unreferenced.mp3")));
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_BusyGuest_ReturnsDeferred_SealsGuest_AndAdoptsAfterReservationReleased()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var busyGuest = workspaces.CreateGuestWorkspace(out var busyKey);
+        var movedRaised = 0;
+        busyGuest.Moved += () => Interlocked.Increment(ref movedRaised);
+        workspaces.AddWaveTrack(busyGuest, "busy.wav", seconds: 1.0);
+        var userKey = WorkspaceKey.ForUser("google:busy-user");
+
+        var reservation = busyGuest.ReserveWrite(0, Path.Combine(busyGuest.RootPath, "writing.wav"));
+        try
+        {
+            var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userKey, ct);
+            Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
+            Assert.Equal(0, deferred.FilesMoved);
+
+            var sealEx = Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => busyGuest.EnsureAcceptingNewWork());
+            Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceMoving().Message, sealEx.Message);
+            Assert.True(workspaces.Instance.TryGet(busyKey, out _));
+            Assert.False(workspaces.Instance.IsGuestKeyRevoked(busyKey));
+
+            var userWsBefore = workspaces.Instance.GetOrCreate(userKey);
+            Assert.Equal(GuestAdoptionStatus.Deferred, userWsBefore.AdoptionNotice?.Status);
+        }
+        finally
+        {
+            reservation.Dispose();
+        }
+
+        var pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+        Assert.NotNull(pending);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pending;
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        var adopted = Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Equal("busy", adopted.FileNameWithoutExtension);
+        Assert.False(workspaces.Instance.TryGet(busyKey, out _));
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(busyKey));
+        Assert.Equal(1, movedRaised);
+        Assert.Equal(GuestAdoptionStatus.Completed, userWs.AdoptionNotice?.Status);
+        Assert.Null(userWs.AdoptionNotice?.NotifyMovedCallback);
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_BusyBeyondMaxWait_ForcesAdoptionOfRegisteredTracks()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var busyGuest = workspaces.CreateGuestWorkspace(out var busyKey);
+        workspaces.AddWaveTrack(busyGuest, "stuck.wav", seconds: 1.0);
+        var userKey = WorkspaceKey.ForUser("google:forced-user");
+
+        using var neverReleased = busyGuest.ReserveWrite(0, Path.Combine(busyGuest.RootPath, "stuck-job.wav"));
+
+        var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
+
+        var pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+        Assert.NotNull(pending);
+        clock.Advance(workspaces.Instance.AdoptionMaxWait + TimeSpan.FromSeconds(1));
+        await pending;
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        var migrated = Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Equal("stuck", migrated.FileNameWithoutExtension);
+        Assert.False(workspaces.Instance.TryGet(busyKey, out _));
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(busyKey));
+
+        var closedEx = Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => busyGuest.ReserveWrite(1024));
+        Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceExpired().Message, closedEx.Message);
+    }
+
+    [Fact]
+    public async Task RemoveInactiveWorkspacesAsync_SkipsGuestSealedForAdoption()
+    {
+        var clock = TestClock.Create();
+        var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o => o.GuestMaxLifetimeMinutes = 60);
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock, limits: limits);
+
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        workspaces.AddTextFile(guest, "sealed.wav", "data");
+        ((UserWorkspace)guest).SealForAdoption();
+
+        clock.Advance(TimeSpan.FromHours(3));
+        var removed = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
+            TimeSpan.Zero,
+            TimeSpan.FromHours(12),
+            ct);
+
+        Assert.Equal(0, removed);
+        Assert.True(workspaces.Instance.TryGet(guestKey, out _));
+        Assert.True(Directory.Exists(guest.RootPath));
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_DestinationFailure_KeepsGuestFilesAndRetries()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var guestTrack = workspaces.AddWaveTrack(guest, "retry.wav", seconds: 0.5);
+        var userKey = WorkspaceKey.ForUser("google:retry-user");
+
+        // Obstruct the destination workspace directory path with a regular file so Directory.CreateDirectory throws IOException.
+        var obstructingPath = Path.Combine(workspaces.Directory.RootPath, userKey);
+        File.WriteAllText(obstructingPath, "blocker");
+
+        var firstAttempt = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, firstAttempt.Status);
+        Assert.True(Directory.Exists(guest.RootPath));
+        Assert.True(File.Exists(guestTrack.FullPath));
+        Assert.True(workspaces.Instance.TryGet(guestKey, out _));
+        Assert.False(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+
+        File.Delete(obstructingPath);
+        var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pending;
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        var migrated = Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Equal("retry", migrated.FileNameWithoutExtension);
+        Assert.False(Directory.Exists(guest.RootPath));
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+        Assert.Equal(GuestAdoptionStatus.Completed, userWs.AdoptionNotice?.Status);
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_PerFileFailure_ReleasesDestinationReservationAndCountsFailed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager();
+
+        var userWs = workspaces.CreateUserWorkspace("google:perfile", out var userKey);
+        Directory.CreateDirectory(userWs.RootPath);
+        // ReserveUniqueFileName checks File.Exists, so a directory with the target filename causes MoveOrCopyFile to fail cross-platform.
+        Directory.CreateDirectory(Path.Combine(userWs.RootPath, "blocked.wav"));
+
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        workspaces.AddTextFile(guest, "blocked.wav", "will-fail");
+        workspaces.AddTextFile(guest, "good.wav", "will-succeed");
+
+        var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        Assert.Equal(1, result.FilesFailed);
+        Assert.Equal(1, result.FilesMoved);
+        Assert.False(((UserWorkspace)userWs).HasReservedPaths);
+        Assert.Equal(1, userWs.AdoptionNotice?.FilesFailed);
+
+        var migrated = Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Equal("good", migrated.FileNameWithoutExtension);
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_RespectsUserInFlightReservations()
+    {
+        var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o =>
+        {
+            o.GuestQuotaMegabytes = 5;
+            o.UserQuotaMegabytes = 2;
+        });
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(limits: limits);
+
+        var userWs = workspaces.CreateUserWorkspace("google:reserved-quota", out var userKey);
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        Directory.CreateDirectory(guest.RootPath);
+        var guestFile = Path.Combine(guest.RootPath, "one-meg.mp3");
+        File.WriteAllBytes(guestFile, new byte[1024 * 1024]);
+        guest.AudioService.AddTrack(SoundChanger.Core.Models.AudioFile.FromFilePath(guestFile, guest.RootPath));
+
+        using var inFlight = userWs.ReserveWrite((long)(1.5 * 1024 * 1024));
+
+        var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        Assert.Equal(0, result.FilesMoved);
+        Assert.Equal(1, result.FilesDroppedForQuota);
+        Assert.Equal(1024 * 1024, result.BytesDroppedForQuota);
+        Assert.Equal(1, userWs.AdoptionNotice?.FilesDroppedForQuota);
+        Assert.Empty(userWs.AudioService.GetTracks());
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_PersistentFailureAfterForcedAttempts_UnsealsGuestAndSetsFailedNotice()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var guestTrack = workspaces.AddWaveTrack(guest, "keep.wav", seconds: 0.5);
+        var userKey = WorkspaceKey.ForUser("google:giveup-user");
+
+        // Permanently obstruct the destination workspace path so every adoption attempt fails.
+        var obstructingPath = Path.Combine(workspaces.Directory.RootPath, userKey);
+        File.WriteAllText(obstructingPath, "permanent-blocker");
+
+        var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
+
+        var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+
+        // Jump past AdoptionMaxWait and drive the 30 bounded forced attempts until completion.
+        clock.Advance(workspaces.Instance.AdoptionMaxWait + TimeSpan.FromSeconds(1));
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (!pending.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(10, ct);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await pending.WaitAsync(TimeSpan.FromSeconds(2), ct);
+
+        Assert.True(Directory.Exists(guest.RootPath));
+        Assert.True(File.Exists(guestTrack.FullPath));
+        Assert.True(workspaces.Instance.TryGet(guestKey, out _));
+        Assert.False(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+
+        // Guest was unsealed so it is no longer stuck and normal eviction can reclaim it later.
+        guest.EnsureAcceptingNewWork();
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        Assert.Equal(GuestAdoptionStatus.Failed, userWs.AdoptionNotice?.Status);
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_SecondAccountOnBusyGuest_DoesNotGetStuckDeferredNotice()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var busyGuest = workspaces.CreateGuestWorkspace(out var busyKey);
+        workspaces.AddWaveTrack(busyGuest, "race.wav", seconds: 0.5);
+        var userAKey = WorkspaceKey.ForUser("google:user-a");
+        var userBKey = WorkspaceKey.ForUser("google:user-b");
+
+        var reservation = busyGuest.ReserveWrite(0, Path.Combine(busyGuest.RootPath, "active.wav"));
+        Task? pending;
+        try
+        {
+            var first = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userAKey, ct);
+            var second = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userBKey, ct);
+
+            Assert.Equal(GuestAdoptionStatus.Deferred, first.Status);
+            Assert.Equal(GuestAdoptionStatus.Deferred, second.Status);
+            Assert.Equal(GuestAdoptionStatus.Deferred, workspaces.Instance.GetOrCreate(userAKey).AdoptionNotice?.Status);
+            Assert.Null(workspaces.Instance.GetOrCreate(userBKey).AdoptionNotice);
+
+            pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+            Assert.NotNull(pending);
+        }
+        finally
+        {
+            reservation.Dispose();
+        }
+
+        // Even after the guest goes idle during the 1s poll window, a racing second account must not steal it.
+        var lateRace = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userBKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, lateRace.Status);
+        Assert.Empty(workspaces.Instance.GetOrCreate(userBKey).AudioService.GetTracks());
+        Assert.Null(workspaces.Instance.GetOrCreate(userBKey).AdoptionNotice);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pending;
+
+        Assert.Single(workspaces.Instance.GetOrCreate(userAKey).AudioService.GetTracks());
+        Assert.Equal(GuestAdoptionStatus.Completed, workspaces.Instance.GetOrCreate(userAKey).AdoptionNotice?.Status);
+        Assert.Empty(workspaces.Instance.GetOrCreate(userBKey).AudioService.GetTracks());
+        Assert.Null(workspaces.Instance.GetOrCreate(userBKey).AdoptionNotice);
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_BusyGuestWithZeroTracks_ClearsDeferredNoticeInsteadOfFalseMoved()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var busyGuest = workspaces.CreateGuestWorkspace(out var busyKey);
+        var userKey = WorkspaceKey.ForUser("google:empty-deferred");
+
+        // Simulate an in-flight download that fails before registering any track.
+        var reservation = busyGuest.ReserveWrite(0, Path.Combine(busyGuest.RootPath, "failed-download.part"));
+        Task? pending;
+        try
+        {
+            var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userKey, ct);
+            Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
+            Assert.Equal(GuestAdoptionStatus.Deferred, workspaces.Instance.GetOrCreate(userKey).AdoptionNotice?.Status);
+
+            pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+            Assert.NotNull(pending);
+        }
+        finally
+        {
+            reservation.Dispose();
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pending;
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        Assert.Empty(userWs.AudioService.GetTracks());
+        Assert.Null(userWs.AdoptionNotice);
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(busyKey));
     }
 
     [Fact]
