@@ -1,6 +1,4 @@
 using System.Buffers;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
@@ -22,14 +20,10 @@ public sealed class AudioUploadService
     private const string StagingExtension = ".upload";
     private const int CopyBufferSize = 81920;
 
-    private readonly ILogger<AudioUploadService> _logger;
     private readonly WaveformPeaksService? _waveformPeaks;
 
-    public AudioUploadService(
-        ILogger<AudioUploadService>? logger = null,
-        WaveformPeaksService? waveformPeaks = null)
+    public AudioUploadService(WaveformPeaksService? waveformPeaks = null)
     {
-        _logger = logger ?? NullLogger<AudioUploadService>.Instance;
         _waveformPeaks = waveformPeaks;
     }
 
@@ -60,7 +54,7 @@ public sealed class AudioUploadService
         }
 
         var originalName = Path.GetFileName(fileName);
-        var title = Path.GetFileNameWithoutExtension(originalName);
+        var title = AudioFileName.ToTitle(Path.GetFileNameWithoutExtension(originalName));
         var (uniqueBaseName, nameReservation) = workspace.ReserveUniqueFileName(
             AudioFileName.Sanitize(title),
             StagingExtension,
@@ -141,14 +135,8 @@ public sealed class AudioUploadService
                 _waveformPeaks?.ScheduleWarmup(registered.FullPath);
                 return registered;
             }
-            catch (Exception ex) when (ex is UserFacingException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            catch
             {
-                CleanupOutputFiles(workspace, mp3Path, wavPath);
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to process uploaded audio file ({FileSummary}).", LogRedaction.Summarize(originalName));
                 CleanupOutputFiles(workspace, mp3Path, wavPath);
                 throw;
             }

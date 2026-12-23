@@ -70,6 +70,14 @@ public static class MediaProbe
     /// </summary>
     public const double MinDurationToleranceSeconds = 0.15;
 
+    /// <summary>Upper bound for one ffprobe run; header-only probing of a valid file takes well under a second.</summary>
+    internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(30);
+
+    internal static readonly int MaxConcurrentUploadProbes = Math.Max(2, Environment.ProcessorCount);
+    internal static readonly TimeSpan UploadProbeQueueTimeout = TimeSpan.FromSeconds(15);
+
+    private static readonly SemaphoreSlim UploadProbeGate = new(MaxConcurrentUploadProbes, MaxConcurrentUploadProbes);
+
     private static readonly string[] SafeInputArgumentList =
     [
         "-protocol_whitelist", "file",
@@ -193,7 +201,15 @@ public static class MediaProbe
         IMediaAnalysis mediaInfo;
         try
         {
-            mediaInfo = await AnalyseAsync(path, cancellationToken).ConfigureAwait(false);
+            mediaInfo = await RunGatedAsync(
+                UploadProbeGate,
+                UploadProbeQueueTimeout,
+                ct => AnalyseAsync(path, ct),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (UserFacingException)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -325,10 +341,54 @@ public static class MediaProbe
         }
     }
 
+    internal static async Task<T> RunGatedAsync<T>(
+        SemaphoreSlim gate,
+        TimeSpan queueTimeout,
+        Func<CancellationToken, Task<T>> body,
+        CancellationToken cancellationToken)
+    {
+        if (!await gate.WaitAsync(queueTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            throw UserFacingException.ServerBusy();
+        }
+
+        try
+        {
+            return await body(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     internal static Task<IMediaAnalysis> AnalyseAsync(
         string path,
         CancellationToken cancellationToken = default) =>
-        FFProbe.AnalyseAsync(path, customArguments: ProbeArgs, cancellationToken: cancellationToken);
+        AnalyseAsync(path, ProbeTimeout, cancellationToken);
+
+    internal static async Task<IMediaAnalysis> AnalyseAsync(
+        string path,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+
+        try
+        {
+            return await FFProbe.AnalyseAsync(path, customArguments: ProbeArgs, cancellationToken: timeoutCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken); // killed process surfaces as a non-zero exit code
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        {
+            throw new TimeoutException($"ffprobe did not finish within {timeout.TotalSeconds:0} s.", ex);
+        }
+    }
 
     internal static bool TryExtractMediaInfo(IMediaAnalysis? mediaInfo, out AudioMediaInfo result)
     {

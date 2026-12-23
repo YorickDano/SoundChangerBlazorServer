@@ -164,6 +164,25 @@ const cutterModule = (() => {
     }
   }
 
+  const PEAKS_RETRY_STATUSES = new Set([429, 503]);
+  const PEAKS_MAX_RETRIES = 3;
+
+  async function fetchPeaksWithRetry(url, signal) {
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(url, { signal, credentials: 'same-origin' });
+      if (!PEAKS_RETRY_STATUSES.has(response.status) || attempt >= PEAKS_MAX_RETRIES) return response;
+      const retryAfter = Number(response.headers.get('Retry-After'));
+      const delayMs = Math.min(5000, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 500 * 2 ** attempt);
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, delayMs);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        }, { once: true });
+      });
+    }
+  }
+
   async function loadPeaks(peaksUrl, expectedAudioUrl) {
     peaksAbortController?.abort();
     peaksAbortController = new AbortController();
@@ -179,7 +198,7 @@ const cutterModule = (() => {
     requestRedraw();
 
     try {
-      const response = await fetch(peaksUrl, { signal, credentials: 'same-origin' });
+      const response = await fetchPeaksWithRetry(peaksUrl, signal);
       if (!response.ok || response.redirected) throw new Error(`HTTP ${response.status}`);
       const contentType = (response.headers?.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/octet-stream')) {

@@ -19,6 +19,7 @@ public sealed class WaveformPeaksService : IDisposable
 {
     public const int DefaultCacheSizeLimit = 512;
     public const int MaxPendingWarmups = 8;
+    public const int MaxPeakJobsPerWorkspace = 2;
     public static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromMinutes(30);
 
     private readonly AudioJobScheduler _jobScheduler;
@@ -28,6 +29,7 @@ public sealed class WaveformPeaksService : IDisposable
     private readonly MemoryCache _cache;
     private readonly TimeSpan _cacheTtl;
     private readonly ConcurrentDictionary<PeakCacheKey, CancellableFlight<byte[]>> _inFlight = new();
+    private readonly KeyedConcurrencyGate _workspaceGate = new(MaxPeakJobsPerWorkspace);
     private readonly SemaphoreSlim _warmupGate = new(1, 1);
     private readonly CancellationTokenSource _shutdownCts = new();
     private int _pendingWarmups;
@@ -69,6 +71,7 @@ public sealed class WaveformPeaksService : IDisposable
 
     public async Task<byte[]> GetPeaksAsync(
         string fullPath,
+        string? workspaceKey,
         int bucketCount = WaveformPeaksExtractor.DefaultBucketCount,
         CancellationToken cancellationToken = default)
     {
@@ -98,7 +101,7 @@ public sealed class WaveformPeaksService : IDisposable
         return await CancellableFlight<byte[]>.RunAsync(
             _inFlight,
             key,
-            ct => ExtractAndCacheAsync(key, normalizedPath, bucketCount, ct),
+            ct => ExtractAndCacheAsync(key, normalizedPath, workspaceKey, bucketCount, ct),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -142,6 +145,7 @@ public sealed class WaveformPeaksService : IDisposable
     private async Task<byte[]> ExtractAndCacheAsync(
         PeakCacheKey key,
         string fullPath,
+        string? workspaceKey,
         int bucketCount,
         CancellationToken flightCt)
     {
@@ -151,14 +155,20 @@ public sealed class WaveformPeaksService : IDisposable
         }
 
         var maxDuration = TimeSpan.FromTicks(Math.Max(_limits.MaxTrackDuration.Ticks, _limits.MaxOutputDuration.Ticks));
-        var peaks = await _jobScheduler.RunUnscopedAsync(
-            AudioJobKind.Processing,
-            ct => AsyncTimeout.RunJobAsync(
-                AudioJobKind.Processing,
-                _limits,
-                innerCt => _extractor(fullPath, bucketCount, maxDuration, innerCt),
-                ct),
-            flightCt).ConfigureAwait(false);
+
+        Task<byte[]> RunOnPeaksLane(CancellationToken ct) =>
+            _jobScheduler.RunUnscopedAsync(
+                AudioJobKind.Peaks,
+                jobCt => AsyncTimeout.RunJobAsync(
+                    AudioJobKind.Peaks,
+                    _limits,
+                    innerCt => _extractor(fullPath, bucketCount, maxDuration, innerCt),
+                    jobCt),
+                ct);
+
+        var peaks = workspaceKey is null
+            ? await RunOnPeaksLane(flightCt).ConfigureAwait(false)
+            : await _workspaceGate.RunAsync(workspaceKey, RunOnPeaksLane, flightCt).ConfigureAwait(false);
 
         if (!flightCt.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
         {
@@ -206,7 +216,7 @@ public sealed class WaveformPeaksService : IDisposable
             await _warmupGate.WaitAsync(token).ConfigureAwait(false);
             acquired = true;
 
-            await GetPeaksAsync(fullPath, WaveformPeaksExtractor.DefaultBucketCount, token)
+            await GetPeaksAsync(fullPath, workspaceKey: null, WaveformPeaksExtractor.DefaultBucketCount, token)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException

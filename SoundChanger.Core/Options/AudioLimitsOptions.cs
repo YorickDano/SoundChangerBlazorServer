@@ -56,6 +56,17 @@ public sealed class AudioLimitsOptions
     [Range(0, MaxSafeQueuedJobs)]
     public int MaxQueuedJobs { get; set; } = 50;
 
+    /// <summary>
+    /// Concurrent waveform peak extractions across all users.
+    /// Zero means one quarter of the logical processors (at least one).
+    /// </summary>
+    [Range(0, MaxSafeConcurrency)]
+    public int MaxConcurrentPeakJobs { get; set; }
+
+    /// <summary>Peak extraction jobs allowed to wait in the Peaks lane before new ones are rejected as "server busy".</summary>
+    [Range(0, MaxSafeQueuedJobs)]
+    public int MaxQueuedPeakJobs { get; set; } = 16;
+
     /// <summary>Most playlist entries returned to the UI.</summary>
     [Range(1, MaxSafePlaylistItems)]
     public int MaxPlaylistItems { get; set; } = 200;
@@ -141,6 +152,11 @@ public sealed class AudioLimitsOptions
         MaxConcurrentProcessingJobs > 0
             ? MaxConcurrentProcessingJobs
             : Math.Max(1, Environment.ProcessorCount / 2);
+
+    public int EffectiveMaxConcurrentPeakJobs =>
+        MaxConcurrentPeakJobs > 0
+            ? MaxConcurrentPeakJobs
+            : Math.Max(1, Environment.ProcessorCount / 4);
 
     public long GetQuotaBytes(bool isGuest) => isGuest ? GuestQuotaBytes : UserQuotaBytes;
 

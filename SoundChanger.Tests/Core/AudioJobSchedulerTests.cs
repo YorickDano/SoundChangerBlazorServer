@@ -252,4 +252,89 @@ public class AudioJobSchedulerTests
         Assert.True(await first);
         Assert.Equal(AudioJobState.Idle, testWs.UserWorkspace.JobState);
     }
+
+    [Fact]
+    public async Task RunUnscopedAsync_PeaksLaneSaturated_ProcessingJobStillStarts()
+    {
+        using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
+        {
+            MaxConcurrentPeakJobs = 1,
+            MaxQueuedPeakJobs = 0,
+            MaxConcurrentProcessingJobs = 1,
+            MaxQueuedJobs = 0
+        });
+        var peakStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePeak = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
+
+        var peakJob = scheduler.RunUnscopedAsync(
+            AudioJobKind.Peaks,
+            _ =>
+            {
+                peakStarted.TrySetResult();
+                return releasePeak.Task;
+            },
+            ct);
+
+        await peakStarted.Task.WaitAsync(ct);
+
+        var processingResult = await scheduler.RunAsync(
+            WorkspaceKey.CreateGuest(),
+            AudioJobKind.Processing,
+            _ => Task.FromResult("ok"),
+            cancellationToken: ct);
+        Assert.Equal("ok", processingResult);
+
+        var busy = await Assert.ThrowsAsync<UserFacingException>(() =>
+            scheduler.RunUnscopedAsync(AudioJobKind.Peaks, _ => Task.FromResult(true), ct));
+        Assert.True(busy.IsServerBusy);
+
+        releasePeak.SetResult(true);
+        Assert.True(await peakJob);
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Peaks));
+    }
+
+    [Fact]
+    public async Task GetActiveAndQueuedCount_PeaksIsIndependentLane()
+    {
+        using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
+        {
+            MaxConcurrentPeakJobs = 1,
+            MaxQueuedPeakJobs = 2,
+            MaxConcurrentProcessingJobs = 1,
+            MaxConcurrentDownloads = 1
+        });
+        var peakStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePeak = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
+
+        var peak1 = scheduler.RunUnscopedAsync(
+            AudioJobKind.Peaks,
+            _ =>
+            {
+                peakStarted.TrySetResult();
+                return releasePeak.Task;
+            },
+            ct);
+        await peakStarted.Task.WaitAsync(ct);
+
+        var peak2 = scheduler.RunUnscopedAsync(AudioJobKind.Peaks, _ => Task.FromResult(true), ct);
+
+        Assert.Equal(2, scheduler.GetActiveAndQueuedCount(AudioJobKind.Peaks));
+        Assert.Equal(1, scheduler.GetQueuedCount(AudioJobKind.Peaks));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Download));
+
+        releasePeak.SetResult(true);
+        await Task.WhenAll(peak1, peak2);
+        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Peaks));
+    }
+
+    [Fact]
+    public async Task RunAsync_PeaksKind_ThrowsArgumentOutOfRange()
+    {
+        using var scheduler = new AudioJobScheduler();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            scheduler.RunAsync(WorkspaceKey.CreateGuest(), AudioJobKind.Peaks, _ => Task.FromResult(true), cancellationToken: TestContext.Current.CancellationToken));
+    }
 }

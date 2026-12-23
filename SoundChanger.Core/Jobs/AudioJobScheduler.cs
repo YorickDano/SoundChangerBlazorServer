@@ -11,7 +11,10 @@ public enum AudioJobKind
     Processing,
 
     /// <summary>YouTube downloads (network plus yt-dlp/FFmpeg post-processing).</summary>
-    Download
+    Download,
+
+    /// <summary>Waveform peak extraction for the Cutter; always unscoped.</summary>
+    Peaks
 }
 
 public enum AudioJobState
@@ -25,12 +28,14 @@ public enum AudioJobState
 /// Process-wide gate for expensive audio work. Each lane runs a bounded number
 /// of jobs at once and keeps a bounded wait queue; each workspace may have at
 /// most one job queued or running per lane (up to one Download plus one
-/// Processing concurrently), so one user cannot occupy every slot.
+/// Processing concurrently), so one user cannot occupy every slot. A separate
+/// unscoped Peaks lane keeps Cutter waveform extraction off the Processing lane.
 /// </summary>
 public sealed class AudioJobScheduler : IDisposable
 {
     private readonly Lane _processing;
     private readonly Lane _download;
+    private readonly Lane _peaks;
     private readonly ConcurrentDictionary<WorkspaceJobSlot, byte> _busySlots = new();
 
     public AudioJobScheduler(AudioLimitsOptions? limits = null)
@@ -39,6 +44,7 @@ public sealed class AudioJobScheduler : IDisposable
         var maxQueued = Math.Max(0, limits.MaxQueuedJobs);
         _processing = new Lane(limits.EffectiveMaxConcurrentProcessingJobs, maxQueued);
         _download = new Lane(Math.Max(1, limits.MaxConcurrentDownloads), maxQueued);
+        _peaks = new Lane(limits.EffectiveMaxConcurrentPeakJobs, Math.Max(0, limits.MaxQueuedPeakJobs));
     }
 
     internal int GetActiveAndQueuedCount(AudioJobKind kind)
@@ -62,6 +68,10 @@ public sealed class AudioJobScheduler : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceKey);
         ArgumentNullException.ThrowIfNull(job);
+        if (kind == AudioJobKind.Peaks)
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Peaks jobs are always unscoped; use RunUnscopedAsync.");
+        }
 
         var slot = new WorkspaceJobSlot(workspaceKey, kind);
         if (!_busySlots.TryAdd(slot, 0))
@@ -162,9 +172,16 @@ public sealed class AudioJobScheduler : IDisposable
     {
         _processing.Slots.Dispose();
         _download.Slots.Dispose();
+        _peaks.Slots.Dispose();
     }
 
-    private Lane GetLane(AudioJobKind kind) => kind == AudioJobKind.Download ? _download : _processing;
+    private Lane GetLane(AudioJobKind kind) => kind switch
+    {
+        AudioJobKind.Processing => _processing,
+        AudioJobKind.Download => _download,
+        AudioJobKind.Peaks => _peaks,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
 
     private static bool TryReserveCapacity(Lane lane)
     {

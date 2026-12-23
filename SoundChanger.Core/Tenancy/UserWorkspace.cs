@@ -270,6 +270,11 @@ public sealed class UserWorkspace : IUserWorkspace
         Func<CancellationToken, Task<T>> job,
         CancellationToken cancellationToken = default)
     {
+        if (kind is not (AudioJobKind.Processing or AudioJobKind.Download))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Peaks jobs are unscoped; use WaveformPeaksService.");
+        }
+
         ArgumentNullException.ThrowIfNull(job);
         EnsureOpen();
         MarkActive();

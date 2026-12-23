@@ -57,6 +57,47 @@ public static class AudioFileName
         return Build(title, suffix);
     }
 
+    public const int MaxTitleLength = 120;
+
+    public static string ToTitle(string? name, int maxLength = MaxTitleLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLength);
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "Untitled";
+        }
+
+        var builder = new StringBuilder(name.Length);
+        foreach (var c in name)
+        {
+            builder.Append(char.IsControl(c) ? ' ' : c);
+        }
+
+        var result = builder.ToString().Trim();
+        if (result.Length == 0)
+        {
+            return "Untitled";
+        }
+
+        if (result.Length > maxLength)
+        {
+            var cut = maxLength;
+            if (char.IsHighSurrogate(result[cut - 1]))
+            {
+                cut--;
+            }
+
+            result = result[..cut].TrimEnd();
+            if (result.Length == 0)
+            {
+                return "Untitled";
+            }
+        }
+
+        return result;
+    }
+
     public static string Sanitize(string? name, int maxLength = 80)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLength);

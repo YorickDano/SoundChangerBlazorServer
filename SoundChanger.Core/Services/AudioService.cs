@@ -379,7 +379,7 @@ public sealed class AudioService : IAudioService
                 return null;
             }
 
-            // Post-job probe and registration use CancellationToken.None (CORE-13).
+            // Post-job probe and registration use CancellationToken.None (CORE-13); None is safe: ffprobe is bounded by MediaProbe.ProbeTimeout.
             var probed = await MediaProbe.ProbeAsync(downloaded.FilePath, CancellationToken.None)
                 .ConfigureAwait(false);
             var baseFile = AudioFile.FromFilePath(downloaded.FilePath, _workspaceRootPath);
