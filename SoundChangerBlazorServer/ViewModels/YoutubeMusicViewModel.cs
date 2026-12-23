@@ -153,7 +153,11 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     public bool HasExploreContent =>
         HeroTrack is not null || _quickPicks.Count > 0 || _shelves.Count > 0;
 
-    public bool ShowEmptyLikes => IsConnected && _likedTracks.Count == 0;
+    private bool CanLoadMoreLiked => !string.IsNullOrEmpty(_likedNextPageToken);
+
+    private bool ShouldShowLikesShelf => _likedTracks.Count > 0 || CanLoadMoreLiked;
+
+    public bool ShowEmptyLikes => IsConnected && !ShouldShowLikesShelf;
 
     public bool ShowNoContent => !IsExploreLoading && !IsSearchActive && !HasExploreContent;
 
@@ -637,11 +641,11 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
         _shelves.Clear();
 
-        if (_likedTracks.Count > 0)
+        if (ShouldShowLikesShelf)
         {
             _shelves.Add(YoutubeExploreFeedBuilder.CreateLikesShelf(
                 _likedTracks,
-                !string.IsNullOrEmpty(_likedNextPageToken)));
+                CanLoadMoreLiked));
         }
 
         _shelves.AddRange(_recommendationShelves);
@@ -652,19 +656,18 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         var likesIndex = _shelves.FindIndex(shelf =>
             string.Equals(shelf.Key, YoutubeExploreFeedBuilder.LikesShelfKey, StringComparison.Ordinal));
 
-        if (_likedTracks.Count > 0)
+        if (ShouldShowLikesShelf)
         {
-            var canLoadMore = !string.IsNullOrEmpty(_likedNextPageToken);
             if (likesIndex >= 0)
             {
                 _shelves[likesIndex].AppendTracks(
                     addedTracks,
-                    canLoadMore,
+                    CanLoadMoreLiked,
                     YoutubeExploreFeedBuilder.FormatLikesSubtitle(_likedTracks.Count));
             }
             else
             {
-                _shelves.Insert(0, YoutubeExploreFeedBuilder.CreateLikesShelf(_likedTracks, canLoadMore));
+                _shelves.Insert(0, YoutubeExploreFeedBuilder.CreateLikesShelf(_likedTracks, CanLoadMoreLiked));
             }
         }
         else if (likesIndex >= 0)

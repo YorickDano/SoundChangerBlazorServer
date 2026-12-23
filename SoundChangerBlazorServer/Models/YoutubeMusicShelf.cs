@@ -17,6 +17,8 @@ public sealed class YoutubeMusicShelf
 
     public string? Subtitle { get; set; }
 
+    public string? EmptyMessage { get; init; }
+
     public IReadOnlyList<YoutubeTrack> Tracks
     {
         get => _tracks;

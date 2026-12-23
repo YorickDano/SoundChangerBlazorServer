@@ -4,7 +4,7 @@ namespace SoundChanger.Tests.Testing.Fakes;
 
 internal sealed class FakeNavigationManager : NavigationManager
 {
-    private readonly List<(string Uri, bool ForceLoad)> _navigations = [];
+    private readonly List<(string Uri, bool ForceLoad, bool ReplaceHistoryEntry)> _navigations = [];
 
     public FakeNavigationManager(string baseUri = "https://localhost/", string uri = "https://localhost/")
     {
@@ -15,13 +15,16 @@ internal sealed class FakeNavigationManager : NavigationManager
 
     public bool LastForceLoad { get; private set; }
 
-    public IReadOnlyList<(string Uri, bool ForceLoad)> Navigations => _navigations;
+    public bool LastReplace { get; private set; }
+
+    public IReadOnlyList<(string Uri, bool ForceLoad, bool ReplaceHistoryEntry)> Navigations => _navigations;
 
     protected override void NavigateToCore(string uri, NavigationOptions options)
     {
         LastNavigatedUri = uri;
         LastForceLoad = options.ForceLoad;
-        _navigations.Add((uri, options.ForceLoad));
+        LastReplace = options.ReplaceHistoryEntry;
+        _navigations.Add((uri, options.ForceLoad, options.ReplaceHistoryEntry));
         Uri = ToAbsoluteUri(uri).ToString();
     }
 }

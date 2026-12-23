@@ -1,4 +1,4 @@
-@if (Shelf.Tracks.Count > 0)
+@if (Shelf.Tracks.Count > 0 || Shelf.CanLoadMore)
 {
     <section class="yt-section">
         <div class="yt-section-head">
@@ -32,14 +32,24 @@
             }
         </div>
 
-        <div class="yt-shelf" role="list" aria-label="@Shelf.Title">
-            @foreach (var track in Shelf.Tracks)
+        @if (Shelf.Tracks.Count == 0)
+        {
+            @if (!string.IsNullOrWhiteSpace(Shelf.EmptyMessage))
             {
-                <div class="yt-shelf-item" role="listitem" @key="track.Id">
-                    <YoutubeMusicTrackCard Track="track" />
-                </div>
+                <p class="section-copy">@Shelf.EmptyMessage</p>
             }
-        </div>
+        }
+        else
+        {
+            <div class="yt-shelf" role="list" aria-label="@Shelf.Title">
+                @foreach (var track in Shelf.Tracks)
+                {
+                    <div class="yt-shelf-item" role="listitem" @key="track.Id">
+                        <YoutubeMusicTrackCard Track="track" />
+                    </div>
+                }
+            </div>
+        }
     </section>
 }
 

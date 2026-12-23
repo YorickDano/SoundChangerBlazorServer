@@ -55,9 +55,12 @@ internal static class YoutubeExploreFeedBuilder
     }
 
     public static string FormatLikesSubtitle(int trackCount) =>
-        trackCount == 1
-            ? "1 track you liked on YouTube Music"
-            : $"{trackCount} tracks you liked on YouTube Music";
+        trackCount switch
+        {
+            0 => "Older likes may include music",
+            1 => "1 track you liked on YouTube Music",
+            _ => $"{trackCount} tracks you liked on YouTube Music"
+        };
 
     public static YoutubeMusicShelf CreateLikesShelf(
         IReadOnlyList<YoutubeTrack> likedTracks,
@@ -68,6 +71,7 @@ internal static class YoutubeExploreFeedBuilder
             Kicker = "Your library",
             Title = "Your likes",
             Subtitle = FormatLikesSubtitle(likedTracks.Count),
+            EmptyMessage = "No music in your recent likes yet — load older likes.",
             Tracks = likedTracks,
             CanLoadMore = canLoadMore
         };
