@@ -321,6 +321,37 @@ public class StudioViewModelTests
     }
 
     [Fact]
+    public async Task InitializeAsync_WithTrackId_ReplacesHistoryEntryWithRoot()
+    {
+        using var harness = new StudioTestHarness();
+        var track = harness.Workspace.AddWaveTrack("cut.wav", seconds: 0.5);
+
+        var handled = await harness.ViewModel.InitializeAsync(null, track.Id);
+
+        Assert.True(handled);
+        Assert.Equal(track.Id, harness.ViewModel.CurrentTrack?.Id);
+        Assert.Equal("/", harness.Navigation.LastNavigatedUri);
+        Assert.True(harness.Navigation.LastReplace);
+        Assert.False(harness.Navigation.LastForceLoad);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_WithExistingVideoId_ReplacesHistoryEntryWithRoot()
+    {
+        using var harness = new StudioTestHarness();
+        var track = harness.Workspace.AddWaveTrack("cached.wav", seconds: 0.5, videoId: "dQw4w9WgXcQ");
+
+        var handled = await harness.ViewModel.InitializeAsync("dQw4w9WgXcQ");
+
+        Assert.True(handled);
+        Assert.Equal(track.Id, harness.ViewModel.CurrentTrack?.Id);
+        Assert.Equal(0, harness.Downloader.DownloadCalls);
+        Assert.Equal("/", harness.Navigation.LastNavigatedUri);
+        Assert.True(harness.Navigation.LastReplace);
+        Assert.False(harness.Navigation.LastForceLoad);
+    }
+
+    [Fact]
     public async Task InitializeAsync_WhenBusyAndTrackNotLoaded_SetsErrorWithoutClearingNavigation()
     {
         var gate = new TaskCompletionSource<IReadOnlyList<YoutubeVideo>>();
@@ -335,6 +366,7 @@ public class StudioViewModelTests
         var handled = await vm.InitializeAsync("dQw4w9WgXcQ");
 
         Assert.False(handled);
+        Assert.Null(harness.Navigation.LastNavigatedUri);
         Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceBusyMessage, vm.YoutubeSearchError);
 
         gate.SetResult([]);

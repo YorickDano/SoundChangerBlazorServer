@@ -275,6 +275,33 @@ public class YoutubeMusicViewModelTests
     }
 
     [Fact]
+    public async Task Explore_ShowsLikesShelfWithLoadMore_WhenFirstPageEmptyButHasToken()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        var track1 = TestYoutubeData.Track("t1", "Older Music Track");
+        harness.YoutubeMusicService.LikedPages[string.Empty] = ([], "page-2");
+        harness.YoutubeMusicService.LikedPages["page-2"] = ([track1], null);
+
+        var vm = harness.ViewModel;
+        await vm.InitializeAsync();
+
+        Assert.False(vm.ShowEmptyLikes);
+        var likesShelf = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
+        Assert.Empty(likesShelf.Tracks);
+        Assert.True(likesShelf.CanLoadMore);
+        Assert.Equal("Older likes may include music", likesShelf.Subtitle);
+        Assert.Equal("No music in your recent likes yet — load older likes.", likesShelf.EmptyMessage);
+
+        await vm.LoadMoreLikedAsync();
+
+        var updatedShelf = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
+        Assert.Single(updatedShelf.Tracks);
+        Assert.Equal("t1", updatedShelf.Tracks[0].Id);
+        Assert.False(updatedShelf.CanLoadMore);
+    }
+
+    [Fact]
     public async Task Dispose_MidInitialize_ExitsCleanlyWithoutSpuriousError()
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);

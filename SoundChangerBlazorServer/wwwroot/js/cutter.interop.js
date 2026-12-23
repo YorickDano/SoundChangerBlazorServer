@@ -92,13 +92,14 @@ const cutterModule = (() => {
 
   function formatTime(sec, showTenths = true) {
     if (!Number.isFinite(sec) || sec < 0) sec = 0;
-    const mins = Math.floor(sec / 60);
-    const rem = sec - mins * 60;
-    const whole = Math.floor(rem);
-    const tenths = Math.floor((rem - whole) * 10);
-    const mm = String(mins).padStart(2, '0');
-    const ss = String(whole).padStart(2, '0');
-    return showTenths ? `${mm}:${ss}.${tenths}` : `${mm}:${ss}`;
+    if (!showTenths) {
+      const s = Math.round(sec);
+      return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    }
+    const t = Math.round(sec * 10);
+    const mm = String(Math.floor(t / 600)).padStart(2, '0');
+    const ss = String(Math.floor((t % 600) / 10)).padStart(2, '0');
+    return `${mm}:${ss}.${t % 10}`;
   }
 
   function parseTimeInput(raw) {
@@ -1459,14 +1460,19 @@ const cutterModule = (() => {
     return Math.max(0, partA + partB - cf);
   }
 
+  function syncTimeInput(input, sec) {
+    if (!input) return;
+    input.value = input.dataset.formatted = formatTime(sec);
+  }
+
   function updateReadouts() {
     updateTimecodeOnly();
 
     if (elStartInput && document.activeElement !== elStartInput) {
-      elStartInput.value = formatTime(state.start);
+      syncTimeInput(elStartInput, state.start);
     }
     if (elEndInput && document.activeElement !== elEndInput) {
-      elEndInput.value = formatTime(state.end);
+      syncTimeInput(elEndInput, state.end);
     }
     if (elSelectionDur) {
       elSelectionDur.textContent = formatTime(Math.max(0, state.end - state.start));
@@ -1487,10 +1493,16 @@ const cutterModule = (() => {
   // ---------- Keyboard Shortcuts ----------
 
   function onKeyDown(e) {
-    if (e.target instanceof Element && (e.target.isContentEditable || e.target.closest('input, textarea, select, button, a, [role="slider"], [role="button"], [contenteditable]:not([contenteditable="false"])'))) {
-      return;
-    }
+    const t = e.target instanceof Element ? e.target : null;
+    const isTextEntry = t && (t.isContentEditable || t.closest(
+      'input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]:not([contenteditable="false"])'));
+    const isSlider = t?.closest('input[type=range], [role="slider"]');
+    const isActivator = t?.closest('button, a, [role="button"], input[type=button], input[type=checkbox], input[type=radio]');
+    if (isTextEntry) return;
+    if (isSlider && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) return;
+    if (isActivator && (e.code === 'Space' || e.code === 'Enter')) return;
     if (e.ctrlKey || e.metaKey) return;
+    if (e.repeat && (e.code === 'Space' || e.code === 'KeyL')) { e.preventDefault(); return; }
 
     switch (e.code) {
       case 'Space':
@@ -1540,9 +1552,17 @@ const cutterModule = (() => {
     if (!input) return;
     const { signal } = abortController;
 
+    const getBoundValue = () => (which === 'start' ? state.start : state.end);
+
     const commit = () => {
+      if (input.value.trim() === input.dataset.formatted) {
+        input.value = input.dataset.formatted;
+        updateReadouts();
+        return;
+      }
       const parsed = parseTimeInput(input.value);
       if (!Number.isFinite(parsed)) {
+        syncTimeInput(input, getBoundValue());
         updateReadouts();
         return;
       }
@@ -1551,6 +1571,7 @@ const cutterModule = (() => {
       } else {
         state.end = clamp(parsed, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
       }
+      syncTimeInput(input, getBoundValue());
       updateReadouts();
       requestRedraw();
       notifyRangeChanged();

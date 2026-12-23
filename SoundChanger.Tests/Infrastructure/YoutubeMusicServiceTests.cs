@@ -158,6 +158,112 @@ public class YoutubeMusicServiceTests
         Assert.Equal(2, requests.Count);
     }
 
+    [Fact]
+    public async Task GetLikedTracksAsync_SkipsNonMusicPagesUntilMinTracks()
+    {
+        var requests = new List<Uri>();
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
+        {
+            requests.Add(req.RequestUri!);
+            if (!req.RequestUri!.AbsolutePath.EndsWith("/videos", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            if (!req.RequestUri.Query.Contains("pageToken=PAGE_2", StringComparison.Ordinal))
+            {
+                return StubYoutubeApiHttpFactory.JsonResponse("""
+                {
+                  "nextPageToken": "PAGE_2",
+                  "items": [
+                    { "id": "pod11111111", "snippet": { "title": "Podcast", "channelId": "UC1", "channelTitle": "Host", "categoryId": "22" }, "contentDetails": { "duration": "PT40M00S" } }
+                  ]
+                }
+                """);
+            }
+
+            var items = string.Join(",", Enumerable.Range(1, 12).Select(i =>
+                $$"""{ "id": "mus{{i:00000000}}", "snippet": { "title": "Song {{i}}", "channelId": "UC2", "channelTitle": "Band", "categoryId": "10" }, "contentDetails": { "duration": "PT3M00S" } }"""));
+            return StubYoutubeApiHttpFactory.JsonResponse($$"""{ "nextPageToken": "PAGE_3", "items": [{{items}}] }""");
+        });
+
+        using var container = CreateAuthenticatedContainer(ytService);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+
+        var (tracks, nextPageToken) = await service.GetLikedTracksAsync(
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(12, tracks.Count);
+        Assert.Equal("PAGE_3", nextPageToken);
+    }
+
+    [Fact]
+    public async Task GetLikedTracksAsync_StopsAfterMaxPages()
+    {
+        var requestCount = 0;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
+        {
+            if (!req.RequestUri!.AbsolutePath.EndsWith("/videos", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            requestCount++;
+            var nextToken = $"PAGE_{requestCount + 1}";
+            return StubYoutubeApiHttpFactory.JsonResponse($$"""
+            {
+              "nextPageToken": "{{nextToken}}",
+              "items": [
+                { "id": "non{{requestCount:00000000}}", "snippet": { "title": "Vlog", "channelId": "UC1", "channelTitle": "Creator", "categoryId": "22" }, "contentDetails": { "duration": "PT10M00S" } }
+              ]
+            }
+            """);
+        });
+
+        using var container = CreateAuthenticatedContainer(ytService);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+
+        var (tracks, nextPageToken) = await service.GetLikedTracksAsync(
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(4, requestCount);
+        Assert.Empty(tracks);
+        Assert.Equal("PAGE_5", nextPageToken);
+    }
+
+    [Fact]
+    public async Task GetLikedTracksAsync_DoesNotSendVideoCategoryId()
+    {
+        Uri? capturedUri = null;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
+        {
+            capturedUri = req.RequestUri;
+            return StubYoutubeApiHttpFactory.JsonResponse("""{ "items": [] }""");
+        });
+
+        using var container = CreateAuthenticatedContainer(ytService);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+
+        _ = await service.GetLikedTracksAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.NotNull(capturedUri);
+        Assert.Contains("myRating=like", capturedUri!.Query, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("videoCategoryId", capturedUri.Query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static TestServiceContainer CreateAuthenticatedContainer(
+        Google.Apis.YouTube.v3.YouTubeService ytService)
+    {
+        var container = CreateContainer(ytService, dailyBudgetUnits: 100)
+            .WithUser(FakeUserContext.Authenticated("google:u1"));
+        container.OAuthTokenStore.Seed(
+            "google:u1",
+            "tok",
+            expiresAtUtc: container.Clock.GetUtcNow().AddHours(1));
+        return container;
+    }
+
     private static TestServiceContainer CreateContainer(
         Google.Apis.YouTube.v3.YouTubeService ytService,
         int dailyBudgetUnits) =>

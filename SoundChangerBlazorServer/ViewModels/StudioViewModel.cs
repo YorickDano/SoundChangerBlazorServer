@@ -218,7 +218,7 @@ public sealed class StudioViewModel : PageViewModel
 
             if (!DisposedToken.IsCancellationRequested)
             {
-                _navigationManager.NavigateTo("/", forceLoad: false);
+                _navigationManager.NavigateTo("/", replace: true);
             }
 
             return true;
@@ -253,7 +253,7 @@ public sealed class StudioViewModel : PageViewModel
             return false;
         }
 
-        _navigationManager.NavigateTo("/", forceLoad: false);
+        _navigationManager.NavigateTo("/", replace: true);
         return true;
     }
 

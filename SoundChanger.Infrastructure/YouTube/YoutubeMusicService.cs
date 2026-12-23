@@ -17,6 +17,8 @@ namespace SoundChanger.Infrastructure.YouTube;
 public sealed class YoutubeMusicService : IYoutubeMusicService
 {
     private const string MusicCategoryId = "10";
+    private const int MinLikedTracksPerCall = 12;
+    private const int MaxLikedPagesPerCall = 4; // <= 4 quota units per call
 
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeApiOptions _apiOptions;
@@ -155,21 +157,29 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         CancellationToken cancellationToken = default)
     {
         var accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+        var clampedMaxResults = ClampMaxResults(maxResults);
+        var targetMusicCount = Math.Min(MinLikedTracksPerCall, clampedMaxResults);
+        var musicVideos = new List<Video>();
+        var token = pageToken;
+        var pages = 0;
 
-        var request = _youtubeService.Videos.List("snippet,contentDetails,statistics");
-        request.MyRating = VideosResource.ListRequest.MyRatingEnum.Like;
-        request.VideoCategoryId = MusicCategoryId;
-        request.PageToken = pageToken;
-        request.MaxResults = ClampMaxResults(maxResults);
-        request.AccessToken = accessToken;
+        do
+        {
+            var request = _youtubeService.Videos.List("snippet,contentDetails,statistics");
+            request.MyRating = VideosResource.ListRequest.MyRatingEnum.Like;
+            request.PageToken = token;
+            request.MaxResults = clampedMaxResults;
+            request.AccessToken = accessToken;
 
-        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+            var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+            musicVideos.AddRange((response.Items ?? Enumerable.Empty<Video>())
+                .Where(video => string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal)));
 
-        var musicVideos = (response.Items ?? Enumerable.Empty<Video>())
-            .Where(video => string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal))
-            .ToList();
+            token = string.IsNullOrWhiteSpace(response.NextPageToken) ? null : response.NextPageToken;
+        }
+        while (musicVideos.Count < targetMusicCount && token is not null && ++pages < MaxLikedPagesPerCall);
 
-        return (ToTracks(musicVideos), response.NextPageToken);
+        return (ToTracks(musicVideos), token);
     }
 
     internal static bool TryGetUploadsPlaylistId(string channelId, out string uploadsPlaylistId)

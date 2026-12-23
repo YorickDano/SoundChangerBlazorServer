@@ -557,9 +557,7 @@
     }
 
     private bool _disposed;
-    private bool _initialized;
-    private string? _lastProcessedId;
-    private int? _lastProcessedTrackId;
+    private (string? Id, int? TrackId)? _lastParams;
 
     [Parameter]
     public string? Id { get; set; }
@@ -569,39 +567,17 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (TrackId is > 0 && (!_initialized || _lastProcessedTrackId != TrackId))
+        var current = (Id, TrackId);
+        if (_lastParams == current)
         {
-            _initialized = true;
-            _lastProcessedTrackId = TrackId;
-            _lastProcessedId = null;
-            await ViewModel.InitializeAsync(videoId: null, trackId: TrackId);
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(Id))
+        _lastParams = current;
+        if (!await ViewModel.InitializeAsync(Id, TrackId)
+            && _lastParams == current)
         {
-            _lastProcessedId = null;
-            _lastProcessedTrackId = null;
-            if (!_initialized)
-            {
-                _initialized = true;
-                await ViewModel.InitializeAsync(null);
-            }
-
-            return;
-        }
-
-        if (!_initialized || !string.Equals(_lastProcessedId, Id, StringComparison.Ordinal))
-        {
-            var targetId = Id;
-            _initialized = true;
-            _lastProcessedTrackId = null;
-            _lastProcessedId = targetId;
-            if (!await ViewModel.InitializeAsync(targetId)
-                && string.Equals(Id, targetId, StringComparison.Ordinal))
-            {
-                _lastProcessedId = null;
-            }
+            _lastParams = null;
         }
     }
 
