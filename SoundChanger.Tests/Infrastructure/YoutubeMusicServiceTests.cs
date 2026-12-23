@@ -233,6 +233,35 @@ public class YoutubeMusicServiceTests
     }
 
     [Fact]
+    public async Task GetLikedTracksAsync_StopsAndClearsToken_WhenNextPageTokenDoesNotAdvance()
+    {
+        var requestCount = 0;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+        {
+            requestCount++;
+            return StubYoutubeApiHttpFactory.JsonResponse("""
+            {
+              "nextPageToken": "STUCK_TOKEN",
+              "items": [
+                { "id": "non00000001", "snippet": { "title": "Vlog", "channelId": "UC1", "channelTitle": "Creator", "categoryId": "22" }, "contentDetails": { "duration": "PT10M00S" } }
+              ]
+            }
+            """);
+        });
+
+        using var container = CreateAuthenticatedContainer(ytService);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+
+        var (tracks, nextPageToken) = await service.GetLikedTracksAsync(
+            pageToken: "STUCK_TOKEN",
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, requestCount);
+        Assert.Empty(tracks);
+        Assert.Null(nextPageToken);
+    }
+
+    [Fact]
     public async Task GetLikedTracksAsync_DoesNotSendVideoCategoryId()
     {
         Uri? capturedUri = null;

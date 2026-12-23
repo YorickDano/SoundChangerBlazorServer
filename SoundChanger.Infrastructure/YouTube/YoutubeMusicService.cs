@@ -175,7 +175,8 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
             musicVideos.AddRange((response.Items ?? Enumerable.Empty<Video>())
                 .Where(video => string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal)));
 
-            token = string.IsNullOrWhiteSpace(response.NextPageToken) ? null : response.NextPageToken;
+            var nextToken = string.IsNullOrWhiteSpace(response.NextPageToken) ? null : response.NextPageToken;
+            token = string.Equals(nextToken, token, StringComparison.Ordinal) ? null : nextToken;
         }
         while (musicVideos.Count < targetMusicCount && token is not null && ++pages < MaxLikedPagesPerCall);
 
