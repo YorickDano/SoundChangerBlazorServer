@@ -331,6 +331,19 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
+    public async Task RunJobAsync_PeaksKind_ThrowsArgumentOutOfRange()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        var guest = workspaces.CreateGuestWorkspace(out _);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            guest.RunJobAsync(
+                SoundChanger.Core.Jobs.AudioJobKind.Peaks,
+                _ => Task.FromResult(true),
+                TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task RemoveInactiveWorkspacesAsync_SkipsWorkspaceWithActiveJobOrReservation()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));

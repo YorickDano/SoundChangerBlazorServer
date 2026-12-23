@@ -106,4 +106,43 @@ public class AudioFileNameTests
         Assert.NotEqual(reserved, result, StringComparer.OrdinalIgnoreCase);
         Assert.StartsWith("_", result);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("\t\r\n\0")]
+    public void ToTitle_ReturnsUntitledForEmptyOrControlOnlyInput(string? value)
+    {
+        Assert.Equal("Untitled", AudioFileName.ToTitle(value));
+    }
+
+    [Fact]
+    public void ToTitle_TruncatesLongStringsToMaxTitleLength()
+    {
+        var result = AudioFileName.ToTitle(new string('x', 2000));
+
+        Assert.Equal(AudioFileName.MaxTitleLength, result.Length);
+        Assert.Equal(new string('x', AudioFileName.MaxTitleLength), result);
+    }
+
+    [Fact]
+    public void ToTitle_DoesNotSplitSurrogatePairAtBoundary()
+    {
+        var prefix = new string('a', AudioFileName.MaxTitleLength - 1);
+        var input = prefix + "\U0001F3B5tail";
+
+        var result = AudioFileName.ToTitle(input);
+
+        Assert.Equal(prefix, result);
+        Assert.False(char.IsHighSurrogate(result[^1]));
+    }
+
+    [Fact]
+    public void ToTitle_ReplacesControlCharactersWithSpaces()
+    {
+        var result = AudioFileName.ToTitle("Track\nName\0Test");
+
+        Assert.Equal("Track Name Test", result);
+    }
 }

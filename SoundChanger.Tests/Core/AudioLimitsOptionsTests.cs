@@ -34,4 +34,23 @@ public class AudioLimitsOptionsTests
         Assert.Throws<InvalidOperationException>(() =>
             new AudioLimitsOptions { StorageCleanupIntervalMinutes = 0 }.Validate());
     }
+
+    [Fact]
+    public void EffectiveMaxConcurrentPeakJobs_ZeroMeansQuarterOfCpusAtLeastOne()
+    {
+        var defaultOptions = new AudioLimitsOptions { MaxConcurrentPeakJobs = 0 };
+        Assert.Equal(Math.Max(1, Environment.ProcessorCount / 4), defaultOptions.EffectiveMaxConcurrentPeakJobs);
+
+        var explicitOptions = new AudioLimitsOptions { MaxConcurrentPeakJobs = 3 };
+        Assert.Equal(3, explicitOptions.EffectiveMaxConcurrentPeakJobs);
+    }
+
+    [Fact]
+    public void Validate_NegativeMaxQueuedPeakJobs_Throws()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { MaxQueuedPeakJobs = -1 }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new AudioLimitsOptions { MaxConcurrentPeakJobs = -1 }.Validate());
+    }
 }

@@ -2,12 +2,17 @@ using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Hosting;
 using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Integration;
 
@@ -344,5 +349,116 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
             new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
         Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task MediaPeaksEndpoint_PeaksLaneFull_Returns503WithRetryAfter()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.Configuration["AudioLimits:MaxConcurrentPeakJobs"] = "1";
+            options.Configuration["AudioLimits:MaxQueuedPeakJobs"] = "0";
+            options.ConfigureTestServices = services =>
+            {
+                services.Replace(ServiceDescriptor.Singleton(sp => new WaveformPeaksService(
+                    sp.GetRequiredService<AudioJobScheduler>(),
+                    sp.GetRequiredService<AudioLimitsOptions>(),
+                    async (_, buckets, _, innerCt) =>
+                    {
+                        started.TrySetResult();
+                        await release.Task.WaitAsync(innerCt);
+                        return Enumerable.Repeat((byte)7, buckets).ToArray();
+                    })));
+            };
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        var clientA = factory.CreateNoRedirectClient();
+        var clientB = factory.CreateNoRedirectClient();
+
+        using var homeA = await clientA.GetAsync("/", ct);
+        using var homeB = await clientB.GetAsync("/", ct);
+        var keyA = factory.ReadGuestWorkspaceKey(homeA);
+        var keyB = factory.ReadGuestWorkspaceKey(homeB);
+
+        var wavBytes = AudioTestFiles.GetWaveBytes(seconds: 0.25);
+        await factory.SeedWorkspaceFileAsync(keyA, "a.wav", wavBytes, ct);
+        await factory.SeedWorkspaceFileAsync(keyB, "b.wav", wavBytes, ct);
+
+        var taskA = clientA.GetAsync("/media/a.wav/peaks", ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        using var respB = await clientB.GetAsync("/media/b.wav/peaks", ct);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, respB.StatusCode);
+        Assert.Equal("5", respB.Headers.RetryAfter?.Delta?.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        release.SetResult();
+        using var respA = await taskA;
+        Assert.Equal(HttpStatusCode.OK, respA.StatusCode);
+    }
+
+    [Fact]
+    public async Task UploadEndpoint_InvalidContentLength_DoesNotConsumeRateLimit()
+    {
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.Configuration["RateLimits:Upload:PermitLimit"] = "1";
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateNoRedirectClient();
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(factory, home);
+
+        for (var i = 0; i < 3; i++)
+        {
+            using var chunkedStream = new NonSeekableMemoryStream("chunked-data"u8.ToArray());
+            using var chunkedContent = new StreamContent(chunkedStream);
+            chunkedContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var chunkedReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload")
+            {
+                Content = chunkedContent
+            };
+            chunkedReq.Headers.TransferEncodingChunked = true;
+            chunkedReq.Headers.Add("RequestVerificationToken", afToken);
+            chunkedReq.Headers.Add("X-File-Name", "chunked.mp3");
+
+            using var chunkedResp = await client.SendAsync(chunkedReq, ct);
+            Assert.Equal(HttpStatusCode.LengthRequired, chunkedResp.StatusCode);
+        }
+
+        // First valid-length request spends the single upload permit and fails validation (400).
+        using (var badContent = new ByteArrayContent("not-valid-audio"u8.ToArray()))
+        {
+            badContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var badReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = badContent };
+            badReq.Headers.Add("RequestVerificationToken", afToken);
+            badReq.Headers.Add("X-File-Name", "garbage.mp3");
+
+            using var badResp = await client.SendAsync(badReq, ct);
+            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+        }
+
+        // Second valid-length request is now rate-limited (429 with Retry-After).
+        using (var limitedContent = new ByteArrayContent("not-valid-audio"u8.ToArray()))
+        {
+            limitedContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var limitedReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = limitedContent };
+            limitedReq.Headers.Add("RequestVerificationToken", afToken);
+            limitedReq.Headers.Add("X-File-Name", "garbage2.mp3");
+
+            using var limitedResp = await client.SendAsync(limitedReq, ct);
+            Assert.Equal(HttpStatusCode.TooManyRequests, limitedResp.StatusCode);
+            Assert.True(limitedResp.Headers.RetryAfter is not null);
+        }
+    }
+
+    private sealed class NonSeekableMemoryStream(byte[] buffer) : MemoryStream(buffer)
+    {
+        public override bool CanSeek => false;
     }
 }

@@ -14,6 +14,7 @@ namespace SoundChangerBlazorServer.Endpoints;
 public static class MediaEndpoints
 {
     private const string FileNameHeader = "X-File-Name";
+    private const string ServerBusyRetryAfterSeconds = "5";
 
     public static IEndpointRouteBuilder MapMediaEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -22,12 +23,12 @@ public static class MediaEndpoints
             HttpContext httpContext,
             IUserWorkspaceManager workspaceManager) =>
         {
-            if (!TryResolveMediaFile(fileName, httpContext, workspaceManager, out var fullPath, out var contentType, out var errorResult))
+            if (!TryResolveMediaFile(fileName, httpContext, workspaceManager, out var resolved, out var errorResult))
             {
                 return errorResult!;
             }
 
-            return Results.File(fullPath!, contentType, enableRangeProcessing: true);
+            return Results.File(resolved.FullPath, resolved.ContentType, enableRangeProcessing: true);
         });
 
         endpoints.MapGet("/media/{fileName}/peaks", async (
@@ -37,7 +38,7 @@ public static class MediaEndpoints
             WaveformPeaksService peaksService,
             ILoggerFactory loggerFactory) =>
         {
-            if (!TryResolveMediaFile(fileName, httpContext, workspaceManager, out var fullPath, out _, out var errorResult))
+            if (!TryResolveMediaFile(fileName, httpContext, workspaceManager, out var resolved, out var errorResult))
             {
                 return errorResult!;
             }
@@ -45,7 +46,8 @@ public static class MediaEndpoints
             try
             {
                 var peaks = await peaksService.GetPeaksAsync(
-                    fullPath!,
+                    resolved.FullPath,
+                    resolved.WorkspaceKey,
                     cancellationToken: httpContext.RequestAborted).ConfigureAwait(false);
 
                 return Results.Bytes(peaks, "application/octet-stream");
@@ -60,11 +62,14 @@ public static class MediaEndpoints
             }
             catch (UserFacingException ex)
             {
-                var statusCode = ex.IsServerBusy
-                    ? StatusCodes.Status503ServiceUnavailable
-                    : ex.IsTimeout
-                        ? StatusCodes.Status504GatewayTimeout
-                        : StatusCodes.Status422UnprocessableEntity;
+                if (ex.IsServerBusy)
+                {
+                    return ServerBusyResult(httpContext, ex.Message);
+                }
+
+                var statusCode = ex.IsTimeout
+                    ? StatusCodes.Status504GatewayTimeout
+                    : StatusCodes.Status422UnprocessableEntity;
                 return Results.Json(new { error = ex.Message }, statusCode: statusCode);
             }
             catch (Exception ex)
@@ -98,21 +103,6 @@ public static class MediaEndpoints
                 return Results.BadRequest(new { error = "Invalid or expired security token. Refresh the page and try again." });
             }
 
-            try
-            {
-                rateLimiter.EnsureAllowed(RateLimitedAction.Upload, user);
-            }
-            catch (UserFacingException ex)
-            {
-                if (ex.RetryAfter is { } wait && wait > TimeSpan.Zero)
-                {
-                    httpContext.Response.Headers.RetryAfter =
-                        ((int)Math.Ceiling(wait.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-                }
-
-                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
-            }
-
             if (httpContext.Request.ContentLength is not { } contentLength)
             {
                 return Results.Json(
@@ -132,6 +122,21 @@ public static class MediaEndpoints
                 return Results.Json(
                     new { error = UserFacingException.UploadTooLarge(limits.MaxUploadBytes).Message },
                     statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
+            try
+            {
+                rateLimiter.EnsureAllowed(RateLimitedAction.Upload, user);
+            }
+            catch (UserFacingException ex)
+            {
+                if (ex.RetryAfter is { } wait && wait > TimeSpan.Zero)
+                {
+                    httpContext.Response.Headers.RetryAfter =
+                        ((int)Math.Ceiling(wait.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+                }
+
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
             }
 
             var maxBodyFeature = httpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
@@ -167,47 +172,88 @@ public static class MediaEndpoints
             {
                 return Results.StatusCode(499);
             }
-            catch (UserFacingException ex)
-            {
-                var statusCode = ex.IsPayloadTooLarge
-                    ? StatusCodes.Status413PayloadTooLarge
-                    : StatusCodes.Status400BadRequest;
-                return Results.Json(new { error = ex.Message }, statusCode: statusCode);
-            }
-            catch (IOException ex)
-            {
-                var message = UiErrorFormatting.WithCorrelationId(
-                    "Could not read the selected file. Make sure it is within the size limit and accessible.",
-                    out var correlationId);
-                logger.LogWarning(ex, "Upload failed ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(safeFileName), correlationId);
-                return Results.Json(new { error = message }, statusCode: StatusCodes.Status400BadRequest);
-            }
             catch (Exception ex)
             {
-                var message = UiErrorFormatting.WithCorrelationId(
-                    "Could not open the selected file. Please choose a valid audio file.",
-                    out var correlationId);
-                logger.LogWarning(ex, "Failed to upload or convert file ({FileSummary}, ref: {CorrelationId}).", LogRedaction.Summarize(safeFileName), correlationId);
-                return Results.Json(new { error = message }, statusCode: StatusCodes.Status500InternalServerError);
+                return MapUploadFailure(ex, httpContext, logger, safeFileName);
             }
         });
 
         return endpoints;
     }
 
+    internal static IResult MapUploadFailure(
+        Exception ex,
+        HttpContext httpContext,
+        ILogger logger,
+        string safeFileName) => ex switch
+    {
+        UserFacingException { IsServerBusy: true } busy => ServerBusyResult(httpContext, busy.Message),
+        UserFacingException { IsTimeout: true } timeout => Results.Json(
+            new { error = timeout.Message },
+            statusCode: StatusCodes.Status504GatewayTimeout),
+        UserFacingException userFacing => Results.Json(
+            new { error = userFacing.Message },
+            statusCode: userFacing.IsPayloadTooLarge
+                ? StatusCodes.Status413PayloadTooLarge
+                : StatusCodes.Status400BadRequest),
+        BadHttpRequestException badRequest => BadUploadRequestResult(badRequest, logger, safeFileName),
+        IOException ioEx => StorageIoFailureResult(ioEx, logger, safeFileName),
+        _ => UnexpectedUploadFailureResult(ex, logger, safeFileName)
+    };
+
+    private static IResult ServerBusyResult(HttpContext httpContext, string message)
+    {
+        httpContext.Response.Headers.RetryAfter = ServerBusyRetryAfterSeconds;
+        return Results.Json(new { error = message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    private static IResult BadUploadRequestResult(BadHttpRequestException ex, ILogger logger, string safeFileName)
+    {
+        logger.LogInformation(
+            ex,
+            "Upload request rejected ({FileSummary}, status {StatusCode}).",
+            LogRedaction.Summarize(safeFileName),
+            ex.StatusCode);
+        return Results.Json(
+            new { error = "The upload was interrupted or exceeded the size limit." },
+            statusCode: ex.StatusCode);
+    }
+
+    private static IResult StorageIoFailureResult(IOException ex, ILogger logger, string safeFileName)
+    {
+        var message = UiErrorFormatting.WithCorrelationId(
+            "Could not save the file. Please try again later.",
+            out var correlationId);
+        logger.LogError(
+            ex,
+            "Upload failed due to storage I/O error ({FileSummary}, ref: {CorrelationId}).",
+            LogRedaction.Summarize(safeFileName),
+            correlationId);
+        return Results.Json(new { error = message }, statusCode: StatusCodes.Status500InternalServerError);
+    }
+
+    private static IResult UnexpectedUploadFailureResult(Exception ex, ILogger logger, string safeFileName)
+    {
+        var message = UiErrorFormatting.WithCorrelationId(
+            "Could not open the selected file. Please choose a valid audio file.",
+            out var correlationId);
+        logger.LogWarning(
+            ex,
+            "Failed to upload or convert file ({FileSummary}, ref: {CorrelationId}).",
+            LogRedaction.Summarize(safeFileName),
+            correlationId);
+        return Results.Json(new { error = message }, statusCode: StatusCodes.Status500InternalServerError);
+    }
+
     private static bool TryResolveMediaFile(
         string fileName,
         HttpContext httpContext,
         IUserWorkspaceManager workspaceManager,
-        out string? fullPath,
-        out string? contentType,
+        out ResolvedMediaFile resolved,
         out IResult? errorResult)
     {
-        fullPath = null;
-        contentType = null;
-
+        resolved = default;
         httpContext.Response.Headers.CacheControl = "private, no-store";
-        httpContext.Response.Headers.XContentTypeOptions = "nosniff";
 
         var user = CurrentUserClaims.TryRead(httpContext.User);
         if (user is null)
@@ -217,7 +263,7 @@ public static class MediaEndpoints
         }
 
         var extension = Path.GetExtension(fileName).ToLowerInvariant();
-        contentType = extension switch
+        var contentType = extension switch
         {
             ".mp3" => "audio/mpeg",
             ".wav" => "audio/wav",
@@ -230,14 +276,17 @@ public static class MediaEndpoints
             return false;
         }
 
-        fullPath = workspaceManager.ResolveFilePath(user.WorkspaceKey, fileName);
+        var fullPath = workspaceManager.ResolveFilePath(user.WorkspaceKey, fileName);
         if (fullPath is null)
         {
             errorResult = Results.NotFound();
             return false;
         }
 
+        resolved = new ResolvedMediaFile(fullPath, contentType, user.WorkspaceKey);
         errorResult = null;
         return true;
     }
+
+    private readonly record struct ResolvedMediaFile(string FullPath, string ContentType, string WorkspaceKey);
 }

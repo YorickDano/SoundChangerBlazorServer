@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
@@ -347,5 +348,146 @@ public class MediaProbeTests
         }
 
         Assert.True(totalRead > 0);
+    }
+
+    [Fact]
+    public async Task RunGatedAsync_GateFull_ThrowsServerBusyAfterQueueTimeout()
+    {
+        using var gate = new SemaphoreSlim(0, 1);
+        var bodyCalled = false;
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            MediaProbe.RunGatedAsync(
+                gate,
+                TimeSpan.FromMilliseconds(50),
+                _ =>
+                {
+                    bodyCalled = true;
+                    return Task.FromResult(1);
+                },
+                TestContext.Current.CancellationToken));
+
+        Assert.True(ex.IsServerBusy);
+        Assert.False(bodyCalled);
+    }
+
+    [Fact]
+    public async Task RunGatedAsync_BodyThrows_ReleasesPermit()
+    {
+        using var gate = new SemaphoreSlim(1, 1);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            MediaProbe.RunGatedAsync<int>(
+                gate,
+                TimeSpan.FromSeconds(1),
+                _ => throw new InvalidOperationException("boom"),
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, gate.CurrentCount);
+    }
+
+    [Fact]
+    public async Task RunGatedAsync_CallerCancelledWhileWaiting_ThrowsOperationCanceled()
+    {
+        using var gate = new SemaphoreSlim(0, 1);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MediaProbe.RunGatedAsync(
+                gate,
+                TimeSpan.FromSeconds(10),
+                _ => Task.FromResult(1),
+                cts.Token));
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task AnalyseAsync_BlockedInput_TimesOutAndKillsFfprobe()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "FIFO blocking test requires Linux.");
+        FfmpegTestHelpers.SkipIfMissing();
+
+        using var dir = new TestDirectory();
+        var fifoPath = dir.GetFilePath("blocked.mp3");
+        var ct = TestContext.Current.CancellationToken;
+
+        using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", fifoPath)
+        {
+            RedirectStandardError = true,
+            UseShellExecute = false
+        }))
+        {
+            Assert.NotNull(mkfifo);
+            await mkfifo!.WaitForExitAsync(ct);
+            Assert.Equal(0, mkfifo.ExitCode);
+        }
+
+        try
+        {
+            using var guardCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            guardCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var probeTask = MediaProbe.AnalyseAsync(fifoPath, TimeSpan.FromMilliseconds(500), ct);
+            var timeoutEx = await Assert.ThrowsAsync<TimeoutException>(() => probeTask.WaitAsync(guardCts.Token));
+            Assert.Contains("ffprobe", timeoutEx.Message, StringComparison.Ordinal);
+
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            List<int> survivors;
+            while (true)
+            {
+                survivors = FindProcessesReferencingPath(fifoPath);
+                if (survivors.Count == 0 || DateTime.UtcNow >= deadline)
+                {
+                    break;
+                }
+
+                await Task.Delay(50, ct);
+            }
+
+            Assert.Empty(survivors);
+        }
+        finally
+        {
+            foreach (var pid in FindProcessesReferencingPath(fifoPath))
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    p.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Best-effort cleanup of any surviving ffprobe process.
+                }
+            }
+        }
+    }
+
+    private static List<int> FindProcessesReferencingPath(string path)
+    {
+        var result = new List<int>();
+        var selfPid = Environment.ProcessId;
+
+        foreach (var procDir in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(procDir), out var pid) || pid == selfPid)
+            {
+                continue;
+            }
+
+            try
+            {
+                var cmdline = File.ReadAllText(Path.Combine(procDir, "cmdline"));
+                if (cmdline.Contains(path, StringComparison.Ordinal))
+                {
+                    result.Add(pid);
+                }
+            }
+            catch
+            {
+                // Process exited or /proc entry is not readable.
+            }
+        }
+
+        return result;
     }
 }
