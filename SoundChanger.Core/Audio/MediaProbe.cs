@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using FFMpegCore;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -17,6 +19,11 @@ public enum MediaUploadDisposition
 public readonly record struct MediaInspectionResult(
     AudioMediaInfo MediaInfo,
     MediaUploadDisposition Disposition);
+
+internal sealed record ProbeResult(
+    string FormatName,
+    string AudioCodecName,
+    AudioMediaInfo Info);
 
 /// <summary>
 /// Async-only media metadata probing, upload inspection, and FFmpeg/FFProbe input hardening.
@@ -36,7 +43,7 @@ public static class MediaProbe
     /// Allowed FFmpeg audio decoder names. FFmpeg matches exact decoder names (wildcards are
     /// not expanded), so explicit PCM variants and both <c>mp3</c>/<c>mp3float</c> are listed
     /// while video, image, and subtitle decoders (h264, hevc, png, mjpeg, etc.) are blocked
-    /// for decoding; cover-art image decoders are allowed for ffprobe only (see <see cref="ProbeArgs"/>).
+    /// for decoding; cover-art image decoders are allowed for ffprobe only (see <see cref="ProbeArguments"/>).
     /// </summary>
     public const string AllowedCodecWhitelist =
         "mp3,mp3float,aac,aac_fixed,flac,vorbis,opus,libopus,alac," +
@@ -59,9 +66,13 @@ public static class MediaProbe
     /// </summary>
     private const string MaxCoverArtPixels = "16777216";
 
-    /// <summary><see cref="SafeInputArgs"/> for ffprobe: same protocol/format whitelists, audio plus cover-art decoders capped by <see cref="MaxCoverArtPixels"/>.</summary>
-    internal const string ProbeArgs =
-        $"-protocol_whitelist file -format_whitelist {AllowedFormatWhitelist} -codec_whitelist {AllowedCodecWhitelist},{CoverArtCodecs} -max_pixels {MaxCoverArtPixels}";
+    internal const int MaxProbeOutputChars = 64 * 1024;
+    private static readonly TimeSpan ExitWaitAfterKill = TimeSpan.FromSeconds(5);
+
+    private static readonly JsonSerializerOptions ProbeJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+    };
 
     public const int MaxInternalChannels = 2;
     public const int MaxInternalSampleRateHz = 48_000;
@@ -91,6 +102,21 @@ public static class MediaProbe
         "-codec_whitelist", AllowedCodecWhitelist
     ];
 
+    /// <summary>
+    /// Hardened ffprobe arguments: requests only needed format/stream entries (excluding tags),
+    /// enforces protocol/format whitelists, and caps cover-art decoding at <see cref="MaxCoverArtPixels"/>.
+    /// </summary>
+    private static readonly string[] ProbeArgumentList =
+    [
+        "-v", "error",
+        "-of", "json",
+        "-show_entries", "format=format_name,duration:stream=codec_type,codec_name,sample_rate,channels,duration",
+        "-protocol_whitelist", "file",
+        "-format_whitelist", AllowedFormatWhitelist,
+        "-codec_whitelist", $"{AllowedCodecWhitelist},{CoverArtCodecs}",
+        "-max_pixels", MaxCoverArtPixels
+    ];
+
     private static readonly HashSet<string> DirectWavCodecs = new(StringComparer.OrdinalIgnoreCase)
     {
         "pcm_u8",
@@ -101,6 +127,8 @@ public static class MediaProbe
     };
 
     public static IReadOnlyList<string> SafeInputArguments => SafeInputArgumentList;
+
+    internal static IReadOnlyList<string> ProbeArguments => ProbeArgumentList;
 
     public static void ApplySafeInputArguments(FFMpegInputOptions options)
     {
@@ -124,8 +152,8 @@ public static class MediaProbe
 
     /// <summary>
     /// Probes audio metadata asynchronously. Standard uncompressed WAV/AIFF headers are read
-    /// directly in-process without decoding; compressed formats are probed via FFProbe with
-    /// <see cref="ProbeArgs"/>. Returns <see langword="null"/> if the file cannot be probed
+    /// directly in-process without decoding; compressed formats are probed via ffprobe with
+    /// <see cref="ProbeArguments"/>. Returns <see langword="null"/> if the file cannot be probed
     /// or reports a non-positive duration (fail-closed; no full-file decode fallback).
     /// </summary>
     public static async Task<AudioMediaInfo?> ProbeAsync(
@@ -142,8 +170,8 @@ public static class MediaProbe
 
         try
         {
-            var mediaInfo = await AnalyseAsync(path, cancellationToken).ConfigureAwait(false);
-            return TryExtractMediaInfo(mediaInfo, out var probed) ? probed : null;
+            var probe = await AnalyseAsync(path, cancellationToken).ConfigureAwait(false);
+            return TryExtractMediaInfo(probe, out var probed) ? probed : null;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -193,7 +221,7 @@ public static class MediaProbe
     }
 
     /// <summary>
-    /// Probes an untrusted upload with <see cref="ProbeArgs"/> (ignoring filename extension),
+    /// Probes an untrusted upload with <see cref="ProbeArguments"/> (ignoring filename extension),
     /// requiring a valid duration and audio stream, and classifies whether the file can be kept
     /// directly as MP3/WAV or must be transcoded to MP3.
     /// </summary>
@@ -204,10 +232,10 @@ public static class MediaProbe
         ValidateExistingFile(path);
         cancellationToken.ThrowIfCancellationRequested();
 
-        IMediaAnalysis mediaInfo;
+        ProbeResult probe;
         try
         {
-            mediaInfo = await RunGatedAsync(
+            probe = await RunGatedAsync(
                 UploadProbeGate,
                 UploadProbeQueueTimeout,
                 ct => AnalyseAsync(path, ct),
@@ -227,14 +255,12 @@ public static class MediaProbe
             throw UserFacingException.UnreadableAudio();
         }
 
-        if (!TryExtractMediaInfo(mediaInfo, out var audioInfo))
+        if (!TryExtractMediaInfo(probe, out var audioInfo))
         {
             throw UserFacingException.UnreadableAudio();
         }
 
-        var formatName = mediaInfo.Format.FormatName ?? string.Empty;
-        var audioCodecName = mediaInfo.PrimaryAudioStream?.CodecName ?? string.Empty;
-        var disposition = ResolveDisposition(formatName, audioCodecName);
+        var disposition = ResolveDisposition(probe.FormatName, probe.AudioCodecName);
 
         return new MediaInspectionResult(audioInfo, disposition);
     }
@@ -368,48 +394,165 @@ public static class MediaProbe
         }
     }
 
-    internal static Task<IMediaAnalysis> AnalyseAsync(
+    internal static Task<ProbeResult> AnalyseAsync(
         string path,
         CancellationToken cancellationToken = default) =>
         AnalyseAsync(path, ProbeTimeout, cancellationToken);
 
-    internal static async Task<IMediaAnalysis> AnalyseAsync(
+    internal static async Task<ProbeResult> AnalyseAsync(
         string path,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var startInfo = new ProcessStartInfo(GlobalFFOptions.GetFFProbeBinaryPath(GlobalFFOptions.Current))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        foreach (var arg in ProbeArgumentList)
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+
+        startInfo.ArgumentList.Add("-i");
+        startInfo.ArgumentList.Add(path);
+
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
 
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start ffprobe.");
+
+        var stdoutTask = ProcessTree.DrainBoundedAsync(process.StandardOutput, MaxProbeOutputChars);
+        var stderrTask = ProcessTree.DrainBoundedAsync(process.StandardError);
+
         try
         {
-            return await FFProbe.AnalyseAsync(path, customArguments: ProbeArgs, cancellationToken: timeoutCts.Token)
-                .ConfigureAwait(false);
+            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
-            throw new OperationCanceledException(cancellationToken); // killed process surfaces as a non-zero exit code
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
-        {
+            ProcessTree.TryKill(process);
+            try
+            {
+                await process.WaitForExitAsync(CancellationToken.None)
+                    .WaitAsync(ExitWaitAfterKill)
+                    .ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                CoreDiagnostics.Warn(
+                    $"ffprobe (pid {process.Id}) did not exit within {ExitWaitAfterKill.TotalSeconds:0} s after kill.");
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+
             throw new TimeoutException($"ffprobe did not finish within {timeout.TotalSeconds:0} s.", ex);
         }
+
+        var stdout = await stdoutTask.ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+
+        if (process.ExitCode != 0)
+        {
+            var sanitizedStderr = stderr
+                .Replace(path, LogRedaction.Summarize(Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase)
+                .Trim();
+            throw new InvalidOperationException(
+                $"ffprobe exited with code {process.ExitCode}: {sanitizedStderr}");
+        }
+
+        return ParseProbeOutput(stdout);
     }
 
-    internal static bool TryExtractMediaInfo(IMediaAnalysis? mediaInfo, out AudioMediaInfo result)
+    internal static ProbeResult ParseProbeOutput(string json)
     {
-        var stream = mediaInfo?.PrimaryAudioStream;
-        if (mediaInfo is not null && stream is not null && mediaInfo.Duration > TimeSpan.Zero)
+        var parsed = JsonSerializer.Deserialize<FfprobeOutput>(json, ProbeJsonOptions)
+            ?? throw new InvalidDataException("ffprobe returned empty JSON output.");
+
+        var formatName = parsed.Format?.FormatName ?? string.Empty;
+        var audioStream = parsed.Streams?.FirstOrDefault(
+            static s => string.Equals(s.CodecType, "audio", StringComparison.OrdinalIgnoreCase));
+
+        if (audioStream is null)
         {
-            result = new AudioMediaInfo(
-                mediaInfo.Duration,
-                stream.SampleRateHz ?? 0,
-                stream.Channels ?? 0);
+            return new ProbeResult(formatName, string.Empty, default);
+        }
+
+        var formatDuration = ParseDuration(parsed.Format?.Duration);
+        var streamDuration = ParseDuration(audioStream.Duration);
+        var duration = formatDuration >= streamDuration ? formatDuration : streamDuration;
+        var sampleRateHz = ParseSampleRate(audioStream.SampleRate);
+        var channels = audioStream.Channels is > 0 ? audioStream.Channels.Value : 0;
+
+        return new ProbeResult(
+            formatName,
+            audioStream.CodecName ?? string.Empty,
+            new AudioMediaInfo(duration, sampleRateHz, channels));
+    }
+
+    internal static bool TryExtractMediaInfo(ProbeResult? probe, out AudioMediaInfo result)
+    {
+        if (probe is not null
+            && !string.IsNullOrWhiteSpace(probe.AudioCodecName)
+            && probe.Info.Duration > TimeSpan.Zero)
+        {
+            result = probe.Info;
             return true;
         }
 
         result = default;
         return false;
+    }
+
+    private static TimeSpan ParseDuration(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)
+            || !double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+            || !double.IsFinite(seconds)
+            || seconds <= 0
+            || seconds >= TimeSpan.MaxValue.TotalSeconds)
+        {
+            return TimeSpan.Zero;
+        }
+
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private static int ParseSampleRate(string? raw) =>
+        int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rate) && rate > 0
+            ? rate
+            : 0;
+
+    private sealed class FfprobeOutput
+    {
+        public FfprobeFormat? Format { get; init; }
+        public List<FfprobeStream>? Streams { get; init; }
+    }
+
+    private sealed class FfprobeFormat
+    {
+        public string? FormatName { get; init; }
+        public string? Duration { get; init; }
+    }
+
+    private sealed class FfprobeStream
+    {
+        public string? CodecType { get; init; }
+        public string? CodecName { get; init; }
+        public string? SampleRate { get; init; }
+        public int? Channels { get; init; }
+        public string? Duration { get; init; }
     }
 
     internal static MediaUploadDisposition ResolveDisposition(string formatName, string audioCodecName)
