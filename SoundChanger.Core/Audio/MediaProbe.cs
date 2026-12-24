@@ -53,9 +53,15 @@ public static class MediaProbe
     /// </summary>
     private const string CoverArtCodecs = "mjpeg,png,bmp";
 
-    /// <summary><see cref="SafeInputArgs"/> for ffprobe: same protocol/format whitelists, audio plus cover-art decoders.</summary>
+    /// <summary>
+    /// Largest cover ffprobe may decode (4096×4096). A larger cover is skipped with a decoder error;
+    /// audio metadata is still read, so the upload is not rejected.
+    /// </summary>
+    private const string MaxCoverArtPixels = "16777216";
+
+    /// <summary><see cref="SafeInputArgs"/> for ffprobe: same protocol/format whitelists, audio plus cover-art decoders capped by <see cref="MaxCoverArtPixels"/>.</summary>
     internal const string ProbeArgs =
-        $"-protocol_whitelist file -format_whitelist {AllowedFormatWhitelist} -codec_whitelist {AllowedCodecWhitelist},{CoverArtCodecs}";
+        $"-protocol_whitelist file -format_whitelist {AllowedFormatWhitelist} -codec_whitelist {AllowedCodecWhitelist},{CoverArtCodecs} -max_pixels {MaxCoverArtPixels}";
 
     public const int MaxInternalChannels = 2;
     public const int MaxInternalSampleRateHz = 48_000;
