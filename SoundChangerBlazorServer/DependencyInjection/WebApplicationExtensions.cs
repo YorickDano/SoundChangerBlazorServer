@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Endpoints;
@@ -22,6 +23,23 @@ public static class WebApplicationExtensions
         {
             app.Logger.LogWarning(
                 "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for non-Development deployments.");
+        }
+
+        if (!app.Environment.IsDevelopment()
+            && app.Services.GetRequiredService<IOptions<GoogleOAuthOptions>>().Value.IsSignInConfigured
+            && app.Services.GetRequiredService<IOptions<AccessOptions>>().Value.AllowedEmails.All(string.IsNullOrWhiteSpace))
+        {
+            app.Logger.LogWarning(
+                "Access:AllowedEmails is empty. Any Google account can sign in and use up to {UserQuotaMb} MB of storage. Set Access:AllowedEmails for private instances.",
+                app.Services.GetRequiredService<AudioLimitsOptions>().UserQuotaMegabytes);
+        }
+
+        if (app.Environment.IsProduction()
+            && !app.Services.GetRequiredService<IOptions<ReverseProxyOptions>>().Value.Enabled
+            && !app.Configuration.GetValue("HttpsRedirection:Enabled", true))
+        {
+            app.Logger.LogWarning(
+                "Plain-HTTP Production without ReverseProxy:Enabled. Behind a proxy every client shares the proxy address and per-IP guest limits apply to all guests together.");
         }
 
         app.Lifetime.ApplicationStarted.Register(() =>

@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Compression;
 using FFMpegCore;
 using SoundChanger.Core.Audio;
 using SoundChanger.Infrastructure.Options;
@@ -111,6 +113,99 @@ internal static class FfmpegTestHelpers
         return outputPath;
     }
 
+    internal static byte[] CreateZeroPng(int width, int height)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+        var ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), width);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), height);
+        ihdr[8] = 8; // 8-bit grayscale
+        WritePngChunk(ms, "IHDR"u8, ihdr);
+
+        using (var idat = new MemoryStream())
+        {
+            using (var zlib = new ZLibStream(idat, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                var scanline = new byte[width + 1];
+                for (var y = 0; y < height; y++)
+                {
+                    zlib.Write(scanline);
+                }
+            }
+
+            WritePngChunk(ms, "IDAT"u8, idat.ToArray());
+        }
+
+        WritePngChunk(ms, "IEND"u8, ReadOnlySpan<byte>.Empty);
+        return ms.ToArray();
+    }
+
+    private static void WritePngChunk(Stream stream, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    {
+        Span<byte> buf = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(buf, data.Length);
+        stream.Write(buf);
+        stream.Write(type);
+        stream.Write(data);
+
+        var crc = 0xFFFF_FFFFu;
+        foreach (var b in type)
+        {
+            crc = UpdateCrc32(crc, b);
+        }
+
+        foreach (var b in data)
+        {
+            crc = UpdateCrc32(crc, b);
+        }
+
+        BinaryPrimitives.WriteUInt32BigEndian(buf, crc ^ 0xFFFF_FFFFu);
+        stream.Write(buf);
+
+        static uint UpdateCrc32(uint c, byte b)
+        {
+            c ^= b;
+            for (var i = 0; i < 8; i++)
+            {
+                c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB8_8320u : c >> 1;
+            }
+
+            return c;
+        }
+    }
+
+    public static async Task<string> CreateMp3WithPictureAsync(
+        string directory, string codec, CancellationToken ct, byte[]? image = null)
+    {
+        // Construct an ID3v2.3 APIC frame directly. Some FFmpeg muxers refuse GIF/WebP.
+        image ??= Convert.FromBase64String(codec == "gif"
+            ? "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+            : "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
+        var source = await CreateMp3FromWaveAsync(directory, "source.mp3", 1, ct);
+        var path = Path.Combine(directory, "picture.mp3");
+        var file = await File.ReadAllBytesAsync(source, ct);
+        var offset = file.AsSpan().StartsWith("ID3"u8)
+            ? 10 + (file[6] << 21) + (file[7] << 14) + (file[8] << 7) + file[9] : 0;
+        var description = System.Text.Encoding.ASCII.GetBytes($"\0image/{codec}\0\u0003\0");
+        var size = 10 + description.Length + image.Length;
+        var tag = new byte[10 + size];
+        "ID3\u0003"u8.CopyTo(tag);
+        for (var i = 0; i < 4; i++)
+        {
+            tag[9 - i] = (byte)((size >> (7 * i)) & 127);
+        }
+        "APIC"u8.CopyTo(tag.AsSpan(10));
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(tag.AsSpan(14), size - 10);
+        description.CopyTo(tag, 20);
+        image.CopyTo(tag, 20 + description.Length);
+        await using var target = File.Create(path);
+        await target.WriteAsync(tag, ct);
+        await target.WriteAsync(file.AsMemory(offset), ct);
+        return path;
+    }
+
     public static async Task<string> CreateAudioWithCoverArtAsync(
         string directory,
         string fileName,
@@ -192,7 +287,7 @@ internal static class FfmpegTestHelpers
         return outputPath;
     }
 
-    private static async Task AssertHasAttachedPictureStreamAsync(string path, CancellationToken cancellationToken)
+    public static async Task AssertHasAttachedPictureStreamAsync(string path, CancellationToken cancellationToken, bool thumbnail = false)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -208,7 +303,7 @@ internal static class FfmpegTestHelpers
         startInfo.ArgumentList.Add("-select_streams");
         startInfo.ArgumentList.Add("v");
         startInfo.ArgumentList.Add("-show_entries");
-        startInfo.ArgumentList.Add("stream=codec_type,codec_name:stream_disposition=attached_pic");
+        startInfo.ArgumentList.Add("stream=codec_type,codec_name,width,height:stream_disposition=attached_pic");
         startInfo.ArgumentList.Add("-of");
         startInfo.ArgumentList.Add("default=nw=1");
         startInfo.ArgumentList.Add(path);
@@ -221,6 +316,12 @@ internal static class FfmpegTestHelpers
         var stdout = await stdoutTask;
         var stderr = await stderrTask;
 
+        if (thumbnail)
+        {
+            Assert.Contains("codec_name=mjpeg", stdout);
+            Assert.Contains("width=320", stdout);
+            Assert.Contains("height=320", stdout);
+        }
         if (process.ExitCode != 0
             || !stdout.Contains("codec_type=video", StringComparison.Ordinal)
             || !stdout.Contains("attached_pic=1", StringComparison.Ordinal))

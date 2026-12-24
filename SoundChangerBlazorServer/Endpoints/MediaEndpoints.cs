@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Net.Http.Headers;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
@@ -18,6 +19,25 @@ public static class MediaEndpoints
 
     public static IEndpointRouteBuilder MapMediaEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapGet("/media/covers/{id}", (string id, HttpContext context, IUserWorkspaceManager manager) =>
+        {
+            context.Response.Headers.CacheControl = "private, no-store";
+            var user = CurrentUserClaims.TryRead(context.User);
+            if (user is null)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            if (!manager.TryGet(user.WorkspaceKey, out var workspace)
+                || workspace?.AudioService.FindCover(id) is not { } cover)
+            {
+                return Results.NotFound();
+            }
+
+            context.Response.Headers.CacheControl = "private, max-age=86400, immutable";
+            return Results.Bytes(cover.Jpeg, "image/jpeg", entityTag: new EntityTagHeaderValue($"\"{cover.Id}\""));
+        });
+
         endpoints.MapGet("/media/{fileName}", (
             string fileName,
             HttpContext httpContext,

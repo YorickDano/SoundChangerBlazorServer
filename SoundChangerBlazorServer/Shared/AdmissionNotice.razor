@@ -1,0 +1,25 @@
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<section class="panel empty-state" role="alert">
+    <h2>Unable to open this session</h2>
+    <p>@Message</p>
+    <a class="btn btn-primary" href="@Navigation.Uri" target="_top">Try again</a>
+    @if (CanSignIn)
+    {
+        <a class="btn btn-ghost" href="/auth/google/login" target="_top">Sign in with Google</a>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string? Message { get; set; }
+    [Parameter] public bool CanSignIn { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JS.TryInvokeVoidAsync("soundChanger.pauseRejectedCircuit");
+        }
+    }
+}

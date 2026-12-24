@@ -11,11 +11,11 @@ public sealed class ReverseProxyOptions : IValidatableObject
     public bool Enabled { get; set; }
 
     /// <summary>
-    /// Opt-in fail-fast guard: when true and <see cref="Enabled"/> is false,
+    /// Defaults to true outside Development. When true and <see cref="Enabled"/> is false,
     /// anonymous guest requests carrying <c>X-Forwarded-For</c> are rejected with HTTP 403
     /// instead of only logging a warning.
     /// </summary>
-    public bool RejectUnconfiguredForwardedHeaders { get; set; }
+    public bool? RejectUnconfiguredForwardedHeaders { get; set; }
 
     [Range(1, 16)]
     public int ForwardLimit { get; set; } = 1;

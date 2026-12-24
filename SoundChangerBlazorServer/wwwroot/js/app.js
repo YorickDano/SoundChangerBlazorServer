@@ -87,6 +87,22 @@
   }
 
   window.soundChanger = {
+    pauseRejectedCircuit() {
+      // Let the render and interop acknowledgement finish before closing the connection.
+      // Retry and sign-in use full-page links so they still work while paused.
+      setTimeout(() => window.Blazor.pauseCircuit().catch(() => {}), 0);
+    },
+
+    confirmSignIn() {
+      const dialog = document.getElementById('sign-in-confirmation');
+      if (!dialog || dialog.open) return false;
+      dialog.returnValue = 'wait';
+      dialog.showModal();
+      return new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'sign-in'), { once: true });
+      });
+    },
+
     triggerDownload(fileName, url) {
       if (!url) {
         return;

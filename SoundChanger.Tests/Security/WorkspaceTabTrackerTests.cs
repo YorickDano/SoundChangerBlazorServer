@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.DependencyInjection;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
@@ -21,7 +23,8 @@ public class WorkspaceTabTrackerTests
         var userContext = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(principal));
         var ct = TestContext.Current.CancellationToken;
 
-        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance, new GuestCircuitLimiter(new AudioLimitsOptions()));
+        using var services = TrackerServices(workspaces);
+        using var tracker = CreateTracker(services, userContext);
 
         await tracker.OnCircuitOpenedAsync(null!, ct);
         Assert.Equal(1, workspace.ActiveTabs);
@@ -44,7 +47,8 @@ public class WorkspaceTabTrackerTests
         var userContext = new CircuitUserContext(new DeferredAuthStateProvider(gate.Task));
         var ct = TestContext.Current.CancellationToken;
 
-        using var tracker = new WorkspaceTabTracker(userContext, workspaces.Instance, new GuestCircuitLimiter(new AudioLimitsOptions()));
+        using var services = TrackerServices(workspaces);
+        using var tracker = CreateTracker(services, userContext);
 
         var openTask = tracker.OnCircuitOpenedAsync(null!, ct);
         await tracker.OnCircuitClosedAsync(null!, ct);
@@ -56,11 +60,13 @@ public class WorkspaceTabTrackerTests
     }
 
     [Fact]
-    public async Task GuestCircuitLimiter_RejectsExcessGuestCircuitsPerIpAndReleasesOnClose()
+    public async Task CircuitLimiter_RejectsExcessGuestCircuitsPerIpAndReleasesOnClose()
     {
         var limits = TestOptions.AudioLimits(o => o.MaxGuestCircuitsPerIp = 2);
         using var workspaces = new TestWorkspaceManager(limits: limits);
-        var limiter = new GuestCircuitLimiter(limits);
+        using var services = TrackerServices(workspaces, limits);
+        var limiter = services.GetRequiredService<CircuitLimiter>();
+        var admission = new CircuitAdmission();
         var ct = TestContext.Current.CancellationToken;
 
         var guestKey = WorkspaceKey.CreateGuest();
@@ -69,31 +75,109 @@ public class WorkspaceTabTrackerTests
         var ctx1 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
         var ctx2 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
         var ctx3 = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(guestPrincipal));
-        using var tracker1 = new WorkspaceTabTracker(ctx1, workspaces.Instance, limiter);
-        using var tracker2 = new WorkspaceTabTracker(ctx2, workspaces.Instance, limiter);
-        using var tracker3 = new WorkspaceTabTracker(ctx3, workspaces.Instance, limiter);
+        using var tracker1 = CreateTracker(services, ctx1);
+        using var tracker2 = CreateTracker(services, ctx2);
+        using var tracker3 = CreateTracker(services, ctx3, admission);
 
         await tracker1.OnCircuitOpenedAsync(null!, ct);
         await tracker2.OnCircuitOpenedAsync(null!, ct);
-        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+        Assert.Equal(2, limiter.GetActiveCount("ip:203.0.113.10"));
 
-        await Assert.ThrowsAsync<SoundChanger.Core.Services.UserFacingException>(() =>
-            tracker3.OnCircuitOpenedAsync(null!, ct));
-        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+        await tracker3.OnCircuitOpenedAsync(null!, ct);
+        Assert.True(admission.IsRejected);
+        Assert.Equal(2, limiter.GetActiveCount("ws:" + guestKey));
+        Assert.Equal(2, limiter.GetActiveCount("ip:203.0.113.10"));
 
         // Closing one circuit frees a slot for the next guest circuit.
         await tracker1.OnCircuitClosedAsync(null!, ct);
-        Assert.Equal(1, limiter.GetActiveCount("203.0.113.10"));
-        await tracker3.OnCircuitOpenedAsync(null!, ct);
-        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+        Assert.Equal(1, limiter.GetActiveCount("ip:203.0.113.10"));
+        using var replacement = CreateTracker(services, ctx3);
+        await replacement.OnCircuitOpenedAsync(null!, ct);
+        Assert.Equal(2, limiter.GetActiveCount("ip:203.0.113.10"));
 
         // Signed-in users are never blocked by the guest circuit cap.
         var userPrincipal = TestUsers.Authenticated("google:1", clientIp: "203.0.113.10");
         var userCtx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(userPrincipal));
-        using var userTracker = new WorkspaceTabTracker(userCtx, workspaces.Instance, limiter);
+        using var userTracker = CreateTracker(services, userCtx);
         await userTracker.OnCircuitOpenedAsync(null!, ct);
-        Assert.Equal(2, limiter.GetActiveCount("203.0.113.10"));
+        Assert.Equal(2, limiter.GetActiveCount("ip:203.0.113.10"));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NinthCircuit_OnlyRejectsSameWorkspace(bool authenticated)
+    {
+        using var manager = new TestWorkspaceManager();
+        var limits = new AudioLimitsOptions();
+        using var services = TrackerServices(manager, limits);
+        var limiter = services.GetRequiredService<CircuitLimiter>();
+        var guestKey = WorkspaceKey.CreateGuest();
+        var opened = new List<WorkspaceTabTracker>();
+        try
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                var principal = authenticated
+                    ? TestUsers.Authenticated(i == 9 ? "google:other" : "google:me")
+                    : TestUsers.Guest(i == 9 ? WorkspaceKey.CreateGuest() : guestKey, clientIp: "192.0.2.1");
+                var ctx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(principal));
+                var admission = new CircuitAdmission();
+                var tracker = CreateTracker(services, ctx, admission);
+                opened.Add(tracker);
+                await tracker.OnCircuitOpenedAsync(null!, TestContext.Current.CancellationToken);
+                Assert.Equal(i == 8, admission.IsRejected);
+            }
+            Assert.Equal(authenticated ? 0 : 9, limiter.GetActiveCount("ip:192.0.2.1"));
+        }
+        finally
+        {
+            opened.ForEach(t => t.Dispose());
+        }
+    }
+
+    [Fact]
+    public async Task GetOrCreateRejects_ReleasesLease_SetsAdmissionMessage()
+    {
+        var limits = new AudioLimitsOptions { MaxGuestWorkspacesPerIp = 1 };
+        using var manager = new TestWorkspaceManager(limits: limits);
+        manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "192.0.2.1").OnTabOpened();
+        var ctx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(TestUsers.Guest(clientIp: "192.0.2.1")));
+        using var services = TrackerServices(manager, limits);
+        var limiter = services.GetRequiredService<CircuitLimiter>();
+        var admission = new CircuitAdmission();
+        using var tracker = CreateTracker(services, ctx, admission);
+        await tracker.OnCircuitOpenedAsync(null!, TestContext.Current.CancellationToken);
+        Assert.True(admission.IsRejected);
+        Assert.Equal(0, limiter.GetActiveCount("ip:192.0.2.1"));
+        Assert.Equal(0, limiter.GetActiveCount("ws:" + ctx.Current.WorkspaceKey));
+    }
+
+    [Fact]
+    public async Task InboundActivity_MarksWorkspaceActive()
+    {
+        using var manager = new TestWorkspaceManager();
+        var workspace = (UserWorkspace)manager.CreateGuestWorkspace(out var key);
+        var ctx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(TestUsers.Guest(key)));
+        using var services = TrackerServices(manager, workspace.Limits);
+        using var tracker = CreateTracker(services, ctx);
+        await tracker.OnCircuitOpenedAsync(null!, TestContext.Current.CancellationToken);
+        manager.Clock.Advance(TimeSpan.FromMinutes(10));
+        await tracker.CreateInboundActivityHandler(_ => Task.CompletedTask)(null!);
+        Assert.Equal(manager.Clock.GetUtcNow(), workspace.LastAccessedUtc);
+    }
+
+    private static TestServiceContainer TrackerServices(TestWorkspaceManager manager, AudioLimitsOptions? limits = null)
+    {
+        var services = new TestServiceContainer(manager.Clock, limits);
+        services.Replace<IUserWorkspaceManager>(manager.Instance);
+        services.Replace(new CircuitLimiter());
+        return services;
+    }
+
+    private static WorkspaceTabTracker CreateTracker(
+        TestServiceContainer services, CircuitUserContext context, CircuitAdmission? admission = null) =>
+        ActivatorUtilities.CreateInstance<WorkspaceTabTracker>(services.Services, context, admission ?? new CircuitAdmission());
 
     private sealed class DeferredAuthStateProvider(Task<AuthenticationState> task) : AuthenticationStateProvider
     {

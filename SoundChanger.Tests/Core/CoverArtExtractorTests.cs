@@ -1,0 +1,46 @@
+using SoundChanger.Core.Audio;
+using SoundChanger.Core.Models;
+using SoundChanger.Tests.Testing.Attributes;
+
+namespace SoundChanger.Tests.Core;
+
+[TestCategory(TestCategory.Unit)]
+public class CoverArtExtractorTests
+{
+    [Fact]
+    public void BuildStartInfo_HasWhitelistsAndPixelMemoryLimits()
+    {
+        var args = string.Join(' ', CoverArtExtractor.BuildStartInfo("test file", 3).ArgumentList);
+        Assert.Contains("-max_alloc 67108864", args);
+        Assert.Contains("-max_pixels 16777216 -threads 1", args);
+        Assert.Contains(MediaProbe.SafeInputArgs + ",mjpeg,png,bmp,gif,webp", args);
+        Assert.Contains("-map 0:3 -an -sn -dn -frames:v 1", args);
+        Assert.Equal($"-hide_banner -nostdin -v error {MediaProbe.SafeInputArgs} -i test -vn -sn -dn -map 0:a:0",
+            string.Join(' ', FfmpegProcessHelper.CreateHardenedInputStartInfo("test").ArgumentList));
+    }
+
+    [Fact]
+    public async Task TryExtractAsync_CallerCancelled_Throws()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CoverArtExtractor.TryExtractAsync("unused", 1, new CancellationToken(true)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Mp3CoverFile_DisposeDeletesTempFileEvenOnCancellation(bool cancel)
+    {
+        string? path = null;
+        try
+        {
+            using var file = Mp3CoverFile.TryCreate(new CoverArt([1, 2, 3]));
+            Assert.NotNull(file);
+            path = file.Path;
+            Assert.True(File.Exists(path));
+            new CancellationToken(cancel).ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (cancel) { }
+        Assert.False(File.Exists(path));
+    }
+}

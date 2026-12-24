@@ -157,6 +157,32 @@ public class ActionRateLimiterTests
     }
 
     [Fact]
+    public void GuestFlood_DoesNotExhaustSignedInGlobalBudget()
+    {
+        using var limiter = new ActionRateLimiter(Options.Create(new RateLimitOptions
+        {
+            GlobalUpload = new RateLimitRule { PermitLimit = 4, WindowSeconds = 600 }
+        }));
+        void Guest(int i) => limiter.EnsureAllowed(RateLimitedAction.Upload, TestUsers.GuestSnapshot($"192.0.2.{i}"));
+        Guest(1);
+        Guest(2);
+        Assert.Throws<UserFacingException>(() => Guest(3));
+        var user = TestUsers.UserSnapshot("google:owner");
+        limiter.EnsureAllowed(RateLimitedAction.Upload, user);
+        limiter.EnsureAllowed(RateLimitedAction.Upload, user);
+        Assert.Throws<UserFacingException>(() => limiter.EnsureAllowed(RateLimitedAction.Upload, user));
+    }
+
+    [Fact]
+    public void GuestShare_AppliesOnlyToRulesThatExist()
+    {
+        using var limiter = new ActionRateLimiter(Options.Create(new RateLimitOptions { GlobalUpload = null! }));
+        var guest = TestUsers.GuestSnapshot("192.0.2.1");
+        limiter.EnsureAllowed(RateLimitedAction.Upload, guest);
+        limiter.EnsureAllowed(RateLimitedAction.Upload, guest);
+    }
+
+    [Fact]
     public void EnsureAllowed_EnforcesGlobalActionCapAcrossDistinctCallers()
     {
         using var limiter = new ActionRateLimiter(Options.Create(new RateLimitOptions

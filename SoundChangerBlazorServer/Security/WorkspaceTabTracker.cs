@@ -1,63 +1,70 @@
 using Microsoft.AspNetCore.Components.Server.Circuits;
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;
 
-/// <summary>
-/// Tracks open Blazor Server tabs against their <see cref="IUserWorkspace"/>
-/// so background cleanup never removes a workspace with an active tab.
-/// </summary>
-public sealed class WorkspaceTabTracker : CircuitHandler, IDisposable
+public sealed class WorkspaceTabTracker(
+    CircuitUserContext userContext,
+    IUserWorkspaceManager workspaceManager,
+    CircuitLimiter limiter,
+    CircuitAdmission admission,
+    AudioLimitsOptions limits) : CircuitHandler, IDisposable
 {
-    private readonly CircuitUserContext _userContext;
-    private readonly IUserWorkspaceManager _workspaceManager;
-    private readonly GuestCircuitLimiter _circuitLimiter;
     private IUserWorkspace? _workspace;
     private IDisposable? _circuitLease;
     private int _released;
 
-    public WorkspaceTabTracker(
-        CircuitUserContext userContext,
-        IUserWorkspaceManager workspaceManager,
-        GuestCircuitLimiter circuitLimiter)
-    {
-        _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
-        _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
-        _circuitLimiter = circuitLimiter ?? throw new ArgumentNullException(nameof(circuitLimiter));
-    }
-
     public override async Task OnCircuitOpenedAsync(Circuit circuit, CancellationToken cancellationToken)
     {
-        var user = await _userContext.EnsureInitializedAsync().ConfigureAwait(false);
-        if (Volatile.Read(ref _released) != 0)
+        var user = await userContext.EnsureInitializedAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _released) != 0 || admission.IsRejected)
         {
             return;
         }
 
-        if (!user.IsAuthenticated)
+        var workspaceBucket = ("ws:" + user.WorkspaceKey, limits.MaxCircuitsPerWorkspace);
+        (string, int)[] buckets = user.IsAuthenticated
+            ? [workspaceBucket]
+            : [("ip:" + (user.ClientIp ?? UserWorkspaceManager.UnknownClientIpKey), limits.MaxGuestCircuitsPerIp), workspaceBucket];
+        if (!limiter.TryAcquire(buckets, out var lease))
         {
-            Volatile.Write(ref _circuitLease, _circuitLimiter.Acquire(user.ClientIp));
+            admission.Reject(user.IsAuthenticated
+                ? UserFacingException.TooManyCircuits().Message
+                : UserFacingException.TooManyGuestCircuits().Message);
+            return;
         }
 
         try
         {
-            var workspace = _workspaceManager.GetOrCreate(user.WorkspaceKey, user.ClientIp);
+            var workspace = workspaceManager.GetOrCreate(user.WorkspaceKey, user.ClientIp);
             workspace.OnTabOpened();
             Volatile.Write(ref _workspace, workspace);
+            Volatile.Write(ref _circuitLease, lease);
+            lease = null;
         }
-        catch
+        catch (UserFacingException ex)
         {
-            Interlocked.Exchange(ref _circuitLease, null)?.Dispose();
-            throw;
+            admission.Reject(ex.Message);
+        }
+        finally
+        {
+            lease?.Dispose();
         }
 
-        // If the circuit closed while we were initializing or registering the tab,
-        // release the increment and circuit lease immediately so counts can never leak.
         if (Volatile.Read(ref _released) != 0)
         {
             ReleaseTab();
         }
     }
+
+    public override Func<CircuitInboundActivityContext, Task> CreateInboundActivityHandler(
+        Func<CircuitInboundActivityContext, Task> next) => context =>
+    {
+        Volatile.Read(ref _workspace)?.MarkActive();
+        return next(context);
+    };
 
     public override Task OnCircuitClosedAsync(Circuit circuit, CancellationToken cancellationToken)
     {

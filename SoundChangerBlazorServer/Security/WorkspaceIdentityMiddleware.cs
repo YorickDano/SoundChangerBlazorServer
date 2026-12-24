@@ -40,8 +40,8 @@ public sealed class WorkspaceIdentityMiddleware
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _reverseProxyEnabled = reverseProxyOptions?.Value.Enabled == true;
-        _rejectUnconfiguredForwardedHeaders = reverseProxyOptions?.Value.RejectUnconfiguredForwardedHeaders == true;
         _isDevelopment = hostEnvironment?.IsDevelopment() == true;
+        _rejectUnconfiguredForwardedHeaders = reverseProxyOptions?.Value.RejectUnconfiguredForwardedHeaders ?? !_isDevelopment;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -56,6 +56,8 @@ public sealed class WorkspaceIdentityMiddleware
             && !IsAuthEndpoint(context.Request.Path))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            context.Response.ContentType = "text/plain";
+            await context.Response.WriteAsync("Forwarded headers are not trusted by this server.", context.RequestAborted);
             return;
         }
 
@@ -195,8 +197,7 @@ public sealed class WorkspaceIdentityMiddleware
     }
 
     /// <summary>
-    /// IPv4 addresses are used as-is; IPv6 addresses are reduced to their /56
-    /// prefix so an ISP-assigned /48 or /56 delegation cannot spray thousands of /64 buckets.
+    /// IPv4 is used as-is. IPv6 uses /56 for rate limiting and ClientNetwork additionally groups guests by /48.
     /// </summary>
     public static string? NormalizeClientIp(IPAddress? address)
     {

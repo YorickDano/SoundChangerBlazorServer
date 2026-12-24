@@ -67,7 +67,7 @@ public class StudioViewModelTests
 
         await vm.ApplyEffectsAsync();
 
-        Assert.Null(vm.EffectsError);
+        Assert.Null(vm.OperationError);
         Assert.Equal(1.0, vm.Settings.Tempo);
         Assert.Equal(1.0, vm.Settings.Pitch);
         Assert.Equal(0.0, vm.Settings.BassGainDb);
@@ -86,11 +86,45 @@ public class StudioViewModelTests
         await vm.SearchYoutubeAsync();
 
         Assert.NotNull(vm.YoutubeSearchError);
-        Assert.Null(vm.UploadError);
-        Assert.Null(vm.EffectsError);
+        Assert.Null(vm.OperationError);
 
         vm.YoutubeSearchQuery = "daft punk";
         Assert.Null(vm.YoutubeSearchError);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_FailedYoutubeDownload_LeavesSearchInputValid()
+    {
+        using var harness = new StudioTestHarness();
+        harness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        var vm = harness.ViewModel;
+
+        await vm.InitializeAsync("dQw4w9WgXcQ");
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.Contains("sign in", vm.OperationError, StringComparison.OrdinalIgnoreCase);
+
+        vm.YoutubeSearchQuery = "ambient";
+        Assert.NotNull(vm.OperationError);
+        vm.DismissOperationError();
+        Assert.Null(vm.OperationError);
+    }
+
+    [Fact]
+    public async Task MissingTrackVersion_OperationErrorCanBeDismissedWithoutClearingSearchError()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+        await vm.SearchYoutubeAsync();
+        var validation = vm.YoutubeSearchError;
+        Assert.NotNull(validation);
+
+        vm.OpenTrackVersion(999);
+        Assert.Equal("Could not switch to the selected version.", vm.OperationError);
+        Assert.Equal(validation, vm.YoutubeSearchError);
+
+        vm.DismissOperationError();
+        Assert.Null(vm.OperationError);
+        Assert.Equal(validation, vm.YoutubeSearchError);
     }
 
     [Fact]
@@ -277,7 +311,7 @@ public class StudioViewModelTests
         #pragma warning disable BL0016
         Assert.Equal(1, harness.JsRuntime.CountCalls("soundChanger.uploadSelectedFile"));
         #pragma warning restore BL0016
-        Assert.Equal("File type rejected.", vm.UploadError);
+        Assert.Equal("File type rejected.", vm.OperationError);
         Assert.False(vm.IsBusy);
     }
 
@@ -290,16 +324,16 @@ public class StudioViewModelTests
         // JS interop failure returns null -> fallback error shown inline.
         harness.JsRuntime.OnInvoke = (_, _) => null;
         await vm.UploadSelectedFileAsync();
-        Assert.Equal("Could not upload the selected file. Please try again.", vm.UploadError);
+        Assert.Equal("Could not upload the selected file. Please try again.", vm.OperationError);
 
         // Empty and aborted results clear error without showing one.
         harness.JsRuntime.OnInvoke = (_, _) => new StudioViewModel.UploadResult("empty", null, null);
         await vm.UploadSelectedFileAsync();
-        Assert.Null(vm.UploadError);
+        Assert.Null(vm.OperationError);
 
         harness.JsRuntime.OnInvoke = (_, _) => new StudioViewModel.UploadResult("aborted", null, null);
         await vm.UploadSelectedFileAsync();
-        Assert.Null(vm.UploadError);
+        Assert.Null(vm.OperationError);
     }
 
     [Fact]
@@ -315,7 +349,7 @@ public class StudioViewModelTests
 
         await vm.UploadSelectedFileAsync();
 
-        Assert.Null(vm.UploadError);
+        Assert.Null(vm.OperationError);
         Assert.Equal(track.Id, vm.CurrentTrack?.Id);
         Assert.True(vm.PendingScrollToEditor);
     }
@@ -367,7 +401,8 @@ public class StudioViewModelTests
 
         Assert.False(handled);
         Assert.Null(harness.Navigation.LastNavigatedUri);
-        Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceBusyMessage, vm.YoutubeSearchError);
+        Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceBusyMessage, vm.OperationError);
+        Assert.Null(vm.YoutubeSearchError);
 
         gate.SetResult([]);
         await searchTask;
@@ -382,12 +417,13 @@ public class StudioViewModelTests
         await guestHarness.ViewModel.InitializeAsync(null);
 
         await guestHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
-        Assert.NotNull(guestHarness.ViewModel.YoutubeSearchError);
-        Assert.Contains("sign in", guestHarness.ViewModel.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(guestHarness.ViewModel.YoutubeSearchError);
+        Assert.NotNull(guestHarness.ViewModel.OperationError);
+        Assert.Contains("sign in", guestHarness.ViewModel.OperationError, StringComparison.OrdinalIgnoreCase);
 
         await guestHarness.ViewModel.ApplyEffectsAsync();
-        Assert.NotNull(guestHarness.ViewModel.EffectsError);
-        Assert.Contains("sign in", guestHarness.ViewModel.EffectsError, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(guestHarness.ViewModel.OperationError);
+        Assert.Contains("sign in", guestHarness.ViewModel.OperationError, StringComparison.OrdinalIgnoreCase);
 
         using var userHarness = new StudioTestHarness().WithUser(FakeUserContext.Authenticated("google:member-1"));
         userHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
@@ -395,12 +431,12 @@ public class StudioViewModelTests
         userHarness.Downloader.WithDownloadResult(new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Allowed Song" }, downloadedPath);
 
         await userHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
-        Assert.Null(userHarness.ViewModel.YoutubeSearchError);
+        Assert.Null(userHarness.ViewModel.OperationError);
         Assert.Equal(1, userHarness.Downloader.DownloadCalls);
 
         userHarness.ViewModel.OutputFormat = AudioOutputFormat.Wav;
         await userHarness.ViewModel.ApplyEffectsAsync();
-        Assert.Null(userHarness.ViewModel.EffectsError);
+        Assert.Null(userHarness.ViewModel.OperationError);
         Assert.Equal(2, userHarness.Workspace.AudioService.GetTracks().Count);
     }
 
@@ -456,8 +492,8 @@ public class StudioViewModelTests
 
         await harness.ViewModel.DownloadTrackAsync(second.Id);
 
-        Assert.NotNull(harness.ViewModel.DownloadError);
-        Assert.StartsWith("Too many requests", harness.ViewModel.DownloadError, StringComparison.Ordinal);
+        Assert.NotNull(harness.ViewModel.OperationError);
+        Assert.StartsWith("Too many requests", harness.ViewModel.OperationError, StringComparison.Ordinal);
         Assert.Equal(0, harness.JsRuntime.DownloadCalls);
         Assert.False(harness.ViewModel.IsDownloading);
     }
@@ -474,7 +510,7 @@ public class StudioViewModelTests
 
         await harness.ViewModel.DownloadTrackAsync(track.Id);
 
-        Assert.Null(harness.ViewModel.DownloadError);
+        Assert.Null(harness.ViewModel.OperationError);
         Assert.Equal(1, harness.JsRuntime.DownloadCalls);
     }
 
@@ -487,8 +523,8 @@ public class StudioViewModelTests
 
         await harness.ViewModel.DownloadTrackAsync();
 
-        Assert.NotNull(harness.ViewModel.DownloadError);
-        Assert.Contains("sign in", harness.ViewModel.DownloadError, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(harness.ViewModel.OperationError);
+        Assert.Contains("sign in", harness.ViewModel.OperationError, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, harness.JsRuntime.DownloadCalls);
     }
 
@@ -505,7 +541,7 @@ public class StudioViewModelTests
         await vm.DownloadTrackAsync();
 
         Assert.Null(vm.YoutubeSearchError);
-        Assert.Null(vm.DownloadError);
+        Assert.Null(vm.OperationError);
         Assert.Equal(0, harness.Downloader.SearchCalls);
     }
 }

@@ -416,6 +416,113 @@ public class AudioUploadServiceTests
         Assert.Single(testWs.Files);
     }
 
+    [Theory]
+    [InlineData("mp3", "mjpeg", "libmp3lame")]
+    [InlineData("mp3", "png", "libmp3lame")]
+    [InlineData("flac", "png", "flac")]
+    [InlineData("m4a", "mjpeg", "aac")]
+    [InlineData("mp3", "gif", "libmp3lame")]
+    [InlineData("mp3", "webp", "libmp3lame")]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_WithCoverArt_StoresJpegCover(string format, string image, string codec)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        var path = image is "gif" or "webp"
+            ? await FfmpegTestHelpers.CreateMp3WithPictureAsync(dir.RootPath, image, ct)
+            : await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(dir.RootPath, "track." + format, codec, image, null, ct);
+        using var ws = new TestWorkspace();
+        await using var stream = File.OpenRead(path);
+        var file = await new AudioUploadService().SaveUploadAsync(ws.UserWorkspace, Path.GetFileName(path), stream.Length, stream, ct);
+        Assert.NotNull(file.Cover);
+        Assert.InRange(file.Cover.Jpeg.Length, 3, 65536);
+        Assert.True(file.Cover.Jpeg.Span.StartsWith(new byte[] { 255, 216, 255 }));
+        Assert.Single(ws.Files);
+        if (format != "mp3")
+        {
+            await FfmpegTestHelpers.AssertHasAttachedPictureStreamAsync(file.FullPath, ct, thumbnail: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("oversized")]
+    [InlineData("svg")]
+    [InlineData("budget")]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_UnusableCover_StillStoresAudio(string reason)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        using var ws = new TestWorkspace();
+        if (reason == "budget")
+        {
+            ws.AudioService.AddTrack(new AudioFile { FileNameWithoutExtension = "full", Cover = new CoverArt(new byte[CoverArt.WorkspaceBudget]) });
+        }
+        var image = reason switch
+        {
+            "oversized" => FfmpegTestHelpers.CreateZeroPng(5000, 5000),
+            "svg" => "<svg/>"u8.ToArray(),
+            _ => FfmpegTestHelpers.CreateZeroPng(20, 20)
+        };
+        var path = await FfmpegTestHelpers.CreateMp3WithPictureAsync(dir.RootPath, "png", ct, image);
+        await using var stream = File.OpenRead(path);
+        var file = await new AudioUploadService().SaveUploadAsync(ws.UserWorkspace, "song.mp3", stream.Length, stream, ct);
+        Assert.Null(file.Cover);
+        Assert.Single(ws.Files);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task Transcode_WhenOnlyAudioFits_KeepsTrackWithoutEmbeddingThumbnail()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(dir.RootPath, "track.m4a", "aac", "mjpeg", null, ct);
+        using var ws = new TestWorkspace(limits: new() { GuestQuotaMegabytes = 0.026, UserQuotaMegabytes = 0.026 });
+        await using var stream = File.OpenRead(path);
+        var stored = await new AudioUploadService().SaveUploadAsync(ws.UserWorkspace, "track.m4a", stream.Length, stream, ct);
+        Assert.NotNull(stored.Cover);
+        var probe = await MediaProbe.AnalyseAsync(stored.FullPath, ct);
+        Assert.Null(probe.CoverStreamIndex);
+        Assert.True(stored.SizeBytes <= ws.UserWorkspace.QuotaBytes);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task Mp3Output_WithCover_EmbedsPictureAndReuploads()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        using var ws = new TestWorkspace();
+        var path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(dir.RootPath, "in.mp3", "libmp3lame", "png", null, ct);
+        var uploads = new AudioUploadService();
+        await using var input = File.OpenRead(path);
+        var source = await uploads.SaveUploadAsync(ws.UserWorkspace, "in.mp3", input.Length, input, ct);
+        Assert.NotNull(source.Cover);
+        var service = ws.AudioService;
+        var wav = await service.ApplyEffectsAsync(source.Id, AudioEffectsSettings.Create(outputFormat: AudioOutputFormat.Wav), ct);
+        Assert.Same(source.Cover, wav.Cover);
+        var outputs = new[]
+        {
+            await service.ConvertToMp3Async(wav.Id, ct),
+            await service.ApplyEffectsAsync(source.Id, AudioEffectsSettings.Default, ct),
+            await service.CutAsync(source.Id, AudioCutSettings.Create(0, 0.75), ct)
+        };
+        foreach (var output in outputs)
+        {
+            Assert.Same(source.Cover, output.Cover);
+            await FfmpegTestHelpers.AssertHasAttachedPictureStreamAsync(output.FullPath, ct, thumbnail: true);
+            await using var encoded = File.OpenRead(output.FullPath);
+            var reuploaded = await uploads.SaveUploadAsync(ws.UserWorkspace, "again.mp3", encoded.Length, encoded, ct);
+            Assert.NotNull(reuploaded.Cover);
+            Assert.InRange(Math.Abs((output.Duration - reuploaded.Duration).TotalSeconds), 0, 0.1);
+        }
+    }
+
     [Fact]
     public async Task SaveUploadAsync_SealedWorkspace_ThrowsWorkspaceMoving()
     {

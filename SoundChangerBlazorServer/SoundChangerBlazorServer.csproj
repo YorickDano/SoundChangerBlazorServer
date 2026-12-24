@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>a998dd1f-27dc-4aef-b4a6-eb5b25054125</UserSecretsId>
     <DisableBrowserLink>true</DisableBrowserLink>
+    <!-- Docker restores before copying .razor files, so the SDK cannot infer this from Content. -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
 
   <ItemGroup>

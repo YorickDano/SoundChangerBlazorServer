@@ -4,9 +4,9 @@
 
 <aside class="player-dock @(LiveSettings is not null && LivePreviewEnabled ? "is-live" : string.Empty)" aria-label="Current track player">
     <div class="player-track">
-        @if (!string.IsNullOrEmpty(AudioFile.ThumbnailUrl))
+        @if (!string.IsNullOrEmpty(AudioFile.ArtworkUrl))
         {
-            <img class="player-art" src="@AudioFile.ThumbnailUrl" alt="" />
+            <img class="player-art" src="@AudioFile.ArtworkUrl" alt="" />
         }
         else
         {
@@ -31,10 +31,6 @@
                     <span>Bass @Format.BassDecibels(LiveSettings.BassGainDb)</span>
                 }
             </div>
-            @if (!string.IsNullOrWhiteSpace(DownloadError))
-            {
-                <span class="player-error" role="alert">@DownloadError</span>
-            }
         </div>
     </div>
 
@@ -68,7 +64,6 @@
 </aside>
 
 @code {
-    private int _lastFileId;
     private IJSObjectReference? _realtimeAudioModule;
     private bool _audioAttached;
     private LiveAudioState? _lastSyncedState;
@@ -89,31 +84,13 @@
     public bool IsDownloading { get; set; }
 
     [Parameter]
-    public string? DownloadError { get; set; }
-
-    [Parameter]
     public EventCallback<int> OnDownload { get; set; }
-
-    [Parameter]
-    public EventCallback OnClearDownloadError { get; set; }
 
     private double DisplayedTempo =>
         LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Tempo : AudioFile.Tempo;
 
     private double DisplayedPitch =>
         LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Pitch : AudioFile.Pitch;
-
-    protected override async Task OnParametersSetAsync()
-    {
-        if (_lastFileId != AudioFile.Id)
-        {
-            _lastFileId = AudioFile.Id;
-            if (OnClearDownloadError.HasDelegate)
-            {
-                await OnClearDownloadError.InvokeAsync();
-            }
-        }
-    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

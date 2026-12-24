@@ -115,7 +115,7 @@ internal sealed class TestWorkspace : IDisposable
 
     public void Dispose()
     {
-        UserWorkspace.Close();
+        UserWorkspace.Close(WorkspaceCloseReason.Shutdown);
         _ownedScheduler?.Dispose();
         Directory.Dispose();
     }

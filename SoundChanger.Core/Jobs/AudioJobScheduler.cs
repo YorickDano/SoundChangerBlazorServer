@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
@@ -36,11 +35,15 @@ public sealed class AudioJobScheduler : IDisposable
     private readonly Lane _processing;
     private readonly Lane _download;
     private readonly Lane _peaks;
-    private readonly ConcurrentDictionary<WorkspaceJobSlot, byte> _busySlots = new();
+    private readonly Lock _slotLock = new();
+    private readonly HashSet<WorkspaceJobSlot> _busySlots = [];
+    private readonly Dictionary<(string Client, AudioJobKind Kind), int> _clientJobs = [];
+    private readonly int _maxClientJobs;
 
     public AudioJobScheduler(AudioLimitsOptions? limits = null)
     {
         limits ??= new AudioLimitsOptions();
+        _maxClientJobs = limits.MaxLaneJobsPerGuestIp;
         var maxQueued = Math.Max(0, limits.MaxQueuedJobs);
         _processing = new Lane(limits.EffectiveMaxConcurrentProcessingJobs, maxQueued);
         _download = new Lane(Math.Max(1, limits.MaxConcurrentDownloads), maxQueued);
@@ -64,7 +67,8 @@ public sealed class AudioJobScheduler : IDisposable
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
         Action<AudioJobState>? onStateChanged = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? clientKey = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceKey);
         ArgumentNullException.ThrowIfNull(job);
@@ -74,12 +78,41 @@ public sealed class AudioJobScheduler : IDisposable
         }
 
         var slot = new WorkspaceJobSlot(workspaceKey, kind);
-        if (!_busySlots.TryAdd(slot, 0))
+        lock (_slotLock)
         {
-            throw UserFacingException.WorkspaceBusy();
+            if (_busySlots.Contains(slot))
+            {
+                throw UserFacingException.WorkspaceBusy();
+            }
+
+            if (clientKey is not null)
+            {
+                var count = _clientJobs.GetValueOrDefault((clientKey, kind));
+                if (count >= _maxClientJobs)
+                {
+                    throw UserFacingException.TooManyJobsFromNetwork();
+                }
+                _clientJobs[(clientKey, kind)] = count + 1;
+            }
+            _busySlots.Add(slot);
         }
 
-        return await RunOnLaneAsync(kind, job, onStateChanged, cancellationToken, slot).ConfigureAwait(false);
+        try
+        {
+            return await RunOnLaneAsync(kind, job, onStateChanged, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Release both slots after the Idle notification to avoid overwriting the next job's state.
+            lock (_slotLock)
+            {
+                _busySlots.Remove(slot);
+                if (clientKey is not null && --_clientJobs[(clientKey, kind)] == 0)
+                {
+                    _clientJobs.Remove((clientKey, kind));
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -92,15 +125,14 @@ public sealed class AudioJobScheduler : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(job);
-        return RunOnLaneAsync(kind, job, onStateChanged: null, cancellationToken, slot: null);
+        return RunOnLaneAsync(kind, job, onStateChanged: null, cancellationToken);
     }
 
     private async Task<T> RunOnLaneAsync<T>(
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
         Action<AudioJobState>? onStateChanged,
-        CancellationToken cancellationToken,
-        WorkspaceJobSlot? slot)
+        CancellationToken cancellationToken)
     {
         var lane = GetLane(kind);
         var capacityReserved = false;
@@ -149,21 +181,9 @@ public sealed class AudioJobScheduler : IDisposable
                 Interlocked.Decrement(ref lane.ActiveAndQueued);
             }
 
-            try
+            if (stateReported)
             {
-                // Report Idle before releasing the per-workspace slot so a back-to-back job
-                // cannot race ahead and have its Queued/Running state overwritten by Idle.
-                if (stateReported)
-                {
-                    NotifyStateChanged(onStateChanged, AudioJobState.Idle);
-                }
-            }
-            finally
-            {
-                if (slot.HasValue)
-                {
-                    _busySlots.TryRemove(slot.Value, out _);
-                }
+                NotifyStateChanged(onStateChanged, AudioJobState.Idle);
             }
         }
     }

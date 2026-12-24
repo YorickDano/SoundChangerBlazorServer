@@ -47,6 +47,12 @@ public class UserFacingException : Exception
     public static UserFacingException TooManyGuestWorkspaces() =>
         new("Too many temporary guest sessions are active right now. Close unused tabs, sign in with Google, or try again shortly.");
 
+    public static UserFacingException TooManyCircuits() =>
+        new("Too many open tabs for this account. Close an existing tab to continue.");
+
+    public static UserFacingException TooManyJobsFromNetwork() =>
+        new("Too many audio jobs are running from your network. Wait for one to finish or sign in with Google.");
+
     public static UserFacingException TooManyGuestCircuits() =>
         new("Too many open tabs from this connection. Close an existing tab or sign in with Google to continue.");
 

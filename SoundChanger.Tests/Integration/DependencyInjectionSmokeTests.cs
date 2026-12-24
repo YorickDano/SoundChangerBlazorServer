@@ -6,7 +6,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
+using SoundChanger.Tests.Testing.Hosting;
 using NSubstitute;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
@@ -28,6 +30,30 @@ namespace SoundChanger.Tests.Integration;
 public class DependencyInjectionSmokeTests
 {
     [Fact]
+    public void OpenSignIn_InProduction_LogsWarning()
+    {
+        var provider = Substitute.For<ILoggerProvider>();
+        var logger = Substitute.For<ILogger>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        provider.CreateLogger(Arg.Any<string>()).Returns(logger);
+        using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.EnvironmentName = Environments.Production;
+            o.Configuration["Google:ClientId"] = "test";
+            o.Configuration["Google:ClientSecret"] = "test";
+            o.ConfigureTestServices = services => services.AddSingleton(provider);
+        });
+
+        using var client = factory.CreateNoRedirectClient();
+
+        var warnings = logger.ReceivedCalls().Select(call => call.GetArguments())
+            .Where(args => args.Length == 5 && args[0] is LogLevel.Warning)
+            .Select(args => args[2]?.ToString() ?? "");
+        Assert.Contains(warnings, line => line.Contains("Access:AllowedEmails", StringComparison.Ordinal));
+        Assert.Contains(warnings, line => line.Contains("Plain-HTTP Production", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AddSoundChanger_BuildsValidContainerAndResolvesAllViewModelsAndCoreServices()
     {
         using var dir = new TestDirectory();
@@ -48,6 +74,8 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<IYoutubeTracksStore>());
         Assert.NotNull(sp.GetRequiredService<YoutubeOAuthFlowService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
+        Assert.NotNull(sp.GetRequiredService<CircuitLimiter>());
+        Assert.False(sp.GetRequiredService<CircuitAdmission>().IsRejected);
         Assert.NotNull(sp.GetRequiredService<AudioUploadService>());
         Assert.NotNull(sp.GetRequiredService<WaveformPeaksService>());
 

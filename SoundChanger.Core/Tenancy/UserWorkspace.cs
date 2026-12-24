@@ -42,6 +42,7 @@ public sealed class UserWorkspace : IUserWorkspace
         WorkspaceKey = workspaceKey;
         IsGuest = Tenancy.WorkspaceKey.IsGuest(workspaceKey);
         OwnerClientIp = string.IsNullOrWhiteSpace(ownerClientIp) ? null : ownerClientIp.Trim();
+        OwnerClientNetwork = ClientNetwork.FromNormalizedIp(OwnerClientIp);
         _timeProvider = timeProvider ?? TimeProvider.System;
         CreatedUtc = _timeProvider.GetUtcNow();
         _lastAccessedUtcTicks = CreatedUtc.UtcTicks;
@@ -75,6 +76,7 @@ public sealed class UserWorkspace : IUserWorkspace
     public DateTimeOffset CreatedUtc { get; }
 
     internal string? OwnerClientIp { get; }
+    internal string? OwnerClientNetwork { get; }
 
     public DateTimeOffset LastAccessedUtc =>
         new(Interlocked.Read(ref _lastAccessedUtcTicks), TimeSpan.Zero);
@@ -98,6 +100,14 @@ public sealed class UserWorkspace : IUserWorkspace
     public bool HasReservedPaths => _storage.HasReservedPaths;
 
     internal long ReservedBytes => _storage.ReservedBytes;
+
+    internal long IncomingTransfers => _storage.IncomingTransfers;
+
+    internal WriteReservation ReserveTransfer(long bytes)
+    {
+        EnsureOpen();
+        return _storage.ReserveTransfer(bytes);
+    }
 
     internal long CachedCommittedBytes => _storage.CachedCommittedBytes;
 
@@ -130,6 +140,7 @@ public sealed class UserWorkspace : IUserWorkspace
     }
 
     public event Action? Moved;
+    public event Action<WorkspaceCloseReason>? Closed;
 
     public void MarkActive() =>
         Interlocked.Exchange(ref _lastAccessedUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
@@ -285,7 +296,8 @@ public sealed class UserWorkspace : IUserWorkspace
         try
         {
             return await _jobScheduler
-                .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state), cancellationToken)
+                .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state), cancellationToken,
+                    clientKey: IsGuest ? "ip:" + (OwnerClientIp ?? UserWorkspaceManager.UnknownClientIpKey) : null)
                 .ConfigureAwait(false);
         }
         finally
@@ -367,10 +379,19 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
-    internal void Close()
+    internal void Close(WorkspaceCloseReason reason)
     {
-        Interlocked.Exchange(ref _closed, 1);
+        Interlocked.Exchange(ref _closed, (int)reason);
         _library.Changed -= _storage.NotifyStorageChanged;
+    }
+
+    internal void NotifyClosed()
+    {
+        var reason = (WorkspaceCloseReason)Volatile.Read(ref _closed);
+        if (reason is WorkspaceCloseReason.Expired or WorkspaceCloseReason.Evicted)
+        {
+            SafeEvents.Raise(Closed, reason, "UserWorkspace.Closed");
+        }
     }
 
     internal void NotifyMoved() =>

@@ -113,15 +113,9 @@ public sealed class StudioViewModel : PageViewModel
 
     public bool PendingScrollToEditor { get; private set; }
 
-    public string? UploadError { get; private set; }
-
     public string? YoutubeSearchError { get; private set; }
 
-    public string? EffectsError { get; private set; }
-
-    public string? LibraryError { get; private set; }
-
-    public string? DownloadError { get; private set; }
+    public string? OperationError { get; private set; }
 
     public bool IsDownloading => ActiveOperation == StudioOperation.Downloading;
 
@@ -233,13 +227,13 @@ public sealed class StudioViewModel : PageViewModel
 
         if (IsBusy)
         {
-            YoutubeSearchError = UserFacingException.WorkspaceBusyMessage;
+            OperationError = UserFacingException.WorkspaceBusyMessage;
             return false;
         }
 
         if (existing is not null)
         {
-            YoutubeSearchError = null;
+            OperationError = null;
             CurrentTrack = existing;
             PendingScrollToEditor = true;
         }
@@ -279,7 +273,7 @@ public sealed class StudioViewModel : PageViewModel
                 {
                     if (!ct.IsCancellationRequested && !IsDisposed)
                     {
-                        UploadError = "Could not upload the selected file. Please try again.";
+                        OperationError = "Could not upload the selected file. Please try again.";
                     }
 
                     return;
@@ -303,11 +297,10 @@ public sealed class StudioViewModel : PageViewModel
                     }
                 }
 
-                UploadError = string.IsNullOrWhiteSpace(result.Error)
+                OperationError = string.IsNullOrWhiteSpace(result.Error)
                     ? "Could not open the selected file. Please choose a valid audio file."
                     : result.Error;
             },
-            error => UploadError = error,
             "Could not open the selected file. Please choose a valid audio file.",
             onFinally: RefreshLibrary);
 
@@ -318,6 +311,7 @@ public sealed class StudioViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
+        OperationError = null;
         YoutubeSearchError = null;
 
         if (string.IsNullOrWhiteSpace(YoutubeSearchQuery))
@@ -364,7 +358,6 @@ public sealed class StudioViewModel : PageViewModel
 
                 AreSearchResultsVisible = true;
             },
-            error => YoutubeSearchError = error,
             "YouTube search failed. Please try again.",
             rateLimit: RateLimitedAction.Search);
     }
@@ -390,10 +383,9 @@ public sealed class StudioViewModel : PageViewModel
                 }
                 else
                 {
-                    YoutubeSearchError = "Could not download this track. It may be unavailable or blocked by YouTube.";
+                    OperationError = "Could not download this track. It may be unavailable or blocked by YouTube.";
                 }
             },
-            error => YoutubeSearchError = error,
             "Could not load this YouTube track.",
             onFinally: RefreshLibrary);
 
@@ -404,12 +396,12 @@ public sealed class StudioViewModel : PageViewModel
             return;
         }
 
-        LibraryError = null;
+        OperationError = null;
 
         var target = _audioService.TryGetById(trackId);
         if (target is null)
         {
-            LibraryError = "Could not switch to the selected version.";
+            OperationError = "Could not switch to the selected version.";
         }
         else
         {
@@ -427,7 +419,7 @@ public sealed class StudioViewModel : PageViewModel
             return;
         }
 
-        EffectsError = null;
+        OperationError = null;
         RefreshLibrary();
 
         var index = GetCurrentTrackIndex();
@@ -459,7 +451,6 @@ public sealed class StudioViewModel : PageViewModel
                 // track is not double-processed when played immediately.
                 Settings = Settings.WithResetEffects();
             },
-            error => EffectsError = error,
             "Could not process the audio file. Please try again.",
             onFinally: RefreshLibrary);
     }
@@ -468,7 +459,7 @@ public sealed class StudioViewModel : PageViewModel
     {
         RunSync(
             () => _audioService.DeleteTrack(trackId),
-            error => LibraryError = error,
+            error => OperationError = error,
             "Could not delete the selected version.");
 
         if (!IsBusy && !IsDisposed)
@@ -521,19 +512,13 @@ public sealed class StudioViewModel : PageViewModel
         }
     }
 
-    public void DismissUploadError() => UploadError = null;
-
     public void DismissYoutubeSearchError() => YoutubeSearchError = null;
 
-    public void DismissEffectsError() => EffectsError = null;
-
-    public void DismissLibraryError() => LibraryError = null;
+    public void DismissOperationError() => OperationError = null;
 
     public void ToggleSearchResults() => AreSearchResultsVisible = !AreSearchResultsVisible;
 
     public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
-
-    public void ClearDownloadError() => DownloadError = null;
 
     public Task DownloadTrackAsync(int? sourceId = null)
     {
@@ -564,7 +549,6 @@ public sealed class StudioViewModel : PageViewModel
                     await _jsRuntime.TryTriggerDownloadAsync(mp3File, ct);
                 }
             },
-            error => DownloadError = error,
             "Could not prepare the MP3 download.");
     }
 
@@ -602,7 +586,6 @@ public sealed class StudioViewModel : PageViewModel
     private Task<bool> RunStudioAsync(
         StudioOperation operation,
         Func<CancellationToken, Task> body,
-        Action<string?> setError,
         string fallbackMessage,
         RateLimitedAction? rateLimit = null,
         Action? onFinally = null,
@@ -617,7 +600,9 @@ public sealed class StudioViewModel : PageViewModel
             },
             token: DisposedToken,
             body: body,
-            setError: setError,
+            setError: operation == StudioOperation.SearchingYoutube
+                ? error => YoutubeSearchError = error
+                : error => OperationError = error,
             fallbackMessage: fallbackMessage,
             rateLimit: rateLimit,
             onFinally: onFinally,

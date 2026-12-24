@@ -50,6 +50,7 @@ public class AudioFileTests
             Extension = ".wav",
             VideoId = "video",
             ThumbnailUrl = "image",
+            Cover = new CoverArt([1, 2, 3]),
             Author = "author",
             DirectoryPath = @"C:\audio",
             Kind = AudioFileKind.Effect,
@@ -71,6 +72,9 @@ public class AudioFileTests
         Assert.Equal(source.Extension, copy.Extension);
         Assert.Equal(source.VideoId, copy.VideoId);
         Assert.Equal(source.ThumbnailUrl, copy.ThumbnailUrl);
+        Assert.Same(source.Cover, copy.Cover);
+        Assert.Equal("/media/covers/" + source.Cover.Id, copy.ArtworkUrl);
+        Assert.Equal("image", (copy with { Cover = null }).ArtworkUrl);
         Assert.Equal(source.Author, copy.Author);
         Assert.Equal(source.DirectoryPath, copy.DirectoryPath);
         Assert.Equal(source.Kind, copy.Kind);

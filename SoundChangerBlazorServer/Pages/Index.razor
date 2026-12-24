@@ -96,10 +96,6 @@
                            disabled="@ViewModel.IsBusy"
                            @onchange="ViewModel.UploadSelectedFileAsync" />
                 </label>
-
-                <InlineErrorBanner Message="@ViewModel.UploadError"
-                                   DismissAriaLabel="Dismiss upload error"
-                                   OnDismiss="ViewModel.DismissUploadError" />
             </div>
 
             <div class="source-card">
@@ -239,9 +235,9 @@
 
             <div class="current-track">
                 <div class="current-art-wrap">
-                    @if (!string.IsNullOrEmpty(currentTrack.ThumbnailUrl))
+                    @if (!string.IsNullOrEmpty(currentTrack.ArtworkUrl))
                     {
-                        <img class="current-art" src="@currentTrack.ThumbnailUrl" alt="" />
+                        <img class="current-art" src="@currentTrack.ArtworkUrl" alt="" />
                     }
                     else
                     {
@@ -390,11 +386,6 @@
                 </div>
             </div>
 
-            <InlineErrorBanner Message="@ViewModel.EffectsError"
-                               CssClass="inline-error-panel"
-                               DismissAriaLabel="Dismiss processing error"
-                               OnDismiss="ViewModel.DismissEffectsError" />
-
             <div class="settings-footer">
                 <div class="field">
                     <label class="field-label" for="output-format">Output format</label>
@@ -436,7 +427,7 @@
                     <span class="section-kicker">Session</span>
                     <h2 class="section-title">Version history</h2>
                     <p class="section-copy">
-                        @ViewModel.SessionTracks.Count track@(ViewModel.SessionTracks.Count == 1 ? string.Empty : "s") saved in this session. Switch between versions or remove old ones.
+                        @ViewModel.SessionTracks.Count track@(ViewModel.SessionTracks.Count == 1 ? string.Empty : "s") saved in this session. @RetentionText
                     </p>
                 </div>
                 <button type="button"
@@ -455,11 +446,6 @@
                 </button>
             </div>
 
-            <InlineErrorBanner Message="@ViewModel.LibraryError"
-                               CssClass="inline-error-panel"
-                               DismissAriaLabel="Dismiss version history error"
-                               OnDismiss="ViewModel.DismissLibraryError" />
-
             @if (ViewModel.IsVersionHistoryVisible)
             {
                 <div class="library-list">
@@ -468,10 +454,10 @@
                         var fileId = file.Id;
                         var isCurrent = ViewModel.IsCurrentTrack(fileId);
                         <article class="library-item @(isCurrent ? "is-current" : string.Empty)" @key="fileId">
-                            @if (!string.IsNullOrEmpty(file.ThumbnailUrl))
+                            @if (!string.IsNullOrEmpty(file.ArtworkUrl))
                             {
                                 <span class="library-art">
-                                    <img src="@file.ThumbnailUrl" alt="" loading="lazy" />
+                                    <img src="@file.ArtworkUrl" alt="" loading="lazy" />
                                 </span>
                             }
                             else
@@ -522,6 +508,10 @@
     }
 </div>
 
+<InlineErrorBanner Message="@ViewModel.OperationError"
+                   CssClass="studio-operation-error"
+                   OnDismiss="ViewModel.DismissOperationError" />
+
 @if (ViewModel.CurrentTrack is { } dockTrack)
 {
     <StudioPlayerDock AudioFile="dockTrack"
@@ -529,12 +519,11 @@
                       LivePreviewEnabled="ViewModel.IsLivePreviewEnabled"
                       IsBusy="ViewModel.IsBusy"
                       IsDownloading="ViewModel.IsDownloading"
-                      DownloadError="@ViewModel.DownloadError"
-                      OnDownload="id => ViewModel.DownloadTrackAsync(id)"
-                      OnClearDownloadError="ViewModel.ClearDownloadError" />
+                      OnDownload="id => ViewModel.DownloadTrackAsync(id)" />
 }
 
 @code {
+    [CascadingParameter(Name = "RetentionText")] public string RetentionText { get; set; } = "";
     private static readonly int[] EqualizerHeights =
     {
         38, 58, 34, 72, 48, 84, 62, 44, 76, 52, 90, 66, 40,

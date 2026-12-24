@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.IO.Compression;
 using System.Text;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
@@ -36,6 +35,11 @@ public class MediaProbeTests
         Assert.Contains("mjpeg", probeArgsJoined, StringComparison.Ordinal);
         Assert.Contains("png", probeArgsJoined, StringComparison.Ordinal);
         Assert.Contains("bmp", probeArgsJoined, StringComparison.Ordinal);
+        foreach (var codec in new[] { "gif", "webp" })
+        {
+            Assert.Contains(codec, probeArgsJoined, StringComparison.Ordinal);
+            Assert.DoesNotContain(codec, MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
+        }
         Assert.Contains("-max_pixels 16777216", probeArgsJoined, StringComparison.Ordinal);
 
         Assert.DoesNotContain("mjpeg", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
@@ -50,6 +54,36 @@ public class MediaProbeTests
             Assert.DoesNotContain("bmp", arg, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("-max_pixels", arg, StringComparison.OrdinalIgnoreCase);
         });
+    }
+
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(1, 3)]
+    public void SelectCoverStream_OnlyFirstUsableAttachedPicture(int attached, int? expected)
+    {
+        var result = MediaProbe.ParseProbeOutput($$$"""
+            {"streams":[{"codec_type":"audio","index":0},
+                        {"index":1,"width":32,"height":32,"disposition":{"attached_pic":0}},
+                        {"index":2,"width":0,"height":32,"disposition":{"attached_pic":1}},
+                        {"index":3,"width":32,"height":32,"disposition":{"attached_pic":{{{attached}}}}},
+                        {"index":4,"width":32,"height":32,"disposition":{"attached_pic":{{{attached}}}}}]}
+            """);
+        Assert.Equal(expected, result.CoverStreamIndex);
+    }
+
+    [Theory]
+    [InlineData("gif")]
+    [InlineData("webp")]
+    [RequiresFfmpeg]
+    public async Task InspectUploadAsync_GifOrWebpCover_KeepsAsMp3(string codec)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var path = await FfmpegTestHelpers.CreateMp3WithPictureAsync(dir.RootPath, codec, ct);
+        var result = await MediaProbe.InspectUploadAsync(path, ct);
+        Assert.Equal(MediaUploadDisposition.KeepAsMp3, result.Disposition);
+        Assert.NotNull(result.CoverStreamIndex);
     }
 
     [Fact]
@@ -276,7 +310,7 @@ public class MediaProbeTests
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var coverPath = dir.GetFilePath("oversized.png");
-        await File.WriteAllBytesAsync(coverPath, CreateZeroPng(5000, 5000), ct);
+        await File.WriteAllBytesAsync(coverPath, FfmpegTestHelpers.CreateZeroPng(5000, 5000), ct);
 
         var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtFileAsync(
             dir.RootPath,
@@ -573,69 +607,6 @@ public class MediaProbeTests
         }
 
         return result;
-    }
-
-    private static byte[] CreateZeroPng(int width, int height)
-    {
-        using var ms = new MemoryStream();
-        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-
-        var ihdr = new byte[13];
-        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), width);
-        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), height);
-        ihdr[8] = 8; // 8-bit grayscale
-        WritePngChunk(ms, "IHDR"u8, ihdr);
-
-        using (var idat = new MemoryStream())
-        {
-            using (var zlib = new ZLibStream(idat, CompressionLevel.Fastest, leaveOpen: true))
-            {
-                var scanline = new byte[width + 1];
-                for (var y = 0; y < height; y++)
-                {
-                    zlib.Write(scanline);
-                }
-            }
-
-            WritePngChunk(ms, "IDAT"u8, idat.ToArray());
-        }
-
-        WritePngChunk(ms, "IEND"u8, ReadOnlySpan<byte>.Empty);
-        return ms.ToArray();
-    }
-
-    private static void WritePngChunk(Stream stream, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
-    {
-        Span<byte> buf = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(buf, data.Length);
-        stream.Write(buf);
-        stream.Write(type);
-        stream.Write(data);
-
-        var crc = 0xFFFF_FFFFu;
-        foreach (var b in type)
-        {
-            crc = UpdateCrc32(crc, b);
-        }
-
-        foreach (var b in data)
-        {
-            crc = UpdateCrc32(crc, b);
-        }
-
-        BinaryPrimitives.WriteUInt32BigEndian(buf, crc ^ 0xFFFF_FFFFu);
-        stream.Write(buf);
-
-        static uint UpdateCrc32(uint c, byte b)
-        {
-            c ^= b;
-            for (var i = 0; i < 8; i++)
-            {
-                c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB8_8320u : c >> 1;
-            }
-
-            return c;
-        }
     }
 
     private static async Task WriteMp3WithTxxxTagAsync(

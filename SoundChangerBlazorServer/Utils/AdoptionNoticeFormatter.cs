@@ -50,7 +50,7 @@ public static class AdoptionNoticeFormatter
         var failedPart = notice.FilesFailed > 0
             ? string.Create(
                 CultureInfo.InvariantCulture,
-                $"{notice.FilesFailed} file(s) could not be moved.")
+                $"{notice.FilesFailed} file(s) could not be moved and were removed.")
             : null;
 
         return quotaPart is not null && failedPart is not null
