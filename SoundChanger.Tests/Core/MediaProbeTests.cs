@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Text;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
@@ -28,13 +29,14 @@ public class MediaProbeTests
     [Fact]
     public void ProbeArgs_AllowCoverArtDecoders_DecodeArgsStayAudioOnly()
     {
-        Assert.Contains("-protocol_whitelist file", MediaProbe.ProbeArgs, StringComparison.Ordinal);
-        Assert.Contains("-format_whitelist ", MediaProbe.ProbeArgs, StringComparison.Ordinal);
-        Assert.Contains("-codec_whitelist ", MediaProbe.ProbeArgs, StringComparison.Ordinal);
-        Assert.Contains("mjpeg", MediaProbe.ProbeArgs, StringComparison.Ordinal);
-        Assert.Contains("png", MediaProbe.ProbeArgs, StringComparison.Ordinal);
-        Assert.Contains("bmp", MediaProbe.ProbeArgs, StringComparison.Ordinal);
-        Assert.Contains("-max_pixels 16777216", MediaProbe.ProbeArgs, StringComparison.Ordinal);
+        var probeArgsJoined = string.Join(' ', MediaProbe.ProbeArguments);
+        Assert.Contains("-protocol_whitelist file", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("-format_whitelist ", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("-codec_whitelist ", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("mjpeg", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("png", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("bmp", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("-max_pixels 16777216", probeArgsJoined, StringComparison.Ordinal);
 
         Assert.DoesNotContain("mjpeg", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("png", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
@@ -48,6 +50,18 @@ public class MediaProbeTests
             Assert.DoesNotContain("bmp", arg, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("-max_pixels", arg, StringComparison.OrdinalIgnoreCase);
         });
+    }
+
+    [Fact]
+    public void ProbeArguments_RequestOnlyNeededFields()
+    {
+        Assert.Contains("-show_entries", MediaProbe.ProbeArguments);
+        Assert.Contains("-max_pixels", MediaProbe.ProbeArguments);
+        Assert.Contains("16777216", MediaProbe.ProbeArguments);
+
+        Assert.DoesNotContain("-show_format", MediaProbe.ProbeArguments);
+        Assert.DoesNotContain("-show_streams", MediaProbe.ProbeArguments);
+        Assert.DoesNotContain("-show_chapters", MediaProbe.ProbeArguments);
     }
 
     [Theory]
@@ -276,9 +290,47 @@ public class MediaProbeTests
 
         Assert.Equal(MediaUploadDisposition.KeepAsMp3, result.Disposition);
         Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
+    }
 
-        var analysis = await MediaProbe.AnalyseAsync(mp3Path, ct);
-        Assert.True(analysis.PrimaryVideoStream is null || analysis.PrimaryVideoStream.Width == 0);
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task InspectUploadAsync_HugeTextTag_KeepsAsMp3()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var baseMp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "base.mp3", seconds: 1.0, ct);
+        var taggedMp3Path = dir.GetFilePath("huge-tag.mp3");
+        await WriteMp3WithTxxxTagAsync(baseMp3Path, taggedMp3Path, payloadBytes: 5 * 1024 * 1024, ct);
+
+        var result = await MediaProbe.InspectUploadAsync(taggedMp3Path, ct);
+
+        Assert.Equal(MediaUploadDisposition.KeepAsMp3, result.Disposition);
+        Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
+    }
+
+    [Theory]
+    [InlineData("mp3")]
+    [InlineData("m4a")]
+    [InlineData("flac")]
+    [InlineData("ogg")]
+    [InlineData("mkv")]
+    [InlineData("wav")]
+    [RequiresFfmpeg]
+    public async Task AnalyseAsync_ReadsDurationAcrossContainers(string container)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var path = await FfmpegTestHelpers.CreateContainerAudioAsync(dir.RootPath, container, seconds: 1.0, ct);
+
+        var probe = await MediaProbe.AnalyseAsync(path, ct);
+
+        Assert.False(string.IsNullOrWhiteSpace(probe.FormatName));
+        Assert.False(string.IsNullOrWhiteSpace(probe.AudioCodecName));
+        Assert.InRange(probe.Info.Duration.TotalSeconds, 0.8, 1.25);
+        Assert.True(probe.Info.SampleRateHz > 0);
+        Assert.True(probe.Info.Channels > 0);
     }
 
     [Fact]
@@ -584,5 +636,66 @@ public class MediaProbeTests
 
             return c;
         }
+    }
+
+    private static async Task WriteMp3WithTxxxTagAsync(
+        string sourceMp3Path,
+        string targetMp3Path,
+        int payloadBytes,
+        CancellationToken cancellationToken)
+    {
+        var mp3Bytes = await File.ReadAllBytesAsync(sourceMp3Path, cancellationToken);
+        var audioOffset = 0;
+        if (mp3Bytes.Length >= 10
+            && mp3Bytes[0] == (byte)'I'
+            && mp3Bytes[1] == (byte)'D'
+            && mp3Bytes[2] == (byte)'3')
+        {
+            var existingSize = ((mp3Bytes[6] & 0x7F) << 21)
+                | ((mp3Bytes[7] & 0x7F) << 14)
+                | ((mp3Bytes[8] & 0x7F) << 7)
+                | (mp3Bytes[9] & 0x7F);
+            audioOffset = Math.Min(mp3Bytes.Length, 10 + existingSize);
+        }
+
+        var description = Encoding.ASCII.GetBytes("pad\0");
+        var frameBodySize = 1 + description.Length + payloadBytes;
+        var tagSize = 10 + frameBodySize;
+
+        await using var stream = File.Create(targetMp3Path);
+        Span<byte> header = stackalloc byte[10];
+        header[0] = (byte)'I';
+        header[1] = (byte)'D';
+        header[2] = (byte)'3';
+        header[3] = 3; // ID3v2.3
+        header[4] = 0;
+        header[5] = 0;
+        header[6] = (byte)((tagSize >> 21) & 0x7F);
+        header[7] = (byte)((tagSize >> 14) & 0x7F);
+        header[8] = (byte)((tagSize >> 7) & 0x7F);
+        header[9] = (byte)(tagSize & 0x7F);
+        stream.Write(header);
+
+        Span<byte> frameHeader = stackalloc byte[10];
+        "TXXX"u8.CopyTo(frameHeader);
+        BinaryPrimitives.WriteInt32BigEndian(frameHeader.Slice(4, 4), frameBodySize);
+        frameHeader[8] = 0;
+        frameHeader[9] = 0;
+        stream.Write(frameHeader);
+
+        stream.WriteByte(0); // ISO-8859-1 encoding
+        stream.Write(description);
+
+        var chunk = new byte[64 * 1024];
+        Array.Fill(chunk, (byte)'A');
+        var remaining = payloadBytes;
+        while (remaining > 0)
+        {
+            var toWrite = Math.Min(chunk.Length, remaining);
+            await stream.WriteAsync(chunk.AsMemory(0, toWrite), cancellationToken);
+            remaining -= toWrite;
+        }
+
+        await stream.WriteAsync(mp3Bytes.AsMemory(audioOffset), cancellationToken);
     }
 }

@@ -45,22 +45,12 @@ internal static class FfmpegTestHelpers
         return outputPath;
     }
 
-    public static async Task<string> CreateFlacFromWaveAsync(
+    public static Task<string> CreateFlacFromWaveAsync(
         string directory,
         string fileName,
         double seconds,
-        CancellationToken cancellationToken)
-    {
-        var wavPath = AudioTestFiles.WriteWave(directory, "source.wav", seconds: seconds);
-        var flacPath = Path.Combine(directory, fileName);
-        var encoded = await FFMpegArguments
-            .FromFileInput(wavPath)
-            .OutputToFile(flacPath, overwrite: true, o => o.WithAudioCodec("flac").ForceFormat("flac"))
-            .CancellableThrough(cancellationToken)
-            .ProcessAsynchronously(cancellationToken: cancellationToken);
-        Assert.True(encoded.Success);
-        return flacPath;
-    }
+        CancellationToken cancellationToken) =>
+        EncodeFromWaveAsync(directory, fileName, audioCodec: "flac", forceFormat: "flac", seconds, cancellationToken);
 
     public static async Task<string> CreateMp3FromWaveAsync(
         string directory,
@@ -74,22 +64,51 @@ internal static class FfmpegTestHelpers
         return mp3Path;
     }
 
-    public static async Task<string> CreateEncodedWavFromWaveAsync(
+    public static Task<string> CreateEncodedWavFromWaveAsync(
         string directory,
         string fileName,
         string audioCodec,
         double seconds,
+        CancellationToken cancellationToken) =>
+        EncodeFromWaveAsync(directory, fileName, audioCodec, forceFormat: "wav", seconds, cancellationToken);
+
+    public static async Task<string> CreateContainerAudioAsync(
+        string directory,
+        string container,
+        double seconds,
         CancellationToken cancellationToken)
     {
-        var wavPath = AudioTestFiles.WriteWave(directory, "source-pcm.wav", seconds: seconds);
-        var encodedPath = Path.Combine(directory, fileName);
+        Directory.CreateDirectory(directory);
+
+        return container switch
+        {
+            "wav" => AudioTestFiles.WriteWave(directory, "sample.wav", seconds: seconds),
+            "mp3" => await CreateMp3FromWaveAsync(directory, "sample.mp3", seconds, cancellationToken),
+            "flac" => await CreateFlacFromWaveAsync(directory, "sample.flac", seconds, cancellationToken),
+            "m4a" => await EncodeFromWaveAsync(directory, "sample.m4a", "aac", "ipod", seconds, cancellationToken),
+            "ogg" => await EncodeFromWaveAsync(directory, "sample.ogg", "libvorbis", "ogg", seconds, cancellationToken),
+            "mkv" => await EncodeFromWaveAsync(directory, "sample.mkv", "libopus", "matroska", seconds, cancellationToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(container), $"Unsupported test container '{container}'.")
+        };
+    }
+
+    private static async Task<string> EncodeFromWaveAsync(
+        string directory,
+        string fileName,
+        string audioCodec,
+        string forceFormat,
+        double seconds,
+        CancellationToken cancellationToken)
+    {
+        var wavPath = AudioTestFiles.WriteWave(directory, $"source-{Guid.NewGuid():N}.wav", seconds: seconds);
+        var outputPath = Path.Combine(directory, fileName);
         var encoded = await FFMpegArguments
             .FromFileInput(wavPath)
-            .OutputToFile(encodedPath, overwrite: true, o => o.WithAudioCodec(audioCodec).ForceFormat("wav"))
+            .OutputToFile(outputPath, overwrite: true, o => o.WithAudioCodec(audioCodec).ForceFormat(forceFormat))
             .CancellableThrough(cancellationToken)
             .ProcessAsynchronously(cancellationToken: cancellationToken);
         Assert.True(encoded.Success);
-        return encodedPath;
+        return outputPath;
     }
 
     public static async Task<string> CreateAudioWithCoverArtAsync(
