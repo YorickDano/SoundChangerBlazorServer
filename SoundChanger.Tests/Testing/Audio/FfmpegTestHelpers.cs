@@ -110,7 +110,6 @@ internal static class FfmpegTestHelpers
         };
 
         var coverPath = Path.Combine(directory, $"cover-{Guid.NewGuid():N}{imageExtension}");
-        var outputPath = Path.Combine(directory, fileName);
 
         try
         {
@@ -121,26 +120,13 @@ internal static class FfmpegTestHelpers
                 .ProcessAsynchronously(cancellationToken: cancellationToken);
             Assert.True(coverCreated.Success);
 
-            var customArgs = "-map 0:a -map 1:v -c:v copy -disposition:v attached_pic";
-            if (string.Equals(audioCodec, "libmp3lame", StringComparison.OrdinalIgnoreCase))
-            {
-                customArgs += " -id3v2_version 3";
-            }
-
-            var muxed = await FFMpegArguments
-                .FromFileInput("sine=d=1", verifyExists: false, o => o.WithCustomArgument("-f lavfi"))
-                .AddFileInput(coverPath)
-                .OutputToFile(outputPath, overwrite: true, o =>
-                {
-                    o.WithAudioCodec(audioCodec).WithCustomArgument(customArgs);
-                    if (!string.IsNullOrWhiteSpace(forceFormat))
-                    {
-                        o.ForceFormat(forceFormat);
-                    }
-                })
-                .CancellableThrough(cancellationToken)
-                .ProcessAsynchronously(cancellationToken: cancellationToken);
-            Assert.True(muxed.Success);
+            return await CreateAudioWithCoverArtFileAsync(
+                directory,
+                fileName,
+                audioCodec,
+                coverPath,
+                forceFormat,
+                cancellationToken);
         }
         finally
         {
@@ -149,6 +135,39 @@ internal static class FfmpegTestHelpers
                 File.Delete(coverPath);
             }
         }
+    }
+
+    public static async Task<string> CreateAudioWithCoverArtFileAsync(
+        string directory,
+        string fileName,
+        string audioCodec,
+        string coverPath,
+        string? forceFormat,
+        CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
+        var outputPath = Path.Combine(directory, fileName);
+
+        var customArgs = "-map 0:a -map 1:v -c:v copy -disposition:v attached_pic";
+        if (string.Equals(audioCodec, "libmp3lame", StringComparison.OrdinalIgnoreCase))
+        {
+            customArgs += " -id3v2_version 3";
+        }
+
+        var muxed = await FFMpegArguments
+            .FromFileInput("sine=d=1", verifyExists: false, o => o.WithCustomArgument("-f lavfi"))
+            .AddFileInput(coverPath)
+            .OutputToFile(outputPath, overwrite: true, o =>
+            {
+                o.WithAudioCodec(audioCodec).WithCustomArgument(customArgs);
+                if (!string.IsNullOrWhiteSpace(forceFormat))
+                {
+                    o.ForceFormat(forceFormat);
+                }
+            })
+            .CancellableThrough(cancellationToken)
+            .ProcessAsynchronously(cancellationToken: cancellationToken);
+        Assert.True(muxed.Success);
 
         await AssertHasAttachedPictureStreamAsync(outputPath, cancellationToken);
         return outputPath;
