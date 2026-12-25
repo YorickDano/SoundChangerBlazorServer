@@ -82,6 +82,29 @@ public class YoutubeDownloaderTests
     }
 
     [Fact]
+    public async Task SearchVideosAsync_Quota403_ThrowsUserFacing()
+    {
+        var httpCalls = 0;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+        {
+            httpCalls++;
+            return StubYoutubeApiHttpFactory.JsonResponse(
+                """{"error":{"code":403,"message":"Quota exceeded.","errors":[{"reason":"quotaExceeded"}]}}""",
+                HttpStatusCode.Forbidden);
+        });
+
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var downloader = container.GetRequiredService<YoutubeDownloader>();
+        var ct = TestContext.Current.CancellationToken;
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            downloader.SearchVideosAsync("synthwave", ct));
+
+        Assert.Contains("daily quota", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, httpCalls);
+    }
+
+    [Fact]
     public async Task GetPlaylistAsync_CachesEmptyPlaylistSearchMisses()
     {
         var searchCalls = 0;

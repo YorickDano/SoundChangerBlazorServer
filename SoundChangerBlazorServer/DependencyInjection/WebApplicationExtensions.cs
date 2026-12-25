@@ -18,6 +18,12 @@ public static class WebApplicationExtensions
         var coreLogger = loggerFactory.CreateLogger("SoundChanger.Core");
         CoreDiagnostics.Configure((message, ex) => coreLogger.LogWarning(ex, "{CoreMessage}", message));
 
+        if (string.IsNullOrWhiteSpace(app.Services.GetRequiredService<IOptions<YoutubeApiOptions>>().Value.ApiKey))
+        {
+            app.Logger.LogWarning(
+                "YoutubeApiSettings:ApiKey is not configured. YouTube search and channel recommendations will be unavailable.");
+        }
+
         if (!string.IsNullOrWhiteSpace(app.Configuration["DataProtection:CertificatePath"]))
         {
             var directory = ServiceCollectionExtensions.ResolveDataProtectionKeysPath(app.Configuration, app.Environment);

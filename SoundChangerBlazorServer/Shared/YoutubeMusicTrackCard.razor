@@ -1,6 +1,7 @@
 @{
     var duration = Format.Duration(Track.Duration, string.Empty);
     var views = Format.Views(Track.ViewCount);
+    var thumbnailUrl = Track.GetThumbnailUrl(IsLarge);
 }
 
 <article class="yt-card @(IsLarge ? "yt-card-large" : string.Empty)">
@@ -8,9 +9,9 @@
        href="@($"/{Track.Id}")"
        aria-label="Load @Track.Title in the studio"
        title="Load in studio">
-        @if (!string.IsNullOrWhiteSpace(Track.ThumbnailUrl))
+        @if (!string.IsNullOrWhiteSpace(thumbnailUrl))
         {
-            <img src="@Track.ThumbnailUrl" alt="" width="320" height="320" loading="lazy" decoding="async" />
+            <img src="@thumbnailUrl" alt="" width="320" height="320" loading="lazy" decoding="async" />
         }
         else
         {

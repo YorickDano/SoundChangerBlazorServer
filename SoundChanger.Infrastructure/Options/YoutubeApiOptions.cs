@@ -34,8 +34,7 @@ public sealed class YoutubeApiOptions
     {
         if (string.IsNullOrWhiteSpace(ApiKey))
         {
-            throw new InvalidOperationException(
-                $"YouTube is not configured. Set {SectionName}:{nameof(ApiKey)}.");
+            throw new UserFacingException("YouTube search is not configured on this server.");
         }
 
         return ApiKey;

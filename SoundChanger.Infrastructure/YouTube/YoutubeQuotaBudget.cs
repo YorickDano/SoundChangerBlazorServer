@@ -6,8 +6,10 @@ namespace SoundChanger.Infrastructure.YouTube;
 
 /// <summary>
 /// Tracks instance-wide daily YouTube Data API <c>search.list</c> quota usage
-/// (100 units per call) and resets at midnight Pacific Time (America/Los_Angeles),
-/// matching Google's YouTube Data API quota reset schedule.
+/// (100 units per call) and an emergency upstream quota-exhaustion latch.
+/// State is kept in memory and resets at midnight Pacific Time (America/Los_Angeles),
+/// matching Google's YouTube Data API quota reset schedule, or on process restart
+/// (restart the app if the Google Cloud quota is increased mid-day).
 /// </summary>
 public sealed class YoutubeQuotaBudget
 {
@@ -19,6 +21,7 @@ public sealed class YoutubeQuotaBudget
     private readonly int _dailyBudgetUnits;
     private readonly Lock _sync = new();
     private DateOnly _currentPacificDate;
+    private DateOnly? _exhaustedOnPacificDate;
     private int _unitsUsedToday;
 
     public YoutubeQuotaBudget(
@@ -37,9 +40,7 @@ public sealed class YoutubeQuotaBudget
         _currentPacificDate = GetCurrentPacificDate();
     }
 
-    public int DailyBudgetUnits => _dailyBudgetUnits;
-
-    public int UnitsUsedToday
+    internal int UnitsUsedToday
     {
         get
         {
@@ -51,7 +52,7 @@ public sealed class YoutubeQuotaBudget
         }
     }
 
-    public int RemainingUnits
+    internal int RemainingUnits
     {
         get
         {
@@ -69,19 +70,69 @@ public sealed class YoutubeQuotaBudget
     }
 
     /// <summary>
-    /// Reserves <paramref name="units"/> against the daily search budget or throws
-    /// <see cref="UserFacingException"/> when the daily budget is exhausted.
+    /// Throws <see cref="UserFacingException"/> when Google has already returned a
+    /// daily quota exhaustion error for the current Pacific Time day, even if the
+    /// local search budget guard is disabled.
     /// </summary>
-    public void EnsureSearchBudgetAndConsume(int units = SearchListUnitCost)
+    public void ThrowIfExhausted()
     {
-        if (units <= 0 || _dailyBudgetUnits <= 0)
-        {
-            return;
-        }
-
         lock (_sync)
         {
             ResetIfNewDayLocked();
+            if (_exhaustedOnPacificDate == _currentPacificDate)
+            {
+                throw CreateUpstreamExhaustedException();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Latches the upstream quota exhaustion flag for the remainder of the current
+    /// Pacific Time day. Returns <see langword="true"/> only on the first call for the day.
+    /// </summary>
+    public bool MarkExhaustedUntilReset()
+    {
+        lock (_sync)
+        {
+            ResetIfNewDayLocked();
+            if (_exhaustedOnPacificDate == _currentPacificDate)
+            {
+                return false;
+            }
+
+            _exhaustedOnPacificDate = _currentPacificDate;
+            return true;
+        }
+    }
+
+    public static UserFacingException CreateUpstreamExhaustedException(Exception? inner = null)
+    {
+        const string message =
+            "YouTube's daily quota for this server has been used up. Please try again tomorrow or upload an audio file directly.";
+        return inner is null
+            ? new UserFacingException(message)
+            : new UserFacingException(message, inner);
+    }
+
+    /// <summary>
+    /// Reserves <paramref name="units"/> against the daily search budget or throws
+    /// <see cref="UserFacingException"/> when the upstream quota or local daily budget is exhausted.
+    /// </summary>
+    public void EnsureSearchBudgetAndConsume(int units = SearchListUnitCost)
+    {
+        lock (_sync)
+        {
+            ResetIfNewDayLocked();
+
+            if (_exhaustedOnPacificDate == _currentPacificDate)
+            {
+                throw CreateUpstreamExhaustedException();
+            }
+
+            if (units <= 0 || _dailyBudgetUnits <= 0)
+            {
+                return;
+            }
 
             if (_unitsUsedToday + units > _dailyBudgetUnits)
             {
@@ -100,6 +151,7 @@ public sealed class YoutubeQuotaBudget
         {
             _currentPacificDate = today;
             _unitsUsedToday = 0;
+            _exhaustedOnPacificDate = null;
         }
     }
 

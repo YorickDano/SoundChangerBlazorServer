@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -15,6 +16,7 @@ using NSubstitute;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
@@ -107,7 +109,6 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<IAuthorizationCodeFlow>());
         Assert.NotNull(sp.GetRequiredService<GoogleAccessTokenProvider>());
         Assert.NotNull(sp.GetRequiredService<IOAuthTokenStore>());
-        Assert.NotNull(sp.GetRequiredService<IYoutubeTracksStore>());
         Assert.NotNull(sp.GetRequiredService<YoutubeConnectionService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<CircuitLimiter>());
@@ -163,6 +164,39 @@ public class DependencyInjectionSmokeTests
         var beforeDelete = storageNotifications;
         sharedWorkspace.AudioService.DeleteTrack(track.Id);
         Assert.True(storageNotifications > beforeDelete);
+    }
+
+    [Fact]
+    public async Task Startup_InitializesDatabaseEagerly()
+    {
+        using var db = new TestSqliteDatabase("eager-init.db");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.Configuration["Storage:DatabasePath"] = db.DatabasePath;
+        });
+
+        // Accessing Services triggers host startup without hitting any endpoint that touches SQLite.
+        var hostedServices = factory.Services.GetServices<IHostedService>().ToList();
+        Assert.IsType<SqliteDatabaseInitializer>(hostedServices.First(s => s is SqliteDatabaseInitializer or OAuthTokenMaintenanceService));
+
+        Assert.True(File.Exists(db.DatabasePath));
+        Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await db.GetUserVersionAsync(ct));
+    }
+
+    [Fact]
+    public void Startup_CorruptDatabaseFile_FailsToStart()
+    {
+        using var db = new TestSqliteDatabase("corrupt.db");
+        db.Directory.WriteText("corrupt.db", "not a sqlite database");
+
+        using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.Configuration["Storage:DatabasePath"] = db.DatabasePath;
+        });
+
+        Assert.ThrowsAny<SqliteException>(() => _ = factory.Services);
     }
 
     private static ServiceProvider BuildProvider(

@@ -1,3 +1,4 @@
+using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
@@ -68,12 +69,10 @@ public class YoutubeMusicViewModelTests
     }
 
     [Fact]
-    public async Task InitializeAsync_UnreadableTokens_PromptsReconnectWithoutShowingCachedLikes()
+    public async Task InitializeAsync_UnreadableTokens_PromptsReconnectWithoutShowingLikes()
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "unreadable");
-        harness.YoutubeTracksStore.Seed(DefaultUserId,
-            TestYoutubeData.Cached(tracks: TestYoutubeData.Track("t1", "Cached Song")));
         harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
             throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
 
@@ -82,6 +81,22 @@ public class YoutubeMusicViewModelTests
         Assert.True(harness.ViewModel.NeedsYoutubeConnection);
         Assert.Empty(harness.ViewModel.Shelves);
         Assert.Null(harness.ViewModel.HeroTrack);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_LikedUserFacingError_ShowsMessageAndStaysConnected()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        var quotaMessage = YoutubeQuotaBudget.CreateUpstreamExhaustedException().Message;
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+            throw YoutubeQuotaBudget.CreateUpstreamExhaustedException();
+
+        await harness.ViewModel.InitializeAsync();
+
+        Assert.True(harness.ViewModel.IsConnected);
+        Assert.False(harness.ViewModel.NeedsYoutubeConnection);
+        Assert.Equal(quotaMessage, harness.ViewModel.ExploreError);
     }
 
     [Fact]
@@ -134,28 +149,47 @@ public class YoutubeMusicViewModelTests
     }
 
     [Fact]
-    public async Task LoadMoreLikedAsync_ClearsNextPageTokenWhenLastPageReached()
+    public async Task InitializeAsync_LoadsFirstLikesPageOnly()
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        harness.YoutubeMusicService.LikedPages[string.Empty] = (
+            [TestYoutubeData.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))],
+            "page-2");
         harness.YoutubeMusicService.LikedPages["page-2"] = (
             [TestYoutubeData.Track("t2", "Track 2", duration: TimeSpan.FromMinutes(3))],
             null);
+
+        var vm = harness.ViewModel;
+        await vm.InitializeAsync();
+
+        Assert.Equal(1, harness.YoutubeMusicService.GetLikedTracksCalls);
+        Assert.True(vm.IsConnected);
+        var likesShelf = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
+        Assert.Equal(["t1"], likesShelf.Tracks.Select(t => t.Id));
+        Assert.True(likesShelf.CanLoadMore);
+    }
+
+    [Fact]
+    public async Task LoadMoreLikedAsync_AppendsPageAndClearsTokenOnLastPage()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        harness.YoutubeTracksStore.Seed(
-            DefaultUserId,
-            TestYoutubeData.Cached(
-                nextPageToken: "page-2",
-                TestYoutubeData.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))));
+        harness.YoutubeMusicService.LikedPages[string.Empty] = (
+            [TestYoutubeData.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))],
+            "page-2");
+        harness.YoutubeMusicService.LikedPages["page-2"] = (
+            [TestYoutubeData.Track("t2", "Track 2", duration: TimeSpan.FromMinutes(3))],
+            null);
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync();
         await vm.LoadMoreLikedAsync();
 
         Assert.True(vm.IsConnected);
-        var likesShelf = Assert.Single(vm.Shelves, s => s.Key == "likes");
+        var likesShelf = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
         Assert.False(likesShelf.CanLoadMore);
-        Assert.Equal(2, likesShelf.Tracks.Count);
-        Assert.Null(harness.YoutubeTracksStore.Get(DefaultUserId).NextPageToken);
+        Assert.Equal(["t1", "t2"], likesShelf.Tracks.Select(t => t.Id));
     }
 
     [Fact]
@@ -196,38 +230,6 @@ public class YoutubeMusicViewModelTests
         Assert.False(vm.IsSearching);
         var result = Assert.Single(vm.SearchResults);
         Assert.Equal("second-1", result.Id);
-    }
-
-    [Fact]
-    public async Task InitializeAsync_RefreshesPage1AndPrependsNewlyLikedTracksWhenCacheIsFull()
-    {
-        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
-        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        var cachedTracks = Enumerable.Range(1, 50)
-            .Select(i => TestYoutubeData.Track($"old-{i}", $"Old {i}", duration: TimeSpan.FromMinutes(3)))
-            .ToList();
-        harness.YoutubeTracksStore.Seed(
-            DefaultUserId,
-            new CachedYoutubeTracks
-            {
-                NextPageToken = "page-2",
-                Tracks = cachedTracks
-            });
-
-        harness.YoutubeMusicService.LikedPages[string.Empty] = (
-            [
-                TestYoutubeData.Track("new-1", "Newest Like", duration: TimeSpan.FromMinutes(2)),
-                TestYoutubeData.Track("old-1", "Old 1", duration: TimeSpan.FromMinutes(3))
-            ],
-            "page-1-next");
-
-        await harness.ViewModel.InitializeAsync();
-
-        var saved = harness.YoutubeTracksStore.Get(DefaultUserId);
-        Assert.Equal(51, saved.Tracks.Count);
-        Assert.Equal("new-1", saved.Tracks[0].Id);
-        Assert.Equal("old-1", saved.Tracks[1].Id);
-        Assert.Equal("page-2", saved.NextPageToken);
     }
 
     [Fact]

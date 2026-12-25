@@ -30,12 +30,10 @@ public enum YoutubeConnectionState
 public sealed class YoutubeMusicViewModel : PageViewModel
 {
     private const int LikedBatchSize = 50;
-    private const string MusicCategoryId = "10";
     private const int SearchPageSize = 25;
 
     private readonly IYoutubeMusicService _musicService;
     private readonly IOAuthTokenStore _tokenStore;
-    private readonly IYoutubeTracksStore _tracksStore;
     private readonly NavigationManager _navigationManager;
     private readonly SignInNavigation _signIn;
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
@@ -56,7 +54,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     public YoutubeMusicViewModel(
         IYoutubeMusicService musicService,
         IOAuthTokenStore tokenStore,
-        IYoutubeTracksStore tracksStore,
         IUserContext userContext,
         NavigationManager navigationManager,
         SignInNavigation signIn,
@@ -68,7 +65,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     {
         _musicService = musicService ?? throw new ArgumentNullException(nameof(musicService));
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
-        _tracksStore = tracksStore ?? throw new ArgumentNullException(nameof(tracksStore));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
         _signIn = signIn;
         _antiforgeryToken = antiforgeryToken;
@@ -179,7 +175,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
         if (string.Equals(auth, OAuthCallbackFeedback.StatusDisconnected, StringComparison.OrdinalIgnoreCase))
         {
-            StatusMessage = "YouTube Music disconnected and your cached likes were cleared.";
+            StatusMessage = "YouTube Music disconnected.";
             return;
         }
 
@@ -249,10 +245,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
                 try
                 {
-                    var connected = await LoadLikedTracksAsync(UserContext.UserId, ct);
-                    ConnectionState = connected
-                        ? YoutubeConnectionState.Connected
-                        : YoutubeConnectionState.NeedsYoutubeConnection;
+                    await LoadLikedTracksAsync(UserContext.UserId, ct);
+                    ConnectionState = YoutubeConnectionState.Connected;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -263,6 +257,11 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                     ClearExplore();
                     ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
                     return;
+                }
+                catch (UserFacingException ex)
+                {
+                    ConnectionState = YoutubeConnectionState.Connected;
+                    ExploreError = CombineErrors(ExploreError, ex.Message);
                 }
                 catch (Exception ex)
                 {
@@ -459,8 +458,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                     ? null
                     : nextPageToken;
 
-                await SaveLikedTracksAsync(userId, ct);
-
                 UpdateLikesShelfInPlace(addedTracks);
             },
             setError: error => ExploreError = error,
@@ -505,76 +502,22 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         }
     }
 
-    private async Task<bool> LoadLikedTracksAsync(string userId, CancellationToken cancellationToken)
+    private async Task LoadLikedTracksAsync(string userId, CancellationToken cancellationToken)
     {
-        if (!await _tokenStore.HasTokensAsync(userId, cancellationToken))
-        {
-            return false;
-        }
-
-        var saved = await _tracksStore.LoadAsync(userId, cancellationToken);
-
-        foreach (var track in saved.Tracks)
-        {
-            if (string.Equals(track.CategoryId, MusicCategoryId, StringComparison.Ordinal))
-            {
-                AddLikedTrack(track);
-            }
-        }
-
-        _likedNextPageToken = saved.NextPageToken;
-
-        // Always refresh page 1 (1 quota unit) so newly liked tracks appear without waiting
-        // for cache eviction, prepending any unseen IDs ahead of cached tracks.
-        var cachedCount = _likedTracks.Count;
-        var (firstPageTracks, firstPageNextToken) = await _musicService.GetLikedTracksAsync(
+        var (tracks, nextPageToken) = await _musicService.GetLikedTracksAsync(
             userId,
             LikedBatchSize,
             pageToken: null,
             cancellationToken);
 
-        var prependedCount = 0;
-        foreach (var track in firstPageTracks)
+        foreach (var track in tracks)
         {
-            if (string.IsNullOrWhiteSpace(track.Id))
-            {
-                continue;
-            }
-
-            if (!string.IsNullOrEmpty(track.CategoryId)
-                && !string.Equals(track.CategoryId, MusicCategoryId, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (_likedTrackIds.Add(track.Id))
-            {
-                _likedTracks.Insert(prependedCount++, track);
-            }
+            AddLikedTrack(track);
         }
 
-        var normalizedFirstPageNextToken = string.IsNullOrWhiteSpace(firstPageNextToken)
+        _likedNextPageToken = string.IsNullOrWhiteSpace(nextPageToken)
             ? null
-            : firstPageNextToken;
-
-        var allFirstPageNew = prependedCount > 0 && prependedCount >= firstPageTracks.Count;
-        if (cachedCount == 0
-            || (string.IsNullOrEmpty(_likedNextPageToken)
-                && normalizedFirstPageNextToken is not null
-                && (cachedCount < LikedBatchSize || allFirstPageNew)))
-        {
-            _likedNextPageToken = normalizedFirstPageNextToken;
-        }
-
-        var needsSave = prependedCount > 0
-                        || !string.Equals(saved.NextPageToken, _likedNextPageToken, StringComparison.Ordinal);
-
-        if (needsSave)
-        {
-            await SaveLikedTracksAsync(userId, cancellationToken);
-        }
-
-        return true;
+            : nextPageToken;
     }
 
     private Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> FetchLikedTracksPageAsync(
@@ -620,9 +563,13 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         {
             throw;
         }
+        catch (UserFacingException)
+        {
+            return null;
+        }
         catch (Exception ex)
         {
-            Logger.LogDebug(ex, "Could not build recommendations for channel '{ChannelId}'.", seed.ChannelId);
+            Logger.LogWarning(ex, "Could not build recommendations for channel '{ChannelId}'.", seed.ChannelId);
             return null;
         }
     }
@@ -706,16 +653,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         _likedTracks.Add(track);
         return true;
     }
-
-    private Task SaveLikedTracksAsync(string userId, CancellationToken cancellationToken) =>
-        _tracksStore.SaveAsync(
-            userId,
-            new CachedYoutubeTracks
-            {
-                NextPageToken = _likedNextPageToken,
-                Tracks = [.. _likedTracks]
-            },
-            cancellationToken);
 
     private static string? CombineErrors(params string?[] errors)
     {

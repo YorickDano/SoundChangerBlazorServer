@@ -136,10 +136,10 @@ public static class ServiceCollectionExtensions
             new SqliteDatabase(
                 databasePath,
                 sp.GetRequiredService<ILogger<SqliteDatabase>>()));
+        services.AddHostedService<SqliteDatabaseInitializer>();
         services.AddSingleton<SqliteOAuthTokenStore>();
         services.AddSingleton<IOAuthTokenStore>(sp => sp.GetRequiredService<SqliteOAuthTokenStore>());
         services.AddHostedService<OAuthTokenMaintenanceService>();
-        services.AddSingleton<IYoutubeTracksStore, SqliteYoutubeTracksStore>();
         services.AddSingleton<ISessionCutoffStore, SqliteSessionCutoffStore>();
     }
 
