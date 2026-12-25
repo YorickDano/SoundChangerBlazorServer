@@ -84,7 +84,7 @@
                 }
             </div>
 
-            <div class="cutter-source">
+            <div id="cutterRoot" class="cutter-source">
                 <!-- Mode switch & zoom toolbar -->
                 <div class="cutter-toolbar">
                     <div class="cutter-segmented" role="group" aria-label="Cut mode">
@@ -103,11 +103,11 @@
                     </div>
 
                     <div class="cutter-zoom-group" aria-label="Timeline zoom">
-                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom out (-)" @onclick="ZoomOutAsync">−</button>
+                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom out (-)" data-cutter-action="zoom-out">−</button>
                         <span id="cutterZoomLabel" class="cutter-zoom-value">1.0x</span>
-                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom in (+)" @onclick="ZoomInAsync">+</button>
-                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" @onclick="ZoomToSelectionAsync">Fit sel</button>
-                        <button type="button" class="btn btn-secondary btn-sm" title="Reset zoom (0)" @onclick="ZoomResetAsync">1:1</button>
+                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom in (+)" data-cutter-action="zoom-in">+</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" data-cutter-action="zoom-fit">Fit sel</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Reset zoom (0)" data-cutter-action="zoom-reset">1:1</button>
                     </div>
                 </div>
 
@@ -140,10 +140,10 @@
                                     class="cutter-play-btn"
                                     title="Play / Pause (Space)"
                                     aria-label="Play"
-                                    @onclick="PlayPauseAsync">
+                                    data-cutter-action="play">
                                 <span id="cutterPlayIcon">▶</span>
                             </button>
-                            <button type="button" class="btn btn-secondary btn-sm" @onclick="PreviewSelectionAsync">
+                            <button type="button" class="btn btn-secondary btn-sm" data-cutter-action="preview">
                                 @(ViewModel.Mode == AudioCutMode.KeepSelection ? "Play selection" : "Preview splice")
                             </button>
                             <button type="button"
@@ -151,7 +151,7 @@
                                     class="btn btn-secondary btn-sm cutter-toggle-btn"
                                     title="Loop selection (L)"
                                     aria-pressed="false"
-                                    @onclick="ToggleLoopAsync">
+                                    data-cutter-action="loop">
                                 Loop
                             </button>
                         </div>
@@ -160,10 +160,10 @@
                             <div class="cutter-timecode" aria-live="off">
                                 <span id="cutterCurrentTime">00:00.0</span>
                                 <span class="cutter-timecode-sep">/</span>
-                                <span id="cutterTotalTime" class="cutter-timecode-total">@Format.ClockWithTenths(ViewModel.DurationSeconds)</span>
+                                <span id="cutterTotalTime" class="cutter-timecode-total">00:00.0</span>
                             </div>
-                            <button type="button" class="btn btn-secondary btn-sm" title="Set start at playhead ([ or I)" @onclick="SetStartAtPlayheadAsync">[ Start</button>
-                            <button type="button" class="btn btn-secondary btn-sm" title="Set end at playhead (] or O)" @onclick="SetEndAtPlayheadAsync">End ]</button>
+                            <button type="button" class="btn btn-secondary btn-sm" title="Set start at playhead ([ or I)" data-cutter-action="mark-start">[ Start</button>
+                            <button type="button" class="btn btn-secondary btn-sm" title="Set end at playhead (] or O)" data-cutter-action="mark-end">End ]</button>
                         </div>
 
                         <div class="cutter-transport-group cutter-volume-group">
@@ -171,8 +171,8 @@
                                     id="cutterMuteBtn"
                                     class="btn btn-secondary btn-sm cutter-vol-btn"
                                     title="Mute / unmute"
-                                    @onclick="ToggleMuteAsync">
-                                65%
+                                    data-cutter-action="mute">
+                                60%
                             </button>
                             <input id="cutterVolSlider"
                                    class="cutter-vol-slider"
@@ -180,9 +180,8 @@
                                    min="0"
                                    max="1"
                                    step="0.02"
-                                   value="0.65"
-                                   aria-label="Preview volume"
-                                   @oninput="OnVolumeInputAsync" />
+                                   value="0.6"
+                                   aria-label="Preview volume" />
                         </div>
                     </div>
                 </div>
@@ -194,10 +193,10 @@
                             <span class="cutter-subpanel-title">Precision range</span>
                             <div class="cutter-meta-pills">
                                 <span class="badge @(ViewModel.Mode == AudioCutMode.KeepSelection ? "badge-accent" : "badge-danger")">
-                                    Sel <strong id="cutterSelectionDur">@Format.ClockWithTenths(ViewModel.SelectionDurationSeconds)</strong>
+                                    Sel <strong id="cutterSelectionDur">00:00.0</strong>
                                 </span>
                                 <span class="badge badge-success">
-                                    Out <strong id="cutterOutputDur">@Format.ClockWithTenths(ViewModel.EstimatedOutputSeconds)</strong>
+                                    Out <strong id="cutterOutputDur">00:00.0</strong>
                                 </span>
                             </div>
                         </div>
@@ -206,27 +205,27 @@
                             <div>
                                 <label class="cutter-field-label" for="cutterStartInput">Start (mm:ss.d)</label>
                                 <div class="cutter-stepper">
-                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" @onclick="() => NudgeHandleAsync(true, -0.1)">−</button>
+                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" data-cutter-action="nudge" data-which="start" data-delta="-0.1">−</button>
                                     <input id="cutterStartInput" type="text" class="cutter-time-input" />
-                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" @onclick="() => NudgeHandleAsync(true, 0.1)">+</button>
+                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" data-cutter-action="nudge" data-which="start" data-delta="0.1">+</button>
                                 </div>
                             </div>
 
                             <div>
                                 <label class="cutter-field-label" for="cutterEndInput">End (mm:ss.d)</label>
                                 <div class="cutter-stepper">
-                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" @onclick="() => NudgeHandleAsync(false, -0.1)">−</button>
+                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" data-cutter-action="nudge" data-which="end" data-delta="-0.1">−</button>
                                     <input id="cutterEndInput" type="text" class="cutter-time-input" />
-                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" @onclick="() => NudgeHandleAsync(false, 0.1)">+</button>
+                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" data-cutter-action="nudge" data-which="end" data-delta="0.1">+</button>
                                 </div>
                             </div>
                         </div>
 
                         <div class="cutter-presets">
-                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(0, Math.Min(30, ViewModel.DurationSeconds))">First 30s</button>
-                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(ViewModel.DurationSeconds * 0.25, ViewModel.DurationSeconds * 0.75)">Middle 50%</button>
-                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(Math.Max(0, ViewModel.DurationSeconds - 30), ViewModel.DurationSeconds)">Last 30s</button>
-                            <button type="button" class="cutter-preset-btn" @onclick="() => ApplyPresetAsync(0, ViewModel.DurationSeconds)">Full track</button>
+                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="first30">First 30s</button>
+                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="middle50">Middle 50%</button>
+                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="last30">Last 30s</button>
+                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="full">Full track</button>
                         </div>
                     </div>
 
@@ -240,7 +239,7 @@
                             <div class="cut-slider">
                                 <div class="cut-slider-head">
                                     <label for="cutterFadeIn">Fade in</label>
-                                    <span>@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)s</span>
+                                    <span data-value-for="cutterFadeIn">@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)<span>s</span></span>
                                 </div>
                                 <input id="cutterFadeIn"
                                        class="range range-static cutter-range-fade-in"
@@ -249,13 +248,15 @@
                                        max="@Format.Number(CutterViewModel.MaxFadeSeconds)"
                                        step="0.1"
                                        value="@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
-                                       @oninput="OnFadeInChangedAsync" />
+                                       data-cutter-option="fadeIn"
+                                       data-format="f1"
+                                       @onchange="OnFadeInChanged" />
                             </div>
 
                             <div class="cut-slider">
                                 <div class="cut-slider-head">
                                     <label for="cutterFadeOut">Fade out</label>
-                                    <span>@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)s</span>
+                                    <span data-value-for="cutterFadeOut">@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)<span>s</span></span>
                                 </div>
                                 <input id="cutterFadeOut"
                                        class="range range-static cutter-range-fade-out"
@@ -264,7 +265,9 @@
                                        max="@Format.Number(CutterViewModel.MaxFadeSeconds)"
                                        step="0.1"
                                        value="@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
-                                       @oninput="OnFadeOutChangedAsync" />
+                                       data-cutter-option="fadeOut"
+                                       data-format="f1"
+                                       @onchange="OnFadeOutChanged" />
                             </div>
 
                             @if (ViewModel.Mode == AudioCutMode.RemoveSelection)
@@ -272,7 +275,7 @@
                                 <div class="cut-slider">
                                     <div class="cut-slider-head">
                                         <label for="cutterCrossfade">Splice crossfade</label>
-                                        <span>@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)s</span>
+                                        <span data-value-for="cutterCrossfade">@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)<span>s</span></span>
                                     </div>
                                     <input id="cutterCrossfade"
                                            class="range range-static"
@@ -281,7 +284,9 @@
                                            max="@Format.Number(CutterViewModel.MaxCrossfadeSeconds)"
                                            step="0.05"
                                            value="@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)"
-                                           @oninput="OnCrossfadeChangedAsync" />
+                                           data-cutter-option="crossfade"
+                                           data-format="f2"
+                                           @onchange="OnCrossfadeChanged" />
                                 </div>
                             }
                         </div>
@@ -412,7 +417,7 @@
                                 </div>
                                 <AudioPlayerBar Src="@cut.AudioUrl"
                                                 Preload="metadata"
-                                                FallbackDuration="@cut.Duration"
+                                                FallbackDurationSeconds="@cut.Duration.TotalSeconds"
                                                 IsCompact="true"
                                                 AriaLabel="@($"Play {cut.Title}")" />
                             </div>
@@ -609,30 +614,17 @@
         await SyncJsOptionsAsync();
     }
 
-    private async Task OnFadeInChangedAsync(ChangeEventArgs e)
-    {
-        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
-        {
-            ViewModel.SetFadeIn(val);
-            await SyncJsOptionsAsync();
-        }
-    }
+    private void OnFadeInChanged(ChangeEventArgs e) => ApplyFade(e, ViewModel.SetFadeIn);
 
-    private async Task OnFadeOutChangedAsync(ChangeEventArgs e)
-    {
-        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
-        {
-            ViewModel.SetFadeOut(val);
-            await SyncJsOptionsAsync();
-        }
-    }
+    private void OnFadeOutChanged(ChangeEventArgs e) => ApplyFade(e, ViewModel.SetFadeOut);
 
-    private async Task OnCrossfadeChangedAsync(ChangeEventArgs e)
+    private void OnCrossfadeChanged(ChangeEventArgs e) => ApplyFade(e, ViewModel.SetCrossfade);
+
+    private static void ApplyFade(ChangeEventArgs e, Action<double> apply)
     {
         if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
         {
-            ViewModel.SetCrossfade(val);
-            await SyncJsOptionsAsync();
+            apply(val);
         }
     }
 
@@ -656,63 +648,11 @@
         });
     }
 
-    private async Task ApplyPresetAsync(double start, double end)
-    {
-        ViewModel.SetSelectionRange(start, end);
-        if (_jsInitialized)
-        {
-            await _cutterModule.TryInvokeVoidAsync("setRange", ViewModel.StartSeconds, ViewModel.EndSeconds);
-        }
-    }
-
-    private async Task NudgeHandleAsync(bool isStart, double deltaSec)
-    {
-        if (!_jsInitialized) return;
-        await _cutterModule.TryInvokeVoidAsync("nudgeHandle", isStart ? "start" : "end", deltaSec);
-    }
-
-    private async Task ExecuteCutAsync()
-    {
-        var start = ViewModel.StartSeconds;
-        var end = ViewModel.EndSeconds;
-
-        if (_jsInitialized)
-        {
-            var range = await _cutterModule.TryInvokeAsync<RangeDto?>("getRange", fallback: null);
-            if (range is not null)
-            {
-                start = range.Start;
-                end = range.End;
-            }
-        }
-
-        var cutTask = ViewModel.CutAsync(start, end);
-        StateHasChanged();
-        await cutTask;
-    }
+    private Task ExecuteCutAsync() =>
+        ViewModel.CutAsync(ViewModel.StartSeconds, ViewModel.EndSeconds);
 
     private async Task DownloadCutAsync(AudioFile cut) =>
         await JSRuntime.TryTriggerDownloadAsync(cut);
-
-    private async Task PlayPauseAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("playPause"); }
-    private async Task PreviewSelectionAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("previewSelection"); }
-    private async Task ToggleLoopAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("toggleLoop"); }
-    private async Task SetStartAtPlayheadAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("setStartAtPlayhead"); }
-    private async Task SetEndAtPlayheadAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("setEndAtPlayhead"); }
-    private async Task ZoomInAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("zoomIn"); }
-    private async Task ZoomOutAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("zoomOut"); }
-    private async Task ZoomToSelectionAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("zoomToSelection"); }
-    private async Task ZoomResetAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("zoomReset"); }
-    private async Task ToggleMuteAsync() { if (_jsInitialized) await _cutterModule.TryInvokeVoidAsync("toggleMute"); }
-
-    private async Task OnVolumeInputAsync(ChangeEventArgs e)
-    {
-        if (!_jsInitialized) return;
-        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var vol))
-        {
-            await _cutterModule.TryInvokeVoidAsync("setVolume", vol);
-        }
-    }
 
     private void HandleViewModelStateChanged()
     {
@@ -757,11 +697,5 @@
         await _cutterModule.TryDisposeAsync();
         _cutterModule = null;
         _dotNetReference?.Dispose();
-    }
-
-    private sealed class RangeDto
-    {
-        public double Start { get; set; }
-        public double End { get; set; }
     }
 }

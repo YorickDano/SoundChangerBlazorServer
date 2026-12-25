@@ -71,6 +71,21 @@
 </article>
 
 @code {
+    private YoutubeTrack? _renderedTrack;
+
     [Parameter, EditorRequired]
     public YoutubeTrack Track { get; set; } = default!;
+
+    protected override void OnInitialized() => _renderedTrack = Track;
+
+    protected override bool ShouldRender()
+    {
+        if (ReferenceEquals(_renderedTrack, Track))
+        {
+            return false;
+        }
+
+        _renderedTrack = Track;
+        return true;
+    }
 }

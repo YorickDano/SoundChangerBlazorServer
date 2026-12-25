@@ -55,9 +55,30 @@
 </article>
 
 @code {
+    private YoutubeTrack? _renderedTrack;
+    private bool _renderedIsLarge;
+
     [Parameter, EditorRequired]
     public YoutubeTrack Track { get; set; } = default!;
 
     [Parameter]
     public bool IsLarge { get; set; }
+
+    protected override void OnInitialized()
+    {
+        _renderedTrack = Track;
+        _renderedIsLarge = IsLarge;
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (ReferenceEquals(_renderedTrack, Track) && _renderedIsLarge == IsLarge)
+        {
+            return false;
+        }
+
+        _renderedTrack = Track;
+        _renderedIsLarge = IsLarge;
+        return true;
+    }
 }

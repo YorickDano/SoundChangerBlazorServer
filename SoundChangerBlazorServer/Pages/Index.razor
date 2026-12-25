@@ -144,45 +144,45 @@
                     </div>
                 </div>
 
-                <div class="field">
-                    <label class="field-label" for="youtube-query">Search query</label>
-                    <div class="input-with-icon">
-                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
-                            <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                        </svg>
-                        <input id="youtube-query"
-                               class="input @(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "is-invalid" : string.Empty)"
-                               placeholder="Enter a title, URL or playlist"
-                               aria-invalid="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
-                               aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "youtube-search-error" : null)"
-                               @bind-value="ViewModel.YoutubeSearchQuery"
-                               @bind-value:event="oninput"
-                               @onkeydown="OnSearchKeyDownAsync"
-                               type="text" />
+                <form class="search-form" role="search" @onsubmit="ViewModel.SearchYoutubeAsync" @onsubmit:preventDefault>
+                    <div class="field">
+                        <label class="field-label" for="youtube-query">Search query</label>
+                        <div class="input-with-icon">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                                <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                            </svg>
+                            <input id="youtube-query"
+                                   class="input @(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "is-invalid" : string.Empty)"
+                                   placeholder="Enter a title, URL or playlist"
+                                   aria-invalid="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
+                                   aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "youtube-search-error" : null)"
+                                   @bind="ViewModel.YoutubeSearchQuery"
+                                   type="text" />
+                        </div>
+                        <InlineErrorBanner Id="youtube-search-error"
+                                           Message="@ViewModel.YoutubeSearchError"
+                                           DismissAriaLabel="Dismiss search error"
+                                           OnDismiss="ViewModel.DismissYoutubeSearchError" />
                     </div>
-                    <InlineErrorBanner Id="youtube-search-error"
-                                       Message="@ViewModel.YoutubeSearchError"
-                                       DismissAriaLabel="Dismiss search error"
-                                       OnDismiss="ViewModel.DismissYoutubeSearchError" />
-                </div>
 
-                <div class="search-row">
-                    <label class="field field-inline">
-                        <span class="field-label">Type</span>
-                        <select class="select" @bind="ViewModel.YoutubeSearchKind">
-                            <option value="@YoutubeSearchKind.Video">Video</option>
-                            <option value="@YoutubeSearchKind.Playlist">Playlist</option>
-                        </select>
-                    </label>
-                    <button @onclick="ViewModel.SearchYoutubeAsync" class="btn btn-primary" disabled="@ViewModel.IsBusy">
-                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
-                            <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                        </svg>
-                        Search YouTube
-                    </button>
-                </div>
+                    <div class="search-row">
+                        <label class="field field-inline">
+                            <span class="field-label">Type</span>
+                            <select class="select" @bind="ViewModel.YoutubeSearchKind">
+                                <option value="@YoutubeSearchKind.Video">Video</option>
+                                <option value="@YoutubeSearchKind.Playlist">Playlist</option>
+                            </select>
+                        </label>
+                        <button type="submit" class="btn btn-primary" disabled="@ViewModel.IsBusy">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                                <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                            </svg>
+                            Search YouTube
+                        </button>
+                    </div>
+                </form>
             </div>
         </div>
 
@@ -322,7 +322,7 @@
                 <div class="control-card">
                     <div class="control-head">
                         <label for="tempo">Tempo</label>
-                        <output>@Format.Number(ViewModel.Settings.Tempo)<span>x</span></output>
+                        <output data-value-for="tempo">@Format.Number(ViewModel.Settings.Tempo)<span>x</span></output>
                     </div>
                     <input id="tempo"
                            class="range"
@@ -332,8 +332,10 @@
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Tempo)"
                            style="--fill: @Format.SliderPercent(ViewModel.Settings.Tempo, ViewModel.MinTempo, ViewModel.MaxTempo);"
+                           data-format="x"
+                           data-live-key="tempo"
                            disabled="@ViewModel.IsBusy"
-                           @oninput="e => ViewModel.SetTempo(TryParseInvariantDouble(e))" />
+                           @onchange="e => ViewModel.SetTempo(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@(Format.Number(ViewModel.MinTempo))x</span><span>@(Format.Number(ViewModel.MaxTempo))x</span></div>
                     @if (ViewModel.ShowTempoPreviewClampHint)
                     {
@@ -344,7 +346,7 @@
                 <div class="control-card">
                     <div class="control-head">
                         <label for="pitch">Pitch</label>
-                        <output>@Format.Number(ViewModel.Settings.Pitch)<span>x</span></output>
+                        <output data-value-for="pitch">@Format.Number(ViewModel.Settings.Pitch)<span>x</span></output>
                     </div>
                     <input id="pitch"
                            class="range"
@@ -354,8 +356,10 @@
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Pitch)"
                            style="--fill: @Format.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
+                           data-format="x"
+                           data-live-key="pitch"
                            disabled="@ViewModel.IsBusy"
-                           @oninput="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
+                           @onchange="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@(Format.Number(ViewModel.MinPitch))x</span><span>@(Format.Number(ViewModel.MaxPitch))x</span></div>
                     @if (ViewModel.ShowPitchPreviewClampHint)
                     {
@@ -366,7 +370,7 @@
                 <div class="control-card">
                     <div class="control-head">
                         <label for="volume">Volume</label>
-                        <output>@Format.Number(ViewModel.Settings.Volume)</output>
+                        <output data-value-for="volume">@Format.Number(ViewModel.Settings.Volume)</output>
                     </div>
                     <input id="volume"
                            class="range"
@@ -376,15 +380,17 @@
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Volume)"
                            style="--fill: @Format.SliderPercent(ViewModel.Settings.Volume, ViewModel.MinVolume, ViewModel.MaxVolume);"
+                           data-format="x"
+                           data-live-key="volume"
                            disabled="@ViewModel.IsBusy"
-                           @oninput="e => ViewModel.SetVolume(TryParseInvariantDouble(e))" />
+                           @onchange="e => ViewModel.SetVolume(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@Format.Number(ViewModel.MinVolume)</span><span>@Format.Number(ViewModel.MaxVolume)</span></div>
                 </div>
 
                 <div class="control-card">
                     <div class="control-head">
                         <label for="bass">Bass boost</label>
-                        <output>@Format.BassDecibels(ViewModel.Settings.BassGainDb)</output>
+                        <output data-value-for="bass">@Format.BassDecibels(ViewModel.Settings.BassGainDb)</output>
                     </div>
                     <input id="bass"
                            class="range"
@@ -394,15 +400,17 @@
                            step="0.5"
                            value="@Format.Number(ViewModel.Settings.BassGainDb)"
                            style="--fill: @Format.SliderPercent(ViewModel.Settings.BassGainDb, ViewModel.MinBassGainDb, ViewModel.MaxBassGainDb);"
+                           data-format="db"
+                           data-live-key="bassGainDb"
                            disabled="@ViewModel.IsBusy"
-                           @oninput="e => ViewModel.SetBassGainDb(TryParseInvariantDouble(e))" />
+                           @onchange="e => ViewModel.SetBassGainDb(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@Format.BassDecibels(ViewModel.MinBassGainDb)</span><span>@Format.BassDecibels(ViewModel.MaxBassGainDb)</span></div>
                 </div>
 
                 <div class="control-card">
                     <div class="control-head">
                         <label for="quality">Quality</label>
-                        <output>@Format.Number(ViewModel.Settings.Quality)<span>x</span></output>
+                        <output data-value-for="quality">@Format.Number(ViewModel.Settings.Quality)<span>x</span></output>
                     </div>
                     <input id="quality"
                            class="range"
@@ -412,8 +420,9 @@
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Quality)"
                            style="--fill: @Format.SliderPercent(ViewModel.Settings.Quality, ViewModel.MinQuality, ViewModel.MaxQuality);"
+                           data-format="x"
                            disabled="@ViewModel.IsBusy"
-                           @oninput="e => ViewModel.SetQuality(TryParseInvariantDouble(e))" />
+                           @onchange="e => ViewModel.SetQuality(TryParseInvariantDouble(e))" />
                     <div class="control-scale"><span>@(Format.Number(ViewModel.MinQuality))x</span><span>Export</span></div>
                 </div>
             </div>
@@ -514,7 +523,7 @@
                                 </div>
                                 <AudioPlayerBar Src="@file.AudioUrl"
                                                 Preload="none"
-                                                FallbackDuration="@file.Duration"
+                                                FallbackDurationSeconds="@file.Duration.TotalSeconds"
                                                 IsCompact="true"
                                                 AriaLabel="@($"Play {file.Title}")" />
                             </div>
@@ -607,14 +616,6 @@
         if (ViewModel.ConsumePendingScrollToEditor())
         {
             await JSRuntime.TryInvokeVoidAsync("soundChanger.scrollToElement", "edit-section");
-        }
-    }
-
-    private async Task OnSearchKeyDownAsync(KeyboardEventArgs args)
-    {
-        if (args.Key == "Enter")
-        {
-            await ViewModel.SearchYoutubeAsync();
         }
     }
 

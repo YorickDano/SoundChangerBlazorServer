@@ -2,13 +2,50 @@
 // SoundChanger — Global Sumi-e Ink Noir Custom Audio Player
 // ==========================================================
 // Enhances every <AudioPlayerBar> instance across Studio,
-// Version History, and Cutter with custom transport controls,
-// scrubbable ink-wash timeline, hover time preview, volume
-// slider, keyboard support, and mutual-exclusion playback.
+// Version History, and Cutter via document-level event delegation
+// (zero per-instance Blazor JS interop), shared volume persistence,
+// and global mutual-exclusion playback across all <audio> elements.
 
-window.audioPlayerBar = (() => {
-  const instances = new WeakMap();
-  const activeAudios = new Set();
+(() => {
+  const VOLUME_KEY = 'sc.volume';
+  const DEFAULT_VOLUME = 0.6;
+  const views = new WeakMap();
+  let activeScrubView = null;
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function readStoredVolume() {
+    try {
+      const raw = localStorage.getItem(VOLUME_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          return clamp(parsed, 0, 1);
+        }
+      }
+    } catch {
+      // Private browsing or blocked storage.
+    }
+    return DEFAULT_VOLUME;
+  }
+
+  function writeStoredVolume(value) {
+    const num = Number(value);
+    const next = Number.isFinite(num) ? clamp(num, 0, 1) : DEFAULT_VOLUME;
+    try {
+      localStorage.setItem(VOLUME_KEY, next.toFixed(2));
+    } catch {
+      // Ignore storage errors in private browsing.
+    }
+    return next;
+  }
+
+  window.soundChangerVolume = {
+    get: readStoredVolume,
+    set: writeStoredVolume
+  };
 
   function formatTime(seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) {
@@ -27,27 +64,6 @@ window.audioPlayerBar = (() => {
     return `${minutes}:${String(secs).padStart(2, '0')}`;
   }
 
-  function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, value));
-  }
-
-  function pauseOtherPlayers(currentAudio) {
-    // Pause all other registered custom players
-    for (const other of activeAudios) {
-      if (other !== currentAudio && !other.paused) {
-        other.pause();
-      }
-    }
-
-    // Also pause any other <audio> element on the page (e.g. #cutterAudio)
-    const allAudios = document.querySelectorAll('audio');
-    for (const el of allAudios) {
-      if (el !== currentAudio && !el.paused) {
-        el.pause();
-      }
-    }
-  }
-
   function getFallbackDuration(root) {
     const raw = Number(root.dataset.fallbackDuration);
     return Number.isFinite(raw) && raw > 0 ? raw : 0;
@@ -61,395 +77,456 @@ window.audioPlayerBar = (() => {
     return getFallbackDuration(root);
   }
 
-  function init(root) {
+  function getView(root) {
     if (!root) {
-      return;
+      return null;
     }
 
-    if (instances.has(root)) {
-      sync(root);
-      return;
+    const existing = views.get(root);
+    if (existing) {
+      return existing;
     }
 
     const audio = root.querySelector('audio');
     const playBtn = root.querySelector('[data-role="play"]');
-    const currentEl = root.querySelector('[data-role="current"]');
-    const durationEl = root.querySelector('[data-role="duration"]');
     const seekEl = root.querySelector('[data-role="seek"]');
-    const bufferedEl = root.querySelector('[data-role="buffered"]');
-    const progressEl = root.querySelector('[data-role="progress"]');
-    const thumbEl = root.querySelector('[data-role="thumb"]');
-    const tooltipEl = root.querySelector('[data-role="tooltip"]');
-    const muteBtn = root.querySelector('[data-role="mute"]');
-    const volumeEl = root.querySelector('[data-role="volume"]');
-
     if (!audio || !playBtn || !seekEl) {
+      return null;
+    }
+
+    const stored = readStoredVolume();
+    const view = {
+      root,
+      audio,
+      playBtn,
+      currentEl: root.querySelector('[data-role="current"]'),
+      durationEl: root.querySelector('[data-role="duration"]'),
+      seekEl,
+      bufferedEl: root.querySelector('[data-role="buffered"]'),
+      progressEl: root.querySelector('[data-role="progress"]'),
+      thumbEl: root.querySelector('[data-role="thumb"]'),
+      tooltipEl: root.querySelector('[data-role="tooltip"]'),
+      muteBtn: root.querySelector('[data-role="mute"]'),
+      volumeEl: root.querySelector('[data-role="volume"]'),
+      isScrubbing: false,
+      scrubRatio: 0,
+      lastNonZeroVolume: stored > 0.01 ? stored : DEFAULT_VOLUME
+    };
+
+    views.set(root, view);
+    return view;
+  }
+
+  function getViewFromAudio(target) {
+    if (!(target instanceof HTMLAudioElement)) {
+      return null;
+    }
+
+    const root = target.closest('.ink-player');
+    return root ? getView(root) : null;
+  }
+
+  function updatePlayState(view) {
+    const playing = !view.audio.paused && !view.audio.ended;
+    view.root.classList.toggle('is-playing', playing);
+    view.playBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+    view.playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    view.playBtn.title = playing ? 'Pause' : 'Play';
+  }
+
+  function updateBuffered(view) {
+    if (!view.bufferedEl) {
       return;
     }
 
-    const initialVolumeRaw = Number(root.dataset.initialVolume);
-    if (Number.isFinite(initialVolumeRaw) && initialVolumeRaw >= 0 && initialVolumeRaw <= 1) {
-      audio.volume = initialVolumeRaw;
+    const duration = getEffectiveDuration(view.root, view.audio);
+    if (duration <= 0 || !view.audio.buffered || view.audio.buffered.length === 0) {
+      view.bufferedEl.style.width = '0%';
+      return;
     }
 
-    const controller = new AbortController();
-    const { signal } = controller;
-
-    const state = {
-      audio,
-      controller,
-      isScrubbing: false,
-      scrubRatio: 0,
-      lastNonZeroVolume: audio.volume > 0 ? audio.volume : 0.65
-    };
-
-    activeAudios.add(audio);
-
-    function updatePlayState() {
-      const playing = !audio.paused && !audio.ended;
-      root.classList.toggle('is-playing', playing);
-      playBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
-      playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
-      playBtn.title = playing ? 'Pause' : 'Play';
-    }
-
-    function updateBuffered() {
-      if (!bufferedEl) {
-        return;
-      }
-
-      const duration = getEffectiveDuration(root, audio);
-      if (duration <= 0 || !audio.buffered || audio.buffered.length === 0) {
-        bufferedEl.style.width = '0%';
-        return;
-      }
-
-      let bufferedEnd = 0;
-      for (let i = 0; i < audio.buffered.length; i++) {
-        const end = audio.buffered.end(i);
-        if (end > bufferedEnd) {
-          bufferedEnd = end;
-        }
-      }
-
-      const pct = clamp((bufferedEnd / duration) * 100, 0, 100);
-      bufferedEl.style.width = `${pct.toFixed(2)}%`;
-    }
-
-    function renderProgress(currentTime, duration) {
-      const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
-      const safeCurrent = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : 0;
-      const ratio = safeDuration > 0 ? clamp(safeCurrent / safeDuration, 0, 1) : 0;
-      const pct = `${(ratio * 100).toFixed(3)}%`;
-
-      if (progressEl) {
-        progressEl.style.width = pct;
-      }
-      if (thumbEl) {
-        thumbEl.style.left = pct;
-      }
-      if (currentEl) {
-        currentEl.textContent = formatTime(safeCurrent);
-      }
-      if (durationEl) {
-        durationEl.textContent = formatTime(safeDuration);
-      }
-
-      seekEl.setAttribute('aria-valuemax', String(Math.round(safeDuration)));
-      seekEl.setAttribute('aria-valuenow', String(Math.round(safeCurrent)));
-      seekEl.setAttribute('aria-valuetext', `${formatTime(safeCurrent)} of ${formatTime(safeDuration)}`);
-    }
-
-    function updateTimeUI() {
-      const duration = getEffectiveDuration(root, audio);
-      if (state.isScrubbing) {
-        renderProgress(state.scrubRatio * duration, duration);
-        return;
-      }
-
-      renderProgress(audio.currentTime, duration);
-    }
-
-    function updateVolumeUI() {
-      const effectiveVolume = audio.muted ? 0 : clamp(audio.volume, 0, 1);
-      if (!audio.muted && audio.volume > 0.01) {
-        state.lastNonZeroVolume = audio.volume;
-      }
-
-      let level = 'high';
-      if (effectiveVolume <= 0.001) {
-        level = 'muted';
-      } else if (effectiveVolume < 0.5) {
-        level = 'low';
-      }
-
-      root.dataset.volumeLevel = level;
-
-      if (muteBtn) {
-        const isMuted = level === 'muted';
-        muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
-        muteBtn.setAttribute('aria-label', isMuted ? 'Unmute' : 'Mute');
-        muteBtn.title = isMuted ? 'Unmute' : `Mute (${Math.round(effectiveVolume * 100)}%)`;
-      }
-
-      if (volumeEl) {
-        volumeEl.value = effectiveVolume.toFixed(2);
-        volumeEl.style.setProperty('--vol-fill', `${(effectiveVolume * 100).toFixed(1)}%`);
+    let bufferedEnd = 0;
+    for (let i = 0; i < view.audio.buffered.length; i++) {
+      const end = view.audio.buffered.end(i);
+      if (end > bufferedEnd) {
+        bufferedEnd = end;
       }
     }
 
-    function getRatioFromClientX(clientX) {
-      const rect = seekEl.getBoundingClientRect();
-      if (rect.width <= 0) {
-        return 0;
+    const pct = clamp((bufferedEnd / duration) * 100, 0, 100);
+    view.bufferedEl.style.width = `${pct.toFixed(2)}%`;
+  }
+
+  function renderProgress(view, currentTime, duration) {
+    const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    const safeCurrent = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : 0;
+    const ratio = safeDuration > 0 ? clamp(safeCurrent / safeDuration, 0, 1) : 0;
+    const pct = `${(ratio * 100).toFixed(3)}%`;
+
+    if (view.progressEl) {
+      view.progressEl.style.width = pct;
+    }
+    if (view.thumbEl) {
+      view.thumbEl.style.left = pct;
+    }
+    if (view.currentEl) {
+      view.currentEl.textContent = formatTime(safeCurrent);
+    }
+    if (view.durationEl) {
+      // Preserve the Blazor-owned text node so subsequent Blazor updates do not target a detached node.
+      const text = view.durationEl.firstChild;
+      if (text?.nodeType === Node.TEXT_NODE) {
+        text.nodeValue = formatTime(safeDuration);
       }
-      return clamp((clientX - rect.left) / rect.width, 0, 1);
     }
 
-    function updateTooltip(clientX) {
-      if (!tooltipEl) {
-        return;
-      }
+    view.seekEl.setAttribute('aria-valuemax', String(Math.round(safeDuration)));
+    view.seekEl.setAttribute('aria-valuenow', String(Math.round(safeCurrent)));
+    view.seekEl.setAttribute('aria-valuetext', `${formatTime(safeCurrent)} of ${formatTime(safeDuration)}`);
+  }
 
-      const duration = getEffectiveDuration(root, audio);
-      if (duration <= 0) {
-        tooltipEl.classList.remove('is-visible');
-        return;
-      }
-
-      const ratio = getRatioFromClientX(clientX);
-      tooltipEl.textContent = formatTime(ratio * duration);
-      tooltipEl.style.left = `${(ratio * 100).toFixed(2)}%`;
-      tooltipEl.classList.add('is-visible');
+  function updateTimeUI(view) {
+    const duration = getEffectiveDuration(view.root, view.audio);
+    if (view.isScrubbing) {
+      renderProgress(view, view.scrubRatio * duration, duration);
+      return;
     }
 
-    function seekToRatio(ratio) {
-      const duration = getEffectiveDuration(root, audio);
-      if (duration <= 0) {
-        return;
-      }
+    renderProgress(view, view.audio.currentTime, duration);
+  }
 
-      const target = clamp(ratio, 0, 1) * duration;
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        audio.currentTime = target;
-      }
-      renderProgress(target, duration);
+  function updateVolumeUI(view) {
+    const effectiveVolume = view.audio.muted ? 0 : clamp(view.audio.volume, 0, 1);
+    if (!view.audio.muted && view.audio.volume > 0.01) {
+      view.lastNonZeroVolume = view.audio.volume;
     }
 
-    // Play / Pause button
-    playBtn.addEventListener('click', () => {
-      if (audio.paused || audio.ended) {
-        pauseOtherPlayers(audio);
-        const promise = audio.play();
+    let level = 'high';
+    if (effectiveVolume <= 0.001) {
+      level = 'muted';
+    } else if (effectiveVolume < 0.5) {
+      level = 'low';
+    }
+
+    view.root.dataset.volumeLevel = level;
+
+    if (view.muteBtn) {
+      const isMuted = level === 'muted';
+      view.muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
+      view.muteBtn.setAttribute('aria-label', isMuted ? 'Unmute' : 'Mute');
+      view.muteBtn.title = isMuted ? 'Unmute' : `Mute (${Math.round(effectiveVolume * 100)}%)`;
+    }
+
+    if (view.volumeEl) {
+      view.volumeEl.value = effectiveVolume.toFixed(2);
+      view.volumeEl.style.setProperty('--vol-fill', `${(effectiveVolume * 100).toFixed(1)}%`);
+    }
+  }
+
+  function getRatioFromClientX(view, clientX) {
+    const rect = view.seekEl.getBoundingClientRect();
+    if (rect.width <= 0) {
+      return 0;
+    }
+    return clamp((clientX - rect.left) / rect.width, 0, 1);
+  }
+
+  function updateTooltip(view, clientX) {
+    if (!view.tooltipEl) {
+      return;
+    }
+
+    const duration = getEffectiveDuration(view.root, view.audio);
+    if (duration <= 0) {
+      view.tooltipEl.classList.remove('is-visible');
+      return;
+    }
+
+    const ratio = getRatioFromClientX(view, clientX);
+    view.tooltipEl.textContent = formatTime(ratio * duration);
+    view.tooltipEl.style.left = `${(ratio * 100).toFixed(2)}%`;
+    view.tooltipEl.classList.add('is-visible');
+  }
+
+  function seekToRatio(view, ratio) {
+    const duration = getEffectiveDuration(view.root, view.audio);
+    if (duration <= 0) {
+      return;
+    }
+
+    const target = clamp(ratio, 0, 1) * duration;
+    if (view.audio.readyState === 0) {
+      view.audio.preload = 'metadata';
+    }
+    try {
+      view.audio.currentTime = target;
+    } catch {
+      // Ignore if browser rejects seek before resource selection.
+    }
+    renderProgress(view, target, duration);
+  }
+
+  function finishScrub(event) {
+    const view = activeScrubView;
+    if (!view || !view.isScrubbing) {
+      return;
+    }
+
+    activeScrubView = null;
+    view.isScrubbing = false;
+    view.root.classList.remove('is-scrubbing');
+
+    if (event && typeof event.clientX === 'number') {
+      view.scrubRatio = getRatioFromClientX(view, event.clientX);
+    }
+
+    if (event && view.seekEl.hasPointerCapture && view.seekEl.hasPointerCapture(event.pointerId)) {
+      try {
+        view.seekEl.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore release errors.
+      }
+    }
+
+    seekToRatio(view, view.scrubRatio);
+  }
+
+  // Play / Pause and Mute clicks
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest('.ink-player [data-role="play"], .ink-player [data-role="mute"]')
+      : null;
+    if (!target) {
+      return;
+    }
+
+    const view = getView(target.closest('.ink-player'));
+    if (!view) {
+      return;
+    }
+
+    if (target === view.playBtn) {
+      if (view.audio.paused || view.audio.ended) {
+        view.audio.volume = readStoredVolume();
+        updateVolumeUI(view);
+        const promise = view.audio.play();
         if (promise && typeof promise.catch === 'function') {
           promise.catch(() => {
-            updatePlayState();
+            updatePlayState(view);
           });
         }
       } else {
-        audio.pause();
+        view.audio.pause();
       }
-    }, { signal });
+      return;
+    }
 
-    // Seek bar pointer scrubbing
-    seekEl.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 && event.pointerType === 'mouse') {
-        return;
+    if (target === view.muteBtn) {
+      if (view.audio.muted || view.audio.volume <= 0.001) {
+        view.audio.muted = false;
+        view.audio.volume = clamp(view.lastNonZeroVolume || readStoredVolume() || DEFAULT_VOLUME, 0.05, 1);
+        writeStoredVolume(view.audio.volume);
+      } else {
+        view.lastNonZeroVolume = view.audio.volume;
+        view.audio.muted = true;
       }
+      updateVolumeUI(view);
+    }
+  });
 
+  // Seek bar pointer scrubbing
+  document.addEventListener('pointerdown', (event) => {
+    const seekEl = event.target instanceof Element
+      ? event.target.closest('.ink-player [data-role="seek"]')
+      : null;
+    if (!seekEl || (event.button !== 0 && event.pointerType === 'mouse')) {
+      return;
+    }
+
+    const view = getView(seekEl.closest('.ink-player'));
+    if (!view) {
+      return;
+    }
+
+    event.preventDefault();
+    view.isScrubbing = true;
+    activeScrubView = view;
+    view.root.classList.add('is-scrubbing');
+    view.scrubRatio = getRatioFromClientX(view, event.clientX);
+
+    if (seekEl.setPointerCapture) {
+      try {
+        seekEl.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore pointer capture errors on synthetic events.
+      }
+    }
+
+    const duration = getEffectiveDuration(view.root, view.audio);
+    renderProgress(view, view.scrubRatio * duration, duration);
+    updateTooltip(view, event.clientX);
+  });
+
+  document.addEventListener('pointermove', (event) => {
+    if (activeScrubView && activeScrubView.isScrubbing) {
+      const view = activeScrubView;
+      view.scrubRatio = getRatioFromClientX(view, event.clientX);
+      const duration = getEffectiveDuration(view.root, view.audio);
+      renderProgress(view, view.scrubRatio * duration, duration);
+      updateTooltip(view, event.clientX);
+      return;
+    }
+
+    if (event.pointerType === 'touch') {
+      return;
+    }
+
+    const seekEl = event.target instanceof Element
+      ? event.target.closest('.ink-player [data-role="seek"]')
+      : null;
+    if (!seekEl) {
+      return;
+    }
+
+    const view = getView(seekEl.closest('.ink-player'));
+    if (view) {
+      updateTooltip(view, event.clientX);
+    }
+  });
+
+  document.addEventListener('pointerup', finishScrub);
+  document.addEventListener('pointercancel', finishScrub);
+
+  document.addEventListener('pointerleave', (event) => {
+    if (!(event.target instanceof Element) || !event.target.matches('[data-role="seek"]')) {
+      return;
+    }
+
+    const view = views.get(event.target.closest('.ink-player'));
+    if (view && !view.isScrubbing && view.tooltipEl) {
+      view.tooltipEl.classList.remove('is-visible');
+    }
+  }, { capture: true });
+
+  // Keyboard seeking on the slider
+  document.addEventListener('keydown', (event) => {
+    const seekEl = event.target instanceof Element
+      ? event.target.closest('.ink-player [data-role="seek"]')
+      : null;
+    if (!seekEl) {
+      return;
+    }
+
+    const view = getView(seekEl.closest('.ink-player'));
+    if (!view) {
+      return;
+    }
+
+    if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
-      state.isScrubbing = true;
-      root.classList.add('is-scrubbing');
-      state.scrubRatio = getRatioFromClientX(event.clientX);
-
-      if (seekEl.setPointerCapture) {
-        try {
-          seekEl.setPointerCapture(event.pointerId);
-        } catch {
-          // Ignore pointer capture errors on synthetic events.
-        }
-      }
-
-      const duration = getEffectiveDuration(root, audio);
-      renderProgress(state.scrubRatio * duration, duration);
-      updateTooltip(event.clientX);
-    }, { signal });
-
-    seekEl.addEventListener('pointermove', (event) => {
-      if (state.isScrubbing) {
-        state.scrubRatio = getRatioFromClientX(event.clientX);
-        const duration = getEffectiveDuration(root, audio);
-        renderProgress(state.scrubRatio * duration, duration);
-        updateTooltip(event.clientX);
-        return;
-      }
-
-      if (event.pointerType !== 'touch') {
-        updateTooltip(event.clientX);
-      }
-    }, { signal });
-
-    function finishScrub(event) {
-      if (!state.isScrubbing) {
-        return;
-      }
-
-      state.isScrubbing = false;
-      root.classList.remove('is-scrubbing');
-
-      if (event && typeof event.clientX === 'number') {
-        state.scrubRatio = getRatioFromClientX(event.clientX);
-      }
-
-      if (event && seekEl.hasPointerCapture && seekEl.hasPointerCapture(event.pointerId)) {
-        try {
-          seekEl.releasePointerCapture(event.pointerId);
-        } catch {
-          // Ignore release errors.
-        }
-      }
-
-      seekToRatio(state.scrubRatio);
-    }
-
-    seekEl.addEventListener('pointerup', finishScrub, { signal });
-    seekEl.addEventListener('pointercancel', finishScrub, { signal });
-    seekEl.addEventListener('pointerleave', () => {
-      if (!state.isScrubbing && tooltipEl) {
-        tooltipEl.classList.remove('is-visible');
-      }
-    }, { signal });
-
-    // Keyboard seeking on the slider
-    seekEl.addEventListener('keydown', (event) => {
-      const duration = getEffectiveDuration(root, audio);
-      if (event.key === ' ' || event.key === 'Enter') {
-        event.preventDefault();
-        playBtn.click();
-        return;
-      }
-
-      if (duration <= 0) {
-        return;
-      }
-
-      const step = event.shiftKey ? 15 : 5;
-      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        seekToRatio(clamp((audio.currentTime + step) / duration, 0, 1));
-      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        seekToRatio(clamp((audio.currentTime - step) / duration, 0, 1));
-      } else if (event.key === 'Home') {
-        event.preventDefault();
-        seekToRatio(0);
-      } else if (event.key === 'End') {
-        event.preventDefault();
-        seekToRatio(1);
-      }
-    }, { signal });
-
-    // Mute toggle
-    if (muteBtn) {
-      muteBtn.addEventListener('click', () => {
-        if (audio.muted || audio.volume <= 0.001) {
-          audio.muted = false;
-          audio.volume = clamp(state.lastNonZeroVolume || 0.65, 0.05, 1);
-        } else {
-          state.lastNonZeroVolume = audio.volume;
-          audio.muted = true;
-        }
-        updateVolumeUI();
-      }, { signal });
-    }
-
-    // Volume range slider
-    if (volumeEl) {
-      volumeEl.addEventListener('input', () => {
-        const nextVol = clamp(Number(volumeEl.value), 0, 1);
-        audio.volume = nextVol;
-        audio.muted = nextVol <= 0.001;
-        if (nextVol > 0.01) {
-          state.lastNonZeroVolume = nextVol;
-        }
-        updateVolumeUI();
-      }, { signal });
-    }
-
-    // Native <audio> media events
-    audio.addEventListener('play', () => {
-      pauseOtherPlayers(audio);
-      updatePlayState();
-    }, { signal });
-
-    audio.addEventListener('pause', updatePlayState, { signal });
-
-    audio.addEventListener('ended', () => {
-      updatePlayState();
-      updateTimeUI();
-    }, { signal });
-
-    audio.addEventListener('timeupdate', updateTimeUI, { signal });
-    audio.addEventListener('loadedmetadata', () => {
-      updateTimeUI();
-      updateBuffered();
-    }, { signal });
-
-    audio.addEventListener('durationchange', () => {
-      updateTimeUI();
-      updateBuffered();
-    }, { signal });
-
-    audio.addEventListener('progress', updateBuffered, { signal });
-
-    audio.addEventListener('emptied', () => {
-      state.isScrubbing = false;
-      root.classList.remove('is-scrubbing');
-      updatePlayState();
-      updateTimeUI();
-      updateBuffered();
-    }, { signal });
-
-    audio.addEventListener('volumechange', updateVolumeUI, { signal });
-
-    state.sync = () => {
-      updatePlayState();
-      updateTimeUI();
-      updateBuffered();
-      updateVolumeUI();
-    };
-
-    instances.set(root, state);
-    state.sync();
-  }
-
-  function sync(root) {
-    if (!root) {
+      view.playBtn.click();
       return;
     }
 
-    const state = instances.get(root);
-    if (state) {
-      state.sync();
-    } else {
-      init(root);
-    }
-  }
-
-  function dispose(root) {
-    if (!root) {
+    const duration = getEffectiveDuration(view.root, view.audio);
+    if (duration <= 0) {
       return;
     }
 
-    const state = instances.get(root);
-    if (!state) {
+    const step = event.shiftKey ? 15 : 5;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      seekToRatio(view, clamp((view.audio.currentTime + step) / duration, 0, 1));
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      seekToRatio(view, clamp((view.audio.currentTime - step) / duration, 0, 1));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      seekToRatio(view, 0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      seekToRatio(view, 1);
+    }
+  });
+
+  // Volume range slider
+  document.addEventListener('input', (event) => {
+    const volEl = event.target instanceof HTMLInputElement
+      ? event.target.closest('.ink-player [data-role="volume"]')
+      : null;
+    if (!volEl) {
       return;
     }
 
-    state.controller.abort();
-    activeAudios.delete(state.audio);
-    instances.delete(root);
+    const view = getView(volEl.closest('.ink-player'));
+    if (!view) {
+      return;
+    }
+
+    const nextVol = clamp(Number(volEl.value), 0, 1);
+    view.audio.volume = nextVol;
+    view.audio.muted = nextVol <= 0.001;
+    if (nextVol > 0.01) {
+      view.lastNonZeroVolume = nextVol;
+    }
+    writeStoredVolume(nextVol);
+    updateVolumeUI(view);
+  });
+
+  // Native <audio> media events (capture phase: media events do not bubble)
+  document.addEventListener('play', (event) => {
+    if (event.target instanceof HTMLAudioElement) {
+      for (const other of document.querySelectorAll('audio')) {
+        if (other !== event.target && !other.paused) {
+          other.pause();
+        }
+      }
+    }
+
+    const view = getViewFromAudio(event.target);
+    if (view) {
+      updatePlayState(view);
+    }
+  }, { capture: true });
+
+  function onAudioEvent(type, handler) {
+    document.addEventListener(type, (event) => {
+      const view = getViewFromAudio(event.target);
+      if (view) {
+        handler(view);
+      }
+    }, { capture: true });
   }
 
-  return { init, sync, dispose };
+  function updateMetadataUI(view) {
+    updateTimeUI(view);
+    updateBuffered(view);
+  }
+
+  onAudioEvent('loadstart', (view) => {
+    view.audio.volume = readStoredVolume();
+    updateVolumeUI(view);
+    updatePlayState(view);
+    updateMetadataUI(view);
+  });
+
+  onAudioEvent('pause', updatePlayState);
+  onAudioEvent('ended', (view) => {
+    updatePlayState(view);
+    updateTimeUI(view);
+  });
+  onAudioEvent('timeupdate', updateTimeUI);
+  onAudioEvent('loadedmetadata', updateMetadataUI);
+  onAudioEvent('durationchange', updateMetadataUI);
+  onAudioEvent('progress', updateBuffered);
+  onAudioEvent('emptied', (view) => {
+    if (activeScrubView === view) {
+      activeScrubView = null;
+    }
+    view.isScrubbing = false;
+    view.root.classList.remove('is-scrubbing');
+    updatePlayState(view);
+    updateMetadataUI(view);
+  });
+  onAudioEvent('volumechange', updateVolumeUI);
 })();

@@ -89,26 +89,6 @@ public sealed class CutterViewModel : PageViewModel
 
     public int Mp3BitrateKbps { get; private set; } = AudioRanges.DefaultMp3BitrateKbps;
 
-    public double SelectionDurationSeconds => Math.Max(0, EndSeconds - StartSeconds);
-
-    public double EstimatedOutputSeconds
-    {
-        get
-        {
-            if (Mode == AudioCutMode.KeepSelection)
-            {
-                return SelectionDurationSeconds;
-            }
-
-            var partA = Math.Max(0, StartSeconds);
-            var partB = Math.Max(0, DurationSeconds - EndSeconds);
-            var crossfade = partA > 0 && partB > 0
-                ? Math.Min(CrossfadeSeconds, Math.Min(partA, partB))
-                : 0;
-            return Math.Max(0, partA + partB - crossfade);
-        }
-    }
-
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
         InitializeAsync(trackId: null, cancellationToken);
 
@@ -202,9 +182,6 @@ public sealed class CutterViewModel : PageViewModel
         StartSeconds = Math.Clamp(startSeconds, 0, Math.Max(0, max - MinSelectionSeconds));
         EndSeconds = Math.Clamp(endSeconds, Math.Min(max, StartSeconds + MinSelectionSeconds), max);
     }
-
-    public void SetSelectionRange(double startSeconds, double endSeconds) =>
-        SyncRangeFromTimeline(startSeconds, endSeconds);
 
     public void SetMode(AudioCutMode mode)
     {

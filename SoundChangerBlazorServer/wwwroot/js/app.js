@@ -210,6 +210,35 @@
     }
   };
 
+  const rangeFormats = {
+    x: (v) => String(Math.round(v * 100) / 100),
+    db: (v) => {
+      const d = Math.round(v * 10) / 10;
+      return Math.abs(d) < 0.05 ? '0 dB' : `${d > 0 ? '+' : ''}${d} dB`;
+    },
+    f1: (v) => v.toFixed(1),
+    f2: (v) => v.toFixed(2)
+  };
+
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement) || el.type !== 'range' || !el.dataset.format) {
+      return;
+    }
+
+    const v = +el.value;
+    const min = +el.min;
+    const max = +el.max;
+    if (!el.classList.contains('range-static')) {
+      el.style.setProperty('--fill', `${max > min ? Math.round((v - min) / (max - min) * 1000) / 10 : 0}%`);
+    }
+
+    const text = el.id ? document.querySelector(`[data-value-for="${el.id}"]`)?.firstChild : null;
+    if (text?.nodeType === Node.TEXT_NODE) {
+      text.nodeValue = (rangeFormats[el.dataset.format] ?? rangeFormats.x)(v);
+    }
+  });
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initDragAndDrop, { once: true });
   } else {
