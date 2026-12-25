@@ -907,4 +907,51 @@ public class UserWorkspaceManagerTests
         Assert.Null(workspaces.Instance.ResolveFilePath("invalid-key", "song.mp3"));
         Assert.Null(workspaces.Instance.ResolveFilePath(key, "missing.mp3"));
     }
+
+    [Fact]
+    public async Task GetOrCreate_RevokedGuestKey_ThrowsWorkspaceExpired()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager();
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        workspaces.AddTextFile(guest, "track.mp3", "audio");
+
+        var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(
+            guestKey,
+            WorkspaceKey.ForUser("google:owner"),
+            ct);
+
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+
+        var ex = Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
+            workspaces.Instance.GetOrCreate(guestKey));
+        Assert.Contains("expired", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task IsGuestKeyRevoked_ExpiresAfterCookieLifetime()
+    {
+        var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var ct = TestContext.Current.CancellationToken;
+        var workspaceOptions = SoundChanger.Tests.Testing.Builders.TestOptions.Workspace(o =>
+            o.CookieLifetimeDays = 30);
+        using var workspaces = new TestWorkspaceManager(clock: clock, workspaceOptions: workspaceOptions);
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        workspaces.AddTextFile(guest, "track.mp3", "audio");
+
+        var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(
+            guestKey,
+            WorkspaceKey.ForUser("google:owner-ttl"),
+            ct);
+
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+
+        clock.Advance(TimeSpan.FromDays(8));
+        Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+
+        clock.Advance(TimeSpan.FromDays(23));
+        Assert.False(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+    }
 }

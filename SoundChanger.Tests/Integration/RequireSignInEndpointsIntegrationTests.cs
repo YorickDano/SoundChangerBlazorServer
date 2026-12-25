@@ -78,4 +78,52 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         Assert.Contains("sc_auth=", logoutCookies);
         Assert.Contains("sc_ws=", logoutCookies);
     }
+
+    [Fact]
+    public async Task Logout_OldCookieRejectedAfterwards()
+    {
+        const string userId = "google:cookie-owner";
+        const string email = "cookie-owner@example.com";
+        await using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.UseTestHeaderAuth = false;
+            o.Configuration["Access:RequireSignIn"] = "true";
+            o.Configuration["Access:AllowedEmails:0"] = email;
+            o.Configuration["Google:ClientId"] = "test-id";
+            o.Configuration["Google:ClientSecret"] = "test-secret";
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        var authCookie = factory.CreateAuthCookie(userId, email, DateTimeOffset.UtcNow.AddSeconds(-5));
+
+        var client = factory.CreateNoRedirectClient(handleCookies: false);
+        using var homeRequest = new HttpRequestMessage(HttpMethod.Get, "/");
+        homeRequest.Headers.Add("Cookie", authCookie);
+        using var homeResponse = await client.SendAsync(homeRequest, ct);
+        Assert.Equal(HttpStatusCode.OK, homeResponse.StatusCode);
+
+        var (afName, afValue) = HttpClientTestExtensions.ParseSetCookie(
+            homeResponse,
+            SoundChangerBlazorServer.Security.AuthConstants.AntiforgeryCookieName + "=");
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(
+            factory,
+            homeResponse,
+            userId,
+            email);
+
+        using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/auth/logout")
+        {
+            Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)])
+        };
+        logoutRequest.Headers.Add("Cookie", $"{authCookie}; {afName}={afValue}");
+        using var logoutResponse = await client.SendAsync(logoutRequest, ct);
+        Assert.Equal(HttpStatusCode.Redirect, logoutResponse.StatusCode);
+
+        // Replaying the stolen/copied auth cookie must now be rejected.
+        using var replayRequest = new HttpRequestMessage(HttpMethod.Get, "/");
+        replayRequest.Headers.Add("Cookie", authCookie);
+        using var replayResponse = await client.SendAsync(replayRequest, ct);
+        Assert.Equal(HttpStatusCode.Redirect, replayResponse.StatusCode);
+        Assert.Contains("accounts.google.com", replayResponse.Headers.Location?.ToString() ?? string.Empty);
+    }
 }

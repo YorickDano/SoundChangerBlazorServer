@@ -167,4 +167,41 @@ public class StorageCleanupWorkerTests
             Arg.Any<TimeSpan>(),
             Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task StartAsync_SecondInstanceOnSameRoot_FailsFast_FirstKeepsDirectories()
+    {
+        using var rootDir = new TestDirectory();
+        var workspaceManager = Substitute.For<IUserWorkspaceManager>();
+        var ct = TestContext.Current.CancellationToken;
+
+        using var first = new StorageCleanupWorker(
+            new AudioStorageOptions { RootPath = rootDir.RootPath },
+            workspaceManager,
+            Options.Create(TestOptions.Workspace()),
+            TestOptions.AudioLimits(),
+            TestClock.Create(),
+            NullLogger<StorageCleanupWorker>.Instance);
+
+        await first.StartAsync(ct);
+
+        var liveWorkspaceDir = rootDir.SubDirectory("g_liveworkspace12345");
+        var liveTrackPath = Path.Combine(liveWorkspaceDir, "active.mp3");
+        File.WriteAllText(liveTrackPath, "live-audio");
+
+        using var second = new StorageCleanupWorker(
+            new AudioStorageOptions { RootPath = rootDir.RootPath },
+            workspaceManager,
+            Options.Create(TestOptions.Workspace()),
+            TestOptions.AudioLimits(),
+            TestClock.Create(),
+            NullLogger<StorageCleanupWorker>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => second.StartAsync(ct));
+        Assert.Contains("already used by another SoundChanger instance", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Directory.Exists(liveWorkspaceDir));
+        Assert.True(File.Exists(liveTrackPath));
+
+        await first.StopAsync(ct);
+    }
 }

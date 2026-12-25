@@ -4363,3 +4363,50 @@ audio {
 #sign-in-confirmation::backdrop { background: rgb(0 0 0 / 65%); }
 #sign-in-warning { margin: 1rem 0; line-height: 1.5; }
 #sign-in-confirmation form { display: flex; flex-wrap: wrap; gap: .75rem; }
+
+.deep-link-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.25rem;
+    margin-bottom: 1.5rem;
+    padding: 1.25rem;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+}
+
+.deep-link-thumb {
+    width: 160px;
+    height: 90px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+}
+
+.deep-link-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    flex: 1 1 240px;
+}
+
+.deep-link-copy h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    color: var(--ink-bright);
+}
+
+.deep-link-copy p {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--text-muted);
+}
+
+.deep-link-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin-top: 0.35rem;
+}

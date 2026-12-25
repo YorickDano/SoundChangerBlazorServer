@@ -4,9 +4,11 @@
 
 @using System.Globalization
 @using Microsoft.Extensions.DependencyInjection
+@using SoundChangerBlazorServer.Security
 
 @inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
+@inject CircuitNavigationState NavigationState
 
 <PageTitle>Studio · SoundChanger</PageTitle>
 
@@ -55,6 +57,36 @@
     </section>
 
     <section class="panel" id="add-audio">
+        @if (ViewModel.PendingDeepLinkVideoId is { } pendingId)
+        {
+            <div class="deep-link-confirm" role="region" aria-label="Confirm YouTube track">
+                <img class="deep-link-thumb"
+                     src="@($"https://i.ytimg.com/vi/{pendingId}/hqdefault.jpg")"
+                     alt=""
+                     width="320"
+                     height="180"
+                     loading="lazy" />
+                <div class="deep-link-copy">
+                    <h3>Load this YouTube track into the Studio?</h3>
+                    <p>You opened a direct link for video <code>@pendingId</code>. Confirm to download it into your workspace.</p>
+                    <div class="deep-link-actions">
+                        <button type="button"
+                                class="btn btn-primary"
+                                disabled="@ViewModel.IsBusy"
+                                @onclick="ViewModel.ConfirmDeepLinkAsync">
+                            Load into Studio
+                        </button>
+                        <button type="button"
+                                class="btn btn-ghost"
+                                disabled="@ViewModel.IsBusy"
+                                @onclick="ViewModel.DismissDeepLink">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            </div>
+        }
+
         <div class="section-head">
             <div>
                 <span class="section-kicker">Step 01</span>
@@ -563,7 +595,7 @@
         }
 
         _lastParams = current;
-        if (!await ViewModel.InitializeAsync(Id, TrackId)
+        if (!await ViewModel.InitializeAsync(Id, TrackId, requireConfirmation: !NavigationState.HasNavigatedInCircuit)
             && _lastParams == current)
         {
             _lastParams = null;

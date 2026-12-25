@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -131,7 +132,7 @@ public class SqliteOAuthTokenStoreTests
         var store = db.CreateOAuthTokenStore(dp);
         var migrated = await store.GetTokensAsync("google:v4", ct);
 
-        Assert.Equal(5, await db.GetUserVersionAsync(ct));
+        Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await db.GetUserVersionAsync(ct));
         Assert.NotNull(migrated);
         Assert.Equal("v4-access", migrated.AccessToken);
         Assert.Equal("v4-refresh", migrated.RefreshToken);

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Claims;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;

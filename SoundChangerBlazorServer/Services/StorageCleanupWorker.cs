@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
-using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Services;
@@ -19,6 +18,7 @@ public sealed class StorageCleanupWorker : BackgroundService
     private readonly AudioLimitsOptions _limits;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<StorageCleanupWorker> _logger;
+    private FileStream? _instanceLock;
 
     public StorageCleanupWorker(
         AudioStorageOptions storageOptions,
@@ -38,9 +38,56 @@ public sealed class StorageCleanupWorker : BackgroundService
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        await CleanOnStartupAsync(cancellationToken).ConfigureAwait(false);
-        await base.StartAsync(cancellationToken).ConfigureAwait(false);
+        Directory.CreateDirectory(_storageOptions.RootPath);
+        var lockPath = Path.Combine(_storageOptions.RootPath, ".instance.lock");
+        try
+        {
+            _instanceLock = new FileStream(
+                lockPath,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                bufferSize: 1);
+        }
+        catch (IOException ex)
+        {
+            throw new InvalidOperationException(
+                "Storage:AudioPath is already used by another SoundChanger instance. Only one instance per storage root is supported.",
+                ex);
+        }
+
+        try
+        {
+            await CleanOnStartupAsync(cancellationToken).ConfigureAwait(false);
+            await base.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseInstanceLock();
+            throw;
+        }
     }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ReleaseInstanceLock();
+        }
+    }
+
+    public override void Dispose()
+    {
+        ReleaseInstanceLock();
+        base.Dispose();
+    }
+
+    private void ReleaseInstanceLock() =>
+        Interlocked.Exchange(ref _instanceLock, null)?.Dispose();
 
     public Task CleanOnStartupAsync(CancellationToken cancellationToken = default)
     {

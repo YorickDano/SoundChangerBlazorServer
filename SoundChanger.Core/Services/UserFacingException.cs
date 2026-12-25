@@ -108,9 +108,6 @@ public class UserFacingException : Exception
     public static UserFacingException RateLimited(TimeSpan? retryAfter) =>
         new(BuildRateLimitMessage(retryAfter)) { RetryAfter = retryAfter };
 
-    public static UserFacingException SignInRequiredForDownloadsAndExports() =>
-        new("Please sign in with Google to download or export audio.");
-
     public static UserFacingException TrackInUse() =>
         new("This track is currently in use by an active audio operation. Wait for it to finish before deleting.");
 

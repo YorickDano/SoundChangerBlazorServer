@@ -11,16 +11,24 @@ public static class YoutubeOAuthEndpoints
 {
     public static IEndpointRouteBuilder MapYoutubeOAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/auth/youtube/connect", async (
+        endpoints.MapGet("/auth/youtube/connect", () => Results.Redirect("/youtubemusic"));
+
+        endpoints.MapPost("/auth/youtube/connect", async (
             HttpContext httpContext,
+            IAntiforgery antiforgery,
             IOAuthTokenStore tokenStore,
             IAuthenticationSchemeProvider schemes,
             CancellationToken cancellationToken) =>
         {
+            if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
+            {
+                return Results.BadRequest();
+            }
+
             var user = CurrentUserClaims.TryRead(httpContext.User);
             if (user is not { IsAuthenticated: true } || string.IsNullOrWhiteSpace(user.UserId))
             {
-                var loginUrl = "/auth/google/login?returnUrl=" + Uri.EscapeDataString("/auth/youtube/connect");
+                var loginUrl = "/auth/google/login?returnUrl=" + Uri.EscapeDataString("/youtubemusic");
                 return Results.Redirect(loginUrl);
             }
 

@@ -9,6 +9,8 @@ public interface IUserWorkspaceManager
     /// <summary>
     /// Returns <see langword="true"/> if a guest workspace key has been migrated
     /// to a signed-in user and must not be accepted again.
+    /// In-memory only and lost on restart. Safe: startup cleanup deletes every workspace directory
+    /// (<c>StorageCleanupWorker.CleanOnStartupAsync</c>), so a pre-restart key yields an empty workspace.
     /// </summary>
     bool IsGuestKeyRevoked(string workspaceKey);
 

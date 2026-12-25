@@ -3,11 +3,14 @@
 @using System.Globalization
 @using Microsoft.Extensions.Options
 @using SoundChanger.Core.Jobs
+@using SoundChanger.Core.Options
 @using SoundChanger.Core.Tenancy
 @using SoundChanger.Infrastructure.Options
 @using SoundChangerBlazorServer.Security
 
 @inject CircuitUserContext UserContext
+@* Created at first render so in-app navigations are observed *@
+@inject CircuitNavigationState NavigationState
 @inject IServiceProvider Services
 @inject CircuitAdmission Admission
 @inject IOptions<WorkspaceOptions> Retention
@@ -167,6 +170,7 @@
 
     protected override void OnInitialized()
     {
+        UserContext.SessionEnded += HandleSessionEnded;
         _workspace = Admission.ResolveWorkspace(Services);
         if (_workspace is null)
         {
@@ -203,7 +207,11 @@
         }
     }
 
-    private void HandleWorkspaceMoved()
+    private void HandleWorkspaceMoved() => ForceReload();
+
+    private void HandleSessionEnded() => ForceReload();
+
+    private void ForceReload()
     {
         if (_disposed)
         {
@@ -222,6 +230,7 @@
     public void Dispose()
     {
         _disposed = true;
+        UserContext.SessionEnded -= HandleSessionEnded;
         if (_workspace is null)
         {
             return;

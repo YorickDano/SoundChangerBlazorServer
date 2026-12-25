@@ -34,14 +34,27 @@ public sealed class ContainerOAuthBoundaryTests(SoundChangerDockerFixture env)
         }, TestContext.Current.CancellationToken);
 
     [Fact]
-    public Task YoutubeConnect_RequiresAuthenticationAndRedirectsSafelyForGuests() =>
+    public Task YoutubeConnect_GetRedirectsToYoutubeMusicWithoutSideEffects() =>
         env.RunWithFailureLogsAsync(async () =>
         {
             using var client = env.CreateClient();
             using var response = await client.GetAsync("/auth/youtube/connect", TestContext.Current.CancellationToken);
 
             Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-            Assert.StartsWith("/auth/google/login", response.Headers.Location?.ToString() ?? string.Empty, StringComparison.Ordinal);
+            Assert.Equal("/youtubemusic", response.Headers.Location?.ToString());
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public Task YoutubeConnect_PostWithoutAntiforgeryToken_ReturnsBadRequest() =>
+        env.RunWithFailureLogsAsync(async () =>
+        {
+            using var client = env.CreateClient();
+            var ct = TestContext.Current.CancellationToken;
+
+            using var _ = await client.GetAsync("/", ct);
+            using var response = await client.PostAsync("/auth/youtube/connect", new FormUrlEncodedContent([]), ct);
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }, TestContext.Current.CancellationToken);
 
     [Theory]

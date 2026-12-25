@@ -172,7 +172,8 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         var userId = $"google:alice-{Guid.NewGuid():N}";
         var client = factory.CreateNoRedirectClient().WithTestUser(userId, "alice@example.com");
 
-        var connectResp = await client.GetAsync("/auth/youtube/connect", ct);
+        using var home = await client.GetAsync("/", ct);
+        var connectResp = await client.PostWithAntiforgeryAsync(factory, "/auth/youtube/connect", home, userId, "alice@example.com", cancellationToken: ct);
         Assert.Equal(HttpStatusCode.Redirect, connectResp.StatusCode);
 
         var location = connectResp.Headers.Location!;
@@ -206,7 +207,9 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.False(string.IsNullOrWhiteSpace(authCookieBefore));
 
         // Start consent challenge.
-        var connectResp = await client.GetAsync("/auth/youtube/connect", ct);
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var connectResp = await client.PostWithAntiforgeryAsync(factory, "/auth/youtube/connect", home, "google:alice-sub", "alice@example.com", cancellationToken: ct);
         Assert.Equal(HttpStatusCode.Redirect, connectResp.StatusCode);
         var state = QueryHelpers.ParseQuery(connectResp.Headers.Location!.Query)["state"].ToString();
         Assert.False(string.IsNullOrWhiteSpace(state));
@@ -247,7 +250,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal(1, tokenCalls);
 
         // User cancelling consent with a valid state maps to reason=denied.
-        var cancelChallenge = await client.GetAsync("/auth/youtube/connect", ct);
+        var cancelChallenge = await client.PostWithAntiforgeryAsync(factory, "/auth/youtube/connect", home, "google:alice-sub", "alice@example.com", cancellationToken: ct);
         var cancelState = QueryHelpers.ParseQuery(cancelChallenge.Headers.Location!.Query)["state"].ToString();
         var cancelled = await client.GetAsync($"/oauthcallback?error=access_denied&state={Uri.EscapeDataString(cancelState)}", ct);
         Assert.Equal(HttpStatusCode.Redirect, cancelled.StatusCode);
@@ -282,7 +285,9 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         var client = factory.CreateNoRedirectClient();
         await SignInWithGoogleAsync(client, ct);
 
-        var connectResp = await client.GetAsync("/auth/youtube/connect", ct);
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var connectResp = await client.PostWithAntiforgeryAsync(factory, "/auth/youtube/connect", home, "google:alice-sub", "alice@example.com", cancellationToken: ct);
         Assert.Equal(HttpStatusCode.Redirect, connectResp.StatusCode);
         var state = QueryHelpers.ParseQuery(connectResp.Headers.Location!.Query)["state"].ToString();
 
@@ -328,8 +333,10 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
             options.Configuration["Google:ClientSecret"] = string.Empty;
         });
 
+        var ct = TestContext.Current.CancellationToken;
         var client = factory.CreateNoRedirectClient().WithTestUser("google:alice", "alice@example.com");
-        var resp = await client.GetAsync("/auth/youtube/connect", TestContext.Current.CancellationToken);
+        using var home = await client.GetAsync("/", ct);
+        var resp = await client.PostWithAntiforgeryAsync(factory, "/auth/youtube/connect", home, "google:alice", "alice@example.com", cancellationToken: ct);
 
         Assert.Equal(HttpStatusCode.Redirect, resp.StatusCode);
         Assert.Equal("/youtubemusic?auth=failed&reason=config", resp.Headers.Location?.ToString());

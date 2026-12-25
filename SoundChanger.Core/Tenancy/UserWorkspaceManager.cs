@@ -17,13 +17,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private const int MaxPartialFailureRetries = 5;
     private const int ForcedAdoptionAttempts = 30;
     private static readonly TimeSpan AdoptionPollInterval = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan DefaultGuestRevocationTtl = TimeSpan.FromDays(7);
     public const string UnknownClientIpKey = "unknown";
 
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;
+    private readonly TimeSpan _guestRevocationTtl;
     private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _activeMigrationTombstones = new(PathComparer);
@@ -40,7 +40,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         IYoutubeDownloader youtubeDownloader,
         AudioJobScheduler jobScheduler,
         TimeProvider? timeProvider = null,
-        AudioLimitsOptions? limits = null)
+        AudioLimitsOptions? limits = null,
+        WorkspaceOptions? workspaceOptions = null)
     {
         ArgumentNullException.ThrowIfNull(storageOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(storageOptions.RootPath);
@@ -50,6 +51,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _limits = limits ?? new AudioLimitsOptions();
+        _guestRevocationTtl = TimeSpan.FromTicks(Math.Max(
+            (workspaceOptions ?? new WorkspaceOptions()).CookieLifetime.Ticks,
+            _limits.GuestMaxLifetime.Ticks));
     }
 
     public static bool IsTombstoneDirectoryName(string? directoryName)
@@ -91,6 +95,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
 
+        if (IsGuestKeyRevoked(workspaceKey))
+        {
+            throw UserFacingException.WorkspaceExpired();
+        }
+
         // Collapse missing/whitespace IPs into one shared bucket matching CircuitLimiter
         // and ActionRateLimiter so null-IP callers cannot bypass MaxGuestWorkspacesPerIp.
         var normalizedIp = string.IsNullOrWhiteSpace(clientIp) ? UnknownClientIpKey : clientIp.Trim();
@@ -106,6 +115,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     existing.MarkActive();
                     return existing;
                 }
+
+                if (IsGuestKeyRevoked(workspaceKey))
+                {
+                    throw UserFacingException.WorkspaceExpired();
+                }
             }
 
             EnsureGuestWorkspaceCapacityLocked(workspaceKey, normalizedIp);
@@ -116,6 +130,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 {
                     existing.MarkActive();
                     return existing;
+                }
+
+                if (IsGuestKeyRevoked(workspaceKey))
+                {
+                    throw UserFacingException.WorkspaceExpired();
                 }
 
                 var guestRootPath = Path.Combine(_baseRootPath, workspaceKey);
@@ -386,7 +405,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             lock (guestLock)
             {
                 _workspaces.TryRemove(guestKey, out var removed);
-                _revokedGuestKeys[guestKey] = _timeProvider.GetUtcNow().Add(GetGuestRevocationTtl());
+                _revokedGuestKeys[guestKey] = _timeProvider.GetUtcNow().Add(_guestRevocationTtl);
                 (removed ?? guestWorkspace)?.Close(WorkspaceCloseReason.Moved);
             }
 
@@ -767,9 +786,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
     }
-
-    private TimeSpan GetGuestRevocationTtl() =>
-        TimeSpan.FromTicks(Math.Max(DefaultGuestRevocationTtl.Ticks, _limits.GuestMaxLifetime.Ticks));
 
     private static bool IsBusyForEviction(UserWorkspace workspace) =>
         workspace.HasWorkInFlight || workspace.ReservedBytes > 0 || workspace.IsSealedForAdoption;

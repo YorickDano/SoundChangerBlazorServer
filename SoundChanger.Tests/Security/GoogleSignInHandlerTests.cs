@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -158,6 +159,115 @@ public class GoogleSignInHandlerTests
             httpContext,
             CookieAuthenticationDefaults.AuthenticationScheme,
             Arg.Any<AuthenticationProperties?>());
+    }
+
+    [Fact]
+    public async Task HandleCreatingTicketAsync_AddsAuthTimeClaim()
+    {
+        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        using var harness = new GoogleSignInTestHarness(clock: clock);
+        var httpContext = harness.CreateHttpContext();
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "321"),
+            new Claim(ClaimTypes.Email, "alice@example.com")
+        ], "Google");
+
+        var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"321","email_verified":true}""");
+
+        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+
+        Assert.Null(context.Result);
+        var expected = clock.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(expected, identity.FindFirst(AuthConstants.AuthTimeClaim)?.Value);
+    }
+
+    [Fact]
+    public async Task ValidateCookiePrincipalAsync_RevokedUser_Rejects()
+    {
+        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var cutoffs = new SoundChanger.Tests.Testing.Fakes.FakeSessionCutoffStore();
+        var issuedAt = clock.GetUtcNow();
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await cutoffs.RevokeAllAsync("google:revoked", clock.GetUtcNow(), TestContext.Current.CancellationToken);
+
+        var authService = Substitute.For<IAuthenticationService>();
+        using var harness = new GoogleSignInTestHarness(clock: clock, authService: authService, sessionCutoffStore: cutoffs);
+        var context = CreateValidatePrincipalContext(harness, "google:revoked", "revoked@example.com", issuedAt);
+
+        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+
+        Assert.Null(context.Principal);
+        await authService.Received(1).SignOutAsync(
+            context.HttpContext,
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            Arg.Any<AuthenticationProperties?>());
+    }
+
+    [Fact]
+    public async Task ValidateCookiePrincipalAsync_MissingAuthTime_Rejects()
+    {
+        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var authService = Substitute.For<IAuthenticationService>();
+        using var harness = new GoogleSignInTestHarness(clock: clock, authService: authService);
+        var context = CreateValidatePrincipalContext(harness, "google:legacy", "legacy@example.com", authTime: null);
+
+        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+
+        Assert.Null(context.Principal);
+        await authService.Received(1).SignOutAsync(
+            context.HttpContext,
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            Arg.Any<AuthenticationProperties?>());
+    }
+
+    [Fact]
+    public async Task ValidateCookiePrincipalAsync_ExpiredSession_Rejects()
+    {
+        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var issuedAt = clock.GetUtcNow().AddDays(-31);
+        var authService = Substitute.For<IAuthenticationService>();
+        using var harness = new GoogleSignInTestHarness(
+            clock: clock,
+            authService: authService,
+            configureWorkspace: o => o.MaxSessionLifetimeDays = 30);
+        var context = CreateValidatePrincipalContext(harness, "google:expired", "expired@example.com", issuedAt);
+
+        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+
+        Assert.Null(context.Principal);
+        await authService.Received(1).SignOutAsync(
+            context.HttpContext,
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            Arg.Any<AuthenticationProperties?>());
+    }
+
+    private static CookieValidatePrincipalContext CreateValidatePrincipalContext(
+        GoogleSignInTestHarness harness,
+        string userId,
+        string email,
+        DateTimeOffset? authTime)
+    {
+        var httpContext = harness.CreateHttpContext();
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, userId),
+            new(ClaimTypes.Email, email)
+        };
+        if (authTime is { } value)
+        {
+            claims.Add(new Claim(
+                AuthConstants.AuthTimeClaim,
+                value.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
+        }
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+        var ticket = new AuthenticationTicket(principal, CookieAuthenticationDefaults.AuthenticationScheme);
+        var scheme = new AuthenticationScheme(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            null,
+            typeof(CookieAuthenticationHandler));
+        return new CookieValidatePrincipalContext(httpContext, scheme, new CookieAuthenticationOptions(), ticket);
     }
 
     [Theory]

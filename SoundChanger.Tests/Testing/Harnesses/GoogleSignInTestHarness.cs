@@ -7,8 +7,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Persistence;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;
 
@@ -26,12 +29,17 @@ internal sealed class GoogleSignInTestHarness : IDisposable
         FakeTimeProvider? clock = null,
         IOAuthTokenStore? tokenStore = null,
         IAuthorizationCodeFlow? oauthFlow = null,
-        IAuthenticationService? authService = null)
+        IAuthenticationService? authService = null,
+        ISessionCutoffStore? sessionCutoffStore = null,
+        Action<WorkspaceOptions>? configureWorkspace = null)
     {
         WorkspaceManager = Track(new TestWorkspaceManager(clock));
+        SessionCutoffStore = sessionCutoffStore ?? new FakeSessionCutoffStore();
 
         var services = new ServiceCollection()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
+            .Configure<WorkspaceOptions>(options => configureWorkspace?.Invoke(options))
+            .AddSingleton(SessionCutoffStore)
             .AddSingleton<IUserWorkspaceManager>(workspaceManager ?? WorkspaceManager.Instance);
         if (clock is not null)
         {
@@ -62,6 +70,8 @@ internal sealed class GoogleSignInTestHarness : IDisposable
     }
 
     public TestWorkspaceManager WorkspaceManager { get; }
+
+    public ISessionCutoffStore SessionCutoffStore { get; }
 
     public DefaultHttpContext CreateHttpContext() => new() { RequestServices = _services };
 

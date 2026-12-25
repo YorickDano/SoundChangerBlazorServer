@@ -96,12 +96,13 @@ public class StudioViewModelTests
     public async Task InitializeAsync_FailedYoutubeDownload_LeavesSearchInputValid()
     {
         using var harness = new StudioTestHarness();
-        harness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
+        harness.Downloader.OnDownload = (_, _, _) =>
+            throw new SoundChanger.Core.Services.UserFacingException("YouTube download blocked.");
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync("dQw4w9WgXcQ");
         Assert.Null(vm.YoutubeSearchError);
-        Assert.Contains("sign in", vm.OperationError, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("blocked", vm.OperationError, StringComparison.OrdinalIgnoreCase);
 
         vm.YoutubeSearchQuery = "ambient";
         Assert.NotNull(vm.OperationError);
@@ -409,35 +410,74 @@ public class StudioViewModelTests
     }
 
     [Fact]
-    public async Task RequireSignInForDownloads_BlocksGuestDownloadAndExportButAllowsSignedInUser()
+    public async Task InitializeAsync_RequireConfirmation_DoesNotDownload_SetsPending()
     {
-        using var guestHarness = new StudioTestHarness();
-        guestHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
-        guestHarness.Workspace.AddWaveTrack("source.wav", seconds: 0.5);
-        await guestHarness.ViewModel.InitializeAsync(null);
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
 
-        await guestHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
-        Assert.Null(guestHarness.ViewModel.YoutubeSearchError);
-        Assert.NotNull(guestHarness.ViewModel.OperationError);
-        Assert.Contains("sign in", guestHarness.ViewModel.OperationError, StringComparison.OrdinalIgnoreCase);
+        var initialized = await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
 
-        await guestHarness.ViewModel.ApplyEffectsAsync();
-        Assert.NotNull(guestHarness.ViewModel.OperationError);
-        Assert.Contains("sign in", guestHarness.ViewModel.OperationError, StringComparison.OrdinalIgnoreCase);
+        Assert.True(initialized);
+        Assert.Equal("dQw4w9WgXcQ", vm.PendingDeepLinkVideoId);
+        Assert.Equal(0, harness.Downloader.DownloadCalls);
+        Assert.Null(harness.Navigation.LastNavigatedUri);
+    }
 
-        using var userHarness = new StudioTestHarness().WithUser(FakeUserContext.Authenticated("google:member-1"));
-        userHarness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
-        var downloadedPath = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(userHarness.Workspace.RootPath, "yt.wav", seconds: 0.5);
-        userHarness.Downloader.WithDownloadResult(new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Allowed Song" }, downloadedPath);
+    [Fact]
+    public async Task ConfirmDeepLink_Downloads()
+    {
+        using var harness = new StudioTestHarness();
+        var downloadedPath = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(
+            harness.Workspace.RootPath,
+            "deep-link.wav",
+            seconds: 0.5);
+        harness.Downloader.WithDownloadResult(
+            new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Confirmed Track" },
+            downloadedPath);
+        var vm = harness.ViewModel;
 
-        await userHarness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
-        Assert.Null(userHarness.ViewModel.OperationError);
-        Assert.Equal(1, userHarness.Downloader.DownloadCalls);
+        await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
+        Assert.Equal("dQw4w9WgXcQ", vm.PendingDeepLinkVideoId);
 
-        userHarness.ViewModel.OutputFormat = AudioOutputFormat.Wav;
-        await userHarness.ViewModel.ApplyEffectsAsync();
-        Assert.Null(userHarness.ViewModel.OperationError);
-        Assert.Equal(2, userHarness.Workspace.AudioService.GetTracks().Count);
+        await vm.ConfirmDeepLinkAsync();
+
+        Assert.Null(vm.PendingDeepLinkVideoId);
+        Assert.Equal(1, harness.Downloader.DownloadCalls);
+        Assert.NotNull(vm.CurrentTrack);
+        Assert.Equal("dQw4w9WgXcQ", vm.CurrentTrack.VideoId);
+        Assert.Equal("/", harness.Navigation.LastNavigatedUri);
+    }
+
+    [Fact]
+    public async Task ExistingTrack_NoConfirmationNeeded()
+    {
+        using var harness = new StudioTestHarness();
+        var existing = harness.Workspace.AddWaveTrack("existing.wav", seconds: 0.5);
+        var withVideoId = existing with { VideoId = "dQw4w9WgXcQ" };
+        harness.Workspace.AudioService.DeleteTrack(existing.Id);
+        var added = harness.Workspace.AudioService.AddTrack(withVideoId);
+        var vm = harness.ViewModel;
+
+        await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
+
+        Assert.Null(vm.PendingDeepLinkVideoId);
+        Assert.Equal(0, harness.Downloader.DownloadCalls);
+        Assert.Equal(added.Id, vm.CurrentTrack?.Id);
+        Assert.Equal("/", harness.Navigation.LastNavigatedUri);
+    }
+
+    [Fact]
+    public async Task DismissDeepLink_ClearsPendingAndNavigatesHome()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+
+        await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
+        vm.DismissDeepLink();
+
+        Assert.Null(vm.PendingDeepLinkVideoId);
+        Assert.Equal(0, harness.Downloader.DownloadCalls);
+        Assert.Equal("/", harness.Navigation.LastNavigatedUri);
     }
 
     [Fact]
@@ -512,20 +552,6 @@ public class StudioViewModelTests
 
         Assert.Null(harness.ViewModel.OperationError);
         Assert.Equal(1, harness.JsRuntime.DownloadCalls);
-    }
-
-    [Fact]
-    public async Task DownloadTrackAsync_BlocksGuestWhenRequireSignInForDownloadsEnabled()
-    {
-        using var harness = new StudioTestHarness();
-        harness.Replace(Microsoft.Extensions.Options.Options.Create(new AccessOptions { RequireSignInForDownloads = true }));
-        harness.Workspace.AddMp3StubTrack("ready.mp3");
-
-        await harness.ViewModel.DownloadTrackAsync();
-
-        Assert.NotNull(harness.ViewModel.OperationError);
-        Assert.Contains("sign in", harness.ViewModel.OperationError, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, harness.JsRuntime.DownloadCalls);
     }
 
     [Fact]

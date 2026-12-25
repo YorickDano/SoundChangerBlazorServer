@@ -14,7 +14,8 @@ internal sealed class TestWorkspaceManager : IDisposable
         FakeTimeProvider? clock = null,
         FakeYoutubeDownloader? downloader = null,
         AudioLimitsOptions? limits = null,
-        AudioJobScheduler? jobScheduler = null)
+        AudioJobScheduler? jobScheduler = null,
+        WorkspaceOptions? workspaceOptions = null)
     {
         Directory = new TestDirectory();
         Clock = clock ?? TestClock.Create();
@@ -27,7 +28,8 @@ internal sealed class TestWorkspaceManager : IDisposable
             Downloader,
             JobScheduler,
             Clock,
-            effectiveLimits);
+            effectiveLimits,
+            workspaceOptions);
     }
 
     private readonly bool _ownsScheduler;
