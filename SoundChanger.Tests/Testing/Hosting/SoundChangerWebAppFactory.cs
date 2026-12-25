@@ -50,8 +50,6 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
 
     public string AudioRootPath { get; }
 
-    public FakeGoogleOAuthClient GoogleOAuthClient { get; } = new();
-
     public FakeYoutubeDownloader YoutubeDownloader { get; } = new();
 
     public HttpClient CreateNoRedirectClient(bool handleCookies = true) =>
@@ -126,7 +124,6 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
                 }
             }
 
-            services.Replace(ServiceDescriptor.Singleton<IGoogleOAuthClient>(GoogleOAuthClient));
             services.Replace(ServiceDescriptor.Singleton<IYoutubeDownloader>(YoutubeDownloader));
 
             if (_options.UseTestHeaderAuth)

@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Google.Apis.Auth.OAuth2.Flows;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Http;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;
 
@@ -21,16 +23,39 @@ internal sealed class GoogleSignInTestHarness : IDisposable
         Action<AccessOptions>? configureAccess = null,
         ILoggerFactory? loggerFactory = null,
         IUserWorkspaceManager? workspaceManager = null,
-        FakeTimeProvider? clock = null)
+        FakeTimeProvider? clock = null,
+        IOAuthTokenStore? tokenStore = null,
+        IAuthorizationCodeFlow? oauthFlow = null,
+        IAuthenticationService? authService = null)
     {
         WorkspaceManager = Track(new TestWorkspaceManager(clock));
 
         var services = new ServiceCollection()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
             .AddSingleton<IUserWorkspaceManager>(workspaceManager ?? WorkspaceManager.Instance);
+        if (clock is not null)
+        {
+            services.AddSingleton<TimeProvider>(clock);
+        }
+
         if (loggerFactory is not null)
         {
             services.AddSingleton(loggerFactory);
+        }
+
+        if (tokenStore is not null)
+        {
+            services.AddSingleton(tokenStore);
+        }
+
+        if (oauthFlow is not null)
+        {
+            services.AddSingleton(oauthFlow);
+        }
+
+        if (authService is not null)
+        {
+            services.AddSingleton(authService);
         }
 
         _services = Track(services.BuildServiceProvider());
@@ -44,10 +69,11 @@ internal sealed class GoogleSignInTestHarness : IDisposable
         HttpContext httpContext,
         ClaimsIdentity identity,
         string userJson,
-        AuthenticationProperties? properties = null)
+        AuthenticationProperties? properties = null,
+        string tokenJson = """{"access_token":"tok"}""")
     {
         var userDoc = Track(JsonDocument.Parse(userJson));
-        var tokensDoc = Track(JsonDocument.Parse("""{"access_token":"tok"}"""));
+        var tokensDoc = Track(JsonDocument.Parse(tokenJson));
         var httpClient = Track(new HttpClient());
         var scheme = new AuthenticationScheme("Google", "Google", typeof(OAuthHandler<OAuthOptions>));
 

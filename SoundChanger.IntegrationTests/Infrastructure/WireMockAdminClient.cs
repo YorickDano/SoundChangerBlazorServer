@@ -34,17 +34,32 @@ public sealed class WireMockAdminClient : IDisposable
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task StubJsonPostAsync(
+    public Task StubJsonGetAsync(
         string urlPath,
         string responseJson,
         int statusCode = 200,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        StubJsonAsync("GET", urlPath, responseJson, statusCode, cancellationToken);
+
+    public Task StubJsonPostAsync(
+        string urlPath,
+        string responseJson,
+        int statusCode = 200,
+        CancellationToken cancellationToken = default) =>
+        StubJsonAsync("POST", urlPath, responseJson, statusCode, cancellationToken);
+
+    private async Task StubJsonAsync(
+        string method,
+        string urlPath,
+        string responseJson,
+        int statusCode,
+        CancellationToken cancellationToken)
     {
         var mapping = new
         {
             request = new
             {
-                method = "POST",
+                method,
                 urlPath
             },
             response = new

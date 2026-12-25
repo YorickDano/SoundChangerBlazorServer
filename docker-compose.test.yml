@@ -37,8 +37,7 @@ services:
       - Google__ClientSecret=compose-test-client-secret
       - Google__AuthUrl=http://oauth-mock:8080/o/oauth2/v2/auth
       - Google__TokenUrl=http://oauth-mock:8080/token
-      - Google__RedirectUri=http://soundchanger-sut:8080/oauthcallback
-      - Google__Scope=https://www.googleapis.com/auth/youtube.readonly
+      - Google__UserInfoUrl=http://oauth-mock:8080/userinfo
     healthcheck:
       test: ["CMD", "/usr/local/bin/healthcheck"]
       interval: 3s

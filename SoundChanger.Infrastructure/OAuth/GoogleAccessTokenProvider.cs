@@ -1,39 +1,48 @@
-using SoundChanger.Core.Tenancy;
+using System.Collections.Concurrent;
+using Google.Apis.Auth.OAuth2.Flows;
+using Google.Apis.Auth.OAuth2.Responses;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Infrastructure.OAuth;
 
 public sealed class GoogleAccessTokenProvider
 {
     private static readonly TimeSpan ExpiryBuffer = TimeSpan.FromMinutes(2);
+    private const long DefaultExpiresInSeconds = 3600;
 
-    private readonly IUserContext _userContext;
     private readonly IOAuthTokenStore _tokenStore;
-    private readonly IGoogleOAuthClient _oauthClient;
     private readonly TimeProvider _timeProvider;
-    private readonly UserRefreshLockRegistry _refreshLocks;
+    private readonly IAuthorizationCodeFlow? _oauthFlow;
+    private readonly ConcurrentDictionary<string, CancellableFlight<string>> _refreshes = new(StringComparer.Ordinal);
 
     public GoogleAccessTokenProvider(
-        IUserContext userContext,
         IOAuthTokenStore tokenStore,
-        IGoogleOAuthClient oauthClient,
         TimeProvider timeProvider,
-        UserRefreshLockRegistry refreshLocks)
+        IAuthorizationCodeFlow? oauthFlow = null)
     {
-        _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
-        _oauthClient = oauthClient ?? throw new ArgumentNullException(nameof(oauthClient));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _refreshLocks = refreshLocks ?? throw new ArgumentNullException(nameof(refreshLocks));
+        _oauthFlow = oauthFlow;
     }
 
-    public async Task<string> GetAccessTokenAsync(CancellationToken cancellationToken = default)
+    public async Task<string> GetAccessTokenAsync(string userId, CancellationToken cancellationToken = default)
     {
-        if (!_userContext.IsAuthenticated || string.IsNullOrWhiteSpace(_userContext.UserId))
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+
+        var (validAccessToken, _) = await ReadValidOrRefreshableTokensAsync(userId, cancellationToken)
+            .ConfigureAwait(false);
+        if (validAccessToken is not null)
         {
-            throw new UnauthorizedAccessException("Sign in with Google to access YouTube Music likes.");
+            return validAccessToken;
         }
 
-        var userId = _userContext.UserId;
+        return await CancellableFlight<string>
+            .RunAsync(_refreshes, userId, ct => RefreshAsync(userId, ct), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<string> RefreshAsync(string userId, CancellationToken cancellationToken)
+    {
         var (validAccessToken, refreshToken) = await ReadValidOrRefreshableTokensAsync(userId, cancellationToken)
             .ConfigureAwait(false);
         if (validAccessToken is not null)
@@ -41,52 +50,47 @@ public sealed class GoogleAccessTokenProvider
             return validAccessToken;
         }
 
-        var userLock = _refreshLocks.GetLock(userId);
-        await userLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_oauthFlow is null)
+        {
+            throw new InvalidOperationException("Google OAuth is not configured.");
+        }
+
         try
         {
-            // Re-check after acquiring the per-user lock so concurrent tabs reuse
-            // the freshly refreshed token instead of sending duplicate requests.
-            (validAccessToken, refreshToken) = await ReadValidOrRefreshableTokensAsync(userId, cancellationToken)
+            var token = await _oauthFlow
+                .RefreshTokenAsync(userId, refreshToken!, cancellationToken)
                 .ConfigureAwait(false);
-            if (validAccessToken is not null)
+
+            if (string.IsNullOrWhiteSpace(token.AccessToken))
             {
-                return validAccessToken;
+                throw new InvalidOperationException("Google returned an empty access token.");
             }
 
-            try
+            var expiresInSeconds = token.ExpiresInSeconds is > 0
+                ? token.ExpiresInSeconds.Value
+                : DefaultExpiresInSeconds;
+            var expiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(expiresInSeconds);
+
+            var updated = await _tokenStore.TryUpdateRefreshedTokensAsync(
+                userId,
+                token.AccessToken,
+                token.RefreshToken,
+                expiresAtUtc,
+                token.Scope,
+                cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!updated)
             {
-                var token = await _oauthClient.RefreshTokenAsync(refreshToken!, cancellationToken)
-                                              .ConfigureAwait(false);
-                var accessTokenValue = token.GetValidatedAccessToken();
-
-                var updated = await _tokenStore.TryUpdateRefreshedTokensAsync(
-                    userId,
-                    accessTokenValue,
-                    token.RefreshToken,
-                    token.GetExpiresAtUtc(_timeProvider.GetUtcNow()),
-                    token.Scope,
-                    cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (!updated)
-                {
-                    throw new UnauthorizedAccessException("Your YouTube Music connection expired. Please reconnect your account.");
-                }
-
-                return accessTokenValue;
+                throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
             }
-            catch (GoogleOAuthException ex) when (ex.IsInvalidGrant)
-            {
-                await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
-                throw new UnauthorizedAccessException(
-                    "Your YouTube Music connection expired. Please reconnect your account.",
-                    ex);
-            }
+
+            return token.AccessToken;
         }
-        finally
+        catch (TokenResponseException ex) when (string.Equals(ex.Error?.Error, "invalid_grant", StringComparison.OrdinalIgnoreCase))
         {
-            userLock.Release();
+            await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
+            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonInvalidGrant, ex);
         }
     }
 
@@ -103,7 +107,7 @@ public sealed class GoogleAccessTokenProvider
 
         if (string.IsNullOrEmpty(stored?.RefreshToken))
         {
-            throw new UnauthorizedAccessException("User is not authorized. Please connect YouTube Music first.");
+            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
         }
 
         return (null, stored.RefreshToken);

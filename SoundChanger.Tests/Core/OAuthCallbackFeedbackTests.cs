@@ -13,5 +13,11 @@ public class OAuthCallbackFeedbackTests
         Assert.Equal(
             "/youtubemusic?auth=failed&reason=state",
             OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusFailed, OAuthCallbackFeedback.ReasonState));
+        Assert.Equal(
+            "/youtubemusic?auth=failed&reason=scope",
+            OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusFailed, OAuthCallbackFeedback.ReasonScope));
+        Assert.Equal(
+            "/youtubemusic?auth=failed&reason=account",
+            OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusFailed, OAuthCallbackFeedback.ReasonAccount));
     }
 }

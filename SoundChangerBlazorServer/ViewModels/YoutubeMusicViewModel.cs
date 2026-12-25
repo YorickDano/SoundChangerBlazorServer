@@ -191,6 +191,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                 OAuthCallbackFeedback.ReasonSignIn => "Sign in with Google before connecting YouTube Music.",
                 OAuthCallbackFeedback.ReasonState => "The authorization session expired or was invalid. Please try again.",
                 OAuthCallbackFeedback.ReasonConfig => "Google OAuth is not configured on this server.",
+                OAuthCallbackFeedback.ReasonScope => "YouTube access was not granted. Tick the YouTube checkbox and try again.",
+                OAuthCallbackFeedback.ReasonAccount => "Choose the same Google account you signed in with.",
                 _ => "Could not complete YouTube Music authorization. Please try again."
             };
         }
@@ -256,7 +258,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                 {
                     return;
                 }
-                catch (Exception ex) when (IsAuthorizationError(ex))
+                catch (YoutubeReauthorizationRequiredException)
                 {
                     ClearExplore();
                     ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
@@ -447,7 +449,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             token: DisposedToken,
             body: async ct =>
             {
-                var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(LikedBatchSize, ct);
+                var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(userId, LikedBatchSize, ct);
 
                 var addedTracks = new List<YoutubeTrack>(tracks.Count);
                 foreach (var track in tracks)
@@ -472,7 +474,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             rateLimit: RateLimitedAction.Search,
             handleException: ex =>
             {
-                if (!IsAuthorizationError(ex))
+                if (ex is not YoutubeReauthorizationRequiredException)
                 {
                     return false;
                 }
@@ -532,6 +534,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         // for cache eviction, prepending any unseen IDs ahead of cached tracks.
         var cachedCount = _likedTracks.Count;
         var (firstPageTracks, firstPageNextToken) = await _musicService.GetLikedTracksAsync(
+            userId,
             LikedBatchSize,
             pageToken: null,
             cancellationToken);
@@ -581,9 +584,10 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     }
 
     private Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> FetchLikedTracksPageAsync(
+        string userId,
         int maxResults,
         CancellationToken cancellationToken) =>
-        _musicService.GetLikedTracksAsync(maxResults, _likedNextPageToken, cancellationToken);
+        _musicService.GetLikedTracksAsync(userId, maxResults, _likedNextPageToken, cancellationToken);
 
     private async Task<List<YoutubeMusicShelf>> BuildRecommendationShelvesAsync(CancellationToken cancellationToken)
     {
@@ -718,11 +722,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                 Tracks = [.. _likedTracks]
             },
             cancellationToken);
-
-    private static bool IsAuthorizationError(Exception exception) =>
-        exception is UnauthorizedAccessException
-        || exception is GoogleOAuthException { IsInvalidGrant: true }
-        || exception.Message.Contains("unauthorized", StringComparison.OrdinalIgnoreCase);
 
     private static string? CombineErrors(params string?[] errors)
     {

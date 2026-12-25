@@ -12,10 +12,8 @@ internal static class TestOptions
         {
             ClientId = "test-client-id",
             ClientSecret = "test-client-secret",
-            RedirectUri = "https://localhost:7242/oauthcallback",
             AuthUrl = "https://accounts.google.com/o/oauth2/v2/auth",
-            TokenUrl = "https://oauth2.googleapis.com/token",
-            Scope = "https://www.googleapis.com/auth/youtube.readonly"
+            TokenUrl = "https://oauth2.googleapis.com/token"
         };
         configure?.Invoke(options);
         return options;

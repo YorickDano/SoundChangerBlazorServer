@@ -35,8 +35,17 @@ public static class WebApplicationExtensions
                 "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for non-Development deployments.");
         }
 
+        var googleConfigured = app.Services.GetRequiredService<IOptions<GoogleOAuthOptions>>().Value.IsSignInConfigured;
         if (!app.Environment.IsDevelopment()
-            && app.Services.GetRequiredService<IOptions<GoogleOAuthOptions>>().Value.IsSignInConfigured
+            && googleConfigured
+            && ReverseProxyOptions.ParseAllowedHosts(app.Configuration["AllowedHosts"]).Count == 0)
+        {
+            app.Logger.LogWarning(
+                "AllowedHosts is '*' or empty while Google OAuth is configured. OAuth redirect_uri is derived from the request Host; set AllowedHosts to the public host name(s).");
+        }
+
+        if (!app.Environment.IsDevelopment()
+            && googleConfigured
             && app.Services.GetRequiredService<IOptions<AccessOptions>>().Value.AllowedEmails.All(string.IsNullOrWhiteSpace))
         {
             app.Logger.LogWarning(

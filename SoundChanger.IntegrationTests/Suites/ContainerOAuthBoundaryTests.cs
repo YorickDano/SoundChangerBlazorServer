@@ -85,7 +85,7 @@ public sealed class ContainerOAuthBoundaryTests(SoundChangerDockerFixture env)
             var ct = TestContext.Current.CancellationToken;
 
             Assert.True(await env.WireMock!.IsHealthyAsync(ct));
-            await env.WireMock.ResetAsync(ct);
+            await env.ResetWireMockAsync(ct);
             await env.WireMock.StubJsonPostAsync(
                 "/token",
                 """{"access_token":"mock-access","refresh_token":"mock-refresh","expires_in":3600}""",
@@ -95,9 +95,9 @@ public sealed class ContainerOAuthBoundaryTests(SoundChangerDockerFixture env)
             using var callback = await client.GetAsync("/oauthcallback?code=forged-code&state=forged-state", ct);
 
             Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
-            Assert.Equal("/youtubemusic?auth=failed&reason=signin", callback.Headers.Location?.ToString());
+            Assert.Equal("/youtubemusic?auth=failed&reason=state", callback.Headers.Location?.ToString());
 
-            // SUT must never hit Google:TokenUrl (WireMock /token) when auth/cookie validation fails.
+            // SUT must never hit Google:TokenUrl (WireMock /token) when OAuth state/correlation validation fails.
             var tokenCalls = await env.WireMock.CountRequestsAsync("POST", "/token", ct);
             Assert.Equal(0, tokenCalls);
         }, TestContext.Current.CancellationToken);
@@ -111,7 +111,7 @@ public sealed class ContainerOAuthBoundaryTests(SoundChangerDockerFixture env)
                 "Container-to-WireMock network verification requires Testcontainers mode.");
 
             var ct = TestContext.Current.CancellationToken;
-            await env.WireMock!.ResetAsync(ct);
+            await env.ResetWireMockAsync(ct);
             await env.WireMock.StubJsonPostAsync(
                 "/token",
                 """{"access_token":"mock-access","refresh_token":"mock-refresh","expires_in":3600}""",
