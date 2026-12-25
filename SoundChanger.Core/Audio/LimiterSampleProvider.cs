@@ -3,50 +3,43 @@ using NAudio.Wave;
 namespace SoundChanger.Core.Audio;
 
 /// <summary>
-/// Stereo-linked soft-knee peak limiter matching the Web Audio
-/// <c>DynamicsCompressorNode</c> used in the Studio live preview
-/// (threshold -1 dB, knee 6 dB, ratio 12:1, attack 3 ms, release 100 ms).
-/// Prevents hard-clipping distortion when Volume &gt; 1 or Bass boost pushes peaks over 0 dBFS.
+/// Reference stereo-linked lookahead soft-knee peak limiter (threshold -1 dBFS,
+/// knee 6 dB upward from threshold, ratio 12:1, ceiling 0 dBFS, 5 ms lookahead, 100 ms release).
+/// Uses a sliding-minimum plus moving-average lookahead envelope so transients stay within
+/// 0 dBFS without hard-clipping flat-tops, and passes signals below -1 dBFS bit-exactly.
 /// </summary>
 public sealed class LimiterSampleProvider : ISampleProvider
 {
-    public const float DefaultThresholdDb = -1.0f;
-    public const float DefaultKneeDb = 6.0f;
-    public const float DefaultRatio = 12.0f;
-    public const float DefaultAttackSeconds = 0.003f;
-    public const float DefaultReleaseSeconds = 0.100f;
+    private const float ThresholdDb = -1.0f;
+    private const float KneeDb = 6.0f;
+    private const float Ratio = 12.0f;
+    private const float Ceiling = 1.0f;
+    private const double LookaheadSeconds = 0.005;
+    private const double ReleaseSeconds = 0.100;
 
-    private const float EnvelopeFloor = 1e-9f;
+    private const float Slope = 1.0f - (1.0f / Ratio);
+    private const float KneeEndDb = ThresholdDb + KneeDb;
+    private static readonly float ThresholdLinear = MathF.Pow(10f, ThresholdDb / 20f);
 
     private readonly ISampleProvider _source;
     private readonly int _channels;
-    private readonly float _thresholdDb;
-    private readonly float _kneeDb;
-    private readonly float _halfKneeDb;
-    private readonly float _kneeStartDb;
-    private readonly float _kneeEndDb;
-    private readonly float _kneeStartLinear;
-    private readonly float _slope;
-    private readonly float _attackCoefficient;
-    private readonly float _releaseCoefficient;
+    private readonly int _lookaheadFrames;
+    private readonly double _releaseCoefficient;
+    private readonly PeakGainSmoothingWindow _smoother;
     private readonly float[] _delayLine;
-    private readonly int _delayFrames;
+
     private int _delayReadFrame;
     private int _delayWriteFrame;
     private int _bufferedFrames;
+    private long _detectorFrames;
     private bool _sourceExhausted;
-    private float _envelope;
-    private float _gain = 1.0f;
+    private double _gain = 1.0;
     private float[] _readBuffer = [];
     private int _carryoverSamples;
 
-    public LimiterSampleProvider(
-        ISampleProvider source,
-        float thresholdDb = DefaultThresholdDb,
-        float kneeDb = DefaultKneeDb,
-        float ratio = DefaultRatio,
-        float attackSeconds = DefaultAttackSeconds,
-        float releaseSeconds = DefaultReleaseSeconds)
+    internal long SafetyClampCount { get; private set; }
+
+    public LimiterSampleProvider(ISampleProvider source)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         if (source.WaveFormat.Channels <= 0)
@@ -55,25 +48,11 @@ public sealed class LimiterSampleProvider : ISampleProvider
         }
 
         _channels = source.WaveFormat.Channels;
-        _thresholdDb = thresholdDb;
-        _kneeDb = Math.Max(0f, kneeDb);
-        _halfKneeDb = _kneeDb * 0.5f;
-        _kneeStartDb = _thresholdDb - _halfKneeDb;
-        _kneeEndDb = _thresholdDb + _halfKneeDb;
-        _kneeStartLinear = MathF.Pow(10f, _kneeStartDb / 20f);
-        var effectiveRatio = Math.Max(1f, ratio);
-        _slope = 1f - 1f / effectiveRatio;
-
         var sampleRate = Math.Max(1, source.WaveFormat.SampleRate);
-        var effectiveAttack = Math.Max(0.0001f, attackSeconds);
-        var effectiveRelease = Math.Max(0.001f, releaseSeconds);
-
-        // Exponential coefficients reaching ~90% within the attack/release window.
-        _attackCoefficient = MathF.Exp(-2.2f / (effectiveAttack * sampleRate));
-        _releaseCoefficient = MathF.Exp(-2.2f / (effectiveRelease * sampleRate));
-
-        _delayFrames = Math.Max(1, (int)MathF.Round(effectiveAttack * sampleRate));
-        _delayLine = new float[_delayFrames * _channels];
+        _lookaheadFrames = Math.Max(1, (int)Math.Round(LookaheadSeconds * sampleRate));
+        _releaseCoefficient = Math.Exp(-2.2 / (ReleaseSeconds * sampleRate));
+        _smoother = new PeakGainSmoothingWindow(_lookaheadFrames);
+        _delayLine = new float[_lookaheadFrames * _channels];
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
@@ -100,8 +79,8 @@ public sealed class LimiterSampleProvider : ISampleProvider
             if (!_sourceExhausted)
             {
                 var remainingFrames = (alignedCount - written) / _channels;
-                var delayShortfall = _delayFrames - _bufferedFrames;
-                var framesToPull = remainingFrames + delayShortfall;
+                var lookaheadShortfall = Math.Max(0, _lookaheadFrames - 1 - _bufferedFrames);
+                var framesToPull = remainingFrames + lookaheadShortfall;
                 var samplesNeeded = framesToPull * _channels;
 
                 if (_readBuffer.Length < samplesNeeded)
@@ -139,15 +118,14 @@ public sealed class LimiterSampleProvider : ISampleProvider
                         }
                     }
 
-                    UpdateEnvelopeAndGain(peak);
+                    PushDelayedFrame(_readBuffer.AsSpan(sourceIndex, _channels));
+                    AdvanceGain(ComputeRequiredGain(peak));
 
-                    if (_bufferedFrames == _delayFrames)
+                    if (_detectorFrames >= _lookaheadFrames)
                     {
                         PopDelayedFrame(buffer.Slice(written, _channels));
                         written += _channels;
                     }
-
-                    PushDelayedFrame(_readBuffer.AsSpan(sourceIndex, _channels));
                 }
 
                 if (remainder > 0)
@@ -164,7 +142,13 @@ public sealed class LimiterSampleProvider : ISampleProvider
                     break;
                 }
 
-                UpdateEnvelopeAndGain(0f);
+                // Finish filling the initial lookahead window if the entire track was shorter than L frames.
+                while (_detectorFrames < _lookaheadFrames - 1)
+                {
+                    AdvanceGain(1.0);
+                }
+
+                AdvanceGain(1.0);
                 PopDelayedFrame(buffer.Slice(written, _channels));
                 written += _channels;
             }
@@ -177,79 +161,82 @@ public sealed class LimiterSampleProvider : ISampleProvider
     {
         var delayIndex = _delayWriteFrame * _channels;
         frame.CopyTo(_delayLine.AsSpan(delayIndex, _channels));
-        _delayWriteFrame = (_delayWriteFrame + 1) % _delayFrames;
+        _delayWriteFrame++;
+        if (_delayWriteFrame == _lookaheadFrames)
+        {
+            _delayWriteFrame = 0;
+        }
+
         _bufferedFrames++;
     }
 
     private void PopDelayedFrame(Span<float> destination)
     {
         var delayIndex = _delayReadFrame * _channels;
-        var frameGain = ComputeSafeFrameGain(delayIndex);
+        var frameGain = (float)_gain;
+
         for (var channel = 0; channel < _channels; channel++)
         {
-            destination[channel] = Math.Clamp(_delayLine[delayIndex + channel] * frameGain, -1f, 1f);
+            var raw = _delayLine[delayIndex + channel];
+            var scaled = frameGain == 1.0f ? raw : raw * frameGain;
+            if (MathF.Abs(scaled) > Ceiling + 1e-6f)
+            {
+                SafetyClampCount++;
+            }
+
+            destination[channel] = MathF.Abs(scaled) <= Ceiling
+                ? scaled
+                : Math.Clamp(scaled, -Ceiling, Ceiling);
         }
 
-        _delayReadFrame = (_delayReadFrame + 1) % _delayFrames;
+        _delayReadFrame++;
+        if (_delayReadFrame == _lookaheadFrames)
+        {
+            _delayReadFrame = 0;
+        }
+
         _bufferedFrames--;
     }
 
-    private void UpdateEnvelopeAndGain(float peak)
+    private void AdvanceGain(double requiredGain)
     {
-        // Track the true peak instantaneously on attack so fast waveforms (e.g. 440 Hz+)
-        // aren't underestimated by averaging; smooth the gain reduction across the
-        // lookahead attack window so transients stay musical and never flat-top clip.
-        _envelope = peak > _envelope
-            ? peak
-            : _releaseCoefficient * _envelope + (1f - _releaseCoefficient) * peak;
-
-        var targetGain = ComputeTargetGain(_envelope);
-        var gainCoefficient = targetGain < _gain ? _attackCoefficient : _releaseCoefficient;
-        _gain = gainCoefficient * _gain + (1f - gainCoefficient) * targetGain;
+        _detectorFrames++;
+        var targetGain = _smoother.Push(requiredGain);
+        if (targetGain < _gain)
+        {
+            _gain = targetGain;
+        }
+        else if (_gain < 1.0 || targetGain < 1.0)
+        {
+            _gain = _releaseCoefficient * _gain + (1.0 - _releaseCoefficient) * targetGain;
+            if (targetGain == 1.0 && 1.0 - _gain < 1e-9)
+            {
+                _gain = 1.0;
+            }
+        }
     }
 
-    private float ComputeTargetGain(float level)
+    private static double ComputeRequiredGain(float peak)
     {
-        if (level <= _kneeStartLinear || level <= EnvelopeFloor)
+        if (!float.IsFinite(peak) || peak <= ThresholdLinear)
         {
-            return 1.0f;
+            return 1.0;
         }
 
-        var levelDb = 20f * MathF.Log10(level);
-
+        var levelDb = 20f * MathF.Log10(peak);
         float gainReductionDb;
-        if (_kneeDb > 0f && levelDb < _kneeEndDb)
+        if (levelDb < KneeEndDb)
         {
-            var delta = levelDb - _kneeStartDb;
-            gainReductionDb = _slope * (delta * delta) / (2f * _kneeDb);
+            var delta = levelDb - ThresholdDb;
+            gainReductionDb = Slope * (delta * delta) / (2f * KneeDb);
         }
         else
         {
-            gainReductionDb = _slope * (levelDb - _thresholdDb);
+            gainReductionDb = Slope * (levelDb - ThresholdDb - (KneeDb * 0.5f));
         }
 
-        return MathF.Pow(10f, -gainReductionDb / 20f);
-    }
-
-    private float ComputeSafeFrameGain(int delayIndex)
-    {
-        var delayedPeak = 0f;
-        for (var channel = 0; channel < _channels; channel++)
-        {
-            var abs = MathF.Abs(_delayLine[delayIndex + channel]);
-            if (abs > delayedPeak)
-            {
-                delayedPeak = abs;
-            }
-        }
-
-        var gain = _gain;
-        if (delayedPeak * gain > 1.0f && delayedPeak > EnvelopeFloor)
-        {
-            // Keep stereo channels scaled identically without hard-clipping transients.
-            gain = 1.0f / delayedPeak;
-        }
-
-        return gain;
+        var curveGain = Math.Pow(10.0, -gainReductionDb / 20.0);
+        var ceilingGain = (double)Ceiling / peak;
+        return Math.Min(1.0, Math.Min(curveGain, ceilingGain));
     }
 }

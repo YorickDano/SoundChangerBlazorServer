@@ -21,12 +21,14 @@ public sealed class AudioCutSampleProvider : ISampleProvider
     private readonly long _fadeOutFrames;
     private readonly int _crossfadeFrames;
 
+    private const double SpliceLimiterWindowSeconds = 0.005;
+
     private long _sourceSamplesConsumed;
     private long _outputFramesEmitted;
     private bool _skippedPrefix;
     private bool _skippedRemovedSegment;
-    private float[]? _crossfadeTailA;
-    private int _crossfadeTailLengthFrames;
+    private float[]? _crossfadeMixBuffer;
+    private int _crossfadeLengthFrames;
     private int _crossfadePositionFrames;
     private readonly float[] _scratchBuffer;
 
@@ -218,14 +220,16 @@ public sealed class AudioCutSampleProvider : ISampleProvider
                 break;
             }
 
-            // Phase 2: Capture Part A tail (if crossfade > 0) and skip [startFrame .. endFrame).
+            // Phase 2: Capture Part A tail (if crossfade > 0), skip [startFrame .. endFrame),
+            // mix with Part B head, and apply splice-only peak limiting in-place.
             if (!_skippedRemovedSegment)
             {
+                float[]? tailA = null;
+                var tailLengthFrames = 0;
                 if (_crossfadeFrames > 0)
                 {
-                    _crossfadeTailA = new float[_crossfadeFrames * _channels];
-                    _crossfadeTailLengthFrames = ReadSourceFramesExact(_crossfadeTailA.AsSpan(), _crossfadeFrames);
-                    _crossfadePositionFrames = 0;
+                    tailA = new float[_crossfadeFrames * _channels];
+                    tailLengthFrames = ReadSourceFramesExact(tailA.AsSpan(), _crossfadeFrames);
                 }
 
                 var framesToSkip = _endFrame - SourceFramesConsumed;
@@ -234,40 +238,52 @@ public sealed class AudioCutSampleProvider : ISampleProvider
                     SkipSourceFrames(framesToSkip);
                 }
 
+                if (tailA is not null && tailLengthFrames > 0)
+                {
+                    var headB = new float[tailLengthFrames * _channels];
+                    var headBFrames = ReadSourceFramesExact(headB.AsSpan(), tailLengthFrames);
+
+                    for (var f = 0; f < tailLengthFrames; f++)
+                    {
+                        var t = (double)f / tailLengthFrames;
+                        var gainA = (float)Math.Cos(t * Math.PI * 0.5);
+                        var gainB = (float)Math.Sin(t * Math.PI * 0.5);
+
+                        var baseIndex = f * _channels;
+                        for (var ch = 0; ch < _channels; ch++)
+                        {
+                            var sampleA = tailA[baseIndex + ch];
+                            var sampleB = f < headBFrames ? headB[baseIndex + ch] : 0f;
+                            tailA[baseIndex + ch] = sampleA * gainA + sampleB * gainB;
+                        }
+                    }
+
+                    var windowFrames = Math.Max(1, (int)Math.Round(SpliceLimiterWindowSeconds * WaveFormat.SampleRate));
+                    PeakGainSmoother.ApplyInPlace(tailA.AsSpan(0, tailLengthFrames * _channels), _channels, windowFrames);
+
+                    _crossfadeMixBuffer = tailA;
+                    _crossfadeLengthFrames = tailLengthFrames;
+                    _crossfadePositionFrames = 0;
+                }
+
                 _skippedRemovedSegment = true;
             }
 
-            // Phase 3: Equal-power crossfade between tail of Part A and head of Part B.
-            if (_crossfadeTailA != null && _crossfadePositionFrames < _crossfadeTailLengthFrames)
+            // Phase 3: Stream the mixed, splice-limited crossfade buffer.
+            if (_crossfadeMixBuffer is not null && _crossfadePositionFrames < _crossfadeLengthFrames)
             {
-                var crossfadeRemaining = _crossfadeTailLengthFrames - _crossfadePositionFrames;
-                var toMix = Math.Min(remainingRequest, crossfadeRemaining);
-                var partBRead = ReadSourceFramesExact(writeSlice, toMix);
+                var crossfadeRemaining = _crossfadeLengthFrames - _crossfadePositionFrames;
+                var toCopy = Math.Min(remainingRequest, crossfadeRemaining);
+                _crossfadeMixBuffer
+                    .AsSpan(_crossfadePositionFrames * _channels, toCopy * _channels)
+                    .CopyTo(writeSlice);
 
-                for (var f = 0; f < toMix; f++)
+                _crossfadePositionFrames += toCopy;
+                totalFramesWritten += toCopy;
+
+                if (_crossfadePositionFrames >= _crossfadeLengthFrames)
                 {
-                    var crossfadeIndex = _crossfadePositionFrames + f;
-                    var t = (double)crossfadeIndex / _crossfadeTailLengthFrames;
-                    var gainA = (float)Math.Cos(t * Math.PI * 0.5);
-                    var gainB = (float)Math.Sin(t * Math.PI * 0.5);
-
-                    var tailBase = crossfadeIndex * _channels;
-                    var outBase = f * _channels;
-
-                    for (var ch = 0; ch < _channels; ch++)
-                    {
-                        var sampleA = _crossfadeTailA[tailBase + ch];
-                        var sampleB = f < partBRead ? writeSlice[outBase + ch] : 0f;
-                        writeSlice[outBase + ch] = sampleA * gainA + sampleB * gainB;
-                    }
-                }
-
-                _crossfadePositionFrames += toMix;
-                totalFramesWritten += toMix;
-
-                if (_crossfadePositionFrames >= _crossfadeTailLengthFrames)
-                {
-                    _crossfadeTailA = null;
+                    _crossfadeMixBuffer = null;
                 }
 
                 continue;

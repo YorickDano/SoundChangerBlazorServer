@@ -49,11 +49,10 @@ Features & config: `README.md`.
 
 - **Docker:** Read-only rootfs, `HOME=/tmp`, `/tmp` `64m,noexec,nosuid,nodev` (onedir `yt-dlp` in `/opt/yt-dlp`, `/usr/bin/tini`, no `curl`/`python3`). Keep `RequiresAspNetWebAssets=true` in `SoundChangerBlazorServer.csproj`.
 - **Cookies & proxy:** Dev omits `__Host-` (`SameAsRequest`). Outside Dev, guest `X-Forwarded-For` without `ReverseProxy:Enabled` returns 403 unless `RejectUnconfiguredForwardedHeaders=false`.
-- **Preview vs export:** Tempo uses `playbackRate` (`preservesPitch`), `soundtouch-worklet.js` shifts pitch only (~100 ms); preview approximates export DSP; Cutter crossfade is export-only.
-- **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play + capture click/keydown, closes only in `dispose()` on dock teardown, never routes playing audio into a suspended context (`realtime-audio.interop.js`).
+- **Preview vs export:** Server is DSP ref (neutral passthrough, `Pcm16WaveWriter`, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality, export-only crossfade.
+- **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play/gesture, closes only in `dispose()`, never routes playing audio into suspended ctx (`realtime-audio`/`cutter.interop.js`).
 - **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `OnCreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `OnTicketReceived` (`GoogleSignInHandler.cs`, `YoutubeConsentHandler.cs`).
-- **Removed features:** Canvas Visualizer and AudioExtractor/Waveform were removed; do not re-add.
-- **Configuration:** Full table in `README.md`.
+- **Removed:** Canvas Visualizer and AudioExtractor/Waveform; do not re-add. Config table in `README.md`.
 
 ## 6. UI conventions
 

@@ -25,6 +25,14 @@ public static class AudioRanges
     public const double MaxQuality = 1.0;
     public const double DefaultQuality = 1.0;
 
+    public const double NeutralEpsilon = 0.0001;
+    public const double NeutralBassDb = 0.05;
+    public const double NeutralQualityThreshold = 0.999;
+
+    public static bool IsNeutralFactor(double value) => Math.Abs(value - 1.0) < NeutralEpsilon;
+    public static bool IsNeutralBass(double gainDb) => Math.Abs(gainDb) <= NeutralBassDb;
+    public static bool IsNeutralQuality(double quality) => quality >= NeutralQualityThreshold;
+
     public const int MinMp3BitrateKbps = 128;
     public const int MaxMp3BitrateKbps = 320;
     public const int DefaultMp3BitrateKbps = 192;

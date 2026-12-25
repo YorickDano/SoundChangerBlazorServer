@@ -26,7 +26,7 @@
             <div class="player-stats">
                 <span>Tempo @Format.Number(DisplayedTempo)x</span>
                 <span>Pitch @Format.Number(DisplayedPitch)x</span>
-                @if (LiveSettings is not null && LivePreviewEnabled && Math.Abs(LiveSettings.BassGainDb) > 0.05)
+                @if (LiveSettings is not null && LivePreviewEnabled && !AudioRanges.IsNeutralBass(LiveSettings.BassGainDb))
                 {
                     <span>Bass @Format.BassDecibels(LiveSettings.BassGainDb)</span>
                 }
@@ -125,7 +125,7 @@
                     _realtimeAudioModule = imported;
                 }
 
-                var attached = await _realtimeAudioModule.TryInvokeVoidAsync("attach", "audioPlayer", currentState);
+                var attached = await _realtimeAudioModule.TryInvokeVoidAsync("attach", "audioPlayer", currentState, DefaultBounds);
                 if (_disposed)
                 {
                     if (attached)
@@ -191,22 +191,38 @@
         await module.TryDisposeAsync();
     }
 
+    private static readonly LiveAudioBounds DefaultBounds = new(
+        AudioRanges.MinLivePreviewFactor,
+        AudioRanges.MinTempo,
+        AudioRanges.MaxTempo,
+        AudioRanges.MinPitch,
+        AudioRanges.MaxPitch,
+        AudioRanges.MaxVolume,
+        AudioRanges.MaxBassGainDb);
+
     private LiveAudioState BuildLiveState() =>
         LiveSettings is null
-            ? new LiveAudioState(false, 1.0, 1.0, 1.0, 0.0, AudioRanges.MinLivePreviewFactor)
+            ? new LiveAudioState(false, 1.0, 1.0, 1.0, 0.0)
             : new LiveAudioState(
                 LivePreviewEnabled,
                 LiveSettings.Tempo,
                 LiveSettings.Pitch,
                 LiveSettings.Volume,
-                LiveSettings.BassGainDb,
-                AudioRanges.MinLivePreviewFactor);
+                LiveSettings.BassGainDb);
+
+    private sealed record LiveAudioBounds(
+        double MinPreviewFactor,
+        double MinTempo,
+        double MaxTempo,
+        double MinPitch,
+        double MaxPitch,
+        double MaxVolume,
+        double MaxBassDb);
 
     private sealed record LiveAudioState(
         bool Enabled,
         double Tempo,
         double Pitch,
         double Volume,
-        double BassGainDb,
-        double MinPreviewFactor);
+        double BassGainDb);
 }

@@ -4,13 +4,13 @@ using NAudio.Wave;
 namespace SoundChanger.Core.Audio;
 
 /// <summary>
-/// Applies a 100 Hz low-shelf filter independently to each channel so exported
-/// tracks match the browser's real-time Web Audio BiquadFilterNode bass boost.
+/// Applies a 100 Hz RBJ low-shelf filter (slope S = 1.0) independently to each channel,
+/// matching the Web Audio <c>BiquadFilterNode</c> lowshelf used in Studio live preview.
 /// </summary>
 public sealed class BassBoostSampleProvider : ISampleProvider
 {
     public const float ShelfFrequencyHz = 100f;
-    private const float Slope = 0.707f;
+    private const float Slope = 1.0f;
 
     private readonly ISampleProvider _source;
     private readonly BiQuadFilter[] _filters;

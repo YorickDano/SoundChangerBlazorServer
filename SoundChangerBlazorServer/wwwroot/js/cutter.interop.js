@@ -9,6 +9,12 @@ const cutterModule = (() => {
   const RULER_HEIGHT = 26;
   const HANDLE_HIT_PX = 14;
   const MAX_ZOOM = 24;
+  const IDLE_SUSPEND_MS = 1500;
+  const START_TIMEOUT_MS = 250;
+  const VOLUME_RAMP_SECONDS = 0.015;
+  const FADE_CURVE_POINTS = 64;
+
+  const boundAudioGraphs = new WeakMap();
 
   let dotNetRef = null;
   let abortController = null;
@@ -17,6 +23,8 @@ const cutterModule = (() => {
   let rafId = null;
   let transportTimer = null;
   let redrawRafId = null;
+  let idleSuspendTimer = 0;
+  let activeAudioGraph = null;
   let peaksToken = 0;
   let lastCurrentTimeText = '';
   let lastTotalTimeText = '';
@@ -55,6 +63,7 @@ const cutterModule = (() => {
   let elLoopBtn = null;
   let elMuteBtn = null;
   let elVolSlider = null;
+  let elCrossfadeHint = null;
 
   let state = createDefaultState();
 
@@ -685,78 +694,100 @@ const cutterModule = (() => {
   }
 
   function drawFadeEnvelopes(waveTop, waveHeight, startX, endX, pxPerSec, isKeep) {
-    if (isKeep) {
-      const selDur = Math.max(0.01, state.end - state.start);
-      let fi = Math.max(0, state.fadeIn);
-      let fo = Math.max(0, state.fadeOut);
-      if (fi + fo > selDur) {
-        const scale = selDur / (fi + fo);
-        fi *= scale;
-        fo *= scale;
-      }
+    const outDur = computeOutputDuration();
+    const { fi, fo } = scaledFades(outDur);
+    const fadeInFill = 'rgba(247, 245, 240, 0.14)';
+    const fadeInStroke = '#f7f5f0';
+    const fadeOutFill = 'rgba(214, 40, 40, 0.16)';
+    const fadeOutStroke = '#d62828';
 
+    if (isKeep) {
       if (fi > 0.01) {
-        drawSingleFadeCurve(startX, startX + fi * pxPerSec, waveTop, waveHeight, true, 'rgba(247, 245, 240, 0.14)', '#f7f5f0');
+        drawFadeCurveSegment(startX, startX + fi * pxPerSec, waveTop, waveHeight, 0, 1, true, fadeInFill, fadeInStroke);
       }
       if (fo > 0.01) {
-        drawSingleFadeCurve(endX - fo * pxPerSec, endX, waveTop, waveHeight, false, 'rgba(214, 40, 40, 0.16)', '#d62828');
+        drawFadeCurveSegment(endX - fo * pxPerSec, endX, waveTop, waveHeight, 0, 1, false, fadeOutFill, fadeOutStroke);
       }
-    } else {
-      if (state.fadeIn > 0.01) {
+      return;
+    }
+
+    const partA = Math.max(0, state.start);
+    const partB = Math.max(0, state.duration - state.end);
+    const cf = effectiveCrossfade();
+
+    if (fi > 0.01) {
+      if (partA <= 0.0001) {
+        drawFadeCurveSegment(endX, timeToX(Math.min(state.duration, state.end + fi)), waveTop, waveHeight, 0, 1, true, fadeInFill, fadeInStroke);
+      } else if (fi <= partA) {
         const x0 = timeToX(0);
-        drawSingleFadeCurve(x0, x0 + state.fadeIn * pxPerSec, waveTop, waveHeight, true, 'rgba(247, 245, 240, 0.14)', '#f7f5f0');
-      }
-      if (state.fadeOut > 0.01) {
-        const xEnd = timeToX(state.duration);
-        drawSingleFadeCurve(xEnd - state.fadeOut * pxPerSec, xEnd, waveTop, waveHeight, false, 'rgba(214, 40, 40, 0.16)', '#d62828');
-      }
-      if (state.crossfade > 0.01 && state.start > 0 && state.end < state.duration) {
-        const cfPx = Math.min(state.crossfade, state.start, state.duration - state.end) * pxPerSec;
-        if (cfPx > 2) {
-          ctx.fillStyle = 'rgba(214, 40, 40, 0.22)';
-          ctx.fillRect(startX - cfPx, waveTop, cfPx, waveHeight);
-          ctx.fillRect(endX, waveTop, cfPx, waveHeight);
+        drawFadeCurveSegment(x0, timeToX(fi), waveTop, waveHeight, 0, 1, true, fadeInFill, fadeInStroke);
+      } else {
+        const splitU = partA / fi;
+        drawFadeCurveSegment(timeToX(0), startX, waveTop, waveHeight, 0, splitU, true, fadeInFill, fadeInStroke);
+        const bStart = Math.min(state.duration, state.end + cf);
+        const bEnd = Math.min(state.duration, bStart + (fi - partA));
+        if (bEnd > bStart + 0.001) {
+          drawFadeCurveSegment(timeToX(bStart), timeToX(bEnd), waveTop, waveHeight, splitU, 1, true, fadeInFill, fadeInStroke);
         }
+      }
+    }
+
+    if (fo > 0.01) {
+      if (partB <= 0.0001) {
+        drawFadeCurveSegment(timeToX(Math.max(0, state.start - fo)), startX, waveTop, waveHeight, 0, 1, false, fadeOutFill, fadeOutStroke);
+      } else if (fo <= partB) {
+        drawFadeCurveSegment(timeToX(state.duration - fo), timeToX(state.duration), waveTop, waveHeight, 0, 1, false, fadeOutFill, fadeOutStroke);
+      } else {
+        const spillA = fo - partB;
+        const splitU = spillA / fo;
+        const aEnd = Math.max(0, state.start - cf);
+        const aStart = Math.max(0, aEnd - spillA);
+        if (aEnd > aStart + 0.001) {
+          drawFadeCurveSegment(timeToX(aStart), timeToX(aEnd), waveTop, waveHeight, 0, splitU, false, fadeOutFill, fadeOutStroke);
+        }
+        drawFadeCurveSegment(endX, timeToX(state.duration), waveTop, waveHeight, splitU, 1, false, fadeOutFill, fadeOutStroke);
+      }
+    }
+
+    if (cf > 0.01) {
+      const cfPx = cf * pxPerSec;
+      if (cfPx > 2) {
+        ctx.fillStyle = 'rgba(214, 40, 40, 0.22)';
+        ctx.fillRect(startX - cfPx, waveTop, cfPx, waveHeight);
+        ctx.fillRect(endX, waveTop, cfPx, waveHeight);
       }
     }
   }
 
-  function drawSingleFadeCurve(x0, x1, waveTop, waveHeight, isFadeIn, fillStyle, strokeStyle) {
+  function raisedCosine(u, isFadeIn) {
+    const phase = isFadeIn ? u : (1 - u);
+    return 0.5 * (1 - Math.cos(Math.PI * phase));
+  }
+
+  function drawFadeCurveSegment(x0, x1, waveTop, waveHeight, u0, u1, isFadeIn, fillStyle, strokeStyle) {
+    if (x1 <= x0 + 0.5) return;
     const steps = 20;
     const bottom = waveTop + waveHeight;
+
     ctx.save();
     ctx.beginPath();
-    if (isFadeIn) {
-      ctx.moveTo(x0, waveTop);
-      ctx.lineTo(x1, waveTop);
-      for (let i = steps; i >= 0; i--) {
-        const t = i / steps;
-        const gain = 0.5 * (1 - Math.cos(Math.PI * t));
-        ctx.lineTo(x0 + (x1 - x0) * t, bottom - gain * waveHeight);
-      }
-      ctx.closePath();
-    } else {
-      ctx.moveTo(x0, waveTop);
-      ctx.lineTo(x1, waveTop);
-      ctx.lineTo(x1, bottom);
-      for (let i = steps; i >= 0; i--) {
-        const t = i / steps;
-        const gain = 0.5 * (1 - Math.cos(Math.PI * (1 - t)));
-        ctx.lineTo(x0 + (x1 - x0) * t, bottom - gain * waveHeight);
-      }
-      ctx.closePath();
+    ctx.moveTo(x0, waveTop);
+    ctx.lineTo(x1, waveTop);
+    for (let i = steps; i >= 0; i--) {
+      const frac = i / steps;
+      const u = u0 + (u1 - u0) * frac;
+      ctx.lineTo(x0 + (x1 - x0) * frac, bottom - raisedCosine(u, isFadeIn) * waveHeight);
     }
+    ctx.closePath();
     ctx.fillStyle = fillStyle;
     ctx.fill();
 
     ctx.beginPath();
     for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const gain = isFadeIn
-        ? 0.5 * (1 - Math.cos(Math.PI * t))
-        : 0.5 * (1 - Math.cos(Math.PI * (1 - t)));
-      const x = x0 + (x1 - x0) * t;
-      const y = bottom - gain * waveHeight;
+      const frac = i / steps;
+      const u = u0 + (u1 - u0) * frac;
+      const x = x0 + (x1 - x0) * frac;
+      const y = bottom - raisedCosine(u, isFadeIn) * waveHeight;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
@@ -1181,6 +1212,291 @@ const cutterModule = (() => {
     }
   }
 
+  // ---------- Web Audio Gain Graph (Volume & Smooth Fades) ----------
+
+  function cancelIdleSuspend() {
+    clearTimeout(idleSuspendTimer);
+    idleSuspendTimer = 0;
+  }
+
+  function scheduleIdleSuspend() {
+    cancelIdleSuspend();
+    idleSuspendTimer = setTimeout(() => {
+      idleSuspendTimer = 0;
+      const ac = activeAudioGraph?.audioContext;
+      if (ac?.state === 'running' && (!audio || audio.paused)) {
+        ac.suspend().catch(() => {});
+      }
+    }, IDLE_SUSPEND_MS);
+  }
+
+  function resumeAudioGraph() {
+    cancelIdleSuspend();
+    const ac = activeAudioGraph?.audioContext;
+    if (ac?.state === 'suspended') {
+      ac.resume().catch(() => {});
+    }
+  }
+
+  // resume() without a gesture stalls in WebKit: wait at most START_TIMEOUT_MS and check state.
+  async function startContext(ac) {
+    if (ac.state !== 'running') {
+      await Promise.race([
+        ac.resume().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, START_TIMEOUT_MS))
+      ]);
+    }
+    return ac.state === 'running';
+  }
+
+  function onUserGesture() {
+    if (!audio || !activeAudioGraph) return;
+    resumeAudioGraph();
+    if (audio.paused) {
+      scheduleIdleSuspend();
+    }
+  }
+
+  async function ensureAudioGraphAsync() {
+    const el = audio;
+    if (!el) return null;
+
+    let graph = boundAudioGraphs.get(el);
+    if (!graph || graph.audioContext.state === 'closed') {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+
+      let audioContext;
+      try {
+        audioContext = new AudioCtx();
+      } catch {
+        return null;
+      }
+
+      if (!(await startContext(audioContext))) {
+        // Never bind a media element to a suspended AudioContext.
+        audioContext.close().catch(() => {});
+        return null;
+      }
+
+      if (audio !== el || boundAudioGraphs.has(el) || audioContext.state === 'closed') {
+        audioContext.close().catch(() => {});
+        return boundAudioGraphs.get(el) ?? null;
+      }
+
+      let sourceNode;
+      try {
+        sourceNode = audioContext.createMediaElementSource(el);
+      } catch {
+        audioContext.close().catch(() => {});
+        return null;
+      }
+
+      const fadeGain = audioContext.createGain();
+      const volumeGain = audioContext.createGain();
+      sourceNode.connect(fadeGain);
+      fadeGain.connect(volumeGain);
+      volumeGain.connect(audioContext.destination);
+
+      el.volume = 1;
+      el.muted = false;
+
+      graph = { audioContext, sourceNode, fadeGain, volumeGain };
+      boundAudioGraphs.set(el, graph);
+    }
+
+    activeAudioGraph = graph;
+    applyVolumeGain(true);
+    return graph;
+  }
+
+  function applyVolumeGain(immediate = false) {
+    const target = state.muted ? 0 : clamp(state.baseVolume, 0, 1);
+    const graph = activeAudioGraph;
+    if (graph && graph.audioContext.state !== 'closed') {
+      const now = graph.audioContext.currentTime;
+      if (immediate) {
+        graph.volumeGain.gain.setValueAtTime(target, now);
+      } else {
+        graph.volumeGain.gain.setTargetAtTime(target, now, VOLUME_RAMP_SECONDS);
+      }
+      return;
+    }
+
+    if (audio) {
+      audio.volume = target;
+    }
+  }
+
+  function effectiveCrossfade() {
+    if (state.mode !== 'remove' || state.crossfade <= 0) return 0;
+    const partA = Math.max(0, state.start);
+    const partB = Math.max(0, state.duration - state.end);
+    return (partA > 0 && partB > 0) ? Math.min(state.crossfade, partA, partB) : 0;
+  }
+
+  function scaledFades(outDur) {
+    if (outDur <= 0) return { fi: 0, fo: 0 };
+    let fi = Math.max(0, state.fadeIn);
+    let fo = Math.max(0, state.fadeOut);
+    if (fi + fo > outDur) {
+      const scale = outDur / (fi + fo);
+      fi *= scale;
+      fo *= scale;
+    }
+    return { fi, fo };
+  }
+
+  function outputTimeOf(t) {
+    if (state.mode === 'keep') {
+      return t - state.start;
+    }
+    const cf = effectiveCrossfade();
+    return t < state.start ? t : t - (state.end - state.start) - cf;
+  }
+
+  function computeFadeGainAtOutputTime(outT, outDur, fi, fo) {
+    let gain = 1.0;
+    if (fi > 0.001 && outT >= 0 && outT < fi) {
+      gain *= raisedCosine(outT / fi, true);
+    }
+    const rem = outDur - outT;
+    if (fo > 0.001 && rem >= 0 && rem < fo) {
+      gain *= raisedCosine(1 - rem / fo, false);
+    }
+    return clamp(gain, 0, 1);
+  }
+
+  function buildRaisedCosineCurve(u0, u1, isFadeIn) {
+    const curve = new Float32Array(FADE_CURVE_POINTS);
+    for (let i = 0; i < FADE_CURVE_POINTS; i++) {
+      const u = u0 + ((u1 - u0) * i) / (FADE_CURVE_POINTS - 1);
+      curve[i] = raisedCosine(u, isFadeIn);
+    }
+    return curve;
+  }
+
+  function cancelFadeAutomation(param, now) {
+    if (typeof param.cancelAndHoldAtTime === 'function') {
+      try {
+        param.cancelAndHoldAtTime(now);
+        return;
+      } catch {
+        // Fall through to full cancel if browser rejects cancelAndHoldAtTime.
+      }
+    }
+    param.cancelScheduledValues(0);
+  }
+
+  function scheduleFadeEnvelope(sourceTime) {
+    const graph = activeAudioGraph;
+    if (!graph || graph.audioContext.state === 'closed') {
+      return;
+    }
+
+    const ac = graph.audioContext;
+    const param = graph.fadeGain.gain;
+    const now = ac.currentTime;
+    cancelFadeAutomation(param, now);
+
+    const outDur = computeOutputDuration();
+    if (outDur <= 0) {
+      param.setValueAtTime(1.0, now);
+      return;
+    }
+
+    const { fi, fo } = scaledFades(outDur);
+    const rawOutNow = outputTimeOf(sourceTime);
+    const currentGain = rawOutNow < 0
+      ? 1.0
+      : computeFadeGainAtOutputTime(clamp(rawOutNow, 0, outDur), outDur, fi, fo);
+
+    if (!state.isPlaying) {
+      param.setValueAtTime(currentGain, now);
+      return;
+    }
+
+    let segmentEnd;
+    if (state.mode === 'keep') {
+      segmentEnd = state.end;
+    } else if (sourceTime < state.start) {
+      segmentEnd = state.start;
+    } else {
+      segmentEnd = state.splicePreviewEnd !== null
+        ? Math.min(state.duration, state.splicePreviewEnd)
+        : state.duration;
+    }
+
+    const segLen = Math.max(0, segmentEnd - sourceTime);
+    if (segLen <= 0.001) {
+      param.setValueAtTime(currentGain, now);
+      return;
+    }
+
+    let fadeInSpec = null;
+    if (fi > 0.001 && rawOutNow < fi) {
+      const startOffset = Math.max(0, -rawOutNow);
+      const endOffset = Math.min(segLen, fi - rawOutNow);
+      const dur = endOffset - startOffset;
+      if (dur > 0.001) {
+        fadeInSpec = {
+          u0: clamp((rawOutNow + startOffset) / fi, 0, 1),
+          u1: clamp((rawOutNow + endOffset) / fi, 0, 1),
+          startOffset,
+          dur
+        };
+      }
+    }
+
+    let fadeOutSpec = null;
+    if (fo > 0.001) {
+      const fadeOutStartOut = outDur - fo;
+      let startOffset = Math.max(0, fadeOutStartOut - rawOutNow);
+      if (fadeInSpec) {
+        const fadeInEndOffset = fadeInSpec.startOffset + fadeInSpec.dur;
+        if (startOffset <= fadeInEndOffset) {
+          startOffset = fadeInEndOffset + 0.0005;
+        }
+      }
+      const endOffset = Math.min(segLen, outDur - rawOutNow);
+      const dur = endOffset - startOffset;
+      if (dur > 0.001) {
+        fadeOutSpec = {
+          u0: clamp((rawOutNow + startOffset - fadeOutStartOut) / fo, 0, 1),
+          u1: clamp((rawOutNow + endOffset - fadeOutStartOut) / fo, 0, 1),
+          startOffset,
+          dur
+        };
+      }
+    }
+
+    // Per W3C Web Audio, setValueCurveAtTime throws NotSupportedError if another
+    // event (such as setValueAtTime) occupies [startTime, startTime + duration).
+    // Only anchor now with setValueAtTime when no curve begins immediately at now.
+    const curveStartsAtNow =
+      Boolean(fadeInSpec && fadeInSpec.startOffset === 0)
+      || Boolean(fadeOutSpec && fadeOutSpec.startOffset === 0);
+    if (!curveStartsAtNow) {
+      param.setValueAtTime(currentGain, now);
+    }
+
+    if (fadeInSpec) {
+      param.setValueCurveAtTime(
+        buildRaisedCosineCurve(fadeInSpec.u0, fadeInSpec.u1, true),
+        now + fadeInSpec.startOffset,
+        fadeInSpec.dur
+      );
+    }
+
+    if (fadeOutSpec) {
+      param.setValueCurveAtTime(
+        buildRaisedCosineCurve(fadeOutSpec.u0, fadeOutSpec.u1, false),
+        now + fadeOutSpec.startOffset,
+        fadeOutSpec.dur
+      );
+    }
+  }
+
   // ---------- Playback Engine ----------
 
   function previewPlayhead(sec) {
@@ -1200,11 +1516,14 @@ const cutterModule = (() => {
         // Metadata may still be loading.
       }
     }
+    if (state.isPlaying) {
+      scheduleFadeEnvelope(state.playhead);
+    }
     updateTimecodeOnly();
     requestRedraw();
   }
 
-  function startPlayback() {
+  async function startPlayback() {
     if (!audio || state.duration <= 0) return;
 
     if (window.soundChangerVolume) {
@@ -1218,8 +1537,9 @@ const cutterModule = (() => {
         audio.currentTime = state.start;
       }
     } else {
-      if (state.playhead >= state.start && state.playhead < state.end) {
-        state.playhead = state.end < state.duration - 0.05 ? state.end : 0;
+      const resumeB = state.end + effectiveCrossfade();
+      if (state.playhead >= state.start && state.playhead < resumeB) {
+        state.playhead = resumeB < state.duration - 0.05 ? resumeB : 0;
         audio.currentTime = state.playhead;
       } else if (state.playhead >= state.duration - 0.05) {
         state.playhead = state.start > 0 ? 0 : state.end;
@@ -1227,15 +1547,23 @@ const cutterModule = (() => {
       }
     }
 
-    applyLiveVolume(state.playhead);
+    await ensureAudioGraphAsync();
+    if (!audio) return;
+    resumeAudioGraph();
+
+    applyVolumeGain(true);
+    scheduleFadeEnvelope(state.playhead);
     audio.play().then(() => {
       state.isPlaying = true;
+      resumeAudioGraph();
+      scheduleFadeEnvelope(audio.currentTime);
       updatePlayButton();
       startTransport();
     }).catch((err) => {
       state.isPlaying = false;
       updatePlayButton();
       stopTransport();
+      scheduleIdleSuspend();
       if (err?.name === 'NotAllowedError' && elPlayBtn) {
         elPlayBtn.title = 'Click Play again to allow audio';
       }
@@ -1246,6 +1574,8 @@ const cutterModule = (() => {
     if (audio) audio.pause();
     state.isPlaying = false;
     state.splicePreviewEnd = null;
+    scheduleFadeEnvelope(state.playhead);
+    scheduleIdleSuspend();
     updatePlayButton();
     stopTransport();
     requestRedraw();
@@ -1269,48 +1599,14 @@ const cutterModule = (() => {
       audio.currentTime = state.start;
       startPlayback();
     } else {
+      const cf = effectiveCrossfade();
       const preRoll = Math.max(0, state.start - 2.0);
-      const postEnd = Math.min(state.duration, state.end + 2.5);
+      const postEnd = Math.min(state.duration, state.end + cf + 2.5);
       state.splicePreviewEnd = postEnd;
-      state.playhead = state.start > 0.05 ? preRoll : state.end;
+      state.playhead = state.start > 0 ? preRoll : state.end;
       audio.currentTime = state.playhead;
       startPlayback();
     }
-  }
-
-  function applyLiveVolume(t) {
-    if (!audio) return;
-    const base = state.muted ? 0 : state.baseVolume;
-    let gain = 1.0;
-
-    if (state.mode === 'keep') {
-      const selDur = Math.max(0.01, state.end - state.start);
-      let fi = Math.max(0, state.fadeIn);
-      let fo = Math.max(0, state.fadeOut);
-      if (fi + fo > selDur) {
-        const scale = selDur / (fi + fo);
-        fi *= scale;
-        fo *= scale;
-      }
-      const rel = t - state.start;
-      if (fi > 0.01 && rel >= 0 && rel < fi) {
-        gain *= 0.5 * (1 - Math.cos(Math.PI * (rel / fi)));
-      }
-      const rem = state.end - t;
-      if (fo > 0.01 && rem >= 0 && rem < fo) {
-        gain *= 0.5 * (1 - Math.cos(Math.PI * (rem / fo)));
-      }
-    } else {
-      if (state.fadeIn > 0.01 && t < state.fadeIn) {
-        gain *= 0.5 * (1 - Math.cos(Math.PI * (t / state.fadeIn)));
-      }
-      const rem = state.duration - t;
-      if (state.fadeOut > 0.01 && rem < state.fadeOut) {
-        gain *= 0.5 * (1 - Math.cos(Math.PI * (rem / state.fadeOut)));
-      }
-    }
-
-    audio.volume = clamp(base * gain, 0, 1);
   }
 
   function startTransport() {
@@ -1339,12 +1635,14 @@ const cutterModule = (() => {
     }
 
     let t = audio.currentTime;
+    let jumped = false;
 
     if (state.mode === 'keep') {
       if (t >= state.end) {
         if (state.loop) {
           t = state.start;
           audio.currentTime = t;
+          jumped = true;
         } else {
           state.playhead = state.start;
           audio.currentTime = state.start;
@@ -1354,13 +1652,16 @@ const cutterModule = (() => {
         }
       }
     } else {
-      if (t >= state.start && t < state.end - 0.02) {
-        if (state.end < state.duration - 0.04) {
-          t = state.end;
+      const resumeB = state.end + effectiveCrossfade();
+      if (t >= state.start && t < resumeB - 0.02) {
+        if (resumeB < state.duration - 0.04) {
+          t = resumeB;
           audio.currentTime = t;
+          jumped = true;
         } else if (state.loop) {
           t = state.splicePreviewEnd !== null ? Math.max(0, state.start - 2.0) : 0;
           audio.currentTime = t;
+          jumped = true;
         } else {
           state.playhead = 0;
           audio.currentTime = 0;
@@ -1372,8 +1673,9 @@ const cutterModule = (() => {
 
       if (state.splicePreviewEnd !== null && t >= state.splicePreviewEnd) {
         if (state.loop) {
-          t = state.start > 0.05 ? Math.max(0, state.start - 2.0) : state.end;
+          t = state.start > 0 ? Math.max(0, state.start - 2.0) : state.end;
           audio.currentTime = t;
+          jumped = true;
         } else {
           pausePlayback();
           return;
@@ -1382,7 +1684,9 @@ const cutterModule = (() => {
     }
 
     state.playhead = t;
-    applyLiveVolume(t);
+    if (jumped) {
+      scheduleFadeEnvelope(t);
+    }
   }
 
   function startRafLoop() {
@@ -1460,7 +1764,7 @@ const cutterModule = (() => {
     state.baseVolume = clamp(Number(vol) || 0, 0, 1);
     state.muted = state.baseVolume === 0;
     window.soundChangerVolume?.set(state.baseVolume);
-    applyLiveVolume(state.playhead);
+    applyVolumeGain();
     updateVolumeUi();
   }
 
@@ -1470,7 +1774,7 @@ const cutterModule = (() => {
       state.baseVolume = 0.6;
       window.soundChangerVolume?.set(state.baseVolume);
     }
-    applyLiveVolume(state.playhead);
+    applyVolumeGain();
     updateVolumeUi();
   }
 
@@ -1518,10 +1822,16 @@ const cutterModule = (() => {
   function computeOutputDuration() {
     const sel = Math.max(0, state.end - state.start);
     if (state.mode === 'keep') return sel;
-    const partA = state.start;
+    const partA = Math.max(0, state.start);
     const partB = Math.max(0, state.duration - state.end);
-    const cf = (partA > 0 && partB > 0) ? Math.min(state.crossfade, partA, partB) : 0;
+    const cf = effectiveCrossfade();
     return Math.max(0, partA + partB - cf);
+  }
+
+  function updateCrossfadeHint() {
+    if (elCrossfadeHint) {
+      elCrossfadeHint.hidden = !(state.mode === 'remove' && state.crossfade > 0);
+    }
   }
 
   function syncTimeInput(input, sec) {
@@ -1531,6 +1841,7 @@ const cutterModule = (() => {
 
   function updateReadouts() {
     updateTimecodeOnly();
+    updateCrossfadeHint();
 
     if (elStartInput && document.activeElement !== elStartInput) {
       syncTimeInput(elStartInput, state.start);
@@ -1547,6 +1858,9 @@ const cutterModule = (() => {
   }
 
   function notifyRangeChanged() {
+    if (state.isPlaying && audio) {
+      scheduleFadeEnvelope(audio.currentTime);
+    }
     dotNetRef?.invokeMethodAsync(
       'OnRangeUpdated',
       Math.round(state.start * 1000) / 1000,
@@ -1697,6 +2011,7 @@ const cutterModule = (() => {
     elLoopBtn = document.getElementById('cutterLoopBtn');
     elMuteBtn = document.getElementById('cutterMuteBtn');
     elVolSlider = document.getElementById('cutterVolSlider');
+    elCrossfadeHint = document.getElementById('cutterCrossfadeHint');
 
     if (!audio || !canvas) return;
 
@@ -1736,9 +2051,15 @@ const cutterModule = (() => {
       }
     }, { signal });
 
+    audio.addEventListener('play', () => {
+      resumeAudioGraph();
+    }, { signal });
+
     audio.addEventListener('pause', () => {
       if (state.isPlaying) {
         pausePlayback();
+      } else {
+        scheduleIdleSuspend();
       }
     }, { signal });
 
@@ -1746,13 +2067,21 @@ const cutterModule = (() => {
       if (state.loop) {
         state.playhead = state.mode === 'keep'
           ? state.start
-          : (state.start > 0.05 ? 0 : state.end);
+          : (state.start > 0 ? 0 : state.end);
         audio.currentTime = state.playhead;
-        audio.play().catch(() => {});
+        resumeAudioGraph();
+        scheduleFadeEnvelope(state.playhead);
+        audio.play().then(() => {
+          scheduleFadeEnvelope(audio.currentTime);
+        }).catch(() => {});
       } else {
         pausePlayback();
       }
     }, { signal });
+
+    for (const type of ['click', 'keydown']) {
+      document.addEventListener(type, onUserGesture, { capture: true, passive: true, signal });
+    }
 
     bindTimeInput(elStartInput, 'start');
     bindTimeInput(elEndInput, 'end');
@@ -1777,6 +2106,9 @@ const cutterModule = (() => {
       if (key === 'fadeIn' || key === 'fadeOut' || key === 'crossfade') {
         state[key] = Math.max(0, Number(e.target.value) || 0);
         updateReadouts();
+        if (state.isPlaying && audio) {
+          scheduleFadeEnvelope(audio.currentTime);
+        }
         requestRedraw();
       } else if (e.target === elVolSlider) {
         setVolume(elVolSlider.value);
@@ -1829,7 +2161,7 @@ const cutterModule = (() => {
     if (audio) {
       audio.src = state.audioUrl;
       audio.load();
-      audio.volume = state.muted ? 0 : state.baseVolume;
+      applyVolumeGain(true);
     }
 
     updateVolumeUi();
@@ -1855,6 +2187,9 @@ const cutterModule = (() => {
     if (Number.isFinite(options.crossfade)) state.crossfade = Math.max(0, options.crossfade);
 
     updateReadouts();
+    if (state.isPlaying && audio) {
+      scheduleFadeEnvelope(audio.currentTime);
+    }
     requestRedraw();
   }
 
@@ -1872,9 +2207,18 @@ const cutterModule = (() => {
     peaksToken++;
     peaksAbortController?.abort();
     peaksAbortController = null;
+    cancelIdleSuspend();
     stopTransport();
     cancelPendingRedraw();
-    if (audio) audio.pause();
+    if (audio) {
+      audio.pause();
+      const graph = boundAudioGraphs.get(audio);
+      if (graph) {
+        boundAudioGraphs.delete(audio);
+        graph.audioContext.close().catch(() => {});
+      }
+    }
+    activeAudioGraph = null;
     abortController?.abort();
     abortController = null;
     resizeObserver?.disconnect();
@@ -1914,6 +2258,7 @@ const cutterModule = (() => {
     elLoopBtn = null;
     elMuteBtn = null;
     elVolSlider = null;
+    elCrossfadeHint = null;
     lastCurrentTimeText = '';
     lastTotalTimeText = '';
     state = createDefaultState();

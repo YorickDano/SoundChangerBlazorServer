@@ -212,7 +212,7 @@ public static class AudioProcessor
             }
             else
             {
-                await Task.Run(() => WaveFileWriter.CreateWaveFile16(outputPath, samples), cancellationToken)
+                await Task.Run(() => Pcm16WaveWriter.Write(outputPath, samples), cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -231,30 +231,34 @@ public static class AudioProcessor
         }
     }
 
-    private static ISampleProvider BuildEffectsPipeline(AudioInput reader, AudioEffectsSettings settings)
+    internal static ISampleProvider BuildEffectsPipeline(ISampleProvider source, AudioEffectsSettings settings)
     {
-        var sourceFormat = reader.WaveFormat;
+        var sourceFormat = source.WaveFormat;
+        var samples = source;
 
         // SoundTouch requires 32-bit IEEE float input. AudioInput always supplies it.
         // Callers pass a normalized snapshot from ApplyEffectsAsync, so values are already in range.
-        ISampleProvider samples = new SoundTouchSampleProvider(reader)
+        if (!AudioRanges.IsNeutralFactor(settings.Tempo) || !AudioRanges.IsNeutralFactor(settings.Pitch))
         {
-            Tempo = settings.Tempo,
-            Pitch = settings.Pitch
-        };
+            samples = new SoundTouchSampleProvider(samples)
+            {
+                Tempo = settings.Tempo,
+                Pitch = settings.Pitch
+            };
+        }
 
-        if (Math.Abs(settings.BassGainDb) > 0.05)
+        if (!AudioRanges.IsNeutralBass(settings.BassGainDb))
         {
             samples = new BassBoostSampleProvider(samples, (float)settings.BassGainDb);
         }
 
-        if (Math.Abs(settings.Volume - 1.0) > 0.0001)
+        if (!AudioRanges.IsNeutralFactor(settings.Volume))
         {
             samples = new VolumeSampleProvider(samples) { Volume = (float)settings.Volume };
         }
 
         // Quality below 1.0 lowers the output sample rate, snapped to valid MPEG Layer III rates.
-        if (settings.Quality < 0.999)
+        if (!AudioRanges.IsNeutralQuality(settings.Quality))
         {
             var rawTargetRate = (int)Math.Round(sourceFormat.SampleRate * settings.Quality);
             var targetSampleRate = SnapToMpegSampleRate(rawTargetRate, sourceFormat.SampleRate);
@@ -264,10 +268,8 @@ public static class AudioProcessor
             }
         }
 
-        // Soft-knee limiter keeps high volume/bass exports loud and clean instead of
-        // hard-clipping (approximating the live Web Audio DynamicsCompressor), and
-        // guarantees |x| <= 1 so no separate post-limiter Clamp pass is required.
-        return new LimiterSampleProvider(samples);
+        // Any active stage (SoundTouch/biquad/resampler can overshoot even on cut) -> limiter.
+        return ReferenceEquals(samples, source) ? source : new LimiterSampleProvider(samples);
     }
 
     private static ISampleProvider BuildCutPipeline(AudioInput reader, AudioCutSettings settings)
@@ -277,13 +279,6 @@ public static class AudioProcessor
             reader.TotalTime,
             settings,
             reader.ActualStartOffset);
-
-        // Equal-power crossfade (cos/sin) can boost correlated signals by up to +3 dB;
-        // limit the splice cleanly instead of hard-clipping.
-        if (settings.Mode == AudioCutMode.RemoveSelection && settings.CrossfadeSeconds > 0)
-        {
-            return new LimiterSampleProvider(samples);
-        }
 
         return new ClampingSampleProvider(samples);
     }

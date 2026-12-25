@@ -45,17 +45,173 @@ public class LimiterSampleProviderTests
         var input = new float[totalFrames];
         for (var i = 0; i < totalFrames; i++)
         {
-            input[i] = 0.25f * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
+            input[i] = 0.85f * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
         }
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
         var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
 
         Assert.Equal(input.Length, output.Length);
+        Assert.Equal(input, output);
+    }
 
-        var peakIn = input.Max(MathF.Abs);
-        var peakOut = output.Max(MathF.Abs);
-        Assert.InRange(peakOut, peakIn - 0.001f, peakIn + 0.001f);
+    [Fact]
+    public void Read_BelowThreshold_IsBitExact()
+    {
+        const int sampleRate = 48_000;
+        const int totalFrames = 8192;
+        var peakScale = MathF.Pow(10f, -1.1f / 20f);
+        var rng = new Random(42);
+        var input = new float[totalFrames * 2];
+        for (var i = 0; i < input.Length; i++)
+        {
+            input[i] = (float)((rng.NextDouble() * 2.0 - 1.0) * peakScale);
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
+        var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
+        var output = ReadAll(limiter);
+
+        Assert.Equal(input.Length, output.Length);
+        Assert.Equal(0, limiter.SafetyClampCount);
+        for (var i = 0; i < input.Length; i++)
+        {
+            Assert.Equal(input[i], output[i]);
+        }
+    }
+
+    [Theory]
+    [InlineData(-0.5)]
+    [InlineData(0.0)]
+    public void StaticCurve_MatchesSpecWithin0_1Db(double inputDbfs)
+    {
+        const int sampleRate = 48_000;
+        const double freqHz = 1000.0;
+        const int totalFrames = sampleRate / 2; // 0.5 s
+        var amplitude = (float)Math.Pow(10.0, inputDbfs / 20.0);
+        var input = new float[totalFrames];
+        for (var i = 0; i < totalFrames; i++)
+        {
+            input[i] = amplitude * MathF.Sin((float)(2.0 * Math.PI * freqHz * i / sampleRate));
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
+        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+
+        // Inspect steady-state region (skip first/last 50 ms).
+        var steadyStart = sampleRate / 20;
+        var steadyEnd = totalFrames - steadyStart;
+        var outputPeak = 0f;
+        for (var i = steadyStart; i < steadyEnd; i++)
+        {
+            outputPeak = MathF.Max(outputPeak, MathF.Abs(output[i]));
+        }
+
+        var outputDbfs = 20.0 * Math.Log10(outputPeak);
+        const double threshold = -1.0;
+        const double knee = 6.0;
+        const double slope = 1.0 - (1.0 / 12.0);
+        var expectedGr = slope * Math.Pow(inputDbfs - threshold, 2.0) / (2.0 * knee);
+        var expectedOutputDbfs = inputDbfs - expectedGr;
+
+        Assert.InRange(outputDbfs, expectedOutputDbfs - 0.1, expectedOutputDbfs + 0.1);
+    }
+
+    [Theory]
+    [InlineData(44_100, 1, false)]
+    [InlineData(44_100, 2, false)]
+    [InlineData(48_000, 1, false)]
+    [InlineData(48_000, 2, false)]
+    [InlineData(44_100, 1, true)]
+    [InlineData(44_100, 2, true)]
+    [InlineData(48_000, 1, true)]
+    [InlineData(48_000, 2, true)]
+    public void Step_Minus40To20Dbfs_NeverExceedsCeiling_NoSafetyClamp(int sampleRate, int channels, bool whiteNoise)
+    {
+        var stepFrame = sampleRate / 10; // 100 ms quiet -> 200 ms hot
+        var totalFrames = sampleRate * 3 / 10;
+        var quietAmp = MathF.Pow(10f, -40f / 20f);
+        var hotAmp = MathF.Pow(10f, 20f / 20f); // 10.0x (+20 dBFS)
+        var input = new float[totalFrames * channels];
+        var rng = new Random(999);
+
+        for (var f = 0; f < totalFrames; f++)
+        {
+            var amp = f < stepFrame ? quietAmp : hotAmp;
+            var sine = MathF.Sin(2f * MathF.PI * 1000f * f / sampleRate);
+            for (var ch = 0; ch < channels; ch++)
+            {
+                var sample = whiteNoise ? (float)(rng.NextDouble() * 2.0 - 1.0) : sine;
+                input[f * channels + ch] = amp * sample;
+            }
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
+        var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
+        var output = ReadAll(limiter);
+
+        Assert.Equal(input.Length, output.Length);
+        Assert.Equal(0, limiter.SafetyClampCount);
+        Assert.All(output, sample => Assert.InRange(sample, -1.0f, 1.0f));
+    }
+
+    [Fact]
+    public void Volume4_NoFlatTops()
+    {
+        const int sampleRate = 48_000;
+        const int totalFrames = sampleRate / 2;
+        var amp = MathF.Pow(10f, 12f / 20f); // +12 dBFS (~Volume 4)
+        var input = new float[totalFrames];
+        for (var i = 0; i < totalFrames; i++)
+        {
+            input[i] = amp * MathF.Sin(2f * MathF.PI * 1000f * i / sampleRate);
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
+        var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
+        var output = ReadAll(limiter);
+
+        Assert.Equal(0, limiter.SafetyClampCount);
+        AudioAssertions.AssertNoFlatTopRuns(output);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(17)]
+    [InlineData(100)]
+    public void Read_TrackShorterThanLookahead_FlushesExactLengthWithoutClipping(int frameCount)
+    {
+        const int sampleRate = 48_000; // lookahead = 240 frames
+        var input = new float[frameCount * 2];
+        for (var i = 0; i < frameCount; i++)
+        {
+            input[i * 2] = 4.0f * MathF.Sin(2f * MathF.PI * 1000f * i / sampleRate);
+            input[i * 2 + 1] = -3.0f * MathF.Cos(2f * MathF.PI * 1000f * i / sampleRate);
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
+        var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
+        var output = ReadAll(limiter);
+
+        Assert.Equal(input.Length, output.Length);
+        Assert.Equal(0, limiter.SafetyClampCount);
+        Assert.All(output, sample => Assert.InRange(sample, -1.0f, 1.0f));
+
+        // Verify identical flush under odd 3-sample source chunks and small 6-sample (3-frame) reads.
+        var chunkedLimiter = new LimiterSampleProvider(new ChunkedSampleProvider(input, format, maxSamplesPerRead: 3));
+        var chunkedOutput = new List<float>();
+        var smallBuf = new float[6];
+        int read;
+        while ((read = chunkedLimiter.Read(smallBuf.AsSpan())) > 0)
+        {
+            for (var i = 0; i < read; i++)
+            {
+                chunkedOutput.Add(smallBuf[i]);
+            }
+        }
+
+        Assert.Equal(0, chunkedLimiter.SafetyClampCount);
+        Assert.Equal(output, chunkedOutput);
     }
 
     [Fact]

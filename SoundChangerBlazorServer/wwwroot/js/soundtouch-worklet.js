@@ -27,8 +27,10 @@
  *   unused rate/tempo/pitchSemitones AudioParams (only `pitch` is exposed).
  * - Configures Stretch with the AudioWorkletGlobalScope `sampleRate`.
  * - Pre-allocates `_samples` and `_processedSamples` to avoid per-quantum GC.
- * - Clears `midBuffer` cleanly on reset (`port.postMessage('reset')`) and
- *   flushes all three internal FIFO buffers on seek/reconnect.
+ * - Clears `midBuffer` and resets `RateTransposer` state on `port.postMessage('reset')`.
+ * - Eliminates per-quantum subarray allocations, uses geometric FIFO growth,
+ *   fixes `-Infinity` correlation seed, declares `k-rate` pitch automation,
+ *   and removes the dead `createBuffers` branch.
  * - Zero-fills underruns and clamps NaN output samples to 0.
  */
 
@@ -78,7 +80,10 @@ class FifoSampleBuffer {
     const numSamples = numFrames * 2;
     this.ensureCapacity(numFrames + this._frameCount);
     const destOffset = this.endIndex;
-    this._vector.set(samples.subarray(sourceOffset, sourceOffset + numSamples), destOffset);
+    const dest = this._vector;
+    for (let i = 0; i < numSamples; i += 1) {
+      dest[destOffset + i] = samples[sourceOffset + i];
+    }
     this._frameCount += numFrames;
   }
 
@@ -100,15 +105,24 @@ class FifoSampleBuffer {
   receiveSamples(output, numFrames = 0) {
     const numSamples = numFrames * 2;
     const sourceOffset = this.startIndex;
-    output.set(this._vector.subarray(sourceOffset, sourceOffset + numSamples));
+    const src = this._vector;
+    for (let i = 0; i < numSamples; i += 1) {
+      output[i] = src[sourceOffset + i];
+    }
     this.receive(numFrames);
   }
 
   ensureCapacity(numFrames = 0) {
-    const minLength = parseInt(numFrames * 2, 10);
+    const minLength = (numFrames * 2) | 0;
     if (this._vector.length < minLength) {
-      const newVector = new Float32Array(minLength);
-      newVector.set(this._vector.subarray(this.startIndex, this.endIndex));
+      const nextLength = Math.max(minLength, this._vector.length * 2);
+      const newVector = new Float32Array(nextLength);
+      const src = this._vector;
+      const start = this.startIndex;
+      const count = this.endIndex - start;
+      for (let i = 0; i < count; i += 1) {
+        newVector[i] = src[start + i];
+      }
       this._vector = newVector;
       this._position = 0;
     } else {
@@ -122,21 +136,16 @@ class FifoSampleBuffer {
 
   rewind() {
     if (this._position > 0) {
-      this._vector.set(this._vector.subarray(this.startIndex, this.endIndex));
+      this._vector.copyWithin(0, this.startIndex, this.endIndex);
       this._position = 0;
     }
   }
 }
 
 class AbstractFifoSamplePipe {
-  constructor(createBuffers) {
-    if (createBuffers) {
-      this._inputBuffer = new FifoSampleBuffer();
-      this._outputBuffer = new FifoSampleBuffer();
-    } else {
-      this._inputBuffer = null;
-      this._outputBuffer = null;
-    }
+  constructor() {
+    this._inputBuffer = null;
+    this._outputBuffer = null;
   }
 
   get inputBuffer() {
@@ -162,8 +171,8 @@ class AbstractFifoSamplePipe {
 }
 
 class RateTransposer extends AbstractFifoSamplePipe {
-  constructor(createBuffers) {
-    super(createBuffers);
+  constructor() {
+    super();
     this.reset();
     this._rate = 1;
   }
@@ -180,7 +189,10 @@ class RateTransposer extends AbstractFifoSamplePipe {
 
   process() {
     const numFrames = this._inputBuffer.frameCount;
-    this._outputBuffer.ensureAdditionalCapacity(numFrames / this._rate + 1);
+    if (numFrames === 0) {
+      return;
+    }
+    this._outputBuffer.ensureAdditionalCapacity(((numFrames / this._rate) | 0) + 2);
     const numFramesOutput = this.transpose(numFrames);
     this._inputBuffer.receive();
     this._outputBuffer.put(numFramesOutput);
@@ -252,8 +264,8 @@ const AUTOSEEK_K = (AUTOSEEK_AT_MAX - AUTOSEEK_AT_MIN) / (AUTOSEQ_TEMPO_TOP - AU
 const AUTOSEEK_C = AUTOSEEK_AT_MIN - AUTOSEEK_K * AUTOSEQ_TEMPO_LOW;
 
 class Stretch extends AbstractFifoSamplePipe {
-  constructor(createBuffers) {
-    super(createBuffers);
+  constructor() {
+    super();
     this.midBuffer = null;
     this.overlapLength = 0;
     this.autoSeqSetting = true;
@@ -337,18 +349,28 @@ class Stretch extends AbstractFifoSamplePipe {
 
   seekBestOverlapPositionStereoQuick() {
     this.preCalculateCorrelationReferenceStereo();
-    let bestCorrelation = Number.MIN_VALUE;
+    let bestCorrelation = -Infinity;
     let bestOffset = 0;
     let correlationOffset = 0;
+    const mixing = this._inputBuffer.vector;
+    const baseStart = this._inputBuffer.startIndex;
+    const compare = this.refMidBuffer;
+    const calcLength = 2 * this.overlapLength;
 
     for (let scanCount = 0; scanCount < 4; scanCount += 1) {
+      const offsets = SCAN_OFFSETS[scanCount];
       let j = 0;
-      while (SCAN_OFFSETS[scanCount][j]) {
-        const tempOffset = correlationOffset + SCAN_OFFSETS[scanCount][j];
+      while (offsets[j]) {
+        const tempOffset = correlationOffset + offsets[j];
         if (tempOffset >= this.seekLength) {
           break;
         }
-        const correlation = this.calculateCrossCorrelationStereo(2 * tempOffset, this.refMidBuffer);
+        const mixingPosition = baseStart + 2 * tempOffset;
+        let correlation = 0;
+        for (let i = 2; i < calcLength; i += 2) {
+          const mixingOffset = i + mixingPosition;
+          correlation += mixing[mixingOffset] * compare[i] + mixing[mixingOffset + 1] * compare[i + 1];
+        }
         if (correlation > bestCorrelation) {
           bestCorrelation = correlation;
           bestOffset = tempOffset;
@@ -368,20 +390,6 @@ class Stretch extends AbstractFifoSamplePipe {
       this.refMidBuffer[context] = this.midBuffer[context] * temp;
       this.refMidBuffer[context + 1] = this.midBuffer[context + 1] * temp;
     }
-  }
-
-  calculateCrossCorrelationStereo(mixingPosition, compare) {
-    const mixing = this._inputBuffer.vector;
-    mixingPosition += this._inputBuffer.startIndex;
-    let correlation = 0;
-    const calcLength = 2 * this.overlapLength;
-
-    for (let i = 2; i < calcLength; i += 2) {
-      const mixingOffset = i + mixingPosition;
-      correlation += mixing[mixingOffset] * compare[i] + mixing[mixingOffset + 1] * compare[i + 1];
-    }
-
-    return correlation;
   }
 
   overlapStereo(inputPosition) {
@@ -423,7 +431,11 @@ class Stretch extends AbstractFifoSamplePipe {
       }
 
       const start = this._inputBuffer.startIndex + 2 * (offset + this.seekWindowLength - this.overlapLength);
-      this.midBuffer.set(this._inputBuffer.vector.subarray(start, start + 2 * this.overlapLength));
+      const copyLen = 2 * this.overlapLength;
+      const src = this._inputBuffer.vector;
+      for (let i = 0; i < copyLen; i += 1) {
+        this.midBuffer[i] = src[start + i];
+      }
       this.skipFract += this.nominalSkip;
       const overlapSkip = Math.floor(this.skipFract);
       this.skipFract -= overlapSkip;
@@ -432,12 +444,12 @@ class Stretch extends AbstractFifoSamplePipe {
   }
 }
 
-const testFloatEqual = (a, b) => (a > b ? a - b : b - a) > 1e-10;
+const differs = (a, b) => (a > b ? a - b : b - a) > 1e-10;
 
 class SoundTouch {
   constructor() {
-    this.transposer = new RateTransposer(false);
-    this.stretch = new Stretch(false);
+    this.transposer = new RateTransposer();
+    this.stretch = new Stretch();
     this._inputBuffer = new FifoSampleBuffer();
     this._intermediateBuffer = new FifoSampleBuffer();
     this._outputBuffer = new FifoSampleBuffer();
@@ -449,6 +461,7 @@ class SoundTouch {
 
   clear() {
     this.transposer.clear();
+    this.transposer.reset();
     this.stretch.clear();
     this._inputBuffer.clear();
     this._intermediateBuffer.clear();
@@ -456,6 +469,9 @@ class SoundTouch {
   }
 
   set pitch(pitch) {
+    if (pitch === this.virtualPitch) {
+      return;
+    }
     this.virtualPitch = pitch;
     this.calculateEffectiveRateAndTempo();
   }
@@ -474,10 +490,10 @@ class SoundTouch {
     this._tempo = 1.0 / this.virtualPitch;
     this._rate = this.virtualPitch;
 
-    if (testFloatEqual(this._tempo, previousTempo)) {
+    if (differs(this._tempo, previousTempo)) {
       this.stretch.tempo = this._tempo;
     }
-    if (testFloatEqual(this._rate, previousRate)) {
+    if (differs(this._rate, previousRate)) {
       this.transposer.rate = this._rate;
     }
 
@@ -514,7 +530,8 @@ class SoundTouchWorklet extends AudioWorkletProcessor {
         name: 'pitch',
         defaultValue: 1.0,
         minValue: 0.25,
-        maxValue: 4.0
+        maxValue: 4.0,
+        automationRate: 'k-rate'
       }
     ];
   }
@@ -525,6 +542,7 @@ class SoundTouchWorklet extends AudioWorkletProcessor {
     this._samples = new Float32Array(this.bufferSize * 2);
     this._processedSamples = new Float32Array(this.bufferSize * 2);
     this._pipe = new SoundTouch();
+    this._lastPitch = 1.0;
     this.port.onmessage = (e) => {
       if (e.data === 'reset') {
         this._pipe.clear();
@@ -554,8 +572,12 @@ class SoundTouchWorklet extends AudioWorkletProcessor {
       this._processedSamples = new Float32Array(requiredLength);
     }
 
-    const pitch = parameters.pitch[0] ?? 1.0;
-    this._pipe.pitch = pitch;
+    const pitchArr = parameters.pitch;
+    const pitch = pitchArr.length > 0 ? pitchArr[0] : 1.0;
+    if (pitch !== this._lastPitch) {
+      this._lastPitch = pitch;
+      this._pipe.pitch = pitch;
+    }
 
     const samples = this._samples;
     for (let i = 0; i < leftInput.length; i += 1) {
@@ -578,8 +600,9 @@ class SoundTouchWorklet extends AudioWorkletProcessor {
     for (let i = 0; i < leftInput.length; i += 1) {
       const l = processedSamples[i * 2];
       const r = processedSamples[i * 2 + 1];
-      leftOutput[i] = Number.isNaN(l) || Number.isNaN(r) ? 0 : l;
-      rightOutput[i] = Number.isNaN(l) || Number.isNaN(r) ? 0 : r;
+      const invalid = l !== l || r !== r;
+      leftOutput[i] = invalid ? 0 : l;
+      rightOutput[i] = invalid ? 0 : r;
     }
 
     return true;

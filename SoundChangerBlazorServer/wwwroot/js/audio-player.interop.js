@@ -195,10 +195,45 @@
     renderProgress(view, view.audio.currentTime, duration);
   }
 
+  function getMonitor(audio) {
+    const monitor = window.soundChangerMonitor;
+    return monitor && monitor.element === audio ? monitor : null;
+  }
+
+  function getAudioVolumeState(view) {
+    const monitor = getMonitor(view.audio);
+    if (monitor) {
+      const state = monitor.getVolume();
+      return {
+        volume: clamp(Number(state?.volume ?? DEFAULT_VOLUME), 0, 1),
+        muted: Boolean(state?.muted)
+      };
+    }
+
+    return {
+      volume: clamp(view.audio.volume, 0, 1),
+      muted: Boolean(view.audio.muted)
+    };
+  }
+
+  function setAudioVolumeState(view, volume, muted) {
+    const nextVol = clamp(volume, 0, 1);
+    const nextMuted = Boolean(muted);
+    const monitor = getMonitor(view.audio);
+    if (monitor) {
+      monitor.setVolume(nextVol, nextMuted);
+      return;
+    }
+
+    view.audio.volume = nextVol;
+    view.audio.muted = nextMuted;
+  }
+
   function updateVolumeUI(view) {
-    const effectiveVolume = view.audio.muted ? 0 : clamp(view.audio.volume, 0, 1);
-    if (!view.audio.muted && view.audio.volume > 0.01) {
-      view.lastNonZeroVolume = view.audio.volume;
+    const { volume, muted } = getAudioVolumeState(view);
+    const effectiveVolume = muted ? 0 : volume;
+    if (!muted && volume > 0.01) {
+      view.lastNonZeroVolume = volume;
     }
 
     let level = 'high';
@@ -307,7 +342,8 @@
 
     if (target === view.playBtn) {
       if (view.audio.paused || view.audio.ended) {
-        view.audio.volume = readStoredVolume();
+        const current = getAudioVolumeState(view);
+        setAudioVolumeState(view, readStoredVolume(), current.muted);
         updateVolumeUI(view);
         const promise = view.audio.play();
         if (promise && typeof promise.catch === 'function') {
@@ -322,13 +358,14 @@
     }
 
     if (target === view.muteBtn) {
-      if (view.audio.muted || view.audio.volume <= 0.001) {
-        view.audio.muted = false;
-        view.audio.volume = clamp(view.lastNonZeroVolume || readStoredVolume() || DEFAULT_VOLUME, 0.05, 1);
-        writeStoredVolume(view.audio.volume);
+      const current = getAudioVolumeState(view);
+      if (current.muted || current.volume <= 0.001) {
+        const restored = clamp(view.lastNonZeroVolume || readStoredVolume() || DEFAULT_VOLUME, 0.05, 1);
+        setAudioVolumeState(view, restored, false);
+        writeStoredVolume(restored);
       } else {
-        view.lastNonZeroVolume = view.audio.volume;
-        view.audio.muted = true;
+        view.lastNonZeroVolume = current.volume;
+        setAudioVolumeState(view, current.volume, true);
       }
       updateVolumeUI(view);
     }
@@ -464,8 +501,7 @@
     }
 
     const nextVol = clamp(Number(volEl.value), 0, 1);
-    view.audio.volume = nextVol;
-    view.audio.muted = nextVol <= 0.001;
+    setAudioVolumeState(view, nextVol, nextVol <= 0.001);
     if (nextVol > 0.01) {
       view.lastNonZeroVolume = nextVol;
     }
@@ -504,7 +540,8 @@
   }
 
   onAudioEvent('loadstart', (view) => {
-    view.audio.volume = readStoredVolume();
+    const current = getAudioVolumeState(view);
+    setAudioVolumeState(view, readStoredVolume(), current.muted);
     updateVolumeUI(view);
     updatePlayState(view);
     updateMetadataUI(view);

@@ -2,16 +2,22 @@
 // SoundChanger Real-Time Audio Interop (ES Module)
 // =============
 // Lazy-loaded by StudioPlayerDock. Defers creating AudioContext and loading
-// soundtouch-worklet.js until Live Preview is actually enabled, bypasses the
-// worklet node when pitch is 1.0x, and caches per-element Web Audio graphs in
-// a WeakMap so re-attaching the same <audio> element never throws InvalidStateError
-// or strands the element muted.
+// worklets until Live Preview is enabled, bypasses all DSP nodes cleanly when
+// Live Preview is OFF, runs user monitor volume after the limiter, and caches
+// per-element Web Audio graphs in a WeakMap so re-attaching the same <audio>
+// element never throws InvalidStateError or strands the element muted.
 
-const WORKLET_URL = new URL('./soundtouch-worklet.js', import.meta.url).href;
+const SOUNDTOUCH_WORKLET_URL = new URL('./soundtouch-worklet.js', import.meta.url).href;
+const LIMITER_WORKLET_URL = new URL('./limiter-worklet.js', import.meta.url).href;
 const RAMP_TIME_SECONDS = 0.015;
 const IDLE_SUSPEND_MS = 1500;
 const START_TIMEOUT_MS = 250;
 const LIVE_KEYS = ['tempo', 'pitch', 'volume', 'bassGainDb'];
+
+// Pre-worklet 4th-order Butterworth anti-aliasing low-pass Q values (pitch > 1)
+// converted to Web Audio dB scale (lowpass Q is resonance in dB: 20 * log10(Q_linear)).
+const BUTTERWORTH_Q1_DB = 20 * Math.log10(0.5411961);
+const BUTTERWORTH_Q2_DB = 20 * Math.log10(1.3065630);
 
 // Web Audio forbids calling createMediaElementSource twice on the same element,
 // and permanently routes that element through its first MediaElementAudioSourceNode.
@@ -23,6 +29,8 @@ let connectedElement;
 let activeGraph;
 let idleTimer = 0;
 let warnedUnavailable = false;
+let monitorVolume = 0.6;
+let monitorMuted = false;
 
 function cancelIdleSuspend() {
   clearTimeout(idleTimer);
@@ -76,31 +84,71 @@ function onUserGesture() {
   }
 }
 
+// Ranges supplied by C# AudioRanges via attach(..., ranges) — no hardcoded copies.
+let bounds = null;
+
 let latestState = {
   enabled: false,
   tempo: 1.0,
   pitch: 1.0,
   volume: 1.0,
-  bassGainDb: 0.0,
-  minPreviewFactor: 0.25
+  bassGainDb: 0.0
 };
 let lastServerState = null;
 
+function finiteOr(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 function clamp(value, min, max, fallback) {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, Math.min(max, value))
-    : fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  let v = value;
+  if (typeof min === 'number' && Number.isFinite(min) && v < min) {
+    v = min;
+  }
+  if (typeof max === 'number' && Number.isFinite(max) && v > max) {
+    v = max;
+  }
+  return v;
+}
+
+function setBounds(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return;
+  }
+
+  bounds = {
+    minPreviewFactor: finiteOr(raw.minPreviewFactor, bounds?.minPreviewFactor),
+    minTempo: finiteOr(raw.minTempo, bounds?.minTempo),
+    maxTempo: finiteOr(raw.maxTempo, bounds?.maxTempo),
+    minPitch: finiteOr(raw.minPitch, bounds?.minPitch),
+    maxPitch: finiteOr(raw.maxPitch, bounds?.maxPitch),
+    maxVolume: finiteOr(raw.maxVolume, bounds?.maxVolume),
+    maxBassDb: finiteOr(raw.maxBassDb, bounds?.maxBassDb)
+  };
 }
 
 function normalizeState(state) {
-  const minFactor = clamp(state?.minPreviewFactor, 0.1, 1.0, 0.25);
+  const minTempo = bounds
+    ? Math.max(bounds.minTempo, bounds.minPreviewFactor)
+    : undefined;
+  const minPitch = bounds
+    ? Math.max(bounds.minPitch, bounds.minPreviewFactor)
+    : undefined;
+  const maxBassDb = bounds?.maxBassDb;
   return {
     enabled: state?.enabled === true,
-    tempo: clamp(state?.tempo, minFactor, 2.0, 1.0),
-    pitch: clamp(state?.pitch, minFactor, 2.0, 1.0),
-    volume: clamp(state?.volume, 0.0, 10.0, 1.0),
-    bassGainDb: clamp(state?.bassGainDb, -10.0, 10.0, 0.0),
-    minPreviewFactor: minFactor
+    tempo: clamp(state?.tempo, minTempo, bounds?.maxTempo, 1.0),
+    pitch: clamp(state?.pitch, minPitch, bounds?.maxPitch, 1.0),
+    volume: clamp(state?.volume, 0.0, bounds?.maxVolume, 1.0),
+    bassGainDb: clamp(
+      state?.bassGainDb,
+      typeof maxBassDb === 'number' ? -maxBassDb : undefined,
+      maxBassDb,
+      0.0
+    )
   };
 }
 
@@ -114,7 +162,7 @@ function mergeServerState(raw) {
     return next;
   }
 
-  const merged = { ...latestState, enabled: next.enabled, minPreviewFactor: next.minPreviewFactor };
+  const merged = { ...latestState, enabled: next.enabled };
   for (const key of LIVE_KEYS) {
     if (next[key] !== prev[key]) {
       merged[key] = next[key];
@@ -137,45 +185,150 @@ function onLiveInput(e) {
   }
 }
 
+function applyMonitorGain(graph, immediate = false) {
+  if (!graph?.monitorGain || !graph.audioContext || graph.audioContext.state === 'closed') {
+    return;
+  }
+
+  const target = monitorMuted ? 0 : clamp(monitorVolume, 0, 1, 0.6);
+  const now = graph.audioContext.currentTime;
+  if (immediate) {
+    graph.monitorGain.gain.setValueAtTime(target, now);
+  } else {
+    graph.monitorGain.gain.setTargetAtTime(target, now, RAMP_TIME_SECONDS);
+  }
+}
+
+function registerMonitorHook(audioElement, graph) {
+  const stored = window.soundChangerVolume?.get();
+  monitorVolume = clamp(
+    typeof stored === 'number' ? stored : audioElement.volume,
+    0,
+    1,
+    0.6
+  );
+  monitorMuted = Boolean(audioElement.muted) || monitorVolume <= 0.001;
+
+  window.soundChangerMonitor = {
+    element: audioElement,
+    setVolume(volume, muted) {
+      monitorVolume = clamp(volume, 0, 1, monitorVolume);
+      monitorMuted = Boolean(muted);
+      // Keep the media element at unity so the limiter always sees full-scale signal.
+      if (audioElement.volume !== 1) {
+        audioElement.volume = 1;
+      }
+      if (audioElement.muted) {
+        audioElement.muted = false;
+      }
+      applyMonitorGain(graph);
+    },
+    getVolume() {
+      return { volume: monitorVolume, muted: monitorMuted };
+    }
+  };
+
+  audioElement.volume = 1;
+  audioElement.muted = false;
+  applyMonitorGain(graph, true);
+}
+
+function unregisterMonitorHook(audioElement, graph, restoreElementVolume) {
+  if (window.soundChangerMonitor?.element === audioElement) {
+    delete window.soundChangerMonitor;
+  }
+
+  if (restoreElementVolume && audioElement) {
+    if (graph?.monitorGain && graph.audioContext && graph.audioContext.state !== 'closed') {
+      graph.monitorGain.gain.setValueAtTime(1.0, graph.audioContext.currentTime);
+    }
+    audioElement.volume = clamp(monitorVolume, 0, 1, 0.6);
+    audioElement.muted = Boolean(monitorMuted);
+  }
+}
+
 function resetWorkletBuffers(graph) {
   try {
     graph?.soundTouchNode?.port?.postMessage('reset');
   } catch {
     // Ignore port messaging errors on torn-down nodes.
   }
+  try {
+    graph?.limiterNode?.port?.postMessage('reset');
+  } catch {
+    // Ignore port messaging errors on torn-down nodes.
+  }
 }
 
-function updateGraphRouting(graph, shouldUseWorklet) {
-  if (!graph || !graph.sourceNode || !graph.bassFilter) {
-    return;
-  }
-
-  const routeWorklet = Boolean(graph.soundTouchNode && shouldUseWorklet);
-  if (routeWorklet === graph.soundTouchRouted) {
-    return;
-  }
-
+function disconnectSafe(node) {
   try {
-    graph.sourceNode.disconnect();
-    graph.soundTouchNode?.disconnect();
+    node?.disconnect();
   } catch {
     // Ignore disconnect errors while re-routing.
   }
+}
 
-  if (routeWorklet) {
-    resetWorkletBuffers(graph);
-    graph.sourceNode.connect(graph.soundTouchNode);
-    graph.soundTouchNode.connect(graph.bassFilter);
-    graph.soundTouchRouted = true;
-  } else {
-    graph.sourceNode.connect(graph.bassFilter);
-    graph.soundTouchRouted = false;
+// Routes one of three clean topologies:
+// - 'bypass':  source -> monitorGain -> destination (OFF: zero DSP nodes in path)
+// - 'direct':  source -> bassFilter -> gainNode -> limiterNode -> monitorGain -> destination
+// - 'worklet': source -> aaFilter1 -> aaFilter2 -> soundTouchNode -> bassFilter -> gainNode -> limiterNode -> monitorGain -> destination
+function updateGraphRouting(graph, previewEnabled, shouldUseWorklet) {
+  if (!graph || !graph.sourceNode || !graph.monitorGain) {
+    return;
   }
+
+  const nextMode = !previewEnabled
+    ? 'bypass'
+    : (graph.soundTouchNode && shouldUseWorklet ? 'worklet' : 'direct');
+
+  if (nextMode === graph.routingMode) {
+    return;
+  }
+
+  const prevMode = graph.routingMode;
+
+  disconnectSafe(graph.sourceNode);
+  disconnectSafe(graph.aaFilter1);
+  disconnectSafe(graph.aaFilter2);
+  disconnectSafe(graph.soundTouchNode);
+  disconnectSafe(graph.bassFilter);
+  disconnectSafe(graph.gainNode);
+  disconnectSafe(graph.limiterNode);
+
+  if (nextMode === 'bypass') {
+    graph.sourceNode.connect(graph.monitorGain);
+  } else {
+    if (prevMode === 'bypass') {
+      resetWorkletBuffers(graph);
+    }
+
+    if (nextMode === 'worklet') {
+      if (prevMode !== 'bypass') {
+        try {
+          graph.soundTouchNode?.port?.postMessage('reset');
+        } catch {
+          // Ignore port errors.
+        }
+      }
+      graph.sourceNode.connect(graph.aaFilter1);
+      graph.aaFilter1.connect(graph.aaFilter2);
+      graph.aaFilter2.connect(graph.soundTouchNode);
+      graph.soundTouchNode.connect(graph.bassFilter);
+    } else {
+      graph.sourceNode.connect(graph.bassFilter);
+    }
+
+    graph.bassFilter.connect(graph.gainNode);
+    graph.gainNode.connect(graph.limiterNode);
+    graph.limiterNode.connect(graph.monitorGain);
+  }
+
+  graph.routingMode = nextMode;
 }
 
 function applyGraphValues(graph, tempo, pitch, volume, bassDb, element, previewEnabled) {
   if (element) {
-    element.playbackRate = tempo;
+    element.playbackRate = previewEnabled ? tempo : 1.0;
     if ('preservesPitch' in element) {
       element.preservesPitch = true;
     }
@@ -201,9 +354,22 @@ function applyGraphValues(graph, tempo, pitch, volume, bassDb, element, previewE
   // Keep the worklet routed for the remainder of the preview session once pitch
   // shift has been activated to avoid a ~100 ms discontinuity when crossing 1.00x.
   const shouldUseWorklet = previewEnabled && (needsPitchShift || graph.pitchShiftActivated);
-  updateGraphRouting(graph, shouldUseWorklet);
+  updateGraphRouting(graph, previewEnabled, shouldUseWorklet);
+
+  // When OFF, leave bass/gain AudioParams intact; nodes are disconnected in bypass mode.
+  if (!previewEnabled) {
+    return;
+  }
 
   const now = graph.audioContext.currentTime;
+  const sr = graph.audioContext.sampleRate || 48000;
+  const nyquistLimit = 0.5 * sr - 1;
+  const aaCutoff = pitch > 1.0
+    ? Math.min((0.45 * sr) / pitch, nyquistLimit)
+    : nyquistLimit;
+
+  graph.aaFilter1.frequency.setTargetAtTime(aaCutoff, now, RAMP_TIME_SECONDS);
+  graph.aaFilter2.frequency.setTargetAtTime(aaCutoff, now, RAMP_TIME_SECONDS);
 
   const pitchParam = graph.soundTouchNode?.parameters?.get('pitch');
   if (pitchParam) {
@@ -242,7 +408,7 @@ async function ensureWorkletLoaded(graph, signal) {
   graph.workletLoading = true;
   try {
     if (!graph.workletModuleLoaded) {
-      await graph.audioContext.audioWorklet.addModule(WORKLET_URL);
+      await graph.audioContext.audioWorklet.addModule(SOUNDTOUCH_WORKLET_URL);
       graph.workletModuleLoaded = true;
     }
 
@@ -264,6 +430,16 @@ async function ensureWorkletLoaded(graph, signal) {
   } finally {
     graph.workletLoading = false;
   }
+}
+
+function createFallbackCompressor(audioContext) {
+  const compressor = audioContext.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-1, audioContext.currentTime);
+  compressor.knee.setValueAtTime(6, audioContext.currentTime);
+  compressor.ratio.setValueAtTime(12, audioContext.currentTime);
+  compressor.attack.setValueAtTime(0.003, audioContext.currentTime);
+  compressor.release.setValueAtTime(0.1, audioContext.currentTime);
+  return compressor;
 }
 
 async function ensureAudioGraphAsync(audioElement) {
@@ -292,8 +468,36 @@ async function ensureAudioGraphAsync(audioElement) {
       return;
     }
 
-    if (connectedElement !== audioElement || boundGraphs.has(audioElement)) {
-      // Element changed or a concurrent call created the graph during await.
+    // Load limiter worklet before claiming MediaElementAudioSourceNode so concurrent
+    // calls or detaches during addModule cleanly discard the temporary context.
+    let limiterNode = null;
+    if (audioContext.audioWorklet) {
+      try {
+        await audioContext.audioWorklet.addModule(LIMITER_WORKLET_URL);
+        if (audioContext.state !== 'closed') {
+          limiterNode = new AudioWorkletNode(audioContext, 'limiter-processor', {
+            channelCount: 2,
+            channelCountMode: 'explicit',
+            outputChannelCount: [2]
+          });
+        }
+      } catch {
+        limiterNode = null;
+      }
+    }
+
+    if (connectedElement !== audioElement || boundGraphs.has(audioElement) || audioContext.state === 'closed') {
+      audioContext.close().catch(() => {});
+      return;
+    }
+
+    // Re-check after awaiting addModule: playback may have started while suspended.
+    if (!audioElement.paused && !(await startContext(audioContext))) {
+      audioContext.close().catch(() => {});
+      return;
+    }
+
+    if (connectedElement !== audioElement || boundGraphs.has(audioElement) || audioContext.state === 'closed') {
       audioContext.close().catch(() => {});
       return;
     }
@@ -306,33 +510,39 @@ async function ensureAudioGraphAsync(audioElement) {
       return;
     }
 
+    const now = audioContext.currentTime;
+    const nyquistLimit = 0.5 * (audioContext.sampleRate || 48000) - 1;
+
+    const aaFilter1 = audioContext.createBiquadFilter();
+    aaFilter1.type = 'lowpass';
+    aaFilter1.Q.setValueAtTime(BUTTERWORTH_Q1_DB, now);
+    aaFilter1.frequency.setValueAtTime(nyquistLimit, now);
+
+    const aaFilter2 = audioContext.createBiquadFilter();
+    aaFilter2.type = 'lowpass';
+    aaFilter2.Q.setValueAtTime(BUTTERWORTH_Q2_DB, now);
+    aaFilter2.frequency.setValueAtTime(nyquistLimit, now);
+
     const bassFilter = audioContext.createBiquadFilter();
     bassFilter.type = 'lowshelf';
-    bassFilter.frequency.setValueAtTime(100, audioContext.currentTime);
+    bassFilter.frequency.setValueAtTime(100, now);
 
     const gainNode = audioContext.createGain();
-
-    const limiterNode = audioContext.createDynamicsCompressor();
-    limiterNode.threshold.setValueAtTime(-1, audioContext.currentTime);
-    limiterNode.knee.setValueAtTime(6, audioContext.currentTime);
-    limiterNode.ratio.setValueAtTime(12, audioContext.currentTime);
-    limiterNode.attack.setValueAtTime(0.003, audioContext.currentTime);
-    limiterNode.release.setValueAtTime(0.1, audioContext.currentTime);
-
-    bassFilter.connect(gainNode);
-    gainNode.connect(limiterNode);
-    limiterNode.connect(audioContext.destination);
-
-    sourceNode.connect(bassFilter);
+    const effectiveLimiter = limiterNode ?? createFallbackCompressor(audioContext);
+    const monitorGain = audioContext.createGain();
+    monitorGain.connect(audioContext.destination);
 
     graph = {
       audioContext,
       sourceNode,
+      aaFilter1,
+      aaFilter2,
       bassFilter,
       gainNode,
-      limiterNode,
+      limiterNode: effectiveLimiter,
+      monitorGain,
       soundTouchNode: undefined,
-      soundTouchRouted: false,
+      routingMode: null,
       pitchShiftActivated: false,
       workletModuleLoaded: false,
       workletLoading: false
@@ -341,6 +551,9 @@ async function ensureAudioGraphAsync(audioElement) {
   }
 
   activeGraph = graph;
+  if (window.soundChangerMonitor?.element !== audioElement) {
+    registerMonitorHook(audioElement, graph);
+  }
 
   if (audioElement.paused) {
     scheduleIdleSuspend();
@@ -360,9 +573,13 @@ export function detach() {
   controller?.abort();
   controller = undefined;
 
-  // Reset the element and graph to neutral passthrough without closing the cached
+  const element = connectedElement;
+  const graph = activeGraph;
+
+  // Reset the element and graph to neutral bypass without closing the cached
   // AudioContext, so playback and future attach() calls on the same element stay audible.
-  applyGraphValues(activeGraph, 1.0, 1.0, 1.0, 0.0, connectedElement, false);
+  applyGraphValues(graph, 1.0, 1.0, 1.0, 0.0, element, false);
+  unregisterMonitorHook(element, graph, true);
 
   connectedElement = undefined;
   activeGraph = undefined;
@@ -374,14 +591,24 @@ export function detach() {
 export function dispose() {
   const element = connectedElement;
   const graph = element ? boundGraphs.get(element) : undefined;
-  detach();
+  cancelIdleSuspend();
+  controller?.abort();
+  controller = undefined;
+  unregisterMonitorHook(element, graph, false);
+  connectedElement = undefined;
+  activeGraph = undefined;
+  lastServerState = null;
   if (graph) {
     boundGraphs.delete(element);
     graph.audioContext.close().catch(() => {});
   }
 }
 
-export async function attach(elementId, state) {
+export async function attach(elementId, state, ranges) {
+  if (ranges) {
+    setBounds(ranges);
+  }
+
   const audioElement = document.getElementById(elementId);
   if (!audioElement) {
     if (state) {
@@ -394,6 +621,9 @@ export async function attach(elementId, state) {
     detach();
     connectedElement = audioElement;
     activeGraph = boundGraphs.get(audioElement);
+    if (activeGraph) {
+      registerMonitorHook(audioElement, activeGraph);
+    }
     controller = new AbortController();
     const { signal } = controller;
 
