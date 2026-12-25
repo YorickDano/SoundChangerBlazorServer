@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using SoundChanger.IntegrationTests.Infrastructure;
 
 namespace SoundChanger.IntegrationTests.Suites;
@@ -39,6 +40,7 @@ public sealed class ContainerHealthAndStaticAssetsTests(SoundChangerDockerFixtur
     [InlineData("/_framework/blazor.server.js", "javascript")]
     [InlineData("/js/soundtouch-worklet.js", "javascript")]
     [InlineData("/js/audio-player.interop.js", "javascript")]
+    [InlineData("/js/realtime-audio.interop.js", "javascript")]
     [InlineData("/js/cutter.interop.js", "javascript")]
     public Task StaticAssets_AreServedFromContainerWithExpectedContentTypes(string assetPath, string expectedMediaPart) =>
         env.RunWithFailureLogsAsync(async () =>
@@ -49,6 +51,20 @@ public sealed class ContainerHealthAndStaticAssetsTests(SoundChangerDockerFixtur
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
             Assert.Contains(expectedMediaPart, mediaType, StringComparison.OrdinalIgnoreCase);
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public Task StaticAssets_InPublishedImage_AreBrotliCompressed() =>
+        env.RunWithFailureLogsAsync(async () =>
+        {
+            using var client = env.CreateClient(handleCookies: false);
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/css/main.css");
+            request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("br"));
+
+            using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Contains("br", response.Content.Headers.ContentEncoding, StringComparer.OrdinalIgnoreCase);
         }, TestContext.Current.CancellationToken);
 
     [Fact]

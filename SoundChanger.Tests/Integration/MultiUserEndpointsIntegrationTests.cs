@@ -56,12 +56,14 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         var fileBytes = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
         await factory.SeedWorkspaceFileAsync(keyA, "secret.mp3", fileBytes, ct);
 
-        // Client A gets 200 with private, no-store & nosniff.
+        // Client A gets 200 with private, no-cache, ETag & nosniff.
         var mediaA = await clientA.GetAsync("/media/secret.mp3", ct);
         Assert.Equal(HttpStatusCode.OK, mediaA.StatusCode);
         Assert.Equal("audio/mpeg", mediaA.Content.Headers.ContentType?.MediaType);
-        Assert.Contains("no-store", mediaA.Headers.CacheControl?.ToString() ?? string.Empty);
         Assert.True(mediaA.Headers.CacheControl?.Private ?? false);
+        Assert.True(mediaA.Headers.CacheControl?.NoCache ?? false);
+        Assert.False(mediaA.Headers.CacheControl?.NoStore ?? false);
+        Assert.NotNull(mediaA.Headers.ETag);
         Assert.Equal("nosniff", mediaA.Headers.GetValues("X-Content-Type-Options").Single());
 
         // Client A Range request returns 206 Partial Content.
@@ -131,12 +133,14 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         await factory.SeedWorkspaceFileAsync(keyA, "corrupt.wav", [0xDE, 0xAD, 0xBE, 0xEF], ct);
         await factory.SeedWorkspaceFileAsync(keyA, "notes.txt", "hello"u8.ToArray(), ct);
 
-        // Guest A receives 200 OK with 3200 quantized bytes and strict cache/security headers.
+        // Guest A receives 200 OK with 3200 quantized bytes, private/no-cache, ETag & nosniff.
         var peaksA = await clientA.GetAsync("/media/sample.wav/peaks", ct);
         Assert.Equal(HttpStatusCode.OK, peaksA.StatusCode);
         Assert.Equal("application/octet-stream", peaksA.Content.Headers.ContentType?.MediaType);
-        Assert.Contains("no-store", peaksA.Headers.CacheControl?.ToString() ?? string.Empty);
         Assert.True(peaksA.Headers.CacheControl?.Private ?? false);
+        Assert.True(peaksA.Headers.CacheControl?.NoCache ?? false);
+        Assert.False(peaksA.Headers.CacheControl?.NoStore ?? false);
+        Assert.NotNull(peaksA.Headers.ETag);
         Assert.Equal("nosniff", peaksA.Headers.GetValues("X-Content-Type-Options").Single());
         var payload = await peaksA.Content.ReadAsByteArrayAsync(ct);
         Assert.Equal(SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount, payload.Length);
@@ -162,6 +166,109 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Contains("no-store", corruptResp.Headers.CacheControl?.ToString() ?? string.Empty);
         Assert.True(corruptResp.Headers.CacheControl?.Private ?? false);
         Assert.Equal("nosniff", corruptResp.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    [Fact]
+    public async Task MediaEndpoint_IfNoneMatch_Returns304_AndNotFoundKeepsNoStore()
+    {
+        var factory = defaultFixture.Factory;
+        var ct = TestContext.Current.CancellationToken;
+        using var client = factory.CreateNoRedirectClient();
+
+        using var home = await client.GetAsync("/", ct);
+        var key = factory.ReadGuestWorkspaceKey(home);
+        await factory.SeedWorkspaceFileAsync(key, "cached.mp3", [1, 2, 3, 4], ct);
+
+        using var first = await client.GetAsync("/media/cached.mp3", ct);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.NotNull(first.Headers.ETag);
+
+        using var conditional = new HttpRequestMessage(HttpMethod.Get, "/media/cached.mp3");
+        conditional.Headers.IfNoneMatch.Add(first.Headers.ETag);
+        using var second = await client.SendAsync(conditional, ct);
+        Assert.Equal(HttpStatusCode.NotModified, second.StatusCode);
+        Assert.Equal(first.Headers.ETag, second.Headers.ETag);
+        Assert.True(second.Headers.CacheControl?.Private ?? false);
+        Assert.True(second.Headers.CacheControl?.NoCache ?? false);
+
+        using var badRange = new HttpRequestMessage(HttpMethod.Get, "/media/cached.mp3");
+        badRange.Headers.Range = new RangeHeaderValue(99999, 100000);
+        using var rangeError = await client.SendAsync(badRange, ct);
+        Assert.Equal(HttpStatusCode.RequestedRangeNotSatisfiable, rangeError.StatusCode);
+        Assert.True(rangeError.Headers.CacheControl?.Private ?? false);
+        Assert.True(rangeError.Headers.CacheControl?.NoStore ?? false);
+
+        using var missing = await client.GetAsync("/media/missing.mp3", ct);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.True(missing.Headers.CacheControl?.Private ?? false);
+        Assert.True(missing.Headers.CacheControl?.NoStore ?? false);
+    }
+
+    [Fact]
+    public async Task MediaPeaksEndpoint_IfNoneMatch_Returns304WithoutRunningExtractor()
+    {
+        var extractorCalls = 0;
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.ConfigureTestServices = services =>
+            {
+                services.Replace(ServiceDescriptor.Singleton(sp => new WaveformPeaksService(
+                    sp.GetRequiredService<AudioJobScheduler>(),
+                    sp.GetRequiredService<AudioLimitsOptions>(),
+                    (_, buckets, _, _) =>
+                    {
+                        Interlocked.Increment(ref extractorCalls);
+                        return Task.FromResult(Enumerable.Repeat((byte)5, buckets).ToArray());
+                    })));
+            };
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        using var client = factory.CreateNoRedirectClient();
+        using var home = await client.GetAsync("/", ct);
+        var key = factory.ReadGuestWorkspaceKey(home);
+        await factory.SeedWorkspaceFileAsync(key, "wave.wav", AudioTestFiles.GetWaveBytes(seconds: 0.25), ct);
+
+        using var first = await client.GetAsync("/media/wave.wav/peaks", ct);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.NotNull(first.Headers.ETag);
+        Assert.Equal(1, extractorCalls);
+
+        using var conditional = new HttpRequestMessage(HttpMethod.Get, "/media/wave.wav/peaks");
+        conditional.Headers.IfNoneMatch.Add(first.Headers.ETag);
+        using var second = await client.SendAsync(conditional, ct);
+        Assert.Equal(HttpStatusCode.NotModified, second.StatusCode);
+        Assert.Equal(first.Headers.ETag, second.Headers.ETag);
+        Assert.True(second.Headers.CacheControl?.Private ?? false);
+        Assert.True(second.Headers.CacheControl?.NoCache ?? false);
+        Assert.Equal(1, extractorCalls);
+
+        using var wildcard = new HttpRequestMessage(HttpMethod.Get, "/media/wave.wav/peaks");
+        wildcard.Headers.IfNoneMatch.Add(EntityTagHeaderValue.Any);
+        using var wildcardResp = await client.SendAsync(wildcard, ct);
+        Assert.Equal(HttpStatusCode.NotModified, wildcardResp.StatusCode);
+        Assert.Equal(first.Headers.ETag, wildcardResp.Headers.ETag);
+        Assert.Equal(1, extractorCalls);
+    }
+
+    [Fact]
+    public async Task Logout_SendsClearSiteDataCache()
+    {
+        var factory = defaultFixture.Factory;
+        var ct = TestContext.Current.CancellationToken;
+        using var client = factory.CreateNoRedirectClient().WithTestUser("google:logout-cache", "logout@example.com");
+
+        using var home = await client.GetAsync("/", ct);
+        using var logout = await client.PostWithAntiforgeryAsync(
+            factory,
+            "/auth/logout",
+            home,
+            "google:logout-cache",
+            "logout@example.com",
+            cancellationToken: ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("\"cache\"", Assert.Single(logout.Headers.GetValues("Clear-Site-Data")));
     }
 
     [Fact]

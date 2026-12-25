@@ -23,20 +23,17 @@ public sealed class CutterViewModel : PageViewModel
 
     private readonly IAudioService _audioService;
     private readonly NavigationManager _navigationManager;
-    private readonly WaveformPeaksService? _waveformPeaks;
 
     public CutterViewModel(
         IAudioService audioService,
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
-        ILogger<CutterViewModel>? logger = null,
-        WaveformPeaksService? waveformPeaks = null)
+        ILogger<CutterViewModel>? logger = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<CutterViewModel>.Instance)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
-        _waveformPeaks = waveformPeaks;
 
         _audioService.LibraryChanged += HandleLibraryChanged;
         RefreshLibrarySnapshots();
@@ -299,7 +296,6 @@ public sealed class CutterViewModel : PageViewModel
                 EnsureAllowed(RateLimitedAction.Process);
 
                 var cut = await _audioService.CutAsync(source.Id, settings, ct);
-                _waveformPeaks?.ScheduleWarmup(cut.FullPath);
                 NewestCutId = cut.Id;
                 StatusMessage = $"Saved \"{cut.Title}\".";
                 RefreshLibrarySnapshots();
