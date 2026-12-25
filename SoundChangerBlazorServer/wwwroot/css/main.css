@@ -3205,6 +3205,12 @@ audio {
     gap: 0.45rem;
 }
 
+.cutter-crossfade-hint {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
 .cutter-play-btn {
     display: inline-flex;
     align-items: center;

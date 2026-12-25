@@ -12,6 +12,97 @@ namespace SoundChanger.Tests.Core;
 public class AudioProcessorTests
 {
     [Fact]
+    public void BuildEffectsPipeline_NeutralSettings_ReturnsSourceUnchanged()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var source = new ArraySampleProvider(new float[256], format);
+
+        var defaultPipeline = AudioProcessor.BuildEffectsPipeline(source, AudioEffectsSettings.Default.Normalized());
+        Assert.Same(source, defaultPipeline);
+
+        var withinEpsilon = new AudioEffectsSettings
+        {
+            Tempo = 1.0,
+            Pitch = 1.0,
+            Volume = 1.00004,
+            BassGainDb = 0.04,
+            Quality = 1.0
+        };
+
+        var epsilonPipeline = AudioProcessor.BuildEffectsPipeline(source, withinEpsilon);
+        Assert.Same(source, epsilonPipeline);
+    }
+
+    [Theory]
+    [InlineData(1.1, 1.0, 1.0, 0.0, 1.0)]
+    [InlineData(1.0, 0.9, 1.0, 0.0, 1.0)]
+    [InlineData(1.0, 1.0, 0.8, 0.0, 1.0)]
+    [InlineData(1.0, 1.0, 1.0, -3.0, 1.0)]
+    [InlineData(1.0, 1.0, 1.0, 0.0, 0.5)]
+    public void BuildEffectsPipeline_AnyActiveStage_AppendsLimiter(
+        double tempo,
+        double pitch,
+        double volume,
+        double bassGainDb,
+        double quality)
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var source = new ArraySampleProvider(new float[256], format);
+        var settings = new AudioEffectsSettings
+        {
+            Tempo = tempo,
+            Pitch = pitch,
+            Volume = volume,
+            BassGainDb = bassGainDb,
+            Quality = quality
+        }.Normalized();
+
+        var pipeline = AudioProcessor.BuildEffectsPipeline(source, settings);
+
+        Assert.IsType<LimiterSampleProvider>(pipeline);
+    }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_NeutralWav16_IsBitExact()
+    {
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = dir.GetFilePath("neutral-in.wav");
+        var output = dir.GetFilePath("neutral-out.wav");
+
+        // Build a 16-bit PCM WAV with +/-0.99 noise and silence regions.
+        const int sampleRate = 44_100;
+        const int channels = 2;
+        const int totalFrames = sampleRate;
+        var pcmBytes = new byte[totalFrames * channels * 2];
+        var rng = new Random(12345);
+        for (var i = 0; i < totalFrames * channels; i++)
+        {
+            short sample = i < (totalFrames * channels) / 4
+                ? (short)0
+                : (short)Math.Round((rng.NextDouble() * 2.0 - 1.0) * 0.99 * short.MaxValue);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcmBytes.AsSpan(i * 2), sample);
+        }
+
+        using (var writer = new WaveFileWriter(input, new WaveFormat(sampleRate, 16, channels)))
+        {
+            writer.Write(pcmBytes, 0, pcmBytes.Length);
+        }
+
+        await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            TestAudioData.WavEffects(),
+            cancellationToken: ct);
+
+        using var outReader = new WaveFileReader(output);
+        var outBytes = new byte[outReader.Length];
+        var read = outReader.Read(outBytes, 0, outBytes.Length);
+        Assert.Equal(pcmBytes.Length, read);
+        Assert.Equal(pcmBytes, outBytes);
+    }
+
+    [Fact]
     public async Task ApplyEffectsAsync_WritesWavWithEffectsAndReturnsMetadata()
     {
         using var dir = new TestDirectory();

@@ -146,6 +146,11 @@
                             <button type="button" class="btn btn-secondary btn-sm" data-cutter-action="preview">
                                 @(ViewModel.Mode == AudioCutMode.KeepSelection ? "Play selection" : "Preview splice")
                             </button>
+                            <span id="cutterCrossfadeHint"
+                                  class="cutter-crossfade-hint"
+                                  hidden="@(!(ViewModel.Mode == AudioCutMode.RemoveSelection && ViewModel.CrossfadeSeconds > 0))">
+                                Crossfade is audible in export only
+                            </span>
                             <button type="button"
                                     id="cutterLoopBtn"
                                     class="btn btn-secondary btn-sm cutter-toggle-btn"

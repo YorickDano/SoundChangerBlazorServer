@@ -252,6 +252,91 @@ public class AudioCutSampleProviderTests
         Assert.InRange(output[^1], 0.0f, 0.02f); // Decays cleanly to silence rather than abrupt pop
     }
 
+    [Fact]
+    public void RemoveWithCrossfade_SamplesOutsideSplice_AreUnchanged()
+    {
+        const int sampleRate = 48_000;
+        const int totalFrames = sampleRate * 3;
+        var samples = new float[totalFrames * 2];
+        for (var f = 0; f < totalFrames; f++)
+        {
+            var s = 0.96f * MathF.Sin(2f * MathF.PI * 440f * f / sampleRate);
+            samples[f * 2] = s;
+            samples[f * 2 + 1] = -s;
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+        var provider = new AudioCutSampleProvider(
+            new ArraySampleProvider(samples, format),
+            TimeSpan.FromSeconds(3),
+            new AudioCutSettings
+            {
+                StartSeconds = 1.0,
+                EndSeconds = 2.0,
+                CrossfadeSeconds = 0.25,
+                Mode = AudioCutMode.RemoveSelection
+            });
+
+        var output = ReadAll(provider, chunkSize: 1024);
+
+        var cfFrames = (int)Math.Round(0.25 * sampleRate);
+        var startFrame = sampleRate;
+        var endFrame = sampleRate * 2;
+        var spliceStartFrame = startFrame - cfFrames;
+        var expectedOutputFrames = totalFrames - (endFrame - startFrame) - cfFrames;
+        Assert.Equal(expectedOutputFrames * 2, output.Length);
+
+        // Before splice: [0, start - cf) matches source [0, start - cf) bit-for-bit.
+        for (var f = 0; f < spliceStartFrame; f++)
+        {
+            Assert.Equal(samples[f * 2], output[f * 2]);
+            Assert.Equal(samples[f * 2 + 1], output[f * 2 + 1]);
+        }
+
+        // After splice: [start, expectedOutputFrames) matches source [end + cf, totalFrames) bit-for-bit.
+        var afterSpliceFrames = expectedOutputFrames - startFrame;
+        for (var f = 0; f < afterSpliceFrames; f++)
+        {
+            var outIdx = (startFrame + f) * 2;
+            var srcIdx = (endFrame + cfFrames + f) * 2;
+            Assert.Equal(samples[srcIdx], output[outIdx]);
+            Assert.Equal(samples[srcIdx + 1], output[outIdx + 1]);
+        }
+    }
+
+    [Fact]
+    public void RemoveWithCrossfade_CorrelatedFullScale_PeakAtMostUnity()
+    {
+        const int sampleRate = 48_000;
+        const int totalFrames = sampleRate * 3;
+        var samples = new float[totalFrames];
+        for (var f = 0; f < totalFrames; f++)
+        {
+            samples[f] = 0.98f * MathF.Sin(2f * MathF.PI * 440f * f / sampleRate);
+        }
+
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1);
+        var provider = new AudioCutSampleProvider(
+            new ArraySampleProvider(samples, format),
+            TimeSpan.FromSeconds(3),
+            new AudioCutSettings
+            {
+                StartSeconds = 1.0,
+                EndSeconds = 2.0,
+                CrossfadeSeconds = 0.25,
+                Mode = AudioCutMode.RemoveSelection
+            });
+
+        var output = ReadAll(provider, chunkSize: 1024);
+
+        Assert.All(output, sample => Assert.InRange(sample, -1.0f, 1.0f));
+
+        // Verify no flat-top runs of >= 3 equal magnitude samples >= 0.999 inside the splice zone.
+        var spliceStart = sampleRate - (int)Math.Round(0.25 * sampleRate);
+        var spliceLength = (int)Math.Round(0.25 * sampleRate);
+        AudioAssertions.AssertNoFlatTopRuns(output.AsSpan(spliceStart, spliceLength));
+    }
+
     private static float[] ReadAll(ISampleProvider provider, int chunkSize = 256)
     {
         var result = new List<float>();
