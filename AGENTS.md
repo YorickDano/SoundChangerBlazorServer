@@ -52,33 +52,30 @@ Features & config: `README.md`.
 - **Preview vs export:** Tempo uses `playbackRate` (`preservesPitch`), `soundtouch-worklet.js` shifts pitch only (~100 ms); preview approximates export DSP; Cutter crossfade is export-only.
 - **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play + capture click/keydown, closes only in `dispose()` on dock teardown, never routes playing audio into a suspended context (`realtime-audio.interop.js`).
 - **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `OnCreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `OnTicketReceived` (`GoogleSignInHandler.cs`, `YoutubeConsentHandler.cs`).
-- **Removed features:** Canvas Visualizer and AudioExtractor/Waveform pages were intentionally removed; do not re-add.
+- **Removed features:** Canvas Visualizer and AudioExtractor/Waveform were removed; do not re-add.
 - **Configuration:** Full table in `README.md`.
 
 ## 6. UI conventions
 
-- Inline errors near controls (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**).
-- Place `@key` on the element/component inside `@foreach`, never only on a child root.
-- Keep `asp-append-version="true"` in `_Host.cshtml`/`Error.cshtml` + `MapStaticAssets` (gzip/br, ETag, `no-cache`/`immutable`); import dynamic JS via `$"./{Assets["js/..."]}"`.
-- Use `<img>` for external images, never `style="background-image: url(...)"`; root-absolute URLs only (no `PathBase`).
+- Inline errors (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**); `@key` on `@foreach` items, never only child roots.
+- Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated`; `AudioPlayerBar` delegates globally + `sc.volume` (no interop). Mutate Blazor text via `firstChild.nodeValue`, never `textContent`.
+- Keep `asp-append-version="true"` (`_Host.cshtml`/`Error.cshtml`) + `MapStaticAssets`; dynamic JS via `$"./{Assets["js/..."]}"`; external images via `<img>`; root-absolute URLs only.
 
 ## 7. Commands
 
 ```powershell
-# Build & tests (non-Perf skips benchmarks; ffmpeg-dependent tests skip without ffmpeg)
+# Build & tests (ffmpeg tests skip without ffmpeg)
 dotnet build SoundChangerBlazorServer.sln -c Release
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-not-trait Category=Perf
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-trait Category=Perf
 
-# Docker integration tests
+# Docker integration
 dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
 docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
 docker compose -f docker-compose.test.yml down -v --remove-orphans
 
-# Run locally (default http: http://localhost:5282)
+# Local (http://localhost:5282) & Docker Compose (Prod 127.0.0.1:8080 / Dev)
 dotnet run --project SoundChangerBlazorServer --launch-profile https  # https://localhost:7242
-
-# Docker Compose (Prod 127.0.0.1:8080 / Dev override)
 docker compose up --build
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
@@ -86,8 +83,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ## 8. Tests & CI
 
 - Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `*TestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
-- `ci-tests.yml`: NuGet vuln check, Release build, non-Perf tests, multi-arch `docker buildx`, hardening, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
-- `ai-pr-review.yml` / `ai_pr_review.py` loads `AGENTS.md` up to `10_000` chars - keep `<= 10,000`.
+- `ci-tests.yml`: NuGet vulns, Release build, non-Perf tests, multi-arch `docker buildx`, hardening, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
+- `ai_pr_review.py` reads first `10_000` chars of `AGENTS.md` - keep `<= 10,000`.
 
 ## 9. Where to look
 

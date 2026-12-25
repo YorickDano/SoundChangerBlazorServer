@@ -288,4 +288,46 @@ public class CutterViewModelTests
         Assert.False(vm.IsWaveformUnavailable);
         Assert.Null(vm.ActionError);
     }
+
+    [Fact]
+    public async Task SyncRangeFromTimeline_ClampsToDurationAndMinSelection()
+    {
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("ten-seconds.wav", seconds: 10.0, populateDuration: true);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
+
+        await vm.InitializeAsync(ct);
+
+        vm.SyncRangeFromTimeline(-1, 20);
+        Assert.Equal(0, vm.StartSeconds);
+        Assert.Equal(10, vm.EndSeconds);
+
+        vm.SyncRangeFromTimeline(9.97, 9.98);
+        Assert.Equal(9.9, vm.StartSeconds, precision: 6);
+        Assert.Equal(10, vm.EndSeconds, precision: 6);
+
+        vm.SyncRangeFromTimeline(double.NaN, 5);
+        Assert.Equal(9.9, vm.StartSeconds, precision: 6);
+        Assert.Equal(10, vm.EndSeconds, precision: 6);
+    }
+
+    [Fact]
+    public void SetFade_RoundsAndClamps()
+    {
+        using var harness = new CutterTestHarness();
+        var vm = harness.ViewModel;
+
+        vm.SetFadeIn(99);
+        Assert.Equal(SoundChangerBlazorServer.ViewModels.CutterViewModel.MaxFadeSeconds, vm.FadeInSeconds);
+
+        vm.SetFadeOut(-5);
+        Assert.Equal(0, vm.FadeOutSeconds);
+
+        vm.SetCrossfade(0.123);
+        Assert.Equal(0.12, vm.CrossfadeSeconds);
+
+        vm.SetFadeIn(double.NaN);
+        Assert.Equal(SoundChangerBlazorServer.ViewModels.CutterViewModel.MaxFadeSeconds, vm.FadeInSeconds);
+    }
 }

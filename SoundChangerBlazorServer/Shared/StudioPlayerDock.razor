@@ -38,8 +38,7 @@
         <AudioPlayerBar AudioElementId="audioPlayer"
                         Src="@AudioFile.AudioUrl"
                         Preload="metadata"
-                        FallbackDuration="@AudioFile.Duration"
-                        InitialVolume="0.3"
+                        FallbackDurationSeconds="@AudioFile.Duration.TotalSeconds"
                         AriaLabel="@($"Play {AudioFile.Title}")" />
     </div>
 

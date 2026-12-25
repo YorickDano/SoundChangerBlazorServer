@@ -15,11 +15,13 @@ const cutterModule = (() => {
   let peaksAbortController = null;
   let resizeObserver = null;
   let rafId = null;
+  let transportTimer = null;
   let redrawRafId = null;
   let peaksToken = 0;
   let lastCurrentTimeText = '';
   let lastTotalTimeText = '';
 
+  let root = null;
   let audio = null;
   let canvas = null;
   let ctx = null;
@@ -73,7 +75,7 @@ const cutterModule = (() => {
       playhead: 0,
       isPlaying: false,
       splicePreviewEnd: null,
-      baseVolume: 0.65,
+      baseVolume: window.soundChangerVolume?.get() ?? 0.6,
       muted: false,
       peaks: null,
       isLoadingPeaks: false,
@@ -982,7 +984,7 @@ const cutterModule = (() => {
       };
     } else {
       state.drag = { type: 'playhead', startX: x, moved: true };
-      seekTo(t);
+      previewPlayhead(t);
     }
 
     updateCursor(zone);
@@ -1036,7 +1038,7 @@ const cutterModule = (() => {
         updateReadouts();
       }
     } else if (state.drag.type === 'playhead') {
-      seekTo(t);
+      previewPlayhead(t);
     }
 
     requestRedraw();
@@ -1051,7 +1053,9 @@ const cutterModule = (() => {
       canvas.releasePointerCapture(e.pointerId);
     }
 
-    if (drag.type === 'region' && !drag.moved) {
+    if (drag.type === 'playhead') {
+      seekTo(state.playhead);
+    } else if (drag.type === 'region' && !drag.moved) {
       seekTo(drag.clickTime);
     } else if (drag.type === 'start' || drag.type === 'end' || drag.type === 'region' || drag.type === 'create') {
       notifyRangeChanged();
@@ -1179,6 +1183,13 @@ const cutterModule = (() => {
 
   // ---------- Playback Engine ----------
 
+  function previewPlayhead(sec) {
+    state.playhead = clamp(sec, 0, state.duration);
+    state.splicePreviewEnd = null;
+    updateTimecodeOnly();
+    requestRedraw();
+  }
+
   function seekTo(sec) {
     state.playhead = clamp(sec, 0, state.duration);
     state.splicePreviewEnd = null;
@@ -1193,18 +1204,13 @@ const cutterModule = (() => {
     requestRedraw();
   }
 
-  function pauseOtherAudioElements() {
-    for (const el of document.querySelectorAll('audio')) {
-      if (el !== audio && !el.paused) {
-        el.pause();
-      }
-    }
-  }
-
   function startPlayback() {
     if (!audio || state.duration <= 0) return;
 
-    pauseOtherAudioElements();
+    if (window.soundChangerVolume) {
+      state.baseVolume = window.soundChangerVolume.get();
+      updateVolumeUi();
+    }
 
     if (state.mode === 'keep') {
       if (state.playhead < state.start || state.playhead >= state.end - 0.03) {
@@ -1225,8 +1231,15 @@ const cutterModule = (() => {
     audio.play().then(() => {
       state.isPlaying = true;
       updatePlayButton();
-      startRafLoop();
-    }).catch(() => {});
+      startTransport();
+    }).catch((err) => {
+      state.isPlaying = false;
+      updatePlayButton();
+      stopTransport();
+      if (err?.name === 'NotAllowedError' && elPlayBtn) {
+        elPlayBtn.title = 'Click Play again to allow audio';
+      }
+    });
   }
 
   function pausePlayback() {
@@ -1234,7 +1247,7 @@ const cutterModule = (() => {
     state.isPlaying = false;
     state.splicePreviewEnd = null;
     updatePlayButton();
-    stopRafLoop();
+    stopTransport();
     requestRedraw();
   }
 
@@ -1300,6 +1313,78 @@ const cutterModule = (() => {
     audio.volume = clamp(base * gain, 0, 1);
   }
 
+  function startTransport() {
+    if (transportTimer === null) {
+      transportTimer = setInterval(transportTick, 15);
+    }
+    startRafLoop();
+  }
+
+  function stopTransport() {
+    if (transportTimer !== null) {
+      clearInterval(transportTimer);
+      transportTimer = null;
+    }
+    stopRafLoop();
+  }
+
+  function transportTick() {
+    if (!state.isPlaying || !audio) {
+      stopTransport();
+      return;
+    }
+
+    if (state.drag?.type === 'playhead') {
+      return; // seek happens on pointerup
+    }
+
+    let t = audio.currentTime;
+
+    if (state.mode === 'keep') {
+      if (t >= state.end) {
+        if (state.loop) {
+          t = state.start;
+          audio.currentTime = t;
+        } else {
+          state.playhead = state.start;
+          audio.currentTime = state.start;
+          pausePlayback();
+          updateTimecodeOnly();
+          return;
+        }
+      }
+    } else {
+      if (t >= state.start && t < state.end - 0.02) {
+        if (state.end < state.duration - 0.04) {
+          t = state.end;
+          audio.currentTime = t;
+        } else if (state.loop) {
+          t = state.splicePreviewEnd !== null ? Math.max(0, state.start - 2.0) : 0;
+          audio.currentTime = t;
+        } else {
+          state.playhead = 0;
+          audio.currentTime = 0;
+          pausePlayback();
+          updateTimecodeOnly();
+          return;
+        }
+      }
+
+      if (state.splicePreviewEnd !== null && t >= state.splicePreviewEnd) {
+        if (state.loop) {
+          t = state.start > 0.05 ? Math.max(0, state.start - 2.0) : state.end;
+          audio.currentTime = t;
+        } else {
+          pausePlayback();
+          return;
+        }
+      }
+    }
+
+    state.playhead = t;
+    applyLiveVolume(t);
+  }
+
   function startRafLoop() {
     if (rafId !== null) return;
     const tick = () => {
@@ -1308,52 +1393,7 @@ const cutterModule = (() => {
         return;
       }
 
-      let t = audio.currentTime;
-
-      if (state.mode === 'keep') {
-        if (t >= state.end) {
-          if (state.loop) {
-            t = state.start;
-            audio.currentTime = t;
-          } else {
-            state.playhead = state.start;
-            audio.currentTime = state.start;
-            pausePlayback();
-            updateTimecodeOnly();
-            return;
-          }
-        }
-      } else {
-        if (t >= state.start && t < state.end - 0.02) {
-          if (state.end < state.duration - 0.04) {
-            t = state.end;
-            audio.currentTime = t;
-          } else if (state.loop) {
-            t = state.splicePreviewEnd !== null ? Math.max(0, state.start - 2.0) : 0;
-            audio.currentTime = t;
-          } else {
-            state.playhead = 0;
-            audio.currentTime = 0;
-            pausePlayback();
-            updateTimecodeOnly();
-            return;
-          }
-        }
-
-        if (state.splicePreviewEnd !== null && t >= state.splicePreviewEnd) {
-          if (state.loop) {
-            t = state.start > 0.05 ? Math.max(0, state.start - 2.0) : state.end;
-            audio.currentTime = t;
-          } else {
-            pausePlayback();
-            return;
-          }
-        }
-      }
-
-      state.playhead = t;
-      applyLiveVolume(t);
-
+      const t = state.playhead;
       if (state.zoom > 1) {
         const visEnd = state.viewStart + getVisibleDuration();
         if (t > visEnd - getVisibleDuration() * 0.05 || t < state.viewStart) {
@@ -1419,12 +1459,17 @@ const cutterModule = (() => {
   function setVolume(vol) {
     state.baseVolume = clamp(Number(vol) || 0, 0, 1);
     state.muted = state.baseVolume === 0;
+    window.soundChangerVolume?.set(state.baseVolume);
     applyLiveVolume(state.playhead);
     updateVolumeUi();
   }
 
   function toggleMute() {
     state.muted = !state.muted;
+    if (!state.muted && state.baseVolume <= 0.001) {
+      state.baseVolume = 0.6;
+      window.soundChangerVolume?.set(state.baseVolume);
+    }
     applyLiveVolume(state.playhead);
     updateVolumeUi();
   }
@@ -1448,7 +1493,7 @@ const cutterModule = (() => {
       elMuteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
       elMuteBtn.textContent = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
     }
-    if (elVolSlider && !state.muted) {
+    if (elVolSlider && !state.muted && document.activeElement !== elVolSlider) {
       elVolSlider.value = String(state.baseVolume);
     }
   }
@@ -1608,10 +1653,31 @@ const cutterModule = (() => {
 
   // ---------- Lifecycle ----------
 
+  const ACTIONS = {
+    'zoom-out': zoomOut,
+    'zoom-in': zoomIn,
+    'zoom-fit': zoomToSelection,
+    'zoom-reset': zoomReset,
+    play: playPause,
+    preview: previewSelection,
+    loop: toggleLoop,
+    'mark-start': setStartAtPlayhead,
+    'mark-end': setEndAtPlayhead,
+    mute: toggleMute
+  };
+
+  const PRESETS = {
+    first30: () => [0, Math.min(30, state.duration)],
+    middle50: () => [state.duration * 0.25, state.duration * 0.75],
+    last30: () => [Math.max(0, state.duration - 30), state.duration],
+    full: () => [0, state.duration]
+  };
+
   function init(reference, config) {
     dispose();
     dotNetRef = reference;
 
+    root = document.getElementById('cutterRoot');
     audio = document.getElementById('cutterAudio');
     canvas = document.getElementById('cutterWaveform');
     minimapCanvas = document.getElementById('cutterMinimap');
@@ -1655,6 +1721,8 @@ const cutterModule = (() => {
 
     audio.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        const prevStart = state.start;
+        const prevEnd = state.end;
         state.duration = audio.duration;
         if (state.end <= 0 || state.end > state.duration) {
           state.end = state.duration;
@@ -1662,6 +1730,9 @@ const cutterModule = (() => {
         state.start = clamp(state.start, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
         updateReadouts();
         requestRedraw();
+        if (state.start !== prevStart || state.end !== prevEnd) {
+          notifyRangeChanged();
+        }
       }
     }, { signal });
 
@@ -1687,11 +1758,37 @@ const cutterModule = (() => {
     bindTimeInput(elEndInput, 'end');
     window.addEventListener('keydown', onKeyDown, { signal });
 
+    root?.addEventListener('click', (e) => {
+      const btn = e.target instanceof Element ? e.target.closest('[data-cutter-action]') : null;
+      if (!btn || !root.contains(btn) || btn.disabled) return;
+      const { cutterAction: action, which, delta, preset } = btn.dataset;
+      if (action === 'nudge') {
+        nudgeHandle(which, Number(delta));
+      } else if (action === 'preset' && PRESETS[preset] && state.duration > 0) {
+        setRange(...PRESETS[preset]());
+        notifyRangeChanged();
+      } else {
+        ACTIONS[action]?.();
+      }
+    }, { signal });
+
+    root?.addEventListener('input', (e) => {
+      const key = e.target?.dataset?.cutterOption;
+      if (key === 'fadeIn' || key === 'fadeOut' || key === 'crossfade') {
+        state[key] = Math.max(0, Number(e.target.value) || 0);
+        updateReadouts();
+        requestRedraw();
+      } else if (e.target === elVolSlider) {
+        setVolume(elVolSlider.value);
+      }
+    }, { signal });
+
     resizeObserver = new ResizeObserver(() => resizeCanvases());
     resizeObserver.observe(canvas);
     if (minimapCanvas) resizeObserver.observe(minimapCanvas);
 
     loadTrack(config);
+    root?.setAttribute('data-ready', '');
   }
 
   function loadTrack(config) {
@@ -1771,24 +1868,19 @@ const cutterModule = (() => {
     requestRedraw();
   }
 
-  function getRange() {
-    return {
-      start: Math.round(state.start * 1000) / 1000,
-      end: Math.round(state.end * 1000) / 1000
-    };
-  }
-
   function dispose() {
     peaksToken++;
     peaksAbortController?.abort();
     peaksAbortController = null;
-    stopRafLoop();
+    stopTransport();
     cancelPendingRedraw();
     if (audio) audio.pause();
     abortController?.abort();
     abortController = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
+    root?.removeAttribute('data-ready');
+    root = null;
     dotNetRef = null;
     audio = null;
     canvas = null;
@@ -1831,20 +1923,6 @@ const cutterModule = (() => {
     init,
     loadTrack,
     updateOptions,
-    setRange,
-    getRange,
-    playPause,
-    previewSelection,
-    toggleLoop,
-    setStartAtPlayhead,
-    setEndAtPlayhead,
-    nudgeHandle,
-    zoomIn,
-    zoomOut,
-    zoomToSelection,
-    zoomReset,
-    setVolume,
-    toggleMute,
     dispose
   };
 })();
@@ -1853,19 +1931,5 @@ export const {
   init,
   loadTrack,
   updateOptions,
-  setRange,
-  getRange,
-  playPause,
-  previewSelection,
-  toggleLoop,
-  setStartAtPlayhead,
-  setEndAtPlayhead,
-  nudgeHandle,
-  zoomIn,
-  zoomOut,
-  zoomToSelection,
-  zoomReset,
-  setVolume,
-  toggleMute,
   dispose
 } = cutterModule;

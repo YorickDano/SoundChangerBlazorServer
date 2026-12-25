@@ -11,6 +11,7 @@ const WORKLET_URL = new URL('./soundtouch-worklet.js', import.meta.url).href;
 const RAMP_TIME_SECONDS = 0.015;
 const IDLE_SUSPEND_MS = 1500;
 const START_TIMEOUT_MS = 250;
+const LIVE_KEYS = ['tempo', 'pitch', 'volume', 'bassGainDb'];
 
 // Web Audio forbids calling createMediaElementSource twice on the same element,
 // and permanently routes that element through its first MediaElementAudioSourceNode.
@@ -80,8 +81,10 @@ let latestState = {
   tempo: 1.0,
   pitch: 1.0,
   volume: 1.0,
-  bassGainDb: 0.0
+  bassGainDb: 0.0,
+  minPreviewFactor: 0.25
 };
+let lastServerState = null;
 
 function clamp(value, min, max, fallback) {
   return typeof value === 'number' && Number.isFinite(value)
@@ -96,8 +99,42 @@ function normalizeState(state) {
     tempo: clamp(state?.tempo, minFactor, 2.0, 1.0),
     pitch: clamp(state?.pitch, minFactor, 2.0, 1.0),
     volume: clamp(state?.volume, 0.0, 10.0, 1.0),
-    bassGainDb: clamp(state?.bassGainDb, -10.0, 10.0, 0.0)
+    bassGainDb: clamp(state?.bassGainDb, -10.0, 10.0, 0.0),
+    minPreviewFactor: minFactor
   };
+}
+
+// Take enabled from the server and only the keys that actually changed on the server
+// (Reset, Revert, track switch, commit echo) so an in-flight drag on another slider is not rolled back.
+function mergeServerState(raw) {
+  const next = normalizeState(raw);
+  const prev = lastServerState;
+  lastServerState = next;
+  if (!prev) {
+    return next;
+  }
+
+  const merged = { ...latestState, enabled: next.enabled, minPreviewFactor: next.minPreviewFactor };
+  for (const key of LIVE_KEYS) {
+    if (next[key] !== prev[key]) {
+      merged[key] = next[key];
+    }
+  }
+  return merged;
+}
+
+function onLiveInput(e) {
+  const key = e.target?.dataset?.liveKey;
+  if (!LIVE_KEYS.includes(key)) {
+    return;
+  }
+
+  latestState = normalizeState({ ...latestState, [key]: Number(e.target.value) });
+  if (latestState.enabled && connectedElement) {
+    void ensureAudioGraphAsync(connectedElement);
+  } else {
+    applyState();
+  }
 }
 
 function resetWorkletBuffers(graph) {
@@ -329,6 +366,7 @@ export function detach() {
 
   connectedElement = undefined;
   activeGraph = undefined;
+  lastServerState = null;
 }
 
 // Called when the dock is destroyed: the element leaves DOM with the component, so the context
@@ -344,12 +382,11 @@ export function dispose() {
 }
 
 export async function attach(elementId, state) {
-  if (state) {
-    latestState = normalizeState(state);
-  }
-
   const audioElement = document.getElementById(elementId);
   if (!audioElement) {
+    if (state) {
+      latestState = mergeServerState(state);
+    }
     return;
   }
 
@@ -372,6 +409,8 @@ export async function attach(elementId, state) {
       document.addEventListener(type, onUserGesture, { capture: true, passive: true, signal });
     }
 
+    document.addEventListener('input', onLiveInput, { signal });
+
     audioElement.addEventListener('seeking', () => {
       resetWorkletBuffers(activeGraph);
     }, { signal });
@@ -382,6 +421,10 @@ export async function attach(elementId, state) {
     }, { signal });
   }
 
+  if (state) {
+    latestState = mergeServerState(state);
+  }
+
   if (latestState.enabled) {
     await ensureAudioGraphAsync(audioElement);
   }
@@ -390,7 +433,7 @@ export async function attach(elementId, state) {
 }
 
 export async function update(state) {
-  latestState = normalizeState(state);
+  latestState = mergeServerState(state);
 
   if (latestState.enabled && connectedElement) {
     await ensureAudioGraphAsync(connectedElement);

@@ -882,6 +882,10 @@ h3:focus {
     padding-left: 2.6rem;
 }
 
+.search-form {
+    display: contents;
+}
+
 .search-row {
     display: flex;
     align-items: flex-end;
@@ -2033,8 +2037,8 @@ audio {
     margin: 0;
     background: linear-gradient(90deg,
         rgba(232, 229, 222, 0.72) 0%,
-        rgba(232, 229, 222, 0.72) var(--vol-fill, 100%),
-        rgba(255, 255, 255, 0.11) var(--vol-fill, 100%),
+        rgba(232, 229, 222, 0.72) var(--vol-fill, 60%),
+        rgba(255, 255, 255, 0.11) var(--vol-fill, 60%),
         rgba(255, 255, 255, 0.11) 100%);
     border-radius: var(--radius-pill);
 }
@@ -2283,6 +2287,10 @@ audio {
 .yt-search .input::-webkit-search-cancel-button {
     -webkit-appearance: none;
     appearance: none;
+}
+
+.yt-search .input:placeholder-shown ~ .yt-search-clear {
+    display: none;
 }
 
 .yt-search-clear {
@@ -3010,6 +3018,11 @@ audio {
     display: flex;
     flex-direction: column;
     gap: 1.15rem;
+}
+
+.cutter-source:not([data-ready]) [data-cutter-action] {
+    pointer-events: none;
+    opacity: .55;
 }
 
 .cutter-toolbar {

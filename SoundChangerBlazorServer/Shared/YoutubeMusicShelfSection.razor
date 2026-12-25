@@ -54,6 +54,8 @@
 }
 
 @code {
+    private RenderSnapshot _rendered;
+
     [Parameter, EditorRequired]
     public YoutubeMusicShelf Shelf { get; set; } = default!;
 
@@ -62,4 +64,29 @@
 
     [Parameter]
     public bool IsLoadingMore { get; set; }
+
+    protected override void OnInitialized() => _rendered = CaptureSnapshot();
+
+    protected override bool ShouldRender()
+    {
+        var current = CaptureSnapshot();
+        if (current == _rendered)
+        {
+            return false;
+        }
+
+        _rendered = current;
+        return true;
+    }
+
+    private RenderSnapshot CaptureSnapshot() =>
+        new(Shelf, Shelf.Tracks.Count, Shelf.CanLoadMore, Shelf.Subtitle, IsLoadingMore, OnLoadMore.HasDelegate);
+
+    private readonly record struct RenderSnapshot(
+        YoutubeMusicShelf? Shelf,
+        int TrackCount,
+        bool CanLoadMore,
+        string? Subtitle,
+        bool IsLoadingMore,
+        bool HasLoadMoreHandler);
 }
