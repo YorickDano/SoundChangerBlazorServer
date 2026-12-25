@@ -60,14 +60,19 @@ public sealed class GoogleAccessTokenProvider
                                               .ConfigureAwait(false);
                 var accessTokenValue = token.GetValidatedAccessToken();
 
-                await _tokenStore.StoreTokensAsync(
+                var updated = await _tokenStore.TryUpdateRefreshedTokensAsync(
                     userId,
                     accessTokenValue,
-                    token.RefreshToken ?? refreshToken,
+                    token.RefreshToken,
                     token.GetExpiresAtUtc(_timeProvider.GetUtcNow()),
                     token.Scope,
                     cancellationToken)
                     .ConfigureAwait(false);
+
+                if (!updated)
+                {
+                    throw new UnauthorizedAccessException("Your YouTube Music connection expired. Please reconnect your account.");
+                }
 
                 return accessTokenValue;
             }

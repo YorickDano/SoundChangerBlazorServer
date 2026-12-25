@@ -32,6 +32,7 @@ services:
       - ASPNETCORE_HTTP_PORTS=8080
       - HttpsRedirection__Enabled=false
       - AllowedHosts=localhost;127.0.0.1;[::1];soundchanger-sut
+      - DataProtection__RequireCertificate=false  # Isolated Compose fixture with mock Google credentials
       - Google__ClientId=compose-test-client-id
       - Google__ClientSecret=compose-test-client-secret
       - Google__AuthUrl=http://oauth-mock:8080/o/oauth2/v2/auth

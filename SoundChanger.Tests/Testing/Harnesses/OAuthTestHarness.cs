@@ -9,13 +9,14 @@ namespace SoundChanger.Tests.Testing.Harnesses;
 
 internal sealed class OAuthTestHarness : TestServiceContainer
 {
-    public OAuthTestHarness(FakeTimeProvider? clock = null, bool useSqliteTracksStore = false)
+    public OAuthTestHarness(FakeTimeProvider? clock = null, bool useSqliteStores = false)
         : base(clock: clock)
     {
-        if (useSqliteTracksStore)
+        if (useSqliteStores)
         {
             Database = Track(new TestSqliteDatabase("oauth-cache.db"));
-            Replace<IYoutubeTracksStore>(Database.CreateYoutubeTracksStore());
+            Replace<IOAuthTokenStore>(Database.CreateOAuthTokenStore(DataProtection, Clock));
+            Replace<IYoutubeTracksStore>(Database.CreateYoutubeTracksStore(Clock));
         }
     }
 
@@ -23,10 +24,12 @@ internal sealed class OAuthTestHarness : TestServiceContainer
 
     public YoutubeOAuthFlowService FlowService => GetRequiredService<YoutubeOAuthFlowService>();
 
+    public IOAuthTokenStore ActiveTokenStore => GetRequiredService<IOAuthTokenStore>();
+
     public IYoutubeTracksStore ActiveTracksStore => GetRequiredService<IYoutubeTracksStore>();
 
     public UserRefreshLockRegistry RefreshLocks => GetRequiredService<UserRefreshLockRegistry>();
 
     public GoogleAccessTokenProvider CreateAccessTokenProvider(FakeUserContext userContext) =>
-        new(userContext, OAuthTokenStore, GoogleOAuthClient, Clock, RefreshLocks);
+        new(userContext, ActiveTokenStore, GoogleOAuthClient, Clock, RefreshLocks);
 }

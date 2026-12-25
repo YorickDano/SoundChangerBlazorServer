@@ -32,6 +32,7 @@ services:
         max-size: "10m"
         max-file: "3"
     volumes:
+      # - ./secrets/dp-cert.pfx:/run/secrets/dp-cert.pfx:ro  # Google sign-in, see README
       - dataprotection-keys:/app/DataProtectionKeys
       - app-data:/app/App_Data
 

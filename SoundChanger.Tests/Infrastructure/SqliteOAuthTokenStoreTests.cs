@@ -1,9 +1,14 @@
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChanger.Tests.Testing.Harnesses;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Infrastructure;
 
@@ -19,21 +24,17 @@ public class SqliteOAuthTokenStoreTests
         var expiryA = new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var expiryB = new DateTimeOffset(2030, 1, 2, 12, 0, 0, TimeSpan.Zero);
 
-        using (var cache1 = new MemoryCache(new MemoryCacheOptions()))
-        {
-            var store1 = db.CreateOAuthTokenStore(dp, cache1);
-            await store1.StoreTokensAsync("google:a", "access-a", "refresh-a", expiryA, "yt", ct);
-            await store1.StoreTokensAsync("google:b", "access-b", "refresh-b", expiryB, "yt", ct);
-        }
+        var store1 = db.CreateOAuthTokenStore(dp);
+        await store1.StoreTokensAsync("google:a", "access-a", "refresh-a", expiryA, "yt", ct);
+        await store1.StoreTokensAsync("google:b", "access-b", "refresh-b", expiryB, "yt", ct);
 
-        // Open a brand new SqliteDatabase + SqliteOAuthTokenStore pointing at the same file.
-        using var cache2 = new MemoryCache(new MemoryCacheOptions());
-        var store2 = new SqliteOAuthTokenStore(
-            db.Reopen(),
-            dp,
-            TimeProvider.System,
-            NullLogger<SqliteOAuthTokenStore>.Instance,
-            cache2);
+        using var services = new TestServiceContainer().ConfigureServices(collection =>
+        {
+            collection.AddSingleton(db.Reopen());
+            collection.AddSingleton<IDataProtectionProvider>(dp);
+            collection.AddSingleton<SqliteOAuthTokenStore>();
+        });
+        var store2 = services.GetRequiredService<SqliteOAuthTokenStore>();
 
         var tokensA = await store2.GetTokensAsync("google:a", ct);
         var tokensB = await store2.GetTokensAsync("google:b", ct);
@@ -74,7 +75,7 @@ public class SqliteOAuthTokenStoreTests
     }
 
     [Fact]
-    public async Task GetTokensAsync_CorruptedDataProtectionPayload_ClearsOnlyAffectedUser()
+    public async Task GetTokensAsync_UndecryptableRow_ReturnsNull_AndKeepsRow()
     {
         using var db = new TestSqliteDatabase("tokens.db");
         var ct = TestContext.Current.CancellationToken;
@@ -88,6 +89,8 @@ public class SqliteOAuthTokenStoreTests
         var healthy = await storeWithNewKey.GetTokensAsync("google:new-key-user", ct);
 
         Assert.Null(corrupted);
+        Assert.True(await storeWithNewKey.HasTokensAsync("google:old-key-user", ct));
+        Assert.NotNull(await storeWithOldKey.GetTokensAsync("google:old-key-user", ct));
         Assert.NotNull(healthy);
         Assert.Equal("access-new", healthy.AccessToken);
         Assert.Equal("refresh-new", healthy.RefreshToken);
@@ -98,7 +101,7 @@ public class SqliteOAuthTokenStoreTests
     {
         using var db = new TestSqliteDatabase("legacy-v4.db");
         var dp = new EphemeralDataProtectionProvider();
-        var protector = dp.CreateProtector(SqliteOAuthTokenStore.ProtectorPurpose);
+        var protector = dp.CreateProtector(SqliteOAuthTokenStore.ProtectorPurpose, "google:v4");
         var ct = TestContext.Current.CancellationToken;
         var expiresAt = new DateTimeOffset(2030, 5, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -139,5 +142,186 @@ public class SqliteOAuthTokenStoreTests
         cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='Users';";
         var usersTableCount = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
         Assert.Equal(0, usersTableCount);
+    }
+
+    [Theory]
+    [InlineData("EncryptedAccessToken")]
+    [InlineData("EncryptedRefreshToken")]
+    public async Task SwappedEncryptedToken_IsNotDecryptableForOtherUser(string column)
+    {
+        using var db = new TestSqliteDatabase();
+        var store = db.CreateOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        await store.StoreTokensAsync("alice", "token-a", "refresh-a", DateTimeOffset.UtcNow, null, ct);
+        await store.StoreTokensAsync("bob", "token-b", "refresh-b", DateTimeOffset.UtcNow, null, ct);
+        Assert.NotNull(await store.GetTokensAsync("bob", ct));
+        await db.ExecuteSqlAsync($"""
+            UPDATE UserOAuthTokens SET {column} =
+                (SELECT {column} FROM UserOAuthTokens WHERE UserId = 'alice')
+            WHERE UserId = 'bob';
+            """, ct);
+
+        Assert.Null(await store.GetTokensAsync("bob", ct));
+        Assert.Equal((0, 1), await store.MigrateLegacyProtectionAsync(ct));
+        Assert.True(await store.HasTokensAsync("bob", ct));
+        Assert.Null(await store.GetTokensAsync("bob", ct));
+        Assert.NotNull(await store.GetTokensAsync("alice", ct));
+    }
+
+    [Fact]
+    public async Task TryUpdateRefreshedTokens_AfterClear_ReturnsFalse_AndDoesNotInsert()
+    {
+        using var db = new TestSqliteDatabase();
+        var store = db.CreateOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        await store.StoreTokensAsync("alice", "old", "refresh", DateTimeOffset.UtcNow, null, ct);
+        Assert.True(await store.HasTokensAsync("alice", ct));
+        await store.ClearTokensAsync("alice", ct);
+
+        Assert.False(await store.TryUpdateRefreshedTokensAsync("alice", "new", null, DateTimeOffset.UtcNow, null, ct));
+        Assert.False(await store.HasTokensAsync("alice", ct));
+    }
+
+    [Fact]
+    public async Task TryUpdateRefreshedTokens_KeepsRefreshTokenWhenNull()
+    {
+        using var db = new TestSqliteDatabase();
+        var store = db.CreateOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        var expiry = DateTimeOffset.UtcNow.AddHours(1);
+        await store.StoreTokensAsync("alice", "old", "refresh", DateTimeOffset.UtcNow, "yt", ct);
+
+        Assert.True(await store.TryUpdateRefreshedTokensAsync("alice", "new", null, expiry, null, ct));
+        Assert.Equal(new StoredOAuthTokens("new", "refresh", expiry), await store.GetTokensAsync("alice", ct));
+    }
+
+    [Fact]
+    public async Task StartAsync_MigratesLegacyRows_AndIsIdempotent()
+    {
+        using var db = new TestSqliteDatabase();
+        var dp = new EphemeralDataProtectionProvider();
+        var store = db.CreateOAuthTokenStore(dp);
+        var ct = TestContext.Current.CancellationToken;
+        var legacy = dp.CreateProtector(SqliteOAuthTokenStore.LegacyProtectorPurpose);
+        var expiry = DateTimeOffset.UtcNow.AddHours(1);
+        await db.Database.EnsureInitializedAsync(ct);
+        await db.ExecuteSqlAsync($"""
+            INSERT INTO UserOAuthTokens (UserId, EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc, UpdatedAtUtc)
+            VALUES ('alice', '{legacy.Protect("access")}', '{legacy.Protect("refresh")}', '{expiry:O}', '{expiry:O}'),
+                   ('bob', NULL, '{legacy.Protect("refresh-b")}', '{expiry:O}', '{expiry:O}'),
+                   ('carol', '{legacy.Protect("access-c")}', ' ', '{expiry:O}', '{expiry:O}'),
+                   ('dave', '', '{legacy.Protect("refresh-d")}', '{expiry:O}', '{expiry:O}');
+            """, ct);
+        Assert.Null(await store.GetTokensAsync("alice", ct));
+
+        var otherStore = db.CreateOAuthTokenStore(new EphemeralDataProtectionProvider());
+        await otherStore.StoreTokensAsync("lost-key", "old", "refresh", expiry, null, ct);
+        var logger = Substitute.For<ILogger<OAuthTokenMaintenanceService>>();
+        using var services = new TestServiceContainer().ConfigureServices(collection =>
+        {
+            collection.AddSingleton(store);
+            collection.AddSingleton(logger);
+            collection.AddSingleton<OAuthTokenMaintenanceService>();
+        });
+        var worker = services.GetRequiredService<OAuthTokenMaintenanceService>();
+        await worker.StartAsync(ct);
+        await worker.StopAsync(ct);
+
+        var messages = logger.ReceivedCalls().Select(call => call.GetArguments())
+            .Where(args => args.Length == 5).ToList();
+        Assert.Contains(messages, args => args[0] is LogLevel.Information && args[2]!.ToString()!.Contains("Migrated 4"));
+        Assert.Contains(messages, args => args[0] is LogLevel.Error && args[2]!.ToString()!.Contains("1 OAuth token"));
+        Assert.NotNull(await otherStore.GetTokensAsync("lost-key", ct));
+
+        Assert.Equal(new StoredOAuthTokens("access", "refresh", expiry), await store.GetTokensAsync("alice", ct));
+        Assert.Equal(new StoredOAuthTokens(null, "refresh-b", expiry), await store.GetTokensAsync("bob", ct));
+        Assert.Equal(new StoredOAuthTokens("access-c", null, expiry), await store.GetTokensAsync("carol", ct));
+        Assert.Equal(new StoredOAuthTokens(null, "refresh-d", expiry), await store.GetTokensAsync("dave", ct));
+        Assert.Equal((0, 1), await store.MigrateLegacyProtectionAsync(ct));
+    }
+
+    [Fact]
+    public async Task MigrateLegacyProtection_LeavesWholeRowIntactWhenOneFieldIsUnreadable()
+    {
+        using var db = new TestSqliteDatabase();
+        var dp = new EphemeralDataProtectionProvider();
+        var store = db.CreateOAuthTokenStore(dp);
+        var ct = TestContext.Current.CancellationToken;
+        var legacy = dp.CreateProtector(SqliteOAuthTokenStore.LegacyProtectorPurpose);
+        var oldAccess = legacy.Protect("access");
+        await store.StoreTokensAsync("alice", "access", "refresh", DateTimeOffset.UtcNow, null, ct);
+        await db.ExecuteSqlAsync($"""
+            UPDATE UserOAuthTokens SET EncryptedAccessToken = '{oldAccess}', EncryptedRefreshToken = 'invalid';
+            """, ct);
+
+        Assert.Equal((0, 1), await store.MigrateLegacyProtectionAsync(ct));
+        await using var connection = await db.Database.OpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EncryptedAccessToken FROM UserOAuthTokens WHERE UserId = 'alice';";
+        Assert.Equal(oldAccess, await command.ExecuteScalarAsync(ct));
+    }
+
+    [Fact]
+    public async Task PurgeStale_DeletesOnlyRowsOlderThanCutoff()
+    {
+        using var db = new TestSqliteDatabase();
+        var clock = new FakeTimeProvider();
+        var store = db.CreateOAuthTokenStore(clock: clock);
+        var ct = TestContext.Current.CancellationToken;
+        await store.StoreTokensAsync("old", "access", null, clock.GetUtcNow(), null, ct);
+        await store.StoreTokensAsync("active", "access", null, clock.GetUtcNow(), null, ct);
+        clock.Advance(TimeSpan.FromDays(1));
+        await store.StoreTokensAsync("boundary", "access", null, clock.GetUtcNow(), null, ct);
+        clock.Advance(TimeSpan.FromDays(180));
+        await store.TryUpdateRefreshedTokensAsync("active", "new", null, clock.GetUtcNow(), null, ct);
+
+        Assert.Equal(1, await store.PurgeStaleAsync(clock.GetUtcNow().AddDays(-180), ct));
+        Assert.False(await store.HasTokensAsync("old", ct));
+        Assert.True(await store.HasTokensAsync("boundary", ct));
+        Assert.True(await store.HasTokensAsync("active", ct));
+    }
+
+    [Fact]
+    public async Task MaintenanceWorker_PurgesOnlyAfter180DaysOnDailyTick()
+    {
+        using var db = new TestSqliteDatabase();
+        var clock = new ObservableFakeTimeProvider();
+        var store = db.CreateOAuthTokenStore(clock: clock);
+        using var services = new TestServiceContainer(clock).ConfigureServices(collection =>
+        {
+            collection.AddSingleton(store);
+            collection.AddSingleton<OAuthTokenMaintenanceService>();
+        });
+        var worker = services.GetRequiredService<OAuthTokenMaintenanceService>();
+        var ct = TestContext.Current.CancellationToken;
+        await store.StoreTokensAsync("old", "access", null, clock.GetUtcNow(), null, ct);
+        clock.Advance(TimeSpan.FromDays(1));
+        await store.StoreTokensAsync("boundary", "access", null, clock.GetUtcNow(), null, ct);
+        clock.Advance(TimeSpan.FromDays(179));
+
+        await worker.StartAsync(ct);
+        await clock.WaitForTimerRegistrationAsync(ct);
+        Assert.True(await store.HasTokensAsync("old", ct));
+        clock.Advance(TimeSpan.FromDays(1));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        while (await store.HasTokensAsync("old", timeout.Token))
+        {
+            await Task.Delay(10, timeout.Token);
+        }
+
+        await worker.StopAsync(ct);
+        Assert.True(await store.HasTokensAsync("boundary", ct));
+    }
+
+    [Fact]
+    public void StoredOAuthTokens_ToString_DoesNotContainTokens()
+    {
+        var tokens = new StoredOAuthTokens("private-access", "private-refresh", DateTimeOffset.UtcNow);
+        var text = tokens.ToString();
+        Assert.DoesNotContain("private", text);
+        Assert.Contains("HasAccessToken = True", text);
+        Assert.Contains("HasRefreshToken = True", text);
+        Assert.Contains(tokens.ExpiresAtUtc.ToString("O"), text);
     }
 }

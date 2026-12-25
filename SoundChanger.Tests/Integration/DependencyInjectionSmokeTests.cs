@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +33,10 @@ public class DependencyInjectionSmokeTests
     [Fact]
     public void OpenSignIn_InProduction_LogsWarning()
     {
+        using var dir = new TestDirectory();
+        var keys = dir.SubDirectory("legacy-keys");
+        DataProtectionProvider.Create(new DirectoryInfo(keys)).CreateProtector("legacy").Protect("test");
+
         var provider = Substitute.For<ILoggerProvider>();
         var logger = Substitute.For<ILogger>();
         logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
@@ -41,6 +46,9 @@ public class DependencyInjectionSmokeTests
             o.EnvironmentName = Environments.Production;
             o.Configuration["Google:ClientId"] = "test";
             o.Configuration["Google:ClientSecret"] = "test";
+            o.Configuration["DataProtection:KeysPath"] = keys;
+            o.Configuration["DataProtection:CertificatePath"] = TestCertificate.WritePfx(dir);
+            o.Configuration["DataProtection:CertificatePassword"] = TestCertificate.Password;
             o.ConfigureTestServices = services => services.AddSingleton(provider);
         });
 
@@ -49,6 +57,7 @@ public class DependencyInjectionSmokeTests
         var warnings = logger.ReceivedCalls().Select(call => call.GetArguments())
             .Where(args => args.Length == 5 && args[0] is LogLevel.Warning)
             .Select(args => args[2]?.ToString() ?? "");
+        Assert.Contains(warnings, line => line.Contains("1 Data Protection keys are stored unencrypted", StringComparison.Ordinal));
         Assert.Contains(warnings, line => line.Contains("Access:AllowedEmails", StringComparison.Ordinal));
         Assert.Contains(warnings, line => line.Contains("Plain-HTTP Production", StringComparison.Ordinal));
     }

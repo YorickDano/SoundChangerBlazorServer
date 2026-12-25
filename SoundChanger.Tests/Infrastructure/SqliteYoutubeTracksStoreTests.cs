@@ -29,6 +29,9 @@ public class SqliteYoutubeTracksStoreTests
             TestYoutubeData.Track(id: "b-track", title: "User B Track", channelTitle: "Channel B"));
 
         var ct = TestContext.Current.CancellationToken;
+        var tokens = db.CreateOAuthTokenStore();
+        await tokens.StoreTokensAsync("google:user-a", "a", null, DateTimeOffset.UtcNow, null, ct);
+        await tokens.StoreTokensAsync("google:user-b", "b", null, DateTimeOffset.UtcNow, null, ct);
         await store.SaveAsync("google:user-a", savedA, ct);
         await store.SaveAsync("google:user-b", savedB, ct);
 
@@ -68,6 +71,9 @@ public class SqliteYoutubeTracksStoreTests
         var store = db.CreateYoutubeTracksStore();
         var ct = TestContext.Current.CancellationToken;
 
+        var tokens = db.CreateOAuthTokenStore();
+        await tokens.StoreTokensAsync("google:user-a", "a", null, DateTimeOffset.UtcNow, null, ct);
+        await tokens.StoreTokensAsync("google:user-b", "b", null, DateTimeOffset.UtcNow, null, ct);
         await store.SaveAsync("google:user-a", TestYoutubeData.Cached("page-a", TestYoutubeData.Track("a1", "A1")), ct);
         await store.SaveAsync("google:user-b", TestYoutubeData.Cached("page-b", TestYoutubeData.Track("b1", "B1")), ct);
 
@@ -121,6 +127,7 @@ public class SqliteYoutubeTracksStoreTests
         var loaded = await store.LoadAsync("google:first-user", ct);
         Assert.Empty(loaded.Tracks);
 
+        await db.CreateOAuthTokenStore().StoreTokensAsync("google:first-user", "token", null, DateTimeOffset.UtcNow, null, ct);
         await store.SaveAsync(
             "google:first-user",
             TestYoutubeData.Cached("next", TestYoutubeData.Track("fresh", "Fresh", channelTitle: "Artist")),

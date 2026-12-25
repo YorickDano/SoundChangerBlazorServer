@@ -67,6 +67,22 @@ public class YoutubeMusicViewModelTests
     }
 
     [Fact]
+    public async Task InitializeAsync_UnreadableTokens_PromptsReconnectWithoutShowingCachedLikes()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "unreadable");
+        harness.YoutubeTracksStore.Seed(DefaultUserId,
+            TestYoutubeData.Cached(tracks: TestYoutubeData.Track("t1", "Cached Song")));
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) => throw new UnauthorizedAccessException();
+
+        await harness.ViewModel.InitializeAsync();
+
+        Assert.True(harness.ViewModel.NeedsYoutubeConnection);
+        Assert.Empty(harness.ViewModel.Shelves);
+        Assert.Null(harness.ViewModel.HeroTrack);
+    }
+
+    [Fact]
     public async Task InitializeAsync_AppliesSafeAuthFeedbackFromQuery()
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);

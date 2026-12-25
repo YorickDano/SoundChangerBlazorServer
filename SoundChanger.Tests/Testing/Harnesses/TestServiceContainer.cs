@@ -137,7 +137,6 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<TimeProvider>(Clock);
         _services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         _services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-        _services.AddMemoryCache();
         _services.AddSingleton(DataProtection);
 
         _services.AddSingleton(Options.Create(TestOptions.GoogleOAuth()));

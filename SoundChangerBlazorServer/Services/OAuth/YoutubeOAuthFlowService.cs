@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
@@ -171,7 +172,7 @@ public sealed class YoutubeOAuthFlowService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "YouTube OAuth token exchange failed for user '{UserId}'.", request.CurrentUserId);
+            _logger.LogWarning(ex, "YouTube OAuth token exchange failed for {UserSummary}.", LogRedaction.Summarize(request.CurrentUserId));
             return OAuthCallbackFeedback.BuildRedirect(
                 OAuthCallbackFeedback.StatusFailed,
                 OAuthCallbackFeedback.ReasonExchange);
@@ -188,6 +189,10 @@ public sealed class YoutubeOAuthFlowService
             .GetTokensAsync(userId, cancellationToken)
             .ConfigureAwait(false);
 
+        await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
+        await _tracksStore.ClearAsync(userId, cancellationToken).ConfigureAwait(false);
+
+        // Revoking a Google refresh token revokes the whole grant for this client ID, including sign-in scopes.
         var tokenToRevoke = !string.IsNullOrWhiteSpace(tokens?.RefreshToken)
             ? tokens.RefreshToken
             : tokens?.AccessToken;
@@ -206,13 +211,10 @@ public sealed class YoutubeOAuthFlowService
             {
                 _logger.LogWarning(
                     ex,
-                    "Could not revoke Google OAuth token upstream for user '{UserId}'; proceeding with local cleanup.",
-                    userId);
+                    "Local connection cleared but Google OAuth revocation failed for {UserSummary}.",
+                    LogRedaction.Summarize(userId));
             }
         }
-
-        await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
-        await _tracksStore.ClearAsync(userId, cancellationToken).ConfigureAwait(false);
     }
 
     private static string CreateRandomToken()

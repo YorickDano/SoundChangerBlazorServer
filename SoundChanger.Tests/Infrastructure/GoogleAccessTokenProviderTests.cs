@@ -47,8 +47,26 @@ public class GoogleAccessTokenProviderTests
         Assert.Equal("refresh", harness.GoogleOAuthClient.LastRefreshToken);
         Assert.NotNull(stored);
         Assert.Equal("refreshed-access", stored.AccessToken);
-        Assert.Equal(1, harness.OAuthTokenStore.StoreCalls);
+        Assert.Equal(1, harness.OAuthTokenStore.UpdateCalls);
+        Assert.Equal(0, harness.OAuthTokenStore.StoreCalls);
         Assert.True(stored.ExpiresAtUtc > harness.Clock.GetUtcNow());
+    }
+
+    [Fact]
+    public async Task Refresh_WhenRowDeletedConcurrently_ThrowsReauthorization()
+    {
+        using var harness = new OAuthTestHarness();
+        var ct = TestContext.Current.CancellationToken;
+        harness.OAuthTokenStore.Seed("google:u1", "expired", "refresh");
+        var provider = harness.CreateAccessTokenProvider(FakeUserContext.Authenticated("google:u1"));
+        harness.GoogleOAuthClient.OnRefresh = async (_, token) =>
+        {
+            await harness.FlowService.DisconnectAsync("google:u1", token);
+            return new GoogleTokenResponse { AccessToken = "late", ExpiresInSeconds = 3600 };
+        };
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => provider.GetAccessTokenAsync(ct));
+        Assert.False(await harness.OAuthTokenStore.HasTokensAsync("google:u1", ct));
     }
 
     [Fact]
