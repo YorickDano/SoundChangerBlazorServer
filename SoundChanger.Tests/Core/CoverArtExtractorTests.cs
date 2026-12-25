@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
@@ -24,6 +27,45 @@ public class CoverArtExtractorTests
     {
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             CoverArtExtractor.TryExtractAsync("unused", 1, new CancellationToken(true)));
+    }
+
+    [Theory]
+    [RequiresFfmpeg]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WaitForCleanupAsync_ReturnsWhenProcessOrStderrStalls(bool processStalls)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        var guard = TimeSpan.FromSeconds(5);
+        using var process = Process.Start(new ProcessStartInfo("ffmpeg", "-v quiet -f s16le -i pipe:0 -f null -")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true
+        });
+        Assert.NotNull(process);
+        var openPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            if (!processStalls)
+            {
+                process.StandardInput.Close();
+                await process.WaitForExitAsync(ct).WaitAsync(guard, ct);
+            }
+
+            var stderr = processStalls ? Task.CompletedTask : openPipe.Task;
+            await CoverArtExtractor.WaitForCleanupAsync(process, stderr, TimeSpan.FromMilliseconds(100))
+                .WaitAsync(guard, ct);
+
+            Assert.Equal(processStalls, !process.HasExited);
+        }
+        finally
+        {
+            openPipe.TrySetResult();
+            ProcessTree.TryKill(process);
+            await process.WaitForExitAsync(ct).WaitAsync(guard, ct);
+        }
     }
 
     [Theory]

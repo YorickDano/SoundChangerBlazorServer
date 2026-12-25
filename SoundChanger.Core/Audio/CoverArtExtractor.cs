@@ -10,6 +10,7 @@ public static class CoverArtExtractor
     internal const int MaxJpegBytes = 64 * 1024;
     private static readonly TimeSpan QueueTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(2);
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public static async Task<CoverArt?> TryExtractAsync(string path, int streamIndex, CancellationToken ct)
@@ -56,7 +57,8 @@ public static class CoverArtExtractor
         using var process = Process.Start(BuildStartInfo(path, index))
             ?? throw new InvalidOperationException("Could not start FFmpeg.");
         using var registration = timeout.Token.Register(() => ProcessTree.TryKill(process));
-        var stderr = ProcessTree.DrainBoundedAsync(process.StandardError);
+        using var stderrReader = process.StandardError;
+        var stderr = ProcessTree.DrainBoundedAsync(stderrReader);
         try
         {
             var bytes = new byte[MaxJpegBytes + 1];
@@ -76,8 +78,23 @@ public static class CoverArtExtractor
         finally
         {
             ProcessTree.TryKill(process);
-            await process.WaitForExitAsync().ConfigureAwait(false);
-            await stderr.ConfigureAwait(false);
+            await WaitForCleanupAsync(process, stderr, CleanupTimeout).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task WaitForCleanupAsync(Process process, Task stderr, TimeSpan timeout)
+    {
+        // A descendant can keep the stderr pipe open even after FFmpeg exits.
+        // Share one deadline across both waits, independent of caller cancellation.
+        using var cleanup = new CancellationTokenSource(timeout);
+        try
+        {
+            await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);
+            await stderr.WaitAsync(cleanup.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cleanup.IsCancellationRequested)
+        {
+            CoreDiagnostics.Warn($"FFmpeg cover cleanup timed out (pid {process.Id}).");
         }
     }
 }
