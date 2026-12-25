@@ -71,7 +71,7 @@ public sealed class ReverseProxyOptions : IValidatableObject
         return options;
     }
 
-    private static List<string> ParseAllowedHosts(string? allowedHostsConfig)
+    internal static List<string> ParseAllowedHosts(string? allowedHostsConfig)
     {
         if (string.IsNullOrWhiteSpace(allowedHostsConfig))
         {

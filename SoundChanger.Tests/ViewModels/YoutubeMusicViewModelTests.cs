@@ -1,3 +1,4 @@
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
@@ -73,13 +74,43 @@ public class YoutubeMusicViewModelTests
         harness.OAuthTokenStore.Seed(DefaultUserId, "unreadable");
         harness.YoutubeTracksStore.Seed(DefaultUserId,
             TestYoutubeData.Cached(tracks: TestYoutubeData.Track("t1", "Cached Song")));
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) => throw new UnauthorizedAccessException();
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
 
         await harness.ViewModel.InitializeAsync();
 
         Assert.True(harness.ViewModel.NeedsYoutubeConnection);
         Assert.Empty(harness.ViewModel.Shelves);
         Assert.Null(harness.ViewModel.HeroTrack);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_ShowsConnect_WhenReauthorizationRequired()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonRevoked);
+
+        await harness.ViewModel.InitializeAsync();
+
+        Assert.True(harness.ViewModel.NeedsYoutubeConnection);
+        Assert.Null(harness.ViewModel.ExploreError);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_PlainUnauthorizedAccessException_ShowsErrorNotConnect()
+    {
+        using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
+        harness.OAuthTokenStore.Seed(DefaultUserId, "token");
+        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+            throw new UnauthorizedAccessException("Access to the path 'App_Data/youtube-cache.db' is denied.");
+
+        await harness.ViewModel.InitializeAsync();
+
+        Assert.True(harness.ViewModel.IsConnected);
+        Assert.False(harness.ViewModel.NeedsYoutubeConnection);
+        Assert.NotNull(harness.ViewModel.ExploreError);
     }
 
     [Fact]
@@ -90,6 +121,12 @@ public class YoutubeMusicViewModelTests
 
         await vm.InitializeAsync(auth: "failed", reason: "state");
         Assert.Contains("expired or was invalid", vm.ExploreError);
+
+        await vm.InitializeAsync(auth: "failed", reason: "scope");
+        Assert.Contains("Tick the YouTube checkbox", vm.ExploreError);
+
+        await vm.InitializeAsync(auth: "failed", reason: "account");
+        Assert.Contains("same Google account", vm.ExploreError);
 
         await vm.InitializeAsync(auth: "disconnected", reason: null);
         Assert.Contains("disconnected", vm.StatusMessage);

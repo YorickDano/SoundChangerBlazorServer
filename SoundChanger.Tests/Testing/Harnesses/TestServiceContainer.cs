@@ -52,7 +52,6 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         JsRuntime = new FakeJsRuntime();
         YoutubeMusicService = new FakeYoutubeMusicService();
         YoutubeTracksStore = new FakeYoutubeTracksStore();
-        GoogleOAuthClient = new FakeGoogleOAuthClient();
         OAuthTokenStore = new FakeOAuthTokenStore();
         AntiforgeryToken = new CircuitAntiforgeryToken();
         DataProtection = new EphemeralDataProtectionProvider();
@@ -68,7 +67,6 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
     public FakeJsRuntime JsRuntime { get; }
     public FakeYoutubeMusicService YoutubeMusicService { get; }
     public FakeYoutubeTracksStore YoutubeTracksStore { get; }
-    public FakeGoogleOAuthClient GoogleOAuthClient { get; }
     public FakeOAuthTokenStore OAuthTokenStore { get; }
     public CircuitAntiforgeryToken AntiforgeryToken { get; }
     public IDataProtectionProvider DataProtection { get; }
@@ -147,14 +145,10 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<AudioJobScheduler>();
 
         _services.AddSingleton<ActionRateLimiter>();
-        _services.AddSingleton<UserRefreshLockRegistry>();
-        _services.AddSingleton(sp =>
-            new OAuthFlowProtector(sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<TimeProvider>()));
 
         _services.AddSingleton<IYoutubeDownloader>(Downloader);
         _services.AddSingleton<IYoutubeMusicService>(YoutubeMusicService);
         _services.AddSingleton<IYoutubeTracksStore>(YoutubeTracksStore);
-        _services.AddSingleton<IGoogleOAuthClient>(GoogleOAuthClient);
         _services.AddSingleton<IOAuthTokenStore>(OAuthTokenStore);
 
         _services.AddSingleton<IUserContext>(UserContext);
@@ -164,10 +158,10 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<NavigationManager>(Navigation);
         _services.AddSingleton<IJSRuntime>(JsRuntime);
 
-        _services.AddScoped<GoogleAccessTokenProvider>();
+        _services.AddSingleton<GoogleAccessTokenProvider>();
         _services.AddSingleton<AudioUploadService>();
         _services.AddSingleton<WaveformPeaksService>();
-        _services.AddSingleton<YoutubeOAuthFlowService>();
+        _services.AddSingleton<YoutubeConnectionService>();
 
         _services.AddTransient<StudioViewModel>();
         _services.AddTransient<CutterViewModel>();

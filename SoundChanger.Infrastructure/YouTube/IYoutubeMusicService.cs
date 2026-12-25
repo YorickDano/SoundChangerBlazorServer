@@ -19,6 +19,7 @@ public interface IYoutubeMusicService
         CancellationToken cancellationToken = default);
 
     Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(
+        string userId,
         int maxResults = 50,
         string? pageToken = null,
         CancellationToken cancellationToken = default);

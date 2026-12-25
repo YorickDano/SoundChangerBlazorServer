@@ -57,7 +57,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). The guest pool uses `GuestGlobalSharePercent` (50%) of each global budget, rounded up to a whole permit with a minimum of one. Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
 - `ReverseProxy` – opt-in forwarded headers (`Enabled`, `RejectUnconfiguredForwardedHeaders`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured; `X-Forwarded-Host` is only accepted against explicit `AllowedHosts`.
 - `YoutubeApiSettings:ApiKey` – YouTube Data API key; `DailySearchQuotaUnits` – instance-wide daily `search.list` unit budget (default `8000`, resets midnight Pacific)
-- `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, optional `RedirectUri` (derived automatically from `Request.Scheme`/`Host` after forwarded headers when empty), `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
+- `Google` – OAuth `ClientId` and `ClientSecret` (plus optional test-only endpoint overrides `AuthUrl`, `TokenUrl`, `UserInfoUrl`, `RevokeUrl`). Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console. OAuth redirect URIs are derived from `Request.Scheme`/`Host`, so always set `AllowedHosts` explicitly (never `*` or empty) in production.
 - `Storage:DatabasePath` – SQLite database path (default `App_Data/youtube-cache.db`)
 - `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
 - `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`). See [Data Protection and upgrades](#data-protection-and-upgrades) for the certificate requirement and the one-time key reset.
@@ -139,7 +139,7 @@ When hosting behind a reverse proxy, uncomment and configure variables in `.env`
   The Docker healthcheck probes `/health` over loopback with an empty `Host` header, so it works with any `AllowedHosts`. Never set `AllowedHosts` to `*` or leave it empty.
 - `ReverseProxy__Enabled=true`
 - `ReverseProxy__KnownProxies__0=172.18.0.2` (or `ReverseProxy__KnownNetworks__0=172.16.0.0/12`)
-- `Google__ClientId`, `Google__ClientSecret` (`Google__RedirectUri` is derived automatically from the forwarded host/scheme unless explicitly overridden)
+- `Google__ClientId`, `Google__ClientSecret` (OAuth redirect URIs are derived automatically from the forwarded host/scheme, so always configure `AllowedHosts` explicitly)
 - `YoutubeApiSettings__ApiKey`
 - `DataProtection__CertificatePath` and `DataProtection__CertificatePassword` for the [read-only PFX mount](#configure-the-certificate). `DataProtection__RequireCertificate=false` explicitly disables the startup requirement.
 
@@ -177,8 +177,8 @@ docker compose up -d --build
 ## Project structure
 
 - `SoundChanger.Core` – framework-free audio domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), job scheduler, and per-workspace `AudioService`.
-- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth URL/PKCE builder, token exchange/refresh/revoke, `OAuthFlowProtector`, and SQLite v5 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteYoutubeTracksStore`).
-- `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Minimal API endpoints (`/media`, `/auth/*`, `/oauthcallback`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
+- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v5 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteYoutubeTracksStore`).
+- `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Google OAuth middleware (`/signin-google`, `/oauthcallback`), Minimal API endpoints (`/media`, `/auth/*`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit and `WebApplicationFactory` HTTP integration tests.
 
 ## Tests

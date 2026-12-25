@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
 
 namespace SoundChanger.Infrastructure.YouTube;
@@ -114,7 +115,7 @@ public sealed class SqliteYoutubeTracksStore : IYoutubeTracksStore
             check.Parameters.AddWithValue("$userId", userId);
             if (await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
             {
-                throw new UnauthorizedAccessException("YouTube Music was disconnected. Please reconnect your account.");
+                throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
             }
         }
 

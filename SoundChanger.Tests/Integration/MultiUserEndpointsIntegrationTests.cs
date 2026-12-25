@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,12 +9,15 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Hosting;
+using SoundChanger.Tests.Testing.Http;
 using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChanger.Tests.Integration;
 
@@ -161,34 +165,174 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
-    public async Task YoutubeOAuthEndpoints_EnforceSingleUseCookieAndRejectReplay()
+    public async Task YoutubeConnect_ChallengesYoutubeConsentScheme()
     {
         var factory = defaultFixture.Factory;
         var ct = TestContext.Current.CancellationToken;
         var userId = $"google:alice-{Guid.NewGuid():N}";
         var client = factory.CreateNoRedirectClient().WithTestUser(userId, "alice@example.com");
 
-        var callsBefore = factory.GoogleOAuthClient.ExchangeCalls;
-
-        // Start YouTube connect flow: redirects to Google and sets sc_yt_oauth cookie.
         var connectResp = await client.GetAsync("/auth/youtube/connect", ct);
         Assert.Equal(HttpStatusCode.Redirect, connectResp.StatusCode);
-        var query = QueryHelpers.ParseQuery(connectResp.Headers.Location!.Query);
-        var state = query["state"].ToString();
-        Assert.False(string.IsNullOrWhiteSpace(state));
-        Assert.Equal("S256", query["code_challenge_method"]);
 
-        // First callback succeeds and deletes sc_yt_oauth cookie.
+        var location = connectResp.Headers.Location!;
+        var query = QueryHelpers.ParseQuery(location.Query);
+        Assert.Equal("true", query["include_granted_scopes"]);
+        Assert.Equal("offline", query["access_type"]);
+        Assert.Equal($"openid {YoutubeScopes.ReadOnly}", query["scope"]);
+        Assert.Equal("S256", query["code_challenge_method"]);
+        Assert.Equal("consent", query["prompt"]);
+        Assert.Equal("alice@example.com", query["login_hint"]);
+        Assert.False(string.IsNullOrWhiteSpace(query["state"]));
+        Assert.Contains(connectResp.Headers.GetValues("Set-Cookie"),
+            c => c.StartsWith(AuthConstants.YoutubeCorrelationCookieName, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task YoutubeConsent_EndToEndCallback_StoresTokensWithoutIssuingAuthCookie_AndRejectsReplay()
+    {
+        var tokenCalls = 0;
+        var signInBackchannel = CreateGoogleBackchannel("alice-sub", "alice@example.com");
+        var ytBackchannel = CreateGoogleBackchannel(
+            "alice-sub",
+            "alice@example.com",
+            grantedScope: $"openid {YoutubeScopes.ReadOnly}",
+            onTokenRequest: () => Interlocked.Increment(ref tokenCalls));
+
+        await using var factory = CreateGoogleOAuthFactory(signInBackchannel, ytBackchannel);
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateNoRedirectClient();
+        var authCookieBefore = await SignInWithGoogleAsync(client, ct);
+        Assert.False(string.IsNullOrWhiteSpace(authCookieBefore));
+
+        // Start consent challenge.
+        var connectResp = await client.GetAsync("/auth/youtube/connect", ct);
+        Assert.Equal(HttpStatusCode.Redirect, connectResp.StatusCode);
+        var state = QueryHelpers.ParseQuery(connectResp.Headers.Location!.Query)["state"].ToString();
+        Assert.False(string.IsNullOrWhiteSpace(state));
+
+        // First callback succeeds, stores tokens, and never touches sc_auth or sc_ws.
         var callback1 = await client.GetAsync($"/oauthcallback?code=good-code&state={Uri.EscapeDataString(state)}", ct);
         Assert.Equal(HttpStatusCode.Redirect, callback1.StatusCode);
         Assert.Equal("/youtubemusic?auth=ok", callback1.Headers.Location?.ToString());
-        Assert.Equal(callsBefore + 1, factory.GoogleOAuthClient.ExchangeCalls);
+        Assert.Equal(1, tokenCalls);
+        if (callback1.Headers.TryGetValues("Set-Cookie", out var setCookies))
+        {
+            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.AuthCookieName}=", StringComparison.Ordinal));
+            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.GuestWorkspaceCookieName}=", StringComparison.Ordinal));
+        }
 
-        // Replay of the exact same callback URL fails because cookie was deleted.
+        var tokenStore = factory.Services.GetRequiredService<IOAuthTokenStore>();
+        var saved = await tokenStore.GetTokensAsync("google:alice-sub", ct);
+        Assert.NotNull(saved);
+        Assert.Equal("yt-live-tok", saved.AccessToken);
+        Assert.Equal("yt-live-ref", saved.RefreshToken);
+
+        // Replay of the same callback URL fails because correlation cookie was cleared.
         var callback2 = await client.GetAsync($"/oauthcallback?code=good-code&state={Uri.EscapeDataString(state)}", ct);
         Assert.Equal(HttpStatusCode.Redirect, callback2.StatusCode);
         Assert.Equal("/youtubemusic?auth=failed&reason=state", callback2.Headers.Location?.ToString());
-        Assert.Equal(callsBefore + 1, factory.GoogleOAuthClient.ExchangeCalls);
+        Assert.Equal(1, tokenCalls);
+
+        // Forged callback with garbage state fails with reason=state and zero token calls.
+        var forged = await client.GetAsync("/oauthcallback?code=x&state=garbage", ct);
+        Assert.Equal(HttpStatusCode.Redirect, forged.StatusCode);
+        Assert.Equal("/youtubemusic?auth=failed&reason=state", forged.Headers.Location?.ToString());
+        Assert.Equal(1, tokenCalls);
+
+        // Forged callback with error=access_denied and garbage state still reports state (no oracle).
+        var forgedError = await client.GetAsync("/oauthcallback?error=access_denied&state=garbage", ct);
+        Assert.Equal(HttpStatusCode.Redirect, forgedError.StatusCode);
+        Assert.Equal("/youtubemusic?auth=failed&reason=state", forgedError.Headers.Location?.ToString());
+        Assert.Equal(1, tokenCalls);
+
+        // User cancelling consent with a valid state maps to reason=denied.
+        var cancelChallenge = await client.GetAsync("/auth/youtube/connect", ct);
+        var cancelState = QueryHelpers.ParseQuery(cancelChallenge.Headers.Location!.Query)["state"].ToString();
+        var cancelled = await client.GetAsync($"/oauthcallback?error=access_denied&state={Uri.EscapeDataString(cancelState)}", ct);
+        Assert.Equal(HttpStatusCode.Redirect, cancelled.StatusCode);
+        Assert.Equal("/youtubemusic?auth=failed&reason=denied", cancelled.Headers.Location?.ToString());
+        Assert.Equal(1, tokenCalls);
+    }
+
+    [Theory]
+    [InlineData("alice-sub", "openid", OAuthCallbackFeedback.ReasonScope)]
+    [InlineData("other-sub", $"openid {YoutubeScopes.ReadOnly}", OAuthCallbackFeedback.ReasonAccount)]
+    public async Task YoutubeConsent_EndToEndCallback_RejectsMissingScopeOrWrongAccount_AndRevokes(
+        string userInfoId,
+        string grantedScope,
+        string expectedReason)
+    {
+        var revokeCalls = 0;
+        var signInBackchannel = CreateGoogleBackchannel("alice-sub", "alice@example.com");
+        var ytBackchannel = CreateGoogleBackchannel(userInfoId, "other@example.com", grantedScope);
+
+        await using var factory = CreateGoogleOAuthFactory(
+            signInBackchannel,
+            ytBackchannel,
+            configureServices: services =>
+                services.Replace(ServiceDescriptor.Singleton<Google.Apis.Auth.OAuth2.Flows.IAuthorizationCodeFlow>(_ =>
+                    Testing.Fakes.StubGoogleAuthFlowFactory.Create(_ =>
+                    {
+                        Interlocked.Increment(ref revokeCalls);
+                        return HttpTestResponses.Status(HttpStatusCode.OK);
+                    }))));
+
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateNoRedirectClient();
+        await SignInWithGoogleAsync(client, ct);
+
+        var connectResp = await client.GetAsync("/auth/youtube/connect", ct);
+        Assert.Equal(HttpStatusCode.Redirect, connectResp.StatusCode);
+        var state = QueryHelpers.ParseQuery(connectResp.Headers.Location!.Query)["state"].ToString();
+
+        var callback = await client.GetAsync($"/oauthcallback?code=code-1&state={Uri.EscapeDataString(state)}", ct);
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        Assert.Equal($"/youtubemusic?auth=failed&reason={expectedReason}", callback.Headers.Location?.ToString());
+        Assert.Equal(1, revokeCalls);
+
+        var tokenStore = factory.Services.GetRequiredService<IOAuthTokenStore>();
+        Assert.False(await tokenStore.HasTokensAsync("google:alice-sub", ct));
+    }
+
+    [Fact]
+    public async Task GoogleSignIn_EndToEnd_RejectsNonAllowlistedEmail_WithoutIssuingAuthCookie()
+    {
+        var backchannel = CreateGoogleBackchannel("intruder-1", "intruder@example.com");
+        await using var factory = CreateGoogleOAuthFactory(
+            backchannel,
+            backchannel,
+            configureOptions: options => options.Configuration["Access:AllowedEmails:0"] = "owner@example.com");
+
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateNoRedirectClient();
+
+        var loginResp = await client.GetAsync("/auth/google/login", ct);
+        var loginState = QueryHelpers.ParseQuery(loginResp.Headers.Location!.Query)["state"].ToString();
+        var callback = await client.GetAsync($"/signin-google?code=c&state={Uri.EscapeDataString(loginState)}", ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        Assert.Equal("/auth/denied", callback.Headers.Location?.ToString());
+        if (callback.Headers.TryGetValues("Set-Cookie", out var setCookies))
+        {
+            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.AuthCookieName}=", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task YoutubeConnect_Unconfigured_RedirectsWithConfigReason()
+    {
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.Configuration["Google:ClientId"] = string.Empty;
+            options.Configuration["Google:ClientSecret"] = string.Empty;
+        });
+
+        var client = factory.CreateNoRedirectClient().WithTestUser("google:alice", "alice@example.com");
+        var resp = await client.GetAsync("/auth/youtube/connect", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Redirect, resp.StatusCode);
+        Assert.Equal("/youtubemusic?auth=failed&reason=config", resp.Headers.Location?.ToString());
     }
 
     [Fact]
@@ -485,6 +629,59 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
             Assert.Equal(HttpStatusCode.TooManyRequests, limitedResp.StatusCode);
             Assert.True(limitedResp.Headers.RetryAfter is not null);
         }
+    }
+
+    private static FakeHttpMessageHandler CreateGoogleBackchannel(
+        string userId,
+        string email,
+        string grantedScope = "openid email profile",
+        Action? onTokenRequest = null) =>
+        new(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/token", StringComparison.Ordinal))
+            {
+                onTokenRequest?.Invoke();
+                return HttpTestResponses.Json(
+                    $$"""{"access_token":"yt-live-tok","refresh_token":"yt-live-ref","expires_in":3600,"token_type":"Bearer","scope":"{{grantedScope}}"}""");
+            }
+
+            if (req.RequestUri.AbsolutePath.EndsWith("/userinfo", StringComparison.Ordinal))
+            {
+                return HttpTestResponses.Json(
+                    $$"""{"id":"{{userId}}","email":"{{email}}","name":"Test User","verified_email":true}""");
+            }
+
+            return HttpTestResponses.Status(HttpStatusCode.NotFound);
+        });
+
+    private static SoundChangerWebAppFactory CreateGoogleOAuthFactory(
+        HttpMessageHandler signInBackchannel,
+        HttpMessageHandler youtubeBackchannel,
+        Action<WebAppFactoryOptions>? configureOptions = null,
+        Action<IServiceCollection>? configureServices = null) =>
+        new(options =>
+        {
+            options.UseTestHeaderAuth = false;
+            options.Configuration["Google:ClientId"] = "test-client";
+            options.Configuration["Google:ClientSecret"] = "test-secret";
+            configureOptions?.Invoke(options);
+            options.ConfigureTestServices = services =>
+            {
+                services.Configure<GoogleOptions>(GoogleDefaults.AuthenticationScheme, o => o.BackchannelHttpHandler = signInBackchannel);
+                services.Configure<GoogleOptions>(AuthConstants.YoutubeConsentScheme, o => o.BackchannelHttpHandler = youtubeBackchannel);
+                configureServices?.Invoke(services);
+            };
+        });
+
+    private static async Task<string> SignInWithGoogleAsync(HttpClient client, CancellationToken ct)
+    {
+        var loginResp = await client.GetAsync("/auth/google/login", ct);
+        Assert.Equal(HttpStatusCode.Redirect, loginResp.StatusCode);
+        var loginState = QueryHelpers.ParseQuery(loginResp.Headers.Location!.Query)["state"].ToString();
+        var signInCallback = await client.GetAsync($"/signin-google?code=login-code&state={Uri.EscapeDataString(loginState)}", ct);
+        Assert.Equal(HttpStatusCode.Redirect, signInCallback.StatusCode);
+        var (_, authCookie) = HttpClientTestExtensions.ParseSetCookie(signInCallback, $"{AuthConstants.AuthCookieName}=");
+        return authCookie;
     }
 
     private sealed class NonSeekableMemoryStream(byte[] buffer) : MemoryStream(buffer)

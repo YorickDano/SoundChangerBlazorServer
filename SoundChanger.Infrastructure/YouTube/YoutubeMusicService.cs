@@ -24,6 +24,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
     private readonly YouTubeService _youtubeService;
     private readonly YoutubeApiOptions _apiOptions;
     private readonly GoogleAccessTokenProvider _tokenProvider;
+    private readonly IOAuthTokenStore _tokenStore;
     private readonly YoutubeSearchCache _publicCache;
     private readonly YoutubeQuotaBudget _quotaBudget;
     private readonly ILogger<YoutubeMusicService> _logger;
@@ -31,6 +32,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
     public YoutubeMusicService(
         IOptions<YoutubeApiOptions> youtubeApiOptions,
         GoogleAccessTokenProvider tokenProvider,
+        IOAuthTokenStore tokenStore,
         YouTubeService youtubeService,
         YoutubeSearchCache publicCache,
         YoutubeQuotaBudget quotaBudget,
@@ -40,6 +42,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
         _apiOptions = youtubeApiOptions.Value;
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
+        _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
         _youtubeService = youtubeService ?? throw new ArgumentNullException(nameof(youtubeService));
         _publicCache = publicCache ?? throw new ArgumentNullException(nameof(publicCache));
         _quotaBudget = quotaBudget ?? throw new ArgumentNullException(nameof(quotaBudget));
@@ -153,11 +156,14 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
     }
 
     public async Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(
+        string userId,
         int maxResults = 50,
         string? pageToken = null,
         CancellationToken cancellationToken = default)
     {
-        var accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+
+        var accessToken = await _tokenProvider.GetAccessTokenAsync(userId, cancellationToken).ConfigureAwait(false);
         var credential = GoogleCredential.FromAccessToken(accessToken);
         var clampedMaxResults = ClampMaxResults(maxResults);
         var targetMusicCount = Math.Min(MinLikedTracksPerCall, clampedMaxResults);
@@ -173,7 +179,23 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
             request.MaxResults = clampedMaxResults;
             request.Credential = credential;
 
-            var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+            VideoListResponse response;
+            try
+            {
+                response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (GoogleApiException ex) when (ex.HttpStatusCode == HttpStatusCode.Unauthorized)
+            {
+                await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
+                throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonRevoked, ex);
+            }
+            catch (GoogleApiException ex) when (ex.HttpStatusCode == HttpStatusCode.Forbidden
+                && ex.Error?.Errors?.Any(e => string.Equals(e.Reason, "insufficientPermissions", StringComparison.Ordinal)) == true)
+            {
+                await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
+                throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonScope, ex);
+            }
+
             musicVideos.AddRange((response.Items ?? Enumerable.Empty<Video>())
                 .Where(video => string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal)));
 

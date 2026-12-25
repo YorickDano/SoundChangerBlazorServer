@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography.X509Certificates;
+using Google.Apis.Auth.OAuth2;
+using Google.Apis.Auth.OAuth2.Flows;
 using Google.Apis.Services;
 using Google.Apis.YouTube.v3;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -53,12 +55,12 @@ public static class ServiceCollectionExtensions
             databasePath,
             keysDirectory);
 
+        var google = configuration.GetSection(GoogleOAuthOptions.SectionName).Get<GoogleOAuthOptions>() ?? new();
         AddSoundChangerOptions(services, configuration);
         AddSoundChangerStorageAndTools(services, configuration, environment, audioStoragePath);
         AddSoundChangerPersistence(services, databasePath);
-        AddSoundChangerYoutubeAndOAuth(services);
+        AddSoundChangerYoutubeAndOAuth(services, google);
         AddSoundChangerWorkspacesAndViewModels(services);
-        var google = configuration.GetSection(GoogleOAuthOptions.SectionName).Get<GoogleOAuthOptions>() ?? new();
         AddSoundChangerAuth(services, google, environment);
         AddSoundChangerDataProtection(services, configuration, environment, keysDirectory, google.IsSignInConfigured);
 
@@ -98,10 +100,12 @@ public static class ServiceCollectionExtensions
         IWebHostEnvironment environment,
         string audioStoragePath)
     {
-        services.AddHttpClient(GoogleOAuthClient.HttpClientName, client =>
-        {
-            client.Timeout = TimeSpan.FromSeconds(30);
-        });
+        services.AddHttpClient(GoogleOAuthHttpClientFactory.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            });
 
         Directory.CreateDirectory(audioStoragePath);
 
@@ -133,13 +137,33 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IYoutubeTracksStore, SqliteYoutubeTracksStore>();
     }
 
-    private static void AddSoundChangerYoutubeAndOAuth(IServiceCollection services)
+    private static void AddSoundChangerYoutubeAndOAuth(
+        IServiceCollection services,
+        GoogleOAuthOptions google)
     {
-        services.AddSingleton<OAuthFlowProtector>();
-        services.AddSingleton<UserRefreshLockRegistry>();
-        services.AddSingleton<IGoogleOAuthClient, GoogleOAuthClient>();
-        services.AddSingleton<YoutubeOAuthFlowService>();
-        services.AddScoped<GoogleAccessTokenProvider>();
+        if (google.IsSignInConfigured)
+        {
+            services.AddSingleton<IAuthorizationCodeFlow>(sp =>
+                new GoogleAuthorizationCodeFlow(new CustomGoogleFlowInitializer(
+                    string.IsNullOrWhiteSpace(google.AuthUrl) ? GoogleAuthConsts.OidcAuthorizationUrl : google.AuthUrl,
+                    string.IsNullOrWhiteSpace(google.TokenUrl) ? GoogleAuthConsts.OidcTokenUrl : google.TokenUrl,
+                    string.IsNullOrWhiteSpace(google.RevokeUrl) ? GoogleAuthConsts.RevokeTokenUrl : google.RevokeUrl)
+                {
+                    ClientSecrets = new ClientSecrets
+                    {
+                        ClientId = google.ClientId,
+                        ClientSecret = google.ClientSecret
+                    },
+                    Scopes = [YoutubeScopes.ReadOnly],
+                    HttpClientFactory = new GoogleOAuthHttpClientFactory(
+                        sp.GetRequiredService<IHttpMessageHandlerFactory>(),
+                        GoogleOAuthHttpClientFactory.HttpClientName,
+                        TimeSpan.FromSeconds(30))
+                }));
+        }
+
+        services.AddSingleton<YoutubeConnectionService>();
+        services.AddSingleton<GoogleAccessTokenProvider>();
 
         // Share one thread-safe YouTubeService and bounded public cache across downloader and music catalogue.
         services.AddSingleton(sp =>
@@ -154,7 +178,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<YoutubeSearchCache>();
         services.AddSingleton<YoutubeQuotaBudget>();
         services.AddSingleton<IYoutubeDownloader, YoutubeDownloader>();
-        services.AddScoped<IYoutubeMusicService, YoutubeMusicService>();
+        services.AddSingleton<IYoutubeMusicService, YoutubeMusicService>();
     }
 
     private static void AddSoundChangerWorkspacesAndViewModels(IServiceCollection services)
@@ -235,22 +259,43 @@ public static class ServiceCollectionExtensions
         {
             authBuilder.AddGoogle(GoogleDefaults.AuthenticationScheme, options =>
             {
-                options.ClientId = google.ClientId;
-                options.ClientSecret = google.ClientSecret;
+                ConfigureCommonGoogleOptions(
+                    options,
+                    google,
+                    AuthConstants.GetGoogleCorrelationCookieName(isDevelopment),
+                    securePolicy);
                 options.CallbackPath = "/signin-google";
                 options.Scope.Clear();
                 options.Scope.Add("openid");
                 options.Scope.Add("email");
                 options.Scope.Add("profile");
-                options.UsePkce = true;
-                options.CorrelationCookie.Name = AuthConstants.GetGoogleCorrelationCookieName(isDevelopment);
-                options.CorrelationCookie.SameSite = SameSiteMode.Lax;
-                options.CorrelationCookie.HttpOnly = true;
-                options.CorrelationCookie.SecurePolicy = securePolicy;
                 options.Events = new OAuthEvents
                 {
                     OnCreatingTicket = GoogleSignInHandler.HandleCreatingTicketAsync,
+                    OnTicketReceived = GoogleSignInHandler.HandleTicketReceivedAsync,
                     OnRemoteFailure = GoogleSignInHandler.HandleRemoteFailureAsync
+                };
+            });
+
+            authBuilder.AddGoogle(AuthConstants.YoutubeConsentScheme, options =>
+            {
+                ConfigureCommonGoogleOptions(
+                    options,
+                    google,
+                    AuthConstants.GetYoutubeCorrelationCookieName(isDevelopment),
+                    securePolicy);
+                options.CallbackPath = "/oauthcallback";
+                options.SignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+                options.Scope.Clear();
+                options.Scope.Add("openid");
+                options.Scope.Add(YoutubeScopes.ReadOnly);
+                options.AccessType = "offline";
+                options.SaveTokens = false;
+                options.Events = new OAuthEvents
+                {
+                    OnCreatingTicket = YoutubeConsentHandler.HandleCreatingTicketAsync,
+                    OnTicketReceived = YoutubeConsentHandler.HandleTicketReceivedAsync,
+                    OnRemoteFailure = YoutubeConsentHandler.HandleRemoteFailureAsync
                 };
             });
         }
@@ -312,6 +357,42 @@ public static class ServiceCollectionExtensions
                 "(default when Google sign-in is configured). See README or explicitly set DataProtection:RequireCertificate=false to opt out.");
         }
     }
+
+    private static void ConfigureCommonGoogleOptions(
+        GoogleOptions options,
+        GoogleOAuthOptions google,
+        string correlationCookieName,
+        CookieSecurePolicy securePolicy)
+    {
+        options.ClientId = google.ClientId;
+        options.ClientSecret = google.ClientSecret;
+        options.UsePkce = true;
+        options.CorrelationCookie.Name = correlationCookieName;
+        options.CorrelationCookie.SameSite = SameSiteMode.Lax;
+        options.CorrelationCookie.HttpOnly = true;
+        options.CorrelationCookie.SecurePolicy = securePolicy;
+
+        if (!string.IsNullOrWhiteSpace(google.AuthUrl))
+        {
+            options.AuthorizationEndpoint = google.AuthUrl;
+        }
+
+        if (!string.IsNullOrWhiteSpace(google.TokenUrl))
+        {
+            options.TokenEndpoint = google.TokenUrl;
+        }
+
+        if (!string.IsNullOrWhiteSpace(google.UserInfoUrl))
+        {
+            options.UserInformationEndpoint = google.UserInfoUrl;
+        }
+    }
+
+    private sealed class CustomGoogleFlowInitializer(
+        string authorizationServerUrl,
+        string tokenServerUrl,
+        string revokeTokenUrl)
+        : GoogleAuthorizationCodeFlow.Initializer(authorizationServerUrl, tokenServerUrl, revokeTokenUrl);
 
     private static string ResolveAudioPath(IConfiguration configuration, IWebHostEnvironment environment) =>
         ResolvePath(configuration["Storage:AudioPath"], environment.ContentRootPath, "App_Data", "Audio");

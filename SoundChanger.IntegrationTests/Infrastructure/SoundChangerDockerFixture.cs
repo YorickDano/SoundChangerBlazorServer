@@ -69,6 +69,7 @@ public sealed class SoundChangerDockerFixture : IAsyncLifetime
         await _wireMockContainer.StartAsync();
 
         _wireMockClient = new WireMockAdminClient(ContainerClientFactory.GetHttpBaseUri(_wireMockContainer, WireMockPort));
+        await StubDefaultUserInfoAsync();
 
         _appContainer = new SoundChangerContainerBuilder(imageName)
             .WithNetwork(_network)
@@ -77,7 +78,8 @@ public sealed class SoundChangerDockerFixture : IAsyncLifetime
                 clientId: "docker-test-client-id",
                 clientSecret: "docker-test-client-secret",
                 authUrl: $"http://{WireMockAlias}:{WireMockPort}/o/oauth2/v2/auth",
-                tokenUrl: $"http://{WireMockAlias}:{WireMockPort}/token")
+                tokenUrl: $"http://{WireMockAlias}:{WireMockPort}/token",
+                userInfoUrl: $"http://{WireMockAlias}:{WireMockPort}/userinfo")
             .Build();
         await _appContainer.StartAsync();
 
@@ -86,6 +88,23 @@ public sealed class SoundChangerDockerFixture : IAsyncLifetime
 
     public HttpClient CreateClient(bool handleCookies = true, bool allowAutoRedirect = false) =>
         ContainerClientFactory.Create(BaseAddress, handleCookies, allowAutoRedirect);
+
+    public async Task ResetWireMockAsync(CancellationToken cancellationToken = default)
+    {
+        if (_wireMockClient is null)
+        {
+            return;
+        }
+
+        await _wireMockClient.ResetAsync(cancellationToken);
+        await StubDefaultUserInfoAsync(cancellationToken);
+    }
+
+    private Task StubDefaultUserInfoAsync(CancellationToken cancellationToken = default) =>
+        _wireMockClient!.StubJsonGetAsync(
+            "/userinfo",
+            """{"id":"docker-test-sub","sub":"docker-test-sub","email":"docker-test@example.com","email_verified":true,"verified_email":true}""",
+            cancellationToken: cancellationToken);
 
     public async Task<string> GetAppContainerLogsAsync(CancellationToken cancellationToken = default)
     {

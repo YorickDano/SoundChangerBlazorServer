@@ -13,6 +13,8 @@ internal sealed class FakeYoutubeMusicService : IYoutubeMusicService
 
     public int GetLikedTracksCalls { get; private set; }
 
+    public string? LastLikedUserId { get; private set; }
+
     public Task<IReadOnlyList<YoutubeTrack>> GetChannelTracksAsync(
         string channelId,
         int maxResults = 20,
@@ -29,11 +31,13 @@ internal sealed class FakeYoutubeMusicService : IYoutubeMusicService
             : Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(([], null));
 
     public Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> GetLikedTracksAsync(
+        string userId,
         int maxResults = 50,
         string? pageToken = null,
         CancellationToken cancellationToken = default)
     {
         GetLikedTracksCalls++;
+        LastLikedUserId = userId;
 
         if (OnGetLikedTracks is not null)
         {

@@ -14,10 +14,8 @@ public sealed class DefaultWebAppFixture : IAsyncLifetime
         {
             options.Configuration["Google:ClientId"] = "test-client-id";
             options.Configuration["Google:ClientSecret"] = "test-client-secret";
-            options.Configuration["Google:RedirectUri"] = "https://localhost:7242/oauthcallback";
             options.Configuration["Google:AuthUrl"] = "https://accounts.google.com/o/oauth2/v2/auth";
             options.Configuration["Google:TokenUrl"] = "https://oauth2.googleapis.com/token";
-            options.Configuration["Google:Scope"] = "https://www.googleapis.com/auth/youtube.readonly";
         });
         return ValueTask.CompletedTask;
     }

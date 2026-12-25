@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
@@ -191,6 +192,7 @@ public class YoutubeMusicServiceTests
         var service = container.GetRequiredService<YoutubeMusicService>();
 
         var (tracks, nextPageToken) = await service.GetLikedTracksAsync(
+            "google:u1",
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(2, requests.Count);
@@ -225,6 +227,7 @@ public class YoutubeMusicServiceTests
         var service = container.GetRequiredService<YoutubeMusicService>();
 
         var (tracks, nextPageToken) = await service.GetLikedTracksAsync(
+            "google:u1",
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(4, requestCount);
@@ -253,6 +256,7 @@ public class YoutubeMusicServiceTests
         var service = container.GetRequiredService<YoutubeMusicService>();
 
         var (tracks, nextPageToken) = await service.GetLikedTracksAsync(
+            "google:u1",
             pageToken: "STUCK_TOKEN",
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -272,7 +276,7 @@ public class YoutubeMusicServiceTests
         });
         using var container = CreateAuthenticatedContainer(ytService);
         await container.GetRequiredService<YoutubeMusicService>()
-            .GetLikedTracksAsync(cancellationToken: TestContext.Current.CancellationToken);
+            .GetLikedTracksAsync("google:u1", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.NotNull(captured);
         Assert.Equal("Bearer tok", captured.Headers.Authorization?.ToString());
@@ -292,11 +296,50 @@ public class YoutubeMusicServiceTests
         using var container = CreateAuthenticatedContainer(ytService);
         var service = container.GetRequiredService<YoutubeMusicService>();
 
-        _ = await service.GetLikedTracksAsync(cancellationToken: TestContext.Current.CancellationToken);
+        _ = await service.GetLikedTracksAsync("google:u1", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.NotNull(capturedUri);
         Assert.Contains("myRating=like", capturedUri!.Query, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("videoCategoryId", capturedUri.Query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetLikedTracksAsync_401_ClearsTokensAndThrowsReauth()
+    {
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+            StubYoutubeApiHttpFactory.JsonResponse(
+                """{"error":{"code":401,"message":"Invalid Credentials","errors":[{"reason":"authError"}]}}""",
+                HttpStatusCode.Unauthorized));
+
+        using var container = CreateAuthenticatedContainer(ytService);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+        var ct = TestContext.Current.CancellationToken;
+
+        var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
+            () => service.GetLikedTracksAsync("google:u1", cancellationToken: ct));
+
+        Assert.Equal(YoutubeReauthorizationRequiredException.ReasonRevoked, ex.Reason);
+        Assert.Equal(1, container.OAuthTokenStore.ClearCalls);
+        Assert.False(await container.OAuthTokenStore.HasTokensAsync("google:u1", ct));
+    }
+
+    [Fact]
+    public async Task GetLikedTracksAsync_403InsufficientPermissions_ThrowsReauthScope()
+    {
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+            StubYoutubeApiHttpFactory.JsonResponse(
+                """{"error":{"code":403,"message":"Request had insufficient authentication scopes.","errors":[{"reason":"insufficientPermissions"}]}}""",
+                HttpStatusCode.Forbidden));
+
+        using var container = CreateAuthenticatedContainer(ytService);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+
+        var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
+            () => service.GetLikedTracksAsync("google:u1", cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(YoutubeReauthorizationRequiredException.ReasonScope, ex.Reason);
+        Assert.Equal(1, container.OAuthTokenStore.ClearCalls);
+        Assert.False(await container.OAuthTokenStore.HasTokensAsync("google:u1", TestContext.Current.CancellationToken));
     }
 
     private static TestServiceContainer CreateAuthenticatedContainer(
@@ -324,6 +367,6 @@ public class YoutubeMusicServiceTests
             services.AddSingleton(ytService);
             services.AddSingleton<YoutubeSearchCache>();
             services.AddSingleton<YoutubeQuotaBudget>();
-            services.AddScoped<YoutubeMusicService>();
+            services.AddSingleton<YoutubeMusicService>();
         });
 }

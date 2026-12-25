@@ -14,6 +14,7 @@ public static class GoogleSignInHandler
 {
     public const string GuestWorkspaceItemKey = "guest_ws";
     public const string DeniedReasonItemKey = "sc_auth_denied";
+    private const string SignInFailedItemKey = "sc_auth_failed";
 
     public static async Task HandleCreatingTicketAsync(OAuthCreatingTicketContext context)
     {
@@ -27,7 +28,7 @@ public static class GoogleSignInHandler
         if (identity is null)
         {
             logger?.LogWarning("Google sign-in failed: OAuth response produced no identity.");
-            context.Fail("Google sign-in did not produce an identity.");
+            FailSignIn(context, "Google sign-in did not produce an identity.");
             return;
         }
 
@@ -35,7 +36,7 @@ public static class GoogleSignInHandler
         if (string.IsNullOrWhiteSpace(sub))
         {
             logger?.LogWarning("Google sign-in failed: OAuth response did not include a subject identifier.");
-            context.Fail("Google sign-in did not include a user identifier.");
+            FailSignIn(context, "Google sign-in did not include a user identifier.");
             return;
         }
 
@@ -46,7 +47,7 @@ public static class GoogleSignInHandler
                 "Google sign-in denied: email address is not verified (email: {EmailSummary}).",
                 LogRedaction.Summarize(email));
             context.HttpContext.Items[DeniedReasonItemKey] = true;
-            context.Fail("Google account email is not verified.");
+            FailSignIn(context, "Google account email is not verified.");
             return;
         }
 
@@ -73,13 +74,11 @@ public static class GoogleSignInHandler
                 "Google sign-in denied: account is not on the allowed list (email: {EmailSummary}).",
                 LogRedaction.Summarize(email));
             context.HttpContext.Items[DeniedReasonItemKey] = true;
-            context.Fail("Account is not on the allowed list.");
+            FailSignIn(context, "Account is not on the allowed list.");
             return;
         }
 
-        var userId = sub.StartsWith("google:", StringComparison.Ordinal)
-            ? sub
-            : "google:" + sub;
+        var userId = AuthConstants.FormatGoogleUserId(sub);
 
         ReplaceClaim(identity, ClaimTypes.NameIdentifier, userId);
 
@@ -181,6 +180,22 @@ public static class GoogleSignInHandler
             || (user.TryGetProperty("verified_email", out var v2Verified) && v2Verified.ValueKind == JsonValueKind.True);
     }
 
+    public static Task HandleTicketReceivedAsync(TicketReceivedContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (!context.HttpContext.Items.ContainsKey(SignInFailedItemKey))
+        {
+            return Task.CompletedTask;
+        }
+
+        // GoogleHandler.CreateTicketAsync does not inspect OAuthCreatingTicketContext.Result;
+        // redirect and HandleResponse() here so SignInAsync never issues a session cookie.
+        RedirectOnFailure(context.HttpContext, context.HttpContext.Items.ContainsKey(DeniedReasonItemKey));
+        context.HandleResponse();
+        return Task.CompletedTask;
+    }
+
     public static Task HandleRemoteFailureAsync(RemoteFailureContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -193,23 +208,37 @@ public static class GoogleSignInHandler
         if (isAllowlistDenied)
         {
             logger?.LogWarning("Google sign-in remote failure handled as allowlist denial.");
-            context.Response.Redirect("/auth/denied");
         }
         else
         {
             logger?.LogWarning(
                 "Google sign-in remote failure ({FailureType}).",
                 context.Failure?.GetType().Name ?? "Unknown");
-
-            var requireSignIn = context.HttpContext.RequestServices
-                .GetService<IOptions<AccessOptions>>()
-                ?.Value.RequireSignIn == true;
-
-            context.Response.Redirect(requireSignIn ? "/auth/error?reason=failed" : "/?auth=failed");
         }
 
+        RedirectOnFailure(context.HttpContext, isAllowlistDenied);
         context.HandleResponse();
         return Task.CompletedTask;
+    }
+
+    private static void RedirectOnFailure(HttpContext httpContext, bool isAllowlistDenied)
+    {
+        if (isAllowlistDenied)
+        {
+            httpContext.Response.Redirect("/auth/denied");
+            return;
+        }
+
+        var requireSignIn = httpContext.RequestServices
+            .GetService<IOptions<AccessOptions>>()
+            ?.Value.RequireSignIn == true;
+        httpContext.Response.Redirect(requireSignIn ? "/auth/error?reason=failed" : "/?auth=failed");
+    }
+
+    private static void FailSignIn(OAuthCreatingTicketContext context, string message)
+    {
+        context.HttpContext.Items[SignInFailedItemKey] = true;
+        context.Fail(message);
     }
 
     private static void ReplaceClaim(ClaimsIdentity identity, string claimType, string value)

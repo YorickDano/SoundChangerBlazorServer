@@ -1,3 +1,4 @@
+using Google.Apis.Auth.OAuth2.Flows;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
@@ -63,6 +64,33 @@ public class DependencyInjectionSmokeTests
     }
 
     [Fact]
+    public void Production_GoogleConfigured_WildcardAllowedHosts_LogsWarning()
+    {
+        using var dir = new TestDirectory();
+        var provider = Substitute.For<ILoggerProvider>();
+        var logger = Substitute.For<ILogger>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        provider.CreateLogger(Arg.Any<string>()).Returns(logger);
+        using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.EnvironmentName = Environments.Production;
+            o.Configuration["AllowedHosts"] = "*";
+            o.Configuration["Google:ClientId"] = "test";
+            o.Configuration["Google:ClientSecret"] = "test";
+            o.Configuration["DataProtection:CertificatePath"] = TestCertificate.WritePfx(dir);
+            o.Configuration["DataProtection:CertificatePassword"] = TestCertificate.Password;
+            o.ConfigureTestServices = services => services.AddSingleton(provider);
+        });
+
+        using var _ = factory.CreateNoRedirectClient();
+
+        var warnings = logger.ReceivedCalls().Select(call => call.GetArguments())
+            .Where(args => args.Length == 5 && args[0] is LogLevel.Warning)
+            .Select(args => args[2]?.ToString() ?? "");
+        Assert.Contains(warnings, line => line.Contains("AllowedHosts is '*' or empty", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AddSoundChanger_BuildsValidContainerAndResolvesAllViewModelsAndCoreServices()
     {
         using var dir = new TestDirectory();
@@ -76,12 +104,11 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<IAudioService>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeDownloader>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeMusicService>());
-        Assert.NotNull(sp.GetRequiredService<IGoogleOAuthClient>());
+        Assert.NotNull(sp.GetRequiredService<IAuthorizationCodeFlow>());
         Assert.NotNull(sp.GetRequiredService<GoogleAccessTokenProvider>());
-        Assert.NotNull(sp.GetRequiredService<OAuthFlowProtector>());
         Assert.NotNull(sp.GetRequiredService<IOAuthTokenStore>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeTracksStore>());
-        Assert.NotNull(sp.GetRequiredService<YoutubeOAuthFlowService>());
+        Assert.NotNull(sp.GetRequiredService<YoutubeConnectionService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<CircuitLimiter>());
         Assert.False(sp.GetRequiredService<CircuitAdmission>().IsRejected);

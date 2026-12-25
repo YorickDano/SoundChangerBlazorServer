@@ -14,6 +14,8 @@ public static class OAuthCallbackFeedback
     public const string ReasonDenied = "denied";
     public const string ReasonExchange = "exchange";
     public const string ReasonConfig = "config";
+    public const string ReasonScope = "scope";
+    public const string ReasonAccount = "account";
 
     public static string BuildRedirect(string status, string? reason = null) =>
         string.IsNullOrWhiteSpace(reason)

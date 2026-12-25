@@ -1,4 +1,7 @@
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Google;
+using SoundChanger.Infrastructure.OAuth;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services.OAuth;
 
@@ -6,85 +9,47 @@ namespace SoundChangerBlazorServer.Endpoints;
 
 public static class YoutubeOAuthEndpoints
 {
-    private const string CallbackPath = "/oauthcallback";
-
     public static IEndpointRouteBuilder MapYoutubeOAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/auth/youtube/connect", async (
             HttpContext httpContext,
-            YoutubeOAuthFlowService flowService,
-            IHostEnvironment environment,
+            IOAuthTokenStore tokenStore,
+            IAuthenticationSchemeProvider schemes,
             CancellationToken cancellationToken) =>
         {
             var user = CurrentUserClaims.TryRead(httpContext.User);
-            if (user is null || !user.IsAuthenticated || string.IsNullOrWhiteSpace(user.UserId))
+            if (user is not { IsAuthenticated: true } || string.IsNullOrWhiteSpace(user.UserId))
             {
                 var loginUrl = "/auth/google/login?returnUrl=" + Uri.EscapeDataString("/auth/youtube/connect");
                 return Results.Redirect(loginUrl);
             }
 
-            var callbackUri = BuildCallbackUri(httpContext.Request);
-            YoutubeOAuthChallenge challenge;
-            try
-            {
-                challenge = await flowService
-                    .CreateConnectChallengeAsync(user.UserId, user.Email, callbackUri, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (InvalidOperationException)
+            if (await schemes.GetSchemeAsync(AuthConstants.YoutubeConsentScheme).ConfigureAwait(false) is null)
             {
                 return Results.Redirect(OAuthCallbackFeedback.BuildRedirect(
                     OAuthCallbackFeedback.StatusFailed,
                     OAuthCallbackFeedback.ReasonConfig));
             }
 
-            var isDevelopment = environment.IsDevelopment();
-            httpContext.Response.Cookies.Append(
-                AuthConstants.GetYoutubeOAuthCookieName(isDevelopment),
-                challenge.ProtectedTicket,
-                CreateFlowCookieOptions(httpContext, isDevelopment, challenge.TicketLifetime));
+            var existing = await tokenStore.GetTokensAsync(user.UserId, cancellationToken).ConfigureAwait(false);
+            var properties = new GoogleChallengeProperties
+            {
+                RedirectUri = OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusOk),
+                AccessType = "offline",
+                IncludeGrantedScopes = true,
+                LoginHint = user.Email,
+                // Google only returns a refresh_token when consent is prompted explicitly.
+                Prompt = string.IsNullOrWhiteSpace(existing?.RefreshToken) ? "consent" : null
+            };
+            properties.Items[AuthConstants.YoutubeConsentUserIdItem] = user.UserId;
 
-            return Results.Redirect(challenge.AuthorizationUrl);
-        });
-
-        endpoints.MapGet(CallbackPath, async (
-            string? code,
-            string? state,
-            string? error,
-            HttpContext httpContext,
-            YoutubeOAuthFlowService flowService,
-            IHostEnvironment environment,
-            CancellationToken cancellationToken) =>
-        {
-            var isDevelopment = environment.IsDevelopment();
-            var cookieName = AuthConstants.GetYoutubeOAuthCookieName(isDevelopment);
-            httpContext.Request.Cookies.TryGetValue(cookieName, out var protectedCookie);
-
-            // Always delete the one-time flow cookie immediately to prevent replay.
-            httpContext.Response.Cookies.Delete(
-                cookieName,
-                CreateFlowCookieOptions(httpContext, isDevelopment));
-
-            var user = CurrentUserClaims.TryRead(httpContext.User);
-            var currentUserId = user is { IsAuthenticated: true } ? user.UserId : null;
-
-            var redirectUrl = await flowService.HandleCallbackAsync(
-                new YoutubeOAuthCallbackRequest(
-                    currentUserId,
-                    protectedCookie,
-                    code,
-                    state,
-                    error,
-                    BuildCallbackUri(httpContext.Request)),
-                cancellationToken).ConfigureAwait(false);
-
-            return Results.Redirect(redirectUrl);
+            return Results.Challenge(properties, [AuthConstants.YoutubeConsentScheme]);
         });
 
         endpoints.MapPost("/auth/youtube/disconnect", async (
             HttpContext httpContext,
             IAntiforgery antiforgery,
-            YoutubeOAuthFlowService flowService,
+            YoutubeConnectionService connectionService,
             CancellationToken cancellationToken) =>
         {
             if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
@@ -95,7 +60,7 @@ public static class YoutubeOAuthEndpoints
             var user = CurrentUserClaims.TryRead(httpContext.User);
             if (!string.IsNullOrWhiteSpace(user?.UserId))
             {
-                await flowService.DisconnectAsync(user.UserId, cancellationToken).ConfigureAwait(false);
+                await connectionService.DisconnectAsync(user.UserId, cancellationToken).ConfigureAwait(false);
             }
 
             return Results.Redirect(OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusDisconnected));
@@ -103,21 +68,4 @@ public static class YoutubeOAuthEndpoints
 
         return endpoints;
     }
-
-    private static string BuildCallbackUri(HttpRequest request) =>
-        $"{request.Scheme}://{request.Host}{request.PathBase}{CallbackPath}";
-
-    private static CookieOptions CreateFlowCookieOptions(
-        HttpContext httpContext,
-        bool isDevelopment,
-        TimeSpan? maxAge = null) =>
-        new()
-        {
-            HttpOnly = true,
-            SameSite = SameSiteMode.Lax,
-            Secure = !isDevelopment || httpContext.Request.IsHttps,
-            IsEssential = true,
-            MaxAge = maxAge,
-            Path = CallbackPath
-        };
 }

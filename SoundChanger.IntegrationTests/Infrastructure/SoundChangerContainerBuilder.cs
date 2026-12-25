@@ -70,7 +70,7 @@ public sealed class SoundChangerContainerBuilder
         string clientSecret,
         string authUrl,
         string tokenUrl,
-        string redirectUri = "http://localhost:8080/oauthcallback")
+        string? userInfoUrl = null)
     {
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest("CN=SoundChanger Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -84,8 +84,10 @@ public sealed class SoundChangerContainerBuilder
         _environment["Google__ClientSecret"] = clientSecret;
         _environment["Google__AuthUrl"] = authUrl;
         _environment["Google__TokenUrl"] = tokenUrl;
-        _environment["Google__RedirectUri"] = redirectUri;
-        _environment["Google__Scope"] = "https://www.googleapis.com/auth/youtube.readonly";
+        if (!string.IsNullOrWhiteSpace(userInfoUrl))
+        {
+            _environment["Google__UserInfoUrl"] = userInfoUrl;
+        }
         return this;
     }
 

@@ -6,7 +6,7 @@ public interface IYoutubeTracksStore
         string userId,
         CancellationToken cancellationToken = default);
 
-    /// <exception cref="UnauthorizedAccessException">The user disconnected before the save.</exception>
+    /// <exception cref="SoundChanger.Infrastructure.OAuth.YoutubeReauthorizationRequiredException">The user disconnected before the save.</exception>
     Task SaveAsync(
         string userId,
         CachedYoutubeTracks tracks,

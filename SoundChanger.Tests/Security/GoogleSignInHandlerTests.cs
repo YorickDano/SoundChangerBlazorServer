@@ -298,6 +298,36 @@ public class GoogleSignInHandlerTests
         Assert.Equal(GuestAdoptionStatus.Completed, finalUserWs.AdoptionNotice?.Status);
     }
 
+    [Fact]
+    public async Task PlainSignIn_DoesNotTouchYoutubeTokens()
+    {
+        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var tokenStore = new SoundChanger.Tests.Testing.Fakes.FakeOAuthTokenStore()
+            .Seed("google:888", "existing-yt-access", "existing-yt-refresh", clock.GetUtcNow().AddHours(1));
+        using var harness = new GoogleSignInTestHarness(clock: clock, tokenStore: tokenStore);
+        var httpContext = harness.CreateHttpContext();
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "888"),
+            new Claim(ClaimTypes.Email, "alice@example.com")
+        ], "Google");
+
+        var context = harness.CreateTicketContext(
+            httpContext,
+            identity,
+            """{"sub":"888","email_verified":true}""",
+            tokenJson: """{"access_token":"signin-token","refresh_token":"signin-refresh","expires_in":3600}""");
+
+        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+
+        Assert.Null(context.Result);
+        Assert.Equal(0, tokenStore.StoreCalls);
+        Assert.Equal(0, tokenStore.ClearCalls);
+        var stored = await tokenStore.GetTokensAsync("google:888", TestContext.Current.CancellationToken);
+        Assert.NotNull(stored);
+        Assert.Equal("existing-yt-access", stored.AccessToken);
+    }
+
     private sealed class RecordingLogger(List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> entries)
         : Microsoft.Extensions.Logging.ILogger
     {

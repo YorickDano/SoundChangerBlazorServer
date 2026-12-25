@@ -119,15 +119,15 @@ public abstract class PageViewModel : IDisposable
         {
             return false;
         }
+        catch (Exception ex) when (handleException?.Invoke(ex) == true)
+        {
+        }
         catch (UserFacingException ex)
         {
             if (isCurrent is null || isCurrent())
             {
                 setError(ex.Message);
             }
-        }
-        catch (Exception ex) when (handleException?.Invoke(ex) == true)
-        {
         }
         catch (Exception ex)
         {
