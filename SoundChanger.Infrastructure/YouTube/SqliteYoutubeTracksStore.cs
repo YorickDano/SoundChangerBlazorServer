@@ -105,6 +105,19 @@ public sealed class SqliteYoutubeTracksStore : IYoutubeTracksStore
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // Disconnect deletes the token before clearing both cache tables. Holding the write
+        // transaction across the check and save serializes both possible orders.
+        await using (var check = connection.CreateCommand())
+        {
+            check.Transaction = transaction;
+            check.CommandText = "SELECT 1 FROM UserOAuthTokens WHERE UserId = $userId;";
+            check.Parameters.AddWithValue("$userId", userId);
+            if (await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
+            {
+                throw new UnauthorizedAccessException("YouTube Music was disconnected. Please reconnect your account.");
+            }
+        }
+
         await using (var deleteCommand = connection.CreateCommand())
         {
             deleteCommand.Transaction = transaction;

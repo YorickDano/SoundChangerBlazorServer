@@ -262,6 +262,24 @@ public class YoutubeMusicServiceTests
     }
 
     [Fact]
+    public async Task GetLikedTracksAsync_SendsBearerHeader_NotAccessTokenQuery()
+    {
+        HttpRequestMessage? captured = null;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
+        {
+            captured = req;
+            return StubYoutubeApiHttpFactory.JsonResponse("""{ "items": [] }""");
+        });
+        using var container = CreateAuthenticatedContainer(ytService);
+        await container.GetRequiredService<YoutubeMusicService>()
+            .GetLikedTracksAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.NotNull(captured);
+        Assert.Equal("Bearer tok", captured.Headers.Authorization?.ToString());
+        Assert.DoesNotContain("access_token", captured.RequestUri!.Query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task GetLikedTracksAsync_DoesNotSendVideoCategoryId()
     {
         Uri? capturedUri = null;

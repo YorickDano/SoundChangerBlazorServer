@@ -1,5 +1,6 @@
 using System.Net;
 using Google;
+using Google.Apis.Auth.OAuth2;
 using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
@@ -157,6 +158,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         CancellationToken cancellationToken = default)
     {
         var accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+        var credential = GoogleCredential.FromAccessToken(accessToken);
         var clampedMaxResults = ClampMaxResults(maxResults);
         var targetMusicCount = Math.Min(MinLikedTracksPerCall, clampedMaxResults);
         var musicVideos = new List<Video>();
@@ -169,7 +171,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
             request.MyRating = VideosResource.ListRequest.MyRatingEnum.Like;
             request.PageToken = token;
             request.MaxResults = clampedMaxResults;
-            request.AccessToken = accessToken;
+            request.Credential = credential;
 
             var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
             musicVideos.AddRange((response.Items ?? Enumerable.Empty<Video>())

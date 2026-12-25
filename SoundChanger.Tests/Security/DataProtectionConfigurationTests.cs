@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -50,27 +51,14 @@ public class DataProtectionConfigurationTests
     {
         using var dir = new TestDirectory();
         var keysPath = dir.GetFilePath("keys");
-        var pfxPath = dir.GetFilePath("dp-cert.pfx");
-        const string password = "test-cert-password-123";
-
-        using (var rsa = RSA.Create(2048))
-        {
-            var request = new CertificateRequest(
-                "CN=SoundChanger-DataProtection-Test",
-                rsa,
-                HashAlgorithmName.SHA256,
-                RSASignaturePadding.Pkcs1);
-            var now = DateTimeOffset.UtcNow;
-            using var cert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(1));
-            File.WriteAllBytes(pfxPath, cert.Export(X509ContentType.Pfx, password));
-        }
+        var pfxPath = TestCertificate.WritePfx(dir);
 
         var config = BuildConfig(new Dictionary<string, string?>
         {
             ["Storage:AudioPath"] = dir.SubDirectory("audio"),
             ["DataProtection:KeysPath"] = keysPath,
             ["DataProtection:CertificatePath"] = pfxPath,
-            ["DataProtection:CertificatePassword"] = password,
+            ["DataProtection:CertificatePassword"] = TestCertificate.Password,
             ["Storage:DatabasePath"] = dir.GetFilePath("cache.db")
         });
 
@@ -111,6 +99,56 @@ public class DataProtectionConfigurationTests
         var devServices = new ServiceCollection();
         devServices.AddLogging();
         devServices.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath, Environments.Development));
+    }
+
+    [Theory]
+    [InlineData("Production", true, null, true)]
+    [InlineData("Staging", true, null, true)]
+    [InlineData("Development", true, null, false)]
+    [InlineData("Production", true, "false", false)]
+    [InlineData("Production", false, null, false)]
+    public void MissingCertificate_RespectsGoogleConfigurationAndEnvironment(
+        string environment, bool googleConfigured, string? requireCertificate, bool shouldFail)
+    {
+        using var dir = new TestDirectory();
+        var values = new Dictionary<string, string?>
+        {
+            ["Google:ClientId"] = googleConfigured ? "client" : "",
+            ["Google:ClientSecret"] = googleConfigured ? "secret" : ""
+        };
+        if (requireCertificate is not null)
+        {
+            values["DataProtection:RequireCertificate"] = requireCertificate;
+        }
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        var config = BuildConfig(values);
+        var host = CreateHostEnvironment(dir.RootPath, environment);
+        if (shouldFail)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => services.AddSoundChanger(config, host));
+            Assert.Contains("DataProtection:CertificatePath", error.Message);
+            Assert.Contains("RequireCertificate=false", error.Message);
+        }
+        else
+        {
+            services.AddSoundChanger(config, host);
+        }
+    }
+
+    [Fact]
+    public void KeyScan_CountsOnlyPlaintextKeysAndContinuesPastUnreadableFiles()
+    {
+        using var dir = new TestDirectory();
+        var locked = dir.WriteText("key-locked.xml", "<key />");
+        using var handle = File.Open(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        dir.WriteText("key-plain.xml", "<key><masterKey /></key>");
+        dir.WriteText("key-encrypted.xml", "<key><encryptedSecret /></key>");
+        dir.WriteText("other.xml", "<ignored />");
+
+        Assert.Equal(1, WebApplicationExtensions.CountUnencryptedDataProtectionKeys(dir.RootPath, NullLogger.Instance));
+        Assert.Equal(0, WebApplicationExtensions.CountUnencryptedDataProtectionKeys(dir.GetFilePath("missing"), NullLogger.Instance));
     }
 
     private static IConfiguration BuildConfig(Dictionary<string, string?> values) =>

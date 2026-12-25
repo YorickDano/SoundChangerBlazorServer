@@ -60,12 +60,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, optional `RedirectUri` (derived automatically from `Request.Scheme`/`Host` after forwarded headers when empty), `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.
 - `Storage:DatabasePath` – SQLite database path (default `App_Data/youtube-cache.db`)
 - `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
-- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`), plus optional `CertificatePath` / `CertificatePassword` (PKCS#12 `.pfx`) and opt-in `RequireCertificate` (`false`) for encrypting keys at rest. To generate a self-signed `.pfx` for production:
-  ```bash
-  openssl req -x509 -newkey rsa:2048 -keyout dp.key -out dp.crt -days 3650 -nodes -subj "/CN=SoundChanger-DataProtection"
-  openssl pkcs12 -export -out dp-cert.pfx -inkey dp.key -in dp.crt -passout pass:YOUR_STRONG_PASSWORD
-  ```
-  Then store `dp-cert.pfx` outside the repository (e.g. mounted volume or local folder) and set `DataProtection:CertificatePath` and `DataProtection:CertificatePassword` via environment variables or `dotnet user-secrets`.
+- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`). See [Data Protection and upgrades](#data-protection-and-upgrades) for the certificate requirement and the one-time key reset.
 - `HttpsRedirection:Enabled` – set to `false` when TLS is terminated upstream or serving plain HTTP locally (default `true`)
 
 For local development, store secrets outside `appsettings.json` using user secrets (or gitignored `appsettings.Development.json`):
@@ -75,6 +70,42 @@ dotnet user-secrets set "YoutubeApiSettings:ApiKey" "..." --project SoundChanger
 dotnet user-secrets set "Google:ClientId" "..." --project SoundChangerBlazorServer
 dotnet user-secrets set "Google:ClientSecret" "..." --project SoundChangerBlazorServer
 ```
+
+## Data Protection and upgrades
+
+**Breaking change for Google sign-in (DEV-61).** Outside Development, setting both `Google:ClientId` and `Google:ClientSecret` now requires a PKCS#12 certificate with its private key. Configure it **before upgrading** or startup fails. Development and guest-only deployments can still start without a certificate. Outside Development, `DataProtection:RequireCertificate=true` also requires one for guest-only deployments. Explicit `false` allows startup without one and leaves new keys unencrypted on disk.
+
+### Configure the certificate
+
+The certificate protects the Data Protection key files for cookies and OAuth. Keep the certificate and password separate from backups of the key ring and database. Restore the matching certificate, password and key ring together. A self-signed RSA certificate is sufficient. For a new installation on Linux, run these commands once in the Compose directory. Use a fresh filename if the destination already exists.
+
+```bash
+umask 077
+mkdir -p secrets
+openssl req -x509 -newkey rsa:3072 -days 3650 -subj "/CN=SoundChanger-DataProtection" \
+  -keyout secrets/dp.key -out secrets/dp.crt
+openssl pkcs12 -export -out secrets/dp-cert.pfx -inkey secrets/dp.key -in secrets/dp.crt
+sudo chown 1654:1654 secrets/dp-cert.pfx
+sudo chmod 0400 secrets/dp-cert.pfx
+```
+
+OpenSSL prompts for a private key passphrase and a PFX export password. Move the encrypted source key and certificate to secure offline storage. For Docker Compose, uncomment the read-only mount `./secrets/dp-cert.pfx:/run/secrets/dp-cert.pfx:ro` in `docker-compose.yml`. Set `DataProtection__CertificatePath=/run/secrets/dp-cert.pfx` and `DataProtection__CertificatePassword` (the export password) in the private `.env` file. Restrict its permissions to the operator. For a native host use the path readable by the service account. Keep both secrets out of source control.
+
+### One-time key reset for existing plaintext keys
+
+A certificate encrypts newly generated keys. The application warns if any existing `key-*.xml` files remain unencrypted. **A reset signs everyone out and requires reconnecting YouTube Music.** Schedule downtime and let users download temporary audio before the restart.
+
+1. Stop all instances. With Compose use `docker compose stop`. Back up the database and key directory securely, including any SQLite WAL files.
+2. If the key ring contains plaintext keys, move the entire set of `key-*.xml` files from the configured key directory (Compose volume `dataprotection-keys` mounted at `/app/DataProtectionKeys`) to protected offline storage. Keep the directory writable by UID 1654 and preserve the application data volume. Skip this reset for an already encrypted ring with its matching certificate.
+3. Configure the certificate and start the application. Check the startup logs and verify that each newly generated key contains `<encryptedSecret`. In Compose the following check prints only filenames of unencrypted keys.
+
+```bash
+docker compose exec soundchangerblazorserver sh -c 'grep -L "<encryptedSecret" /app/DataProtectionKeys/key-*.xml'
+```
+
+Startup migrates readable legacy OAuth tokens to per-user protection before serving requests. A key reset makes old tokens unreadable. The server logs the affected count and keeps those rows for recovery. Users can reconnect to replace them. If the loss was unexpected, check the key ring and certificate before reconnecting. A daily cleanup removes token rows last updated more than 180 days ago. Disconnect clears local tokens and liked tracks before requesting revocation from Google.
+
+The certificate protects stored keys if a volume backup leaks. FFmpeg and ffprobe still run as the application user and share its access to secrets.
 
 ## Run locally
 
@@ -90,7 +121,8 @@ Open `https://localhost:7242`.
 `docker-compose.yml` is the single production Compose definition. It runs in `Production` mode, binds strictly to loopback (`127.0.0.1:8080`) for local use or behind a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel), enables `restart: unless-stopped` and JSON log rotation, disables in-app HTTPS redirection, and optionally loads secrets from an untracked `.env` file:
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
+# For Google sign-in, configure the certificate and mount before starting.
 # Edit .env and uncomment/fill only the keys you need (never leave keys with empty values)
 docker compose up -d --build
 ```
@@ -109,7 +141,7 @@ When hosting behind a reverse proxy, uncomment and configure variables in `.env`
 - `ReverseProxy__KnownProxies__0=172.18.0.2` (or `ReverseProxy__KnownNetworks__0=172.16.0.0/12`)
 - `Google__ClientId`, `Google__ClientSecret` (`Google__RedirectUri` is derived automatically from the forwarded host/scheme unless explicitly overridden)
 - `YoutubeApiSettings__ApiKey`
-- `DataProtection__CertificatePath` and `DataProtection__CertificatePassword`
+- `DataProtection__CertificatePath` and `DataProtection__CertificatePassword` for the [read-only PFX mount](#configure-the-certificate). `DataProtection__RequireCertificate=false` explicitly disables the startup requirement.
 
 Named Docker volumes persist `/app/DataProtectionKeys` and `/app/App_Data` across container restarts.
 

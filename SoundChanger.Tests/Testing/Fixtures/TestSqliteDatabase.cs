@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
@@ -46,14 +45,12 @@ internal sealed class TestSqliteDatabase : IDisposable
 
     public SqliteOAuthTokenStore CreateOAuthTokenStore(
         IDataProtectionProvider? dataProtection = null,
-        IMemoryCache? cache = null,
         TimeProvider? clock = null) =>
         new(
             Database,
             dataProtection ?? new EphemeralDataProtectionProvider(),
             clock ?? TimeProvider.System,
-            NullLogger<SqliteOAuthTokenStore>.Instance,
-            cache);
+            NullLogger<SqliteOAuthTokenStore>.Instance);
 
     public SqliteYoutubeTracksStore CreateYoutubeTracksStore(TimeProvider? clock = null) =>
         new(Database, clock ?? TimeProvider.System, NullLogger<SqliteYoutubeTracksStore>.Instance);

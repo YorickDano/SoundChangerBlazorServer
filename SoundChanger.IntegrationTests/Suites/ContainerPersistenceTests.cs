@@ -17,13 +17,15 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
         var imageName = await env.GetAppImageNameAsync(ct);
         await using var volumes = await ContainerVolumePair.CreateAsync(ct);
 
+        // Reuse the same test PFX across instances so the second host must decrypt the first key ring.
+        var builder = new SoundChangerContainerBuilder(imageName)
+            .WithVolumes(volumes)
+            .WithGoogleOAuth("test-id", "test-secret", "https://example.invalid/auth", "https://example.invalid/token");
         string rawCookiePair = string.Empty;
 
         // 1. Start container #1, mint a DataProtection-encrypted sc_ws cookie, and seed
         //    a persistent sentinel in /app/App_Data plus an ephemeral audio file in /app/App_Data/Audio.
-        await using (var firstContainer = new SoundChangerContainerBuilder(imageName)
-            .WithVolumes(volumes)
-            .Build())
+        await using (var firstContainer = builder.Build())
         {
             await firstContainer.StartAsync(ct);
             await firstContainer.RunWithFailureLogsAsync(async () =>
@@ -44,7 +46,7 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
                     [
                         "sh",
                         "-c",
-                        "mkdir -p /app/App_Data/Audio/g_staleworkspace123456 && printf 'persisted-db-sentinel' > /app/App_Data/youtube-cache.db && printf 'stale-audio' > /app/App_Data/Audio/g_staleworkspace123456/stale.wav"
+                        "mkdir -p /app/App_Data/Audio/g_staleworkspace123456 && printf 'persisted-sentinel' > /app/App_Data/persistence-test.txt && printf 'stale-audio' > /app/App_Data/Audio/g_staleworkspace123456/stale.wav"
                     ],
                     ct);
                 Assert.Equal(0, seedResult.ExitCode);
@@ -53,9 +55,7 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
 
         // 2. Start container #2 over the same named volumes: old sc_ws cookie stays valid,
         //    App_Data sentinel stays intact, and StorageCleanupWorker removes ephemeral Audio/ files on startup.
-        await using (var secondContainer = new SoundChangerContainerBuilder(imageName)
-            .WithVolumes(volumes)
-            .Build())
+        await using (var secondContainer = builder.Build())
         {
             await secondContainer.StartAsync(ct);
             await secondContainer.RunWithFailureLogsAsync(async () =>
@@ -70,9 +70,12 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
                     HttpCookieAssertions.HasSetCookie(home2, HttpCookieAssertions.WorkspaceCookieName),
                     "Container #2 re-minted sc_ws cookie — DataProtection keys did not persist across restart.");
 
-                var dbCheck = await secondContainer.ExecAsync(["cat", "/app/App_Data/youtube-cache.db"], ct);
+                // Startup now opens SQLite for token migration. Never overwrite its live database with a marker.
+                var dbCheck = await secondContainer.ExecAsync(["test", "-s", "/app/App_Data/youtube-cache.db"], ct);
                 Assert.Equal(0, dbCheck.ExitCode);
-                Assert.Equal("persisted-db-sentinel", dbCheck.Stdout);
+                var sentinel = await secondContainer.ExecAsync(["cat", "/app/App_Data/persistence-test.txt"], ct);
+                Assert.Equal(0, sentinel.ExitCode);
+                Assert.Equal("persisted-sentinel", sentinel.Stdout);
 
                 var audioCheck = await secondContainer.ExecAsync(
                     ["test", "-e", "/app/App_Data/Audio/g_staleworkspace123456/stale.wav"],

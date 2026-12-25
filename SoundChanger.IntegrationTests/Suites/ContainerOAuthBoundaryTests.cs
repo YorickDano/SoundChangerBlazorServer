@@ -7,6 +7,17 @@ namespace SoundChanger.IntegrationTests.Suites;
 public sealed class ContainerOAuthBoundaryTests(SoundChangerDockerFixture env)
 {
     [Fact]
+    public async Task GoogleConfigured_EncryptsEveryDataProtectionKey()
+    {
+        Assert.SkipUnless(env.SupportsContainerControl, "Inspecting key files requires Testcontainers mode.");
+        var result = await env.ExecInAppContainerAsync(
+            ["sh", "-c", "for key in /app/DataProtectionKeys/key-*.xml; do grep -q '<encryptedSecret' \"$key\" || exit 1; done"],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public Task GoogleLogin_EnforcesPkceAndBlocksOpenRedirectInReturnUrl() =>
         env.RunWithFailureLogsAsync(async () =>
         {

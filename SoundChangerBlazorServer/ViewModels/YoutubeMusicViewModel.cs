@@ -215,13 +215,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             {
                 StatusMessage = null;
                 ConnectionState = YoutubeConnectionState.Loading;
-                HeroTrack = null;
-                _quickPicks.Clear();
-                _shelves.Clear();
-                _recommendationShelves.Clear();
-                _likedTracks.Clear();
-                _likedTrackIds.Clear();
-                _likedNextPageToken = null;
+                ClearExplore();
 
                 ApplyAuthFeedback(auth, reason);
 
@@ -233,7 +227,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
                 // Avoid burning a Search rate-limit permit when the user has not linked YouTube yet
                 // (no YouTube Data API calls occur in that state).
-                var hasTokens = await _tokenStore.GetTokensAsync(UserContext.UserId, ct) is not null;
+                var hasTokens = await _tokenStore.HasTokensAsync(UserContext.UserId, ct);
                 if (!hasTokens)
                 {
                     ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
@@ -264,7 +258,9 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                 }
                 catch (Exception ex) when (IsAuthorizationError(ex))
                 {
+                    ClearExplore();
                     ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
+                    return;
                 }
                 catch (Exception ex)
                 {
@@ -481,6 +477,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                     return false;
                 }
 
+                ClearExplore();
                 ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
                 return true;
             });
@@ -514,9 +511,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
     private async Task<bool> LoadLikedTracksAsync(string userId, CancellationToken cancellationToken)
     {
-        var tokens = await _tokenStore.GetTokensAsync(userId, cancellationToken);
-
-        if (tokens is null || (string.IsNullOrEmpty(tokens.AccessToken) && string.IsNullOrEmpty(tokens.RefreshToken)))
+        if (!await _tokenStore.HasTokensAsync(userId, cancellationToken))
         {
             return false;
         }
@@ -632,6 +627,17 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             Logger.LogDebug(ex, "Could not build recommendations for channel '{ChannelId}'.", seed.ChannelId);
             return null;
         }
+    }
+
+    private void ClearExplore()
+    {
+        HeroTrack = null;
+        _quickPicks.Clear();
+        _shelves.Clear();
+        _recommendationShelves.Clear();
+        _likedTracks.Clear();
+        _likedTrackIds.Clear();
+        _likedNextPageToken = null;
     }
 
     private void BuildExplore(IReadOnlyList<YoutubeMusicShelf> recommendations)

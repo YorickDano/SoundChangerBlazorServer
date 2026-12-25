@@ -58,8 +58,9 @@ public static class ServiceCollectionExtensions
         AddSoundChangerPersistence(services, databasePath);
         AddSoundChangerYoutubeAndOAuth(services);
         AddSoundChangerWorkspacesAndViewModels(services);
-        AddSoundChangerAuth(services, configuration, environment);
-        AddSoundChangerDataProtection(services, configuration, environment, keysDirectory);
+        var google = configuration.GetSection(GoogleOAuthOptions.SectionName).Get<GoogleOAuthOptions>() ?? new();
+        AddSoundChangerAuth(services, google, environment);
+        AddSoundChangerDataProtection(services, configuration, environment, keysDirectory, google.IsSignInConfigured);
 
         return services;
     }
@@ -97,7 +98,6 @@ public static class ServiceCollectionExtensions
         IWebHostEnvironment environment,
         string audioStoragePath)
     {
-        services.AddMemoryCache();
         services.AddHttpClient(GoogleOAuthClient.HttpClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
@@ -127,7 +127,9 @@ public static class ServiceCollectionExtensions
             new SqliteDatabase(
                 databasePath,
                 sp.GetRequiredService<ILogger<SqliteDatabase>>()));
-        services.AddSingleton<IOAuthTokenStore, SqliteOAuthTokenStore>();
+        services.AddSingleton<SqliteOAuthTokenStore>();
+        services.AddSingleton<IOAuthTokenStore>(sp => sp.GetRequiredService<SqliteOAuthTokenStore>());
+        services.AddHostedService<OAuthTokenMaintenanceService>();
         services.AddSingleton<IYoutubeTracksStore, SqliteYoutubeTracksStore>();
     }
 
@@ -181,14 +183,11 @@ public static class ServiceCollectionExtensions
 
     private static void AddSoundChangerAuth(
         IServiceCollection services,
-        IConfiguration configuration,
+        GoogleOAuthOptions google,
         IWebHostEnvironment environment)
     {
         var isDevelopment = environment.IsDevelopment();
         var securePolicy = isDevelopment ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
-        var googleClientId = configuration[$"{GoogleOAuthOptions.SectionName}:{nameof(GoogleOAuthOptions.ClientId)}"];
-        var googleClientSecret = configuration[$"{GoogleOAuthOptions.SectionName}:{nameof(GoogleOAuthOptions.ClientSecret)}"];
-        var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret);
 
         services.AddAntiforgery(options =>
         {
@@ -205,7 +204,7 @@ public static class ServiceCollectionExtensions
         var authBuilder = services.AddAuthentication(options =>
         {
             options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-            options.DefaultChallengeScheme = googleConfigured
+            options.DefaultChallengeScheme = google.IsSignInConfigured
                 ? GoogleDefaults.AuthenticationScheme
                 : CookieAuthenticationDefaults.AuthenticationScheme;
         })
@@ -232,12 +231,12 @@ public static class ServiceCollectionExtensions
                 cookieOptions.ExpireTimeSpan = workspaceOptions.Value.CookieLifetime;
             });
 
-        if (googleConfigured)
+        if (google.IsSignInConfigured)
         {
             authBuilder.AddGoogle(GoogleDefaults.AuthenticationScheme, options =>
             {
-                options.ClientId = googleClientId!;
-                options.ClientSecret = googleClientSecret!;
+                options.ClientId = google.ClientId;
+                options.ClientSecret = google.ClientSecret;
                 options.CallbackPath = "/signin-google";
                 options.Scope.Clear();
                 options.Scope.Add("openid");
@@ -280,7 +279,8 @@ public static class ServiceCollectionExtensions
         IServiceCollection services,
         IConfiguration configuration,
         IWebHostEnvironment environment,
-        string keysDirectory)
+        string keysDirectory,
+        bool googleConfigured)
     {
         Directory.CreateDirectory(keysDirectory);
 
@@ -290,7 +290,8 @@ public static class ServiceCollectionExtensions
 
         var certPath = configuration["DataProtection:CertificatePath"];
         var certPassword = configuration["DataProtection:CertificatePassword"];
-        var requireCertificate = configuration.GetValue<bool>("DataProtection:RequireCertificate");
+        var requireCertificate = configuration.GetValue<bool?>("DataProtection:RequireCertificate")
+            ?? googleConfigured;
 
         if (!string.IsNullOrWhiteSpace(certPath))
         {
@@ -307,7 +308,8 @@ public static class ServiceCollectionExtensions
         else if (requireCertificate && !environment.IsDevelopment())
         {
             throw new InvalidOperationException(
-                "DataProtection:RequireCertificate is enabled, but DataProtection:CertificatePath is not configured.");
+                "DataProtection:CertificatePath is required to encrypt the key ring outside Development " +
+                "(default when Google sign-in is configured). See README or explicitly set DataProtection:RequireCertificate=false to opt out.");
         }
     }
 
@@ -317,7 +319,7 @@ public static class ServiceCollectionExtensions
     private static string ResolveDatabasePath(IConfiguration configuration, IWebHostEnvironment environment) =>
         ResolvePath(configuration["Storage:DatabasePath"], environment.ContentRootPath, "App_Data", "youtube-cache.db");
 
-    private static string ResolveDataProtectionKeysPath(IConfiguration configuration, IWebHostEnvironment environment) =>
+    internal static string ResolveDataProtectionKeysPath(IConfiguration configuration, IWebHostEnvironment environment) =>
         ResolvePath(configuration["DataProtection:KeysPath"], environment.ContentRootPath, "DataProtectionKeys");
 
     private static string ResolvePath(string? configuredPath, string contentRootPath, params string[] defaultSegments) =>

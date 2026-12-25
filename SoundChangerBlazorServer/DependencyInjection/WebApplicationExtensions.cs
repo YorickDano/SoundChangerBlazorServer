@@ -18,8 +18,18 @@ public static class WebApplicationExtensions
         var coreLogger = loggerFactory.CreateLogger("SoundChanger.Core");
         CoreDiagnostics.Configure((message, ex) => coreLogger.LogWarning(ex, "{CoreMessage}", message));
 
-        if (string.IsNullOrWhiteSpace(app.Configuration["DataProtection:CertificatePath"])
-            && !app.Environment.IsDevelopment())
+        if (!string.IsNullOrWhiteSpace(app.Configuration["DataProtection:CertificatePath"]))
+        {
+            var directory = ServiceCollectionExtensions.ResolveDataProtectionKeysPath(app.Configuration, app.Environment);
+            var unencrypted = CountUnencryptedDataProtectionKeys(directory, app.Logger);
+            if (unencrypted > 0)
+            {
+                app.Logger.LogWarning(
+                    "{Count} Data Protection keys are stored unencrypted although a certificate is configured. Follow the key reset procedure in README.",
+                    unencrypted);
+            }
+        }
+        else if (!app.Environment.IsDevelopment())
         {
             app.Logger.LogWarning(
                 "Data Protection keys are stored unencrypted on disk. Configure DataProtection:CertificatePath and DataProtection:CertificatePassword for non-Development deployments.");
@@ -49,6 +59,35 @@ public static class WebApplicationExtensions
                 app.Lifetime.ApplicationStopping));
 
         return Task.CompletedTask;
+    }
+
+    internal static int CountUnencryptedDataProtectionKeys(string directory, ILogger logger)
+    {
+        // This diagnostic must not turn a transient read failure into a startup failure.
+        var count = 0;
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(directory, "key-*.xml"))
+            {
+                try
+                {
+                    if (!File.ReadLines(path).Any(line => line.Contains("<encryptedSecret", StringComparison.Ordinal)))
+                    {
+                        count++;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning("Could not inspect a Data Protection key for encryption. Check key file permissions.");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("Could not enumerate Data Protection keys. Check the key directory and its permissions.");
+        }
+
+        return count;
     }
 
     public static WebApplication UseSoundChangerPipeline(this WebApplication app)

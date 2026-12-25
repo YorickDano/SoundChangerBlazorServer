@@ -1,5 +1,8 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
 using DotNet.Testcontainers.Volumes;
@@ -22,6 +25,7 @@ public sealed class SoundChangerContainerBuilder
         ["HttpsRedirection__Enabled"] = "false"
     };
     private readonly List<(IVolume Volume, string ContainerPath)> _volumeMounts = [];
+    private byte[]? _certificate;
     private INetwork? _network;
     private string? _networkAlias;
     private bool _useContainerHealthcheckWait;
@@ -68,6 +72,14 @@ public sealed class SoundChangerContainerBuilder
         string tokenUrl,
         string redirectUri = "http://localhost:8080/oauthcallback")
     {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=SoundChanger Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var now = DateTimeOffset.UtcNow;
+        using var certificate = request.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(1));
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        _certificate = certificate.Export(X509ContentType.Pfx, password);
+        _environment["DataProtection__CertificatePath"] = "/app/test-dp.pfx";
+        _environment["DataProtection__CertificatePassword"] = password;
         _environment["Google__ClientId"] = clientId;
         _environment["Google__ClientSecret"] = clientSecret;
         _environment["Google__AuthUrl"] = authUrl;
@@ -125,6 +137,12 @@ public sealed class SoundChangerContainerBuilder
     {
         var builder = new ContainerBuilder(_imageName)
             .WithPortBinding(ContainerHttpPort, assignRandomHostPort: true);
+
+        if (_certificate is not null)
+        {
+            builder = builder.WithResourceMapping(_certificate, FilePath.Of(_environment["DataProtection__CertificatePath"]),
+                1654, 1654, UnixFileModes.UserRead);
+        }
 
         foreach (var (key, value) in _environment)
         {
