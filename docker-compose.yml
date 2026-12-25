@@ -12,10 +12,13 @@ services:
         required: false     # Compose >= 2.24
     environment:            # wins over env_file
       ASPNETCORE_ENVIRONMENT: Production
+      # Trust only the actual proxy or its dedicated network (see README).
+      # ReverseProxy__Enabled: "true"
+      # ReverseProxy__KnownNetworks__0: "172.16.0.0/12"
       HttpsRedirection__Enabled: "false"   # TLS terminates at the proxy
     read_only: true
     tmpfs:
-      - /tmp:size=64m,noexec,nosuid,nodev   # onedir yt-dlp; uploads stream to workspace; /tmp holds only caches and .NET sockets
+      - /tmp:size=64m,noexec,nosuid,nodev   # onedir yt-dlp; uploads stream to workspace; /tmp holds caches, .NET sockets and temporary MP3 covers (<= 64 KB each)
     mem_limit: 2g
     cpus: 2.0
     pids_limit: 256

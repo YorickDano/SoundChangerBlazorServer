@@ -8,7 +8,9 @@
 @using SoundChangerBlazorServer.Security
 
 @inject CircuitUserContext UserContext
-@inject IUserWorkspace Workspace
+@inject IServiceProvider Services
+@inject CircuitAdmission Admission
+@inject IOptions<WorkspaceOptions> Retention
 @inject IOptions<GoogleOAuthOptions> GoogleOptions
 @inject CircuitAntiforgeryToken AntiforgeryToken
 @inject NavigationManager NavigationManager
@@ -37,13 +39,16 @@
             </nav>
 
             <div class="header-right">
-                <div class="storage-chip" title="Storage used by your workspace / your storage limit">
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
-                        <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
-                    </svg>
-                    <span>@Format.WorkspaceStorage(Workspace.CachedUsedBytes, Workspace.QuotaBytes)</span>
-                </div>
+                @if (_workspace is not null)
+                {
+                    <div class="storage-chip" title="@_retentionText">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
+                            <path d="M5 5.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6M5 11.5v6c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5v-6" stroke="currentColor" stroke-width="1.6" />
+                        </svg>
+                        <span>@Format.WorkspaceStorage(_workspace.CachedUsedBytes, _workspace.QuotaBytes)</span>
+                    </div>
+                }
 
                 @if (User.IsAuthenticated)
                 {
@@ -63,9 +68,9 @@
                         </form>
                     </div>
                 }
-                else if (GoogleOptions.Value.IsSignInConfigured)
+                else if (GoogleOptions.Value.IsSignInConfigured && !Admission.IsRejected)
                 {
-                    <a class="btn btn-ghost btn-sm account-signin-link" href="/auth/google/login">
+                    <a class="btn btn-ghost btn-sm account-signin-link" href="/auth/google/login" @onclick="SignInAsync" @onclick:preventDefault>
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
                             <path d="M20.5 12.2c0-.7-.06-1.36-.18-2H12v3.8h4.76a4.07 4.07 0 01-1.77 2.67v2.22h2.86c1.67-1.54 2.65-3.8 2.65-6.69z" fill="currentColor" />
                             <path d="M12 21c2.38 0 4.37-.79 5.85-2.14l-2.86-2.22c-.79.53-1.8.84-2.99.84-2.3 0-4.25-1.55-4.95-3.64H4.1v2.29A9 9 0 0012 21z" fill="currentColor" opacity=".75" />
@@ -86,24 +91,53 @@
         </div>
     }
 
-    @if (Workspace.JobState == AudioJobState.Queued)
+    @if (_sessionEnded)
+    {
+        <div class="adoption-notice-banner" role="alert">
+            <span>Your guest session ended and its files were removed. Reload to start a new session@(GoogleOptions.Value.IsSignInConfigured ? " or sign in with Google" : "").</span>
+            <button type="button" class="btn btn-ghost btn-xs" @onclick="() => NavigationManager.Refresh(forceReload: true)">Reload</button>
+        </div>
+    }
+
+    @if (_workspace?.JobState == AudioJobState.Queued)
     {
         <div class="job-queue-banner" role="status" aria-live="polite">
             @QueueBannerText
         </div>
     }
 
-    @if (AdoptionNoticeFormatter.FormatBanner(Workspace.AdoptionNotice) is { } adoptionBanner)
+    @if (AdoptionNoticeFormatter.FormatBanner(_workspace?.AdoptionNotice) is { } adoptionBanner)
     {
         <div class="adoption-notice-banner @adoptionBanner.CssModifier" role="status" aria-live="polite">
             <span>@adoptionBanner.Text</span>
-            <button type="button" class="btn btn-ghost btn-xs" @onclick="Workspace.DismissAdoptionNotice">Dismiss</button>
+            <button type="button" class="btn btn-ghost btn-xs" @onclick="_workspace!.DismissAdoptionNotice">Dismiss</button>
         </div>
     }
 
     <main class="app-main">
-        @Body
+        @if (Admission.IsRejected)
+        {
+            <AdmissionNotice Message="@Admission.RejectionMessage" CanSignIn="@(!User.IsAuthenticated && GoogleOptions.Value.IsSignInConfigured)" />
+        }
+        else if (!_sessionEnded)
+        {
+            <CascadingValue Name="RetentionText" Value="@_retentionText" IsFixed="true">
+                @Body
+            </CascadingValue>
+        }
     </main>
+
+    @if (!User.IsAuthenticated && GoogleOptions.Value.IsSignInConfigured && !Admission.IsRejected)
+    {
+        <dialog id="sign-in-confirmation" aria-labelledby="sign-in-title" aria-describedby="sign-in-warning">
+            <h2 id="sign-in-title">Sign in now?</h2>
+            <p id="sign-in-warning">An operation is still running. Signing in now can cancel work in this tab. Operations in other tabs can finish. Completed files will move to your account within its storage limit.</p>
+            <form method="dialog">
+                <button class="btn btn-primary" value="wait" autofocus>Wait</button>
+                <button class="btn btn-ghost" value="sign-in">Sign in anyway</button>
+            </form>
+        </dialog>
+    }
 
     <footer class="app-footer">
         <span>SoundChanger</span>
@@ -116,21 +150,40 @@
 
 @code {
     private bool _disposed;
+    private bool _sessionEnded;
+    private IUserWorkspace? _workspace;
+    private string _retentionText = "";
+
+    private Task SignInAsync() => Services.GetRequiredService<SignInNavigation>().SignInAsync();
 
     private CurrentUser User => UserContext.Current;
 
     private string QueueBannerText =>
-        Workspace.QueuedJobCount > 1
+        _workspace!.QueuedJobCount > 1
             ? string.Create(
                 CultureInfo.InvariantCulture,
-                $"The server is busy — your audio job is waiting in the queue ({Workspace.QueuedJobCount} jobs queued) and will start automatically.")
+                $"The server is busy — your audio job is waiting in the queue ({_workspace!.QueuedJobCount} jobs queued) and will start automatically.")
             : "The server is busy — your audio job is waiting in the queue and will start automatically.";
 
     protected override void OnInitialized()
     {
-        Workspace.JobStateChanged += HandleWorkspaceChanged;
-        Workspace.StorageChanged += HandleWorkspaceChanged;
-        Workspace.Moved += HandleWorkspaceMoved;
+        _workspace = Admission.ResolveWorkspace(Services);
+        if (_workspace is null)
+        {
+            return;
+        }
+
+        _retentionText = CircuitAdmission.RetentionText(_workspace, User.IsAuthenticated, Retention.Value);
+        _workspace.Closed += HandleClosed;
+        _workspace.JobStateChanged += HandleWorkspaceChanged;
+        _workspace.StorageChanged += HandleWorkspaceChanged;
+        _workspace.Moved += HandleWorkspaceMoved;
+    }
+
+    private void HandleClosed(WorkspaceCloseReason reason)
+    {
+        _sessionEnded = true;
+        HandleWorkspaceChanged();
     }
 
     private void HandleWorkspaceChanged()
@@ -169,8 +222,13 @@
     public void Dispose()
     {
         _disposed = true;
-        Workspace.JobStateChanged -= HandleWorkspaceChanged;
-        Workspace.StorageChanged -= HandleWorkspaceChanged;
-        Workspace.Moved -= HandleWorkspaceMoved;
+        if (_workspace is null)
+        {
+            return;
+        }
+        _workspace.Closed -= HandleClosed;
+        _workspace.JobStateChanged -= HandleWorkspaceChanged;
+        _workspace.StorageChanged -= HandleWorkspaceChanged;
+        _workspace.Moved -= HandleWorkspaceMoved;
     }
 }

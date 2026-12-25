@@ -1,4 +1,3 @@
-using System.Globalization;
 using FFMpegCore;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -99,27 +98,11 @@ public static class AudioProcessor
 
         try
         {
-            var outputArgs = BuildMp3OutputArgs(
-                normalizedBitrate,
-                normalizedChannels,
-                mp3SampleRate,
-                effectiveMaxDuration,
-                effectiveMaxBytes,
-                includeMapFirstAudio: true);
-
-            var converted = await FFMpegArguments
-                .FromFileInput(inputPath, inputOpts => MediaProbe.ApplySafeInputArguments(inputOpts))
-                .OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
-                    .WithAudioCodec("libmp3lame")
-                    .WithCustomArgument(outputArgs))
-                .CancellableThrough(cancellationToken)
-                .ProcessAsynchronously()
+            var input = FFMpegArguments.FromFileInput(inputPath, MediaProbe.ApplySafeInputArguments);
+            var encoding = new Mp3Encoding(normalizedBitrate, normalizedChannels, mp3SampleRate,
+                effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
+            await EncodeMp3Async(input, outputPath, encoding, processingOptions.Cover, cancellationToken)
                 .ConfigureAwait(false);
-
-            if (!converted.Success)
-            {
-                throw new InvalidOperationException($"FFmpeg could not convert '{inputPath}' to MP3.");
-            }
 
             return processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } known
                 ? new AudioMediaInfo(
@@ -221,28 +204,11 @@ public static class AudioProcessor
             if (writeMp3)
             {
                 var effectiveMaxBytes = ResolveMaxMp3Bytes(maxOutputDuration, normalizedBitrate, options.MaxOutputBytes);
-                var pipeSource = new SampleProviderPipeSource(samples);
-                var outputArgs = BuildMp3OutputArgs(
-                    normalizedBitrate,
-                    channels,
-                    sampleRateHz: mp3SampleRate,
-                    maxOutputDuration,
-                    effectiveMaxBytes,
-                    includeMapFirstAudio: false);
-
-                var encoded = await FFMpegArguments
-                    .FromPipeInput(pipeSource)
-                    .OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
-                        .WithAudioCodec("libmp3lame")
-                        .WithCustomArgument(outputArgs))
-                    .CancellableThrough(cancellationToken)
-                    .ProcessAsynchronously()
+                var input = FFMpegArguments.FromPipeInput(new SampleProviderPipeSource(samples));
+                var encoding = new Mp3Encoding(normalizedBitrate, channels, mp3SampleRate,
+                    maxOutputDuration, effectiveMaxBytes, MapFirstAudio: false);
+                await EncodeMp3Async(input, outputPath, encoding, options.Cover, cancellationToken)
                     .ConfigureAwait(false);
-
-                if (!encoded.Success)
-                {
-                    throw new InvalidOperationException($"FFmpeg could not encode '{outputPath}' to MP3.");
-                }
             }
             else
             {
@@ -322,24 +288,28 @@ public static class AudioProcessor
         return new ClampingSampleProvider(samples);
     }
 
-    private static string BuildMp3OutputArgs(
-        int bitrateKbps,
-        int channels,
-        int? sampleRateHz,
-        TimeSpan maxOutputDuration,
-        long maxOutputBytes,
-        bool includeMapFirstAudio)
+    private static async Task EncodeMp3Async(
+        FFMpegArguments input, string outputPath, Mp3Encoding encoding, CoverArt? cover, CancellationToken ct)
     {
-        var mapPart = includeMapFirstAudio ? "-map 0:a:0 " : string.Empty;
-        var ratePart = sampleRateHz is > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"-ar {sampleRateHz.Value} ")
-            : string.Empty;
-        // Add a small duration margin (0.5 s) so normal LAME frame rounding/padding does not truncate valid clips.
-        var durationCapSeconds = Math.Max(1.0, maxOutputDuration.TotalSeconds + 0.5);
+        using var coverFile = Mp3CoverFile.TryCreate(cover);
+        if (coverFile is not null)
+        {
+            input = input.AddFileInput(coverFile.Path, verifyExists: true, o =>
+                o.WithCustomArgument(Mp3Encoding.CoverInputArgs));
+        }
 
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"-vn -sn -dn {mapPart}-ac {channels} {ratePart}-b:a {bitrateKbps}k -t {durationCapSeconds:0.###} -fs {maxOutputBytes}");
+        var outputArgs = encoding.BuildOutputArgs(includeCover: coverFile is not null);
+        var encoded = await input.OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
+                .WithAudioCodec("libmp3lame")
+                .WithCustomArgument(outputArgs))
+            .CancellableThrough(ct)
+            .ProcessAsynchronously()
+            .ConfigureAwait(false);
+
+        if (!encoded.Success)
+        {
+            throw new InvalidOperationException("FFmpeg could not encode MP3.");
+        }
     }
 
     private static long ResolveMaxMp3Bytes(TimeSpan maxOutputDuration, int bitrateKbps, long? explicitLimitBytes)

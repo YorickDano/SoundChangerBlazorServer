@@ -37,6 +37,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     private readonly IOAuthTokenStore _tokenStore;
     private readonly IYoutubeTracksStore _tracksStore;
     private readonly NavigationManager _navigationManager;
+    private readonly SignInNavigation _signIn;
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
 
     private readonly List<YoutubeTrack> _likedTracks = [];
@@ -58,6 +59,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         IYoutubeTracksStore tracksStore,
         IUserContext userContext,
         NavigationManager navigationManager,
+        SignInNavigation signIn,
         ActionRateLimiter rateLimiter,
         IOptions<GoogleOAuthOptions>? googleOptions = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
@@ -68,6 +70,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
         _tracksStore = tracksStore ?? throw new ArgumentNullException(nameof(tracksStore));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        _signIn = signIn;
         _antiforgeryToken = antiforgeryToken;
 
         IsGoogleAuthConfigured = googleOptions?.Value.IsSignInConfigured == true;
@@ -291,10 +294,12 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
     public Task ConnectAccountAsync()
     {
-        var target = NeedsSignIn
-            ? "/auth/google/login?returnUrl=" + Uri.EscapeDataString("/youtubemusic")
-            : "/auth/youtube/connect";
-        _navigationManager.NavigateTo(target, forceLoad: true);
+        if (NeedsSignIn)
+        {
+            return _signIn.SignInAsync("/youtubemusic");
+        }
+
+        _navigationManager.NavigateTo("/auth/youtube/connect", forceLoad: true);
         return Task.CompletedTask;
     }
 

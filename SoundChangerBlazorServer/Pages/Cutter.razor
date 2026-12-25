@@ -36,9 +36,9 @@
         <section class="panel">
             <div class="section-head">
                 <div class="cutter-track-head">
-                    @if (!string.IsNullOrEmpty(currentFile.ThumbnailUrl))
+                    @if (!string.IsNullOrEmpty(currentFile.ArtworkUrl))
                     {
-                        <img class="cutter-track-art" src="@currentFile.ThumbnailUrl" alt="@currentFile.Title" />
+                        <img class="cutter-track-art" src="@currentFile.ArtworkUrl" alt="@currentFile.Title" />
                     }
                     else
                     {

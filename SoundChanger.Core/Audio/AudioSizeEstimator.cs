@@ -26,14 +26,17 @@ public static class AudioSizeEstimator
         int mp3BitrateKbps = AudioRanges.DefaultMp3BitrateKbps,
         double quality = AudioRanges.DefaultQuality,
         int? sampleRateHz = null,
-        int? channels = null)
+        int? channels = null,
+        CoverArt? cover = null)
     {
         var seconds = Math.Max(0, duration.TotalSeconds);
 
         if (format == AudioOutputFormat.Mp3)
         {
             var bitrate = AudioRanges.ClampMp3Bitrate(mp3BitrateKbps);
-            return (long)(seconds * bitrate * 1000 / 8);
+            // Reserve the thumbnail plus ID3/APIC framing and encoder padding.
+            var pictureBytes = cover is null ? 0 : cover.Jpeg.Length + 4096;
+            return (long)(seconds * bitrate * 1000 / 8) + pictureBytes;
         }
 
         var sourceRate = FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) ?? AssumedSampleRateHz;

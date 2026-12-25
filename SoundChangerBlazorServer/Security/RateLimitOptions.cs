@@ -13,6 +13,10 @@ public sealed class RateLimitOptions : IValidatableObject
 
     public bool Enabled { get; set; } = true;
 
+    /// <summary>Maximum percentage of each global action budget available to guests.</summary>
+    [Range(1, 100)]
+    public int GuestGlobalSharePercent { get; set; } = 50;
+
     /// <summary>YouTube searches and playlist lookups for signed-in users (YouTube Data API quota).</summary>
     public RateLimitRule Search { get; set; } = new() { PermitLimit = 30, WindowSeconds = 600 };
 

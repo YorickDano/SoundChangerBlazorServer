@@ -95,6 +95,15 @@ public sealed class AudioUploadService
                         workspace.Limits.MaxTrackDuration);
                 }
 
+                if (inspection.CoverStreamIndex is { } index && workspace.AudioService.RemainingCoverBytes > 0)
+                {
+                    var cover = await CoverArtExtractor.TryExtractAsync(stagingPath, index, cancellationToken).ConfigureAwait(false);
+                    if (cover is not null && cover.Jpeg.Length <= workspace.AudioService.RemainingCoverBytes)
+                    {
+                        baseFile = baseFile with { Cover = cover };
+                    }
+                }
+
                 AudioFile finalFile;
                 if (inspection.Disposition == MediaUploadDisposition.KeepAsMp3)
                 {
@@ -171,17 +180,18 @@ public sealed class AudioUploadService
         var transcodeOptions = new AudioProcessingOptions(
             MaxOutputDuration: TimeSpan.FromSeconds(Math.Max(0.5, deviationCapSeconds)),
             MaxOutputBytes: workspace.QuotaBytes,
-            KnownSourceInfo: sourceInfo);
+            KnownSourceInfo: sourceInfo,
+            Cover: targetFile.Cover);
 
         await workspace.RunJobAsync(AudioJobKind.Processing, async ct =>
         {
-            using var byteReservation = workspace.ReserveWrite(netAdditionalBytes);
+            using var byteReservation = ReserveTranscode(out var options);
             await AudioProcessor.ConvertToMp3Async(
                 stagingPath,
                 targetFile.FullPath,
                 AudioRanges.DefaultMp3BitrateKbps,
                 channels: null,
-                transcodeOptions,
+                options,
                 cancellationToken: ct).ConfigureAwait(false);
 
             // Drop the staging file and release upfront estimate before quota check.
@@ -190,6 +200,26 @@ public sealed class AudioUploadService
             workspace.VerifyWithinQuota();
             return true;
         }, cancellationToken).ConfigureAwait(false);
+
+        WriteReservation ReserveTranscode(out AudioProcessingOptions options)
+        {
+            options = transcodeOptions;
+            if (targetFile.Cover is { } picture)
+            {
+                var withPicture = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3, cover: picture);
+                try
+                {
+                    return workspace.ReserveWrite(Math.Max(0, withPicture - sourceBytes));
+                }
+                catch (UserFacingException)
+                {
+                    // A thumbnail must not prevent an otherwise valid audio upload.
+                    options = options with { Cover = null };
+                }
+            }
+
+            return workspace.ReserveWrite(netAdditionalBytes);
+        }
 
         // Post-job probe uses CancellationToken.None so completed transcodes are not orphaned (CORE-13).
         return await ValidateStoredFileAsync(workspace, targetFile, sourceInfo.Duration, CancellationToken.None)

@@ -172,6 +172,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
 
         _services.AddTransient<StudioViewModel>();
         _services.AddTransient<CutterViewModel>();
+        _services.AddScoped<SignInNavigation>();
         _services.AddTransient<YoutubeMusicViewModel>();
     }
 

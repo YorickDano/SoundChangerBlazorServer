@@ -40,6 +40,10 @@ public sealed class AudioService : IAudioService
 
     public bool HasTracks => _library.HasTracks;
 
+    public int RemainingCoverBytes => _library.RemainingCoverBytes;
+
+    public CoverArt? FindCover(string id) => _library.FindCover(id);
+
     public AudioFile? TryGetById(int id) => _library.TryGetById(id);
 
     public IReadOnlyList<AudioFile> GetTracks() => _library.GetTracks();
@@ -48,6 +52,7 @@ public sealed class AudioService : IAudioService
 
     public void DeleteTrack(int id)
     {
+        _workspace.EnsureAcceptingNewWork();
         _ = _library.Remove(
             id,
             canRemove: track => string.IsNullOrWhiteSpace(track.FullPath)
@@ -122,11 +127,12 @@ public sealed class AudioService : IAudioService
             snapshot.Mp3BitrateKbps,
             snapshot.Quality,
             info.SampleRateHz,
-            info.Channels);
+            info.Channels,
+            source.Cover);
 
         AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
 
-        var processingOptions = BuildProcessingOptions(source.IsProcessed, info);
+        var processingOptions = BuildProcessingOptions(source, info);
         var target = source with
         {
             Id = 0,
@@ -184,12 +190,13 @@ public sealed class AudioService : IAudioService
             snapshot.OutputFormat,
             snapshot.Mp3BitrateKbps,
             sampleRateHz: info.SampleRateHz,
-            channels: info.Channels);
+            channels: info.Channels,
+            cover: source.Cover);
 
         AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
 
         var modeLabel = snapshot.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
-        var cutOptions = BuildProcessingOptions(source.IsProcessed, info);
+        var cutOptions = BuildProcessingOptions(source, info);
         var target = source with
         {
             Id = 0,
@@ -239,12 +246,13 @@ public sealed class AudioService : IAudioService
         var sourceInfo = source.Duration > TimeSpan.Zero
             ? source.MediaInfo
             : await MediaProbe.ProbeOrThrowAsync(source.FullPath, cancellationToken).ConfigureAwait(false);
-        var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
+        var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3, cover: source.Cover);
 
         var conversionOptions = new AudioProcessingOptions(
             MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
             MaxOutputBytes: _workspace.QuotaBytes,
-            KnownSourceInfo: sourceInfo);
+            KnownSourceInfo: sourceInfo,
+            Cover: source.Cover);
 
         var target = source with
         {
@@ -299,12 +307,12 @@ public sealed class AudioService : IAudioService
                ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
     }
 
-    private AudioProcessingOptions BuildProcessingOptions(bool sourceIsProcessed, AudioMediaInfo knownSourceInfo)
+    private AudioProcessingOptions BuildProcessingOptions(AudioFile source, AudioMediaInfo knownSourceInfo)
     {
         var limits = _workspace.Limits;
         // Processed tracks (e.g. a 30-min source slowed to 0.5x = 60 min) are legitimately
         // allowed up to MaxOutputDuration when re-edited or cut.
-        var maxInputDuration = sourceIsProcessed
+        var maxInputDuration = source.IsProcessed
             ? TimeSpan.FromTicks(Math.Max(limits.MaxTrackDuration.Ticks, limits.MaxOutputDuration.Ticks))
             : limits.MaxTrackDuration;
 
@@ -312,7 +320,8 @@ public sealed class AudioService : IAudioService
             MaxInputDuration: maxInputDuration,
             MaxOutputDuration: limits.MaxOutputDuration,
             MaxOutputBytes: _workspace.QuotaBytes,
-            KnownSourceInfo: knownSourceInfo);
+            KnownSourceInfo: knownSourceInfo,
+            Cover: source.Cover);
     }
 
     private static TimeSpan EstimateCutDuration(TimeSpan sourceDuration, AudioCutSettings settings)

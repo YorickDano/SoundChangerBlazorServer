@@ -22,6 +22,7 @@ internal sealed class WorkspaceStorage
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
     private long _cachedUsedBytes = -1;
     private long _reservedBytes;
+    private long _incomingTransfers;
 
     public WorkspaceStorage(
         string rootPath,
@@ -60,6 +61,27 @@ internal sealed class WorkspaceStorage
     }
 
     public long ReservedBytes => Interlocked.Read(ref _reservedBytes);
+
+    public long IncomingTransfers => Interlocked.Read(ref _incomingTransfers);
+
+    // A transfer changes which group owns the bytes. The source is already counted globally.
+    public WriteReservation ReserveTransfer(long bytes)
+    {
+        lock (_quotaLock)
+        {
+            var remaining = QuotaBytes - GetUsedBytes() - _reservedBytes - _incomingTransfers;
+            if (bytes > remaining)
+            {
+                throw UserFacingException.Quota(QuotaBytes - remaining, QuotaBytes);
+            }
+            Interlocked.Add(ref _incomingTransfers, bytes);
+            return new WriteReservation(remaining, () =>
+            {
+                Interlocked.Exchange(ref _cachedUsedBytes, -1);
+                Interlocked.Add(ref _incomingTransfers, -bytes);
+            }, releasePaths: null);
+        }
+    }
 
     public long CachedCommittedBytes => CachedUsedBytes + ReservedBytes;
 
@@ -265,7 +287,11 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public void VerifyWithinQuota() => EnsureSpaceAvailable(0);
+    public void VerifyWithinQuota()
+    {
+        EnsureSpaceAvailable(0);
+        _ensureGlobalCapacity?.Invoke(0, false);
+    }
 
     public void NotifyStorageChanged()
     {
@@ -336,7 +362,7 @@ internal sealed class WorkspaceStorage
     {
         deleted = false;
         var used = GetUsedBytes();
-        var committed = used + _reservedBytes;
+        var committed = used + _reservedBytes + _incomingTransfers;
 
         if (committed + incoming > QuotaBytes)
         {
@@ -346,7 +372,7 @@ internal sealed class WorkspaceStorage
             {
                 deleted = true;
                 used = GetUsedBytes();
-                committed = used + _reservedBytes;
+                committed = used + _reservedBytes + _incomingTransfers;
             }
         }
 

@@ -92,8 +92,9 @@ internal static class FfmpegProcessHelper
         return Math.Max(0.5, cap.Value);
     }
 
-    public static ProcessStartInfo CreateHardenedInputStartInfo(
+    public static ProcessStartInfo CreateInputStartInfo(
         string inputPath,
+        IReadOnlyList<string> inputArguments,
         TimeSpan? startOffset = null)
     {
         var ffmpegPath = GlobalFFOptions.GetFFMpegBinaryPath(GlobalFFOptions.Current);
@@ -111,7 +112,7 @@ internal static class FfmpegProcessHelper
         startInfo.ArgumentList.Add("-v");
         startInfo.ArgumentList.Add("error");
 
-        foreach (var arg in MediaProbe.SafeInputArguments)
+        foreach (var arg in inputArguments)
         {
             startInfo.ArgumentList.Add(arg);
         }
@@ -124,6 +125,12 @@ internal static class FfmpegProcessHelper
 
         startInfo.ArgumentList.Add("-i");
         startInfo.ArgumentList.Add(inputPath);
+        return startInfo;
+    }
+
+    public static ProcessStartInfo CreateHardenedInputStartInfo(string inputPath, TimeSpan? startOffset = null)
+    {
+        var startInfo = CreateInputStartInfo(inputPath, MediaProbe.SafeInputArguments, startOffset);
         startInfo.ArgumentList.Add("-vn");
         startInfo.ArgumentList.Add("-sn");
         startInfo.ArgumentList.Add("-dn");
@@ -143,4 +150,5 @@ public readonly record struct AudioProcessingOptions(
     TimeSpan? MaxInputDuration = null,
     TimeSpan? MaxOutputDuration = null,
     long? MaxOutputBytes = null,
-    AudioMediaInfo? KnownSourceInfo = null);
+    AudioMediaInfo? KnownSourceInfo = null,
+    CoverArt? Cover = null);

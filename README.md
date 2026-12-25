@@ -4,21 +4,21 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 
 ## Multi-user architecture
 
-- **Guest workspaces + optional Google Sign-In:** Visitors receive an isolated, server-signed HttpOnly cookie workspace (`sc_ws`) for Studio and Cutter with no sign-in required. Signing in with Google (`openid email profile`) seamlessly adopts any existing guest tracks into the user's account workspace.
+- **Guest workspaces + optional Google Sign-In:** Visitors receive an isolated, server-signed HttpOnly cookie workspace (`sc_ws`) for Studio and Cutter with no sign-in required. Signing in with Google (`openid email profile`) moves completed tracks that fit into your account. An active operation in this tab can be cancelled by sign-in, so choose **Wait** to finish it first. Operations in other tabs can finish before transfer. Failed file moves are retried up to five times.
 - **Tenant-isolated audio & media serving:** Audio files, version histories, and cuts live under per-workspace subdirectories (`App_Data/Audio/<workspaceKey>/`) and are served exclusively through `/media/{fileName}` with tenant verification, `Cache-Control: private, no-store`, and HTTP Range (`206`) support.
-- **Ephemeral audio, persistent account state:** Audio workspaces are cleared on server startup and evicted automatically when idle (without touching active tabs). DataProtection-encrypted Google OAuth tokens and per-user YouTube Music liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v5).
+- **Ephemeral audio, persistent account state:** Audio is cleared on restart. Guest files expire after 2 h idle or 6 h total. Signed-in files expire after 12 h idle. Storage pressure can remove sessions without open tabs earlier, starting with guests. Guest tabs silent for 30 minutes can also be reclaimed under pressure. DataProtection-encrypted Google OAuth tokens and per-user YouTube Music liked-track caches persist in SQLite (`App_Data/youtube-cache.db`, schema v5).
 - **Fair use of shared resources:** Per-workspace disk quotas (guest 500 MB / signed-in 2 GB), maximum track length (30 min) and rendered output length (60 min), a shared audio job queue (bounded concurrent effects/cuts/conversions and YouTube downloads, up to one download and one processing job per workspace, "server busy" when a lane queue is full), and per-caller rate limits for YouTube search, downloads, uploads, and processing (per account for signed-in users, per client IP for guests). Public YouTube search results are cached in a bounded memory cache to protect the Data API quota.
 - **Hardened YouTube OAuth:** YouTube Music authorization uses PKCE (`S256`), a single-use cookie-bound state ticket tied to the signed-in user, per-user refresh locking, and one-click token revocation + local cache clearing (**Disconnect YouTube**).
 
 ## Features
 
 ### Audio processing
-- Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg; embedded cover art is fine; files with standard video or subtitle tracks are rejected)
+- Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg; embedded JPEG, PNG, BMP, GIF and WebP covers appear in Studio and Cutter when readable; files with standard video or subtitle tracks are rejected)
 - Real-time live preview for tempo, pitch, volume, and bass boost in the Studio player (Web Audio API + SoundTouch AudioWorklet)
 - Independent tempo and pitch export with SoundTouch
 - Volume, bass boost, quality (output sample rate), output format, and MP3 bitrate controls
 - Trim or remove-and-stitch cuts with fade-in, fade-out, and crossfade in the built-in Cutter
-- Download tracks as MP3
+- Download tracks as MP3. New MP3s embed the local JPEG thumbnail when available. Direct uploads keep the original and WAV exports omit images. Private thumbnails may remain cached in the browser for 24 hours.
 
 ### YouTube integration
 - Search YouTube videos and playlists
@@ -42,6 +42,10 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 
 ## Configuration
 
+**Upgrade note** — Outside Development, guests sending `X-Forwarded-For` now receive HTTP 403 unless the proxy is configured. Enable `ReverseProxy:Enabled` and trust only your proxy via `KnownProxies` or `KnownNetworks`. Explicit `RejectUnconfiguredForwardedHeaders=false` keeps warning-only behavior. Without trusted forwarding, clients behind a proxy share one address and its limits.
+
+For a private instance set `Access:AllowedEmails`. With Google configured, leaving it empty lets any verified Google account sign in and use the per-account quota. The server logs a warning outside Development.
+
 Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed with safe defaults and empty secrets):
 
 - `AllowedHosts` – defaults to `localhost;127.0.0.1;[::1]` (set to your domain(s) in production)
@@ -49,8 +53,8 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 - `Access:AllowedEmails` – optional email allowlist (empty = any Google account; non-empty = invite-only)
 - `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`). Loopback requests to `/health` are always allowed so Docker `HEALTHCHECK` remains healthy.
 - `Workspace` – idle timeouts (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CookieLifetimeDays`)
-- `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxConcurrentPeakJobs` (0 = quarter of cores, minimum 1), `MaxQueuedPeakJobs` (16), `MaxPlaylistItems` (200), `MaxGlobalStorageMegabytes` (10240), `MaxGuestStoragePercent` (50), `MaxLiveGuestWorkspaces` (200), `MaxGuestWorkspacesPerIp` (5), `MaxGuestCircuitsPerIp` (5), `GuestMaxLifetimeMinutes` (360)
-- `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
+- `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxConcurrentPeakJobs` (0 = quarter of cores, minimum 1), `MaxQueuedPeakJobs` (16), `MaxPlaylistItems` (200), `MaxGlobalStorageMegabytes` (10240), `MaxGuestStoragePercent` (50), `MaxLiveGuestWorkspaces` (200), `MaxUserStoragePercent` (80), `MaxGuestWorkspacesPerIp` (10), `MaxGuestWorkspacesPerNetwork` (20 per IPv6 /48), `MaxGuestCircuitsPerIp` (15), `MaxCircuitsPerWorkspace` (8), `MaxLaneJobsPerGuestIp` (3 queued or running per lane), `GuestTabIdleMinutes` (30), `GuestMaxLifetimeMinutes` (360)
+- `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). The guest pool uses `GuestGlobalSharePercent` (50%) of each global budget, rounded up to a whole permit with a minimum of one. Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
 - `ReverseProxy` – opt-in forwarded headers (`Enabled`, `RejectUnconfiguredForwardedHeaders`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured; `X-Forwarded-Host` is only accepted against explicit `AllowedHosts`.
 - `YoutubeApiSettings:ApiKey` – YouTube Data API key; `DailySearchQuotaUnits` – instance-wide daily `search.list` unit budget (default `8000`, resets midnight Pacific)
 - `Google` – OAuth `ClientId`, `ClientSecret`, `Scope`, optional `RedirectUri` (derived automatically from `Request.Scheme`/`Host` after forwarded headers when empty), `AuthUrl`, `TokenUrl`. Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console.

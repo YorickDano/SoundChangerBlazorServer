@@ -1,4 +1,6 @@
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -175,6 +177,8 @@ public class UserWorkspaceManagerTests
 
         var activeGuest = workspaces.CreateGuestWorkspace(out var guestKey);
         activeGuest.OnTabOpened();
+        WorkspaceCloseReason? reason = null;
+        activeGuest.Closed += r => reason = r;
         workspaces.AddTextFile(activeGuest, "held.wav", "data");
 
         var activeUser = workspaces.CreateUserWorkspace("google:stay", out var userKey);
@@ -191,9 +195,49 @@ public class UserWorkspaceManagerTests
 
         Assert.Equal(1, removed);
         Assert.False(workspaces.Instance.TryGet(guestKey, out _));
+        Assert.Equal(WorkspaceCloseReason.Expired, reason);
         Assert.False(Directory.Exists(activeGuest.RootPath));
         Assert.True(workspaces.Instance.TryGet(userKey, out _));
     }
+
+    [Fact]
+    public void GetOrCreate_OnlyEvictsSilentGuestUnderPressureAndRaisesClosed()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxLiveGuestWorkspaces = 1 });
+        var guest = manager.CreateGuestWorkspace(out var key);
+        guest.OnTabOpened();
+        WorkspaceCloseReason? reason = null;
+        guest.Closed += r => reason = r;
+        manager.Clock.Advance(guest.Limits.GuestTabIdle);
+        guest.MarkActive();
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => manager.CreateGuestWorkspace(out _));
+        Assert.Null(reason);
+        manager.Clock.Advance(guest.Limits.GuestTabIdle);
+        manager.CreateGuestWorkspace(out _);
+        Assert.Equal(WorkspaceCloseReason.Evicted, reason);
+        Assert.False(manager.Instance.TryGet(key, out _));
+    }
+
+    [Fact]
+    public void GetOrCreate_EnforcesPerNetworkCapAcrossDistinct56Prefixes()
+    {
+        using var manager = new TestWorkspaceManager();
+        for (var i = 1; i <= 20; i++)
+        {
+            manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), $"2001:db8:1:{i:x}00::/56").OnTabOpened();
+        }
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
+            manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "2001:db8:1:ff00::/56"));
+        manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "2001:db8:2:ff00::/56");
+    }
+
+    [Theory]
+    [InlineData("2001:db8:1:2300::/56", "2001:db8:1::/48")]
+    [InlineData("192.0.2.1", null)]
+    [InlineData("unknown", null)]
+    [InlineData(null, null)]
+    public void ClientNetwork_GroupsIpv6By48(string? ip, string? expected) =>
+        Assert.Equal(expected, ClientNetwork.FromNormalizedIp(ip));
 
     [Fact]
     public void GetOrCreate_EnforcesMaxGuestWorkspacesPerIpAndMaxLiveGuestWorkspaces()
@@ -308,6 +352,8 @@ public class UserWorkspaceManagerTests
 
         var activeGuest = workspaces.CreateGuestWorkspace(out _);
         activeGuest.OnTabOpened();
+        WorkspaceCloseReason? reason = null;
+        activeGuest.Closed += r => reason = r;
         workspaces.AddTextFile(activeGuest, "held.wav", "data");
 
         clock.Advance(TimeSpan.FromHours(2));
@@ -317,6 +363,7 @@ public class UserWorkspaceManagerTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(1, removed);
+        Assert.Equal(WorkspaceCloseReason.Expired, reason);
         Assert.False(Directory.Exists(activeGuest.RootPath));
 
         // Open circuit still holding the evicted IUserWorkspace reference must not write or run jobs.
@@ -327,6 +374,7 @@ public class UserWorkspaceManagerTests
                 SoundChanger.Core.Jobs.AudioJobKind.Processing,
                 _ => Task.FromResult(true),
                 TestContext.Current.CancellationToken));
+        Assert.Equal(WorkspaceCloseReason.Expired, reason);
         Assert.False(Directory.Exists(activeGuest.RootPath));
     }
 
@@ -555,31 +603,133 @@ public class UserWorkspaceManagerTests
         Assert.Equal(GuestAdoptionStatus.Completed, userWs.AdoptionNotice?.Status);
     }
 
-    [Fact]
-    public async Task MoveGuestWorkspaceToUserAsync_PerFileFailure_ReleasesDestinationReservationAndCountsFailed()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MoveGuestWorkspaceToUserAsync_PerFileFailure_RetriesBeforeReportingLoss(bool recover)
     {
         var ct = TestContext.Current.CancellationToken;
         using var workspaces = new TestWorkspaceManager();
-
-        var userWs = workspaces.CreateUserWorkspace("google:perfile", out var userKey);
-        Directory.CreateDirectory(userWs.RootPath);
-        // ReserveUniqueFileName checks File.Exists, so a directory with the target filename causes MoveOrCopyFile to fail cross-platform.
-        Directory.CreateDirectory(Path.Combine(userWs.RootPath, "blocked.wav"));
+        var user = workspaces.CreateUserWorkspace("google:perfile", out var userKey);
+        var blocker = Path.Combine(user.RootPath, "blocked.wav");
+        Directory.CreateDirectory(blocker);
 
         var guest = workspaces.CreateGuestWorkspace(out var guestKey);
-        workspaces.AddTextFile(guest, "blocked.wav", "will-fail");
-        workspaces.AddTextFile(guest, "good.wav", "will-succeed");
+        var blocked = workspaces.AddTextFile(guest, "blocked.wav", "retry");
+        var childPath = Path.Combine(guest.RootPath, "good.wav");
+        await File.WriteAllTextAsync(childPath, "will-succeed", ct);
+        guest.AudioService.AddTrack(AudioFile.FromFilePath(childPath) with { ParentId = blocked.Id, Kind = AudioFileKind.Effect });
 
         var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        Assert.True(File.Exists(blocked.FullPath));
+        Assert.False(user.HasReservedPaths);
+        Assert.Equal("good.wav", Assert.Single(user.AudioService.GetTracks()).FileName);
 
-        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
-        Assert.Equal(1, result.FilesFailed);
-        Assert.Equal(1, result.FilesMoved);
-        Assert.False(((UserWorkspace)userWs).HasReservedPaths);
-        Assert.Equal(1, userWs.AdoptionNotice?.FilesFailed);
+        var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+        if (recover)
+        {
+            Directory.Delete(blocker);
+            workspaces.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+        else
+        {
+            for (int i = 0; i < 100 && !pending.IsCompleted; i++)
+            {
+                workspaces.Clock.Advance(TimeSpan.FromSeconds(1));
+                await Task.Delay(10, ct);
+            }
+        }
 
-        var migrated = Assert.Single(userWs.AudioService.GetTracks());
-        Assert.Equal("good", migrated.FileNameWithoutExtension);
+        await pending.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(GuestAdoptionStatus.Completed, user.AdoptionNotice?.Status);
+        Assert.Equal(recover ? 0 : 1, user.AdoptionNotice?.FilesFailed);
+        if (recover)
+        {
+            var tracks = user.AudioService.GetTracks();
+            Assert.Equal(2, user.AdoptionNotice?.FilesMoved);
+            Assert.Equal(tracks.Single(t => t.FileName == "blocked.wav").Id, tracks.Single(t => t.FileName == "good.wav").ParentId);
+        }
+        Assert.False(user.HasReservedPaths);
+        Assert.False(Directory.Exists(guest.RootPath));
+        Assert.Equal(recover ? ["blocked.wav", "good.wav"] : new[] { "good.wav" },
+            user.AudioService.GetTracks().Select(t => t.FileName).Order());
+    }
+
+    [Fact]
+    public void EvictedWorkspace_CannotDeleteFilesInReplacementSession()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxLiveGuestWorkspaces = 1 });
+        var old = manager.CreateGuestWorkspace(out var key);
+        var original = manager.AddTextFile(old, "same.mp3", "old");
+        manager.CreateGuestWorkspace(out _);
+        var replacement = manager.Instance.GetOrCreate(key);
+        var current = manager.AddTextFile(replacement, "same.mp3", "new");
+        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => old.AudioService.DeleteTrack(original.Id));
+        Assert.Equal("new", File.ReadAllText(current.FullPath));
+    }
+
+    [Theory]
+    [InlineData(750, 0)]
+    [InlineData(650, 1)]
+    public async Task Adoption_ChargesOnlyUserBudget(int occupiedKiB, int expectedMoved)
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var active = manager.CreateUserWorkspace("google:active", out _);
+        active.OnTabOpened();
+        manager.AddTextFile(active, "existing.mp3", new string('a', occupiedKiB * 1024));
+        var user = manager.CreateUserWorkspace("google:incoming", out var userKey);
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        manager.AddTextFile(guest, "incoming.mp3", new string('b', 150 * 1024));
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        Assert.Equal(expectedMoved, result.FilesMoved);
+        Assert.Equal(1 - expectedMoved, result.FilesDroppedForQuota);
+        Assert.False(user.HasReservedPaths);
+        Assert.Equal(0, ((UserWorkspace)user).IncomingTransfers);
+    }
+
+    [Fact]
+    public async Task Adoption_BlockedNewerFileKeepsItsPlaceInQuotaOnRetry()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { UserQuotaMegabytes = 1 });
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var user = manager.CreateUserWorkspace("google:limited", out var userKey);
+        var old = manager.AddTextFile(guest, "old.mp3", new string('o', 200 * 1024));
+        File.SetLastWriteTimeUtc(old.FullPath, DateTime.UtcNow.AddMinutes(-1));
+        manager.AddTextFile(guest, "new.mp3", new string('n', 900 * 1024));
+        var blocker = Directory.CreateDirectory(Path.Combine(user.RootPath, "new.mp3"));
+
+        var ct = TestContext.Current.CancellationToken;
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        Assert.Empty(user.AudioService.GetTracks());
+        var pending = manager.Instance.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+        blocker.Delete();
+        manager.Clock.Advance(TimeSpan.FromSeconds(1));
+        await pending.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal("new.mp3", Assert.Single(user.AudioService.GetTracks()).FileName);
+        Assert.Equal(1, user.AdoptionNotice?.FilesDroppedForQuota);
+        Assert.Equal(0, user.AdoptionNotice?.FilesFailed);
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspace_KeepsCover()
+    {
+        using var workspaces = new TestWorkspaceManager();
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var user = workspaces.CreateUserWorkspace("google:cover", out var userKey);
+        var closed = false;
+        guest.Closed += _ => closed = true;
+        var path = AudioTestFiles.WriteWave(guest.RootPath, "cover.wav", 1);
+        var track = guest.AudioService.AddTrack(AudioFile.FromFilePath(path) with { Cover = new CoverArt([1, 2]) });
+
+        await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, TestContext.Current.CancellationToken);
+        var moved = Assert.Single(user.AudioService.GetTracks());
+        Assert.False(closed);
+        Assert.Same(track.Cover, moved.Cover);
+        Assert.Equal(track.ArtworkUrl, moved.ArtworkUrl);
     }
 
     [Fact]

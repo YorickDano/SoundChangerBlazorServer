@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
@@ -76,6 +77,35 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal(HttpStatusCode.NotFound, traversal1.StatusCode);
         var traversal2 = await clientB.GetAsync($"/media/..%2f{keyA}%2fsecret.mp3", ct);
         Assert.Equal(HttpStatusCode.NotFound, traversal2.StatusCode);
+    }
+
+    [Fact]
+    public async Task CoverEndpoint_CachesOnlyOwnerHitsAndHonorsETag()
+    {
+        var factory = defaultFixture.Factory;
+        var owner = factory.CreateNoRedirectClient();
+        var other = factory.CreateNoRedirectClient();
+        var ct = TestContext.Current.CancellationToken;
+        var key = factory.ReadGuestWorkspaceKey(await owner.GetAsync("/", ct));
+        await other.GetAsync("/", ct);
+        var workspace = factory.Services.GetRequiredService<IUserWorkspaceManager>().GetOrCreate(key);
+        var cover = new CoverArt([255, 216, 255, 217]);
+        var file = workspace.AudioService.AddTrack(new AudioFile { FileNameWithoutExtension = "art", Cover = cover });
+        var response = await owner.GetAsync(file.ArtworkUrl, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("image/jpeg", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(cover.Jpeg.ToArray(), await response.Content.ReadAsByteArrayAsync(ct));
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+        Assert.True(response.Headers.CacheControl?.Private);
+        Assert.Equal(TimeSpan.FromDays(1), response.Headers.CacheControl?.MaxAge);
+        Assert.Contains("immutable", response.Headers.CacheControl!.ToString());
+        owner.DefaultRequestHeaders.IfNoneMatch.Add(response.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.NotModified, (await owner.GetAsync(file.ArtworkUrl, ct)).StatusCode);
+        foreach (var missing in new[] { await other.GetAsync(file.ArtworkUrl, ct), await owner.GetAsync("/media/covers/bad", ct) })
+        {
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+            Assert.True(missing.Headers.CacheControl?.NoStore);
+        }
     }
 
     [Fact]

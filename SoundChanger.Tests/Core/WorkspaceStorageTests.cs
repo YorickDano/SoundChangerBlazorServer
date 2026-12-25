@@ -118,6 +118,7 @@ public class WorkspaceStorageTests
             o.GuestQuotaMegabytes = 2;
             o.MaxGlobalStorageMegabytes = 1;
             o.MaxGuestStoragePercent = 100;
+            o.MaxUserStoragePercent = 100;
         });
         using var manager = new TestWorkspaceManager(limits: limits);
 
@@ -142,6 +143,7 @@ public class WorkspaceStorageTests
             o.GuestQuotaMegabytes = 2;
             o.MaxGlobalStorageMegabytes = 1;
             o.MaxGuestStoragePercent = 100;
+            o.MaxUserStoragePercent = 100;
         });
         using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
 
@@ -175,6 +177,7 @@ public class WorkspaceStorageTests
             o.GuestQuotaMegabytes = 2;
             o.MaxGlobalStorageMegabytes = 1;
             o.MaxGuestStoragePercent = 100;
+            o.MaxUserStoragePercent = 100;
             o.GuestMaxLifetimeMinutes = 360;
         });
         using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
@@ -196,7 +199,56 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void GlobalStorageCap_NeverEvictsSignedInUserWorkspace()
+    public void UserBudget_ImpossibleRequestDoesNotEvictIdleAccounts()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
+        var other = manager.CreateUserWorkspace("google:other", out _);
+        var file = manager.AddTextFile(idle, "stay.mp3", "keep");
+        Assert.Throws<UserFacingException>(() => other.EnsureSpaceAvailable(900 * 1024));
+        Assert.Throws<UserFacingException>(() => other.ReserveWrite(900 * 1024));
+        manager.AddTextFile(other, "existing.mp3", new string('a', 500 * 1024));
+        Assert.Throws<UserFacingException>(() => other.ReserveWrite(400 * 1024));
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+        Assert.True(File.Exists(file.FullPath));
+    }
+
+    [Fact]
+    public void UserBudget_Exceeded_ThrowsForUser_GuestWriteStillFits()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var user = manager.CreateUserWorkspace("google:first", out _);
+        var other = manager.CreateUserWorkspace("google:second", out _);
+        var guest = manager.CreateGuestWorkspace(out _);
+        using var reserved = user.ReserveWrite(750 * 1024);
+        Assert.Throws<UserFacingException>(() => other.EnsureSpaceAvailable(150 * 1024));
+        guest.EnsureSpaceAvailable(150 * 1024);
+    }
+
+    [Fact]
+    public void GlobalPressure_EvictsIdleUserAfterGuests_KeepsUserWithTab_NeverEvictsRequester()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
+        var active = manager.CreateUserWorkspace("google:active", out var activeKey);
+        active.OnTabOpened();
+        var requester = manager.CreateGuestWorkspace(out var requesterKey);
+        foreach (var ws in new[] { guest, idle, active })
+        {
+            manager.AddTextFile(ws, "source.wav", new string('a', 280 * 1024));
+        }
+        requester.EnsureSpaceAvailable(200 * 1024);
+        Assert.False(manager.Instance.TryGet(guestKey, out _));
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+        requester.EnsureSpaceAvailable(500 * 1024);
+        Assert.False(manager.Instance.TryGet(idleKey, out _));
+        Assert.True(manager.Instance.TryGet(activeKey, out _));
+        Assert.True(manager.Instance.TryGet(requesterKey, out _));
+    }
+
+    [Fact]
+    public void GlobalStorageCap_KeepsSignedInUserWorkspaceWithOpenTab()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         var limits = TestOptions.AudioLimits(o =>
@@ -205,10 +257,12 @@ public class WorkspaceStorageTests
             o.UserQuotaMegabytes = 2;
             o.MaxGlobalStorageMegabytes = 1;
             o.MaxGuestStoragePercent = 100;
+            o.MaxUserStoragePercent = 100;
         });
         using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
 
         var userWs = manager.CreateUserWorkspace("google:keep", out var userKey);
+        userWs.OnTabOpened();
         Directory.CreateDirectory(userWs.RootPath);
         var track = Path.Combine(userWs.RootPath, "user.mp3");
         File.WriteAllBytes(track, new byte[900 * 1024]);

@@ -12,6 +12,10 @@ public interface IAudioService
 
     bool HasTracks { get; }
 
+    int RemainingCoverBytes { get; }
+
+    CoverArt? FindCover(string id);
+
     AudioFile? TryGetById(int id);
 
     /// <summary>Returns user-facing tracks (Original, Effect, Cut) in insertion order.</summary>

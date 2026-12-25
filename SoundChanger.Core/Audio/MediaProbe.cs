@@ -18,12 +18,14 @@ public enum MediaUploadDisposition
 
 public readonly record struct MediaInspectionResult(
     AudioMediaInfo MediaInfo,
-    MediaUploadDisposition Disposition);
+    MediaUploadDisposition Disposition,
+    int? CoverStreamIndex = null);
 
 internal sealed record ProbeResult(
     string FormatName,
     string AudioCodecName,
-    AudioMediaInfo Info);
+    AudioMediaInfo Info,
+    int? CoverStreamIndex = null);
 
 /// <summary>
 /// Async-only media metadata probing, upload inspection, and FFmpeg/FFProbe input hardening.
@@ -43,7 +45,7 @@ public static class MediaProbe
     /// Allowed FFmpeg audio decoder names. FFmpeg matches exact decoder names (wildcards are
     /// not expanded), so explicit PCM variants and both <c>mp3</c>/<c>mp3float</c> are listed
     /// while video, image, and subtitle decoders (h264, hevc, png, mjpeg, etc.) are blocked
-    /// for decoding; cover-art image decoders are allowed for ffprobe only (see <see cref="ProbeArguments"/>).
+    /// for decoding; cover-art image decoders are allowed for ffprobe and thumbnail extraction only (see <see cref="ProbeArguments"/>).
     /// </summary>
     public const string AllowedCodecWhitelist =
         "mp3,mp3float,aac,aac_fixed,flac,vorbis,opus,libopus,alac," +
@@ -56,15 +58,15 @@ public static class MediaProbe
 
     /// <summary>
     /// Image decoders for embedded cover art (ID3v2 APIC, MP4 <c>covr</c>, FLAC PICTURE). ffprobe opens a decoder
-    /// for every stream, so these are allowed for probing only; ffmpeg decode uses <c>-vn -map 0:a:0</c> and never opens them.
+    /// for every stream. Only ffprobe and CoverArtExtractor allow these codecs. Audio decode uses <c>-vn -map 0:a:0</c> and never opens them.
     /// </summary>
-    private const string CoverArtCodecs = "mjpeg,png,bmp";
+    internal const string CoverArtCodecs = "mjpeg,png,bmp,gif,webp";
 
     /// <summary>
     /// Largest cover ffprobe may decode (4096×4096). A larger cover is skipped with a decoder error;
     /// audio metadata is still read, so the upload is not rejected.
     /// </summary>
-    private const string MaxCoverArtPixels = "16777216";
+    internal const string MaxCoverArtPixels = "16777216";
 
     internal const int MaxProbeOutputChars = 64 * 1024;
     private static readonly TimeSpan ExitWaitAfterKill = TimeSpan.FromSeconds(5);
@@ -110,7 +112,7 @@ public static class MediaProbe
     [
         "-v", "error",
         "-of", "json",
-        "-show_entries", "format=format_name,duration:stream=codec_type,codec_name,sample_rate,channels,duration",
+        "-show_entries", "format=format_name,duration:stream=codec_type,codec_name,sample_rate,channels,duration,index,width,height:stream_disposition=attached_pic",
         "-protocol_whitelist", "file",
         "-format_whitelist", AllowedFormatWhitelist,
         "-codec_whitelist", $"{AllowedCodecWhitelist},{CoverArtCodecs}",
@@ -262,7 +264,7 @@ public static class MediaProbe
 
         var disposition = ResolveDisposition(probe.FormatName, probe.AudioCodecName);
 
-        return new MediaInspectionResult(audioInfo, disposition);
+        return new MediaInspectionResult(audioInfo, disposition, probe.CoverStreamIndex);
     }
 
     /// <summary>
@@ -498,8 +500,12 @@ public static class MediaProbe
         return new ProbeResult(
             formatName,
             audioStream.CodecName ?? string.Empty,
-            new AudioMediaInfo(duration, sampleRateHz, channels));
+            new AudioMediaInfo(duration, sampleRateHz, channels),
+            SelectCoverStream(parsed.Streams!));
     }
+
+    private static int? SelectCoverStream(IEnumerable<FfprobeStream> streams) =>
+        streams.FirstOrDefault(s => s is { Index: >= 0, Width: > 0, Height: > 0, Disposition.AttachedPic: 1 })?.Index;
 
     internal static bool TryExtractMediaInfo(ProbeResult? probe, out AudioMediaInfo result)
     {
@@ -546,8 +552,17 @@ public static class MediaProbe
         public string? Duration { get; init; }
     }
 
+    private sealed class FfprobeDisposition
+    {
+        public int AttachedPic { get; init; }
+    }
+
     private sealed class FfprobeStream
     {
+        public int? Index { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public FfprobeDisposition? Disposition { get; init; }
         public string? CodecType { get; init; }
         public string? CodecName { get; init; }
         public string? SampleRate { get; init; }

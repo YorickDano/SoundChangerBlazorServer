@@ -151,7 +151,7 @@ public class WorkspaceIdentityMiddlewareTests
     {
         using var workspaces = new TestWorkspaceManager();
         var logger = Substitute.For<ILogger<WorkspaceIdentityMiddleware>>();
-        using var container = CreateContainer(workspaces, logger: logger, reverseProxyEnabled: false);
+        using var container = CreateContainer(workspaces, logger: logger, reverseProxyEnabled: false, rejectUnconfiguredForwardedHeaders: false);
         var middleware = CreateMiddleware(container);
 
         for (var i = 0; i < 2; i++)
@@ -170,14 +170,17 @@ public class WorkspaceIdentityMiddlewareTests
             Arg.Any<Func<object, Exception?, string>>());
     }
 
-    [Fact]
-    public async Task InvokeAsync_UnconfiguredProxyWithRejectFlag_RejectsGuestRequestsWith403()
+    [Theory]
+    [InlineData(null, 403)]
+    [InlineData(true, 403)]
+    [InlineData(false, 200)]
+    public async Task Production_UnconfiguredProxy_DefaultRejectsUnlessExplicitlyDisabled(bool? reject, int status)
     {
         using var workspaces = new TestWorkspaceManager();
         using var container = CreateContainer(
             workspaces,
             reverseProxyEnabled: false,
-            rejectUnconfiguredForwardedHeaders: true);
+            rejectUnconfiguredForwardedHeaders: reject);
         var middleware = CreateMiddleware(container);
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
@@ -185,7 +188,7 @@ public class WorkspaceIdentityMiddlewareTests
 
         await middleware.InvokeAsync(context);
 
-        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+        Assert.Equal(status, context.Response.StatusCode);
     }
 
     [Fact]
@@ -227,7 +230,7 @@ public class WorkspaceIdentityMiddlewareTests
         TestWorkspaceManager workspaces,
         ILogger<WorkspaceIdentityMiddleware>? logger = null,
         bool reverseProxyEnabled = false,
-        bool rejectUnconfiguredForwardedHeaders = false,
+        bool? rejectUnconfiguredForwardedHeaders = null,
         string environmentName = "Production",
         TimeProvider? timeProvider = null)
     {

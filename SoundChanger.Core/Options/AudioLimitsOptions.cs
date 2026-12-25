@@ -101,11 +101,29 @@ public sealed class AudioLimitsOptions
 
     /// <summary>Maximum number of live guest workspaces owned by a single client IP.</summary>
     [Range(1, MaxSafePerIpGuests)]
-    public int MaxGuestWorkspacesPerIp { get; set; } = 5;
+    public int MaxGuestWorkspacesPerIp { get; set; } = 10;
+
+    /// <summary>Guest workspaces across all /56 prefixes of one IPv6 /48.</summary>
+    [Range(1, MaxSafeGuestWorkspaces)]
+    public int MaxGuestWorkspacesPerNetwork { get; set; } = 20;
+
+    /// <summary>Guest jobs queued or running in each lane per client IP.</summary>
+    [Range(1, MaxSafePerIpGuests)]
+    public int MaxLaneJobsPerGuestIp { get; set; } = 3;
+
+    /// <summary>Concurrent Blazor circuits per guest workspace or signed-in account.</summary>
+    [Range(1, MaxSafePerIpGuests)]
+    public int MaxCircuitsPerWorkspace { get; set; } = 8;
+
+    /// <summary>Inactivity before guest tabs become eligible for eviction under pressure.</summary>
+    [Range(1, MaxSafeMaintenanceMinutes)]
+    public int GuestTabIdleMinutes { get; set; } = 30;
+
+    public TimeSpan GuestTabIdle => TimeSpan.FromMinutes(GuestTabIdleMinutes);
 
     /// <summary>Maximum number of concurrent Blazor circuits open for guests from a single client IP.</summary>
     [Range(1, MaxSafePerIpGuests)]
-    public int MaxGuestCircuitsPerIp { get; set; } = 5;
+    public int MaxGuestCircuitsPerIp { get; set; } = 15;
 
     /// <summary>
     /// Absolute maximum lifetime of a guest workspace regardless of open tabs, in minutes.
@@ -119,6 +137,13 @@ public sealed class AudioLimitsOptions
     /// </summary>
     [Range(1, 100)]
     public int MaxGuestStoragePercent { get; set; } = 50;
+
+    /// <summary>Maximum aggregate percentage of temporary storage for signed-in accounts.</summary>
+    [Range(1, 100)]
+    public int MaxUserStoragePercent { get; set; } = 80;
+
+    public long MaxUserStorageBytes =>
+        (long)(MaxGlobalStorageBytes * (Math.Clamp(MaxUserStoragePercent, 1, 100) / 100.0));
 
     public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
 

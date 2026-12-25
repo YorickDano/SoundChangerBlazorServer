@@ -140,6 +140,7 @@ public sealed class AudioLibrary
             result = track with
             {
                 Id = ++_nextId,
+                Cover = FitCoverLocked(track.Cover),
                 CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
             };
             _tracks.Add(result);
@@ -152,6 +153,36 @@ public sealed class AudioLibrary
         }
 
         return result;
+    }
+
+    public int RemainingCoverBytes
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return CoverArt.RemainingBudget(_tracks);
+            }
+        }
+    }
+
+    public CoverArt? FindCover(string id)
+    {
+        lock (_sync)
+        {
+            return _tracks.FirstOrDefault(t => t.Kind != AudioFileKind.Converted && t.Cover?.Id == id)?.Cover;
+        }
+    }
+
+    // Recheck under the library lock for concurrent uploads and guest imports.
+    private CoverArt? FitCoverLocked(CoverArt? cover)
+    {
+        if (cover is null || _tracks.Any(t => t.Cover == cover))
+        {
+            return cover;
+        }
+
+        return cover.Jpeg.Length <= CoverArt.RemainingBudget(_tracks) ? cover : null;
     }
 
     public IReadOnlyList<AudioFile> ImportRange(IEnumerable<AudioFile> tracks)
@@ -190,6 +221,7 @@ public sealed class AudioLibrary
                 {
                     Id = ++_nextId,
                     ParentId = mappedParentId,
+                    Cover = FitCoverLocked(track.Cover),
                     CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
                 };
 
@@ -209,6 +241,37 @@ public sealed class AudioLibrary
         }
 
         return added;
+    }
+
+    // A child and its parent can arrive in different attempts after a partial guest adoption.
+    internal void ResolveImportedParents(Dictionary<int, int> pending, IReadOnlyDictionary<int, int> importedIds)
+    {
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var changed = false;
+        lock (_sync)
+        {
+            for (var i = 0; i < _tracks.Count; i++)
+            {
+                var track = _tracks[i];
+                if (pending.TryGetValue(track.Id, out var oldParentId)
+                    && importedIds.TryGetValue(oldParentId, out var parentId)
+                    && _tracks.Any(t => t.Id == parentId))
+                {
+                    _tracks[i] = track with { ParentId = parentId };
+                    pending.Remove(track.Id);
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            RaiseChanged();
+        }
     }
 
     /// <summary>

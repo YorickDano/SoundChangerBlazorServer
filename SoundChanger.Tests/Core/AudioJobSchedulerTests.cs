@@ -17,6 +17,28 @@ public class AudioJobSchedulerTests
     };
 
     [Fact]
+    public async Task GuestIp_OverLaneCap_ThrowsAndReleasesSlot_OtherIpUnaffected()
+    {
+        using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
+        {
+            MaxLaneJobsPerGuestIp = 1, MaxConcurrentDownloads = 2
+        });
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
+        var first = scheduler.RunAsync("a", AudioJobKind.Download, _ => gate.Task, cancellationToken: ct, clientKey: "ip:1");
+        Task<bool> Start(string client, AudioJobKind kind = AudioJobKind.Download) =>
+            scheduler.RunAsync("b", kind, _ => Task.FromResult(true), cancellationToken: ct, clientKey: client);
+
+        var error = await Assert.ThrowsAsync<UserFacingException>(() => Start("ip:1"));
+        Assert.Equal(UserFacingException.TooManyJobsFromNetwork().Message, error.Message);
+        Assert.True(await Start("ip:2"));
+        Assert.True(await Start("ip:1", AudioJobKind.Processing));
+        gate.SetResult(true);
+        await first;
+        Assert.True(await Start("ip:1"));
+    }
+
+    [Fact]
     public async Task RunAsync_RejectsSecondJobForSameWorkspaceInSameLane()
     {
         using var scheduler = new AudioJobScheduler(Limits(concurrent: 4, queued: 4));

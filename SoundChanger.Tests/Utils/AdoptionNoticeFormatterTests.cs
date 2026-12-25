@@ -51,7 +51,7 @@ public class AdoptionNoticeFormatterTests
             FilesFailed: 3));
         Assert.NotNull(failedOnly);
         Assert.Equal(AdoptionNoticeFormatter.WarningModifier, failedOnly.Value.CssModifier);
-        Assert.Equal("3 file(s) could not be moved.", failedOnly.Value.Text);
+        Assert.Equal("3 file(s) could not be moved and were removed.", failedOnly.Value.Text);
 
         var both = AdoptionNoticeFormatter.FormatBanner(new GuestAdoptionResult(
             GuestAdoptionStatus.Completed,
@@ -61,6 +61,6 @@ public class AdoptionNoticeFormatterTests
             FilesFailed: 2));
         Assert.NotNull(both);
         Assert.Equal(AdoptionNoticeFormatter.WarningModifier, both.Value.CssModifier);
-        Assert.Equal("1 guest file(s) (2.5 MB) did not fit into your account storage and were removed. 2 file(s) could not be moved.", both.Value.Text);
+        Assert.Equal("1 guest file(s) (2.5 MB) did not fit into your account storage and were removed. 2 file(s) could not be moved and were removed.", both.Value.Text);
     }
 }

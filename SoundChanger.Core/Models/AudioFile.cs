@@ -10,6 +10,8 @@ public sealed record AudioFile
     public string Extension { get; init; } = string.Empty;
     public string? VideoId { get; init; }
     public string? ThumbnailUrl { get; init; }
+    public CoverArt? Cover { get; init; }
+    public string? ArtworkUrl => Cover is { } cover ? "/media/covers/" + cover.Id : ThumbnailUrl;
     public string? Author { get; init; }
     public string DirectoryPath { get; init; } = string.Empty;
     public AudioFileKind Kind { get; init; } = AudioFileKind.Original;

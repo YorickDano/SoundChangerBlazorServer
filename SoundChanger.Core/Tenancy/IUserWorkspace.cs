@@ -49,6 +49,9 @@ public interface IUserWorkspace
     /// </summary>
     event Action? Moved;
 
+    /// <summary>Raised after an expired or evicted workspace is detached from the manager.</summary>
+    event Action<WorkspaceCloseReason>? Closed;
+
     void MarkActive();
 
     void OnTabOpened();

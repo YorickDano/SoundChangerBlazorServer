@@ -17,6 +17,7 @@ public sealed class ActionRateLimiter : IDisposable
 
     private readonly PartitionedRateLimiter<CallerPartitionKey>? _callerLimiter;
     private readonly PartitionedRateLimiter<RateLimitedAction>? _globalLimiter;
+    private readonly PartitionedRateLimiter<RateLimitedAction>? _guestGlobalLimiter;
 
     public ActionRateLimiter(IOptions<RateLimitOptions> options)
     {
@@ -32,11 +33,22 @@ public sealed class ActionRateLimiter : IDisposable
                 key,
                 k => CreateBucketOptions(ResolveCallerRule(value, k))));
 
-        _globalLimiter = PartitionedRateLimiter.Create<RateLimitedAction, RateLimitedAction>(
-            action => RateLimitPartition.GetTokenBucketLimiter(
-                action,
-                a => CreateBucketOptions(ResolveGlobalRule(value, a))));
+        _globalLimiter = CreateGlobalLimiter(value, 100);
+        _guestGlobalLimiter = CreateGlobalLimiter(value, value.GuestGlobalSharePercent);
     }
+
+    private static PartitionedRateLimiter<RateLimitedAction> CreateGlobalLimiter(RateLimitOptions options, int percent) =>
+        PartitionedRateLimiter.Create<RateLimitedAction, RateLimitedAction>(action =>
+        {
+            var rule = ResolveGlobalRule(options, action);
+            return rule is null
+                ? RateLimitPartition.GetNoLimiter(action)
+                : RateLimitPartition.GetTokenBucketLimiter(action, _ => CreateBucketOptions(new RateLimitRule
+                {
+                    PermitLimit = Math.Max(1, (int)Math.Ceiling(rule.PermitLimit * (double)percent / 100)),
+                    WindowSeconds = rule.WindowSeconds
+                }));
+        });
 
     /// <summary>
     /// Consumes one permit for <paramref name="action"/> or throws
@@ -52,20 +64,22 @@ public sealed class ActionRateLimiter : IDisposable
         }
 
         var key = new CallerPartitionKey(action, !caller.IsAuthenticated, GetCallerKey(caller));
-        using var callerLease = _callerLimiter.AttemptAcquire(key);
-        if (!callerLease.IsAcquired)
+        Consume(_callerLimiter.AttemptAcquire(key));
+        if (key.IsGuest && _guestGlobalLimiter is not null)
         {
-            TimeSpan? retryAfter = callerLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-            throw UserFacingException.RateLimited(retryAfter);
+            Consume(_guestGlobalLimiter.AttemptAcquire(action));
         }
+        Consume(_globalLimiter.AttemptAcquire(action));
+    }
 
-        // Enforce process-wide action cap after the per-caller check so an already-limited
-        // caller cannot burn global tokens meant for other users.
-        using var globalLease = _globalLimiter.AttemptAcquire(action);
-        if (!globalLease.IsAcquired)
+    private static void Consume(RateLimitLease lease)
+    {
+        using (lease)
         {
-            TimeSpan? retryAfter = globalLease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null;
-            throw UserFacingException.RateLimited(retryAfter);
+            if (!lease.IsAcquired)
+            {
+                throw UserFacingException.RateLimited(lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : null);
+            }
         }
     }
 
@@ -88,6 +102,7 @@ public sealed class ActionRateLimiter : IDisposable
     public void Dispose()
     {
         _callerLimiter?.Dispose();
+        _guestGlobalLimiter?.Dispose();
         _globalLimiter?.Dispose();
     }
 

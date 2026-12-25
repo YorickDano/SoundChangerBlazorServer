@@ -36,6 +36,7 @@ public sealed class ContainerHealthAndStaticAssetsTests(SoundChangerDockerFixtur
 
     [Theory]
     [InlineData("/css/main.css", "text/css")]
+    [InlineData("/_framework/blazor.server.js", "javascript")]
     [InlineData("/js/soundtouch-worklet.js", "javascript")]
     [InlineData("/js/audio-player.interop.js", "javascript")]
     [InlineData("/js/cutter.interop.js", "javascript")]
