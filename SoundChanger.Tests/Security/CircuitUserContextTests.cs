@@ -15,7 +15,7 @@ public class CircuitUserContextTests
     {
         var principal = TestUsers.Authenticated("google:fast", "fast@example.com");
         var provider = FakeAuthStateProvider.ForPrincipal(principal);
-        var context = new CircuitUserContext(provider);
+        using var context = new CircuitUserContext(provider);
 
         var snapshot = context.Current;
 
@@ -29,7 +29,7 @@ public class CircuitUserContextTests
     {
         var tcs = new TaskCompletionSource<AuthenticationState>(TaskCreationOptions.RunContinuationsAsynchronously);
         var provider = new FakeAuthStateProvider(tcs.Task);
-        var context = new CircuitUserContext(provider);
+        using var context = new CircuitUserContext(provider);
 
         Assert.Throws<InvalidOperationException>(() => _ = context.Current);
 
@@ -40,5 +40,41 @@ public class CircuitUserContextTests
         var snapshot = await initTask;
         Assert.Equal("google:async", snapshot.UserId);
         Assert.Same(snapshot, context.Current);
+    }
+
+    [Fact]
+    public async Task AuthStateBecomesAnonymous_RaisesSessionEnded()
+    {
+        var principal = TestUsers.Authenticated("google:live", "live@example.com");
+        var provider = FakeAuthStateProvider.ForPrincipal(principal);
+        using var context = new CircuitUserContext(provider);
+        _ = context.Current;
+
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.SessionEnded += () => ended.TrySetResult();
+
+        provider.SetPrincipal(TestUsers.Guest());
+
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        Assert.False(context.Current.IsAuthenticated);
+        Assert.Null(context.Current.UserId);
+        Assert.NotEqual(WorkspaceKey.ForUser("google:live"), context.Current.WorkspaceKey);
+    }
+
+    [Fact]
+    public async Task AuthStateSameUser_DoesNotRaise()
+    {
+        var principal = TestUsers.Authenticated("google:same", "same@example.com");
+        var provider = FakeAuthStateProvider.ForPrincipal(principal);
+        using var context = new CircuitUserContext(provider);
+        _ = context.Current;
+
+        var raised = 0;
+        context.SessionEnded += () => Interlocked.Increment(ref raised);
+
+        provider.SetPrincipal(TestUsers.Authenticated("google:same", "same@example.com"));
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, raised);
     }
 }

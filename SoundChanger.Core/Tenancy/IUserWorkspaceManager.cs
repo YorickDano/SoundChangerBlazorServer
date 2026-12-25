@@ -9,6 +9,8 @@ public interface IUserWorkspaceManager
     /// <summary>
     /// Returns <see langword="true"/> if a guest workspace key has been migrated
     /// to a signed-in user and must not be accepted again.
+    /// Revocations are in memory. The host must clear all directories named by valid workspace
+    /// keys before accepting requests after a restart.
     /// </summary>
     bool IsGuestKeyRevoked(string workspaceKey);
 

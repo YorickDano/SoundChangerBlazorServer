@@ -129,6 +129,19 @@ public class DependencyInjectionSmokeTests
     }
 
     [Fact]
+    public void AuthStateProvider_IsRevalidating_AndSameInstanceAsHostEnvironmentProvider()
+    {
+        using var factory = new SoundChangerWebAppFactory();
+        using var scope = factory.Services.CreateScope();
+
+        var authProvider = scope.ServiceProvider.GetRequiredService<AuthenticationStateProvider>();
+        var hostProvider = scope.ServiceProvider.GetRequiredService<IHostEnvironmentAuthenticationStateProvider>();
+
+        Assert.IsType<SessionRevalidatingAuthStateProvider>(authProvider);
+        Assert.Same(authProvider, hostProvider);
+    }
+
+    [Fact]
     public void DisposingCircuitScope_DoesNotDisposeSharedUserWorkspaceOrUnsubscribeStorageChanged()
     {
         using var dir = new TestDirectory();

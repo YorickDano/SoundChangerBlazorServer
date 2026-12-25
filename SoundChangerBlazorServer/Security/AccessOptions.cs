@@ -1,7 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
-using SoundChanger.Core.Services;
-using SoundChanger.Core.Tenancy;
 
 namespace SoundChangerBlazorServer.Security;
 
@@ -11,23 +9,12 @@ public sealed class AccessOptions : IValidatableObject
 
     public bool RequireSignIn { get; set; }
 
-    public bool RequireSignInForDownloads { get; set; }
-
     public string[] AllowedEmails { get; set; } = [];
 
     public string[] AllowedNetworks { get; set; } = [];
 
     public bool HasNetworkAllowlist =>
         AllowedNetworks is not null && AllowedNetworks.Any(network => !string.IsNullOrWhiteSpace(network));
-
-    public void EnsureDownloadAllowed(CurrentUser caller)
-    {
-        ArgumentNullException.ThrowIfNull(caller);
-        if (RequireSignInForDownloads && !caller.IsAuthenticated)
-        {
-            throw UserFacingException.SignInRequiredForDownloadsAndExports();
-        }
-    }
 
     public bool IsEmailAllowed(string? email)
     {

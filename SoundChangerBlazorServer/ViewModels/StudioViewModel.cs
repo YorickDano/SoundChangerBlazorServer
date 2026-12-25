@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
@@ -45,7 +44,6 @@ public sealed class StudioViewModel : PageViewModel
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
     private readonly IJSRuntime? _jsRuntime;
     private readonly AudioLimitsOptions _limits;
-    private readonly AccessOptions _accessOptions;
     private readonly WaveformPeaksService? _waveformPeaks;
 
     private string? _youtubeSearchQuery;
@@ -58,7 +56,6 @@ public sealed class StudioViewModel : PageViewModel
         IUserContext userContext,
         AudioLimitsOptions? limits = null,
         ILogger<StudioViewModel>? logger = null,
-        IOptions<AccessOptions>? accessOptions = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
         IJSRuntime? jsRuntime = null,
         WaveformPeaksService? waveformPeaks = null)
@@ -68,7 +65,6 @@ public sealed class StudioViewModel : PageViewModel
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
         _limits = limits ?? new AudioLimitsOptions();
-        _accessOptions = accessOptions?.Value ?? new AccessOptions();
         _antiforgeryToken = antiforgeryToken;
         _jsRuntime = jsRuntime;
         _waveformPeaks = waveformPeaks;
@@ -110,6 +106,8 @@ public sealed class StudioViewModel : PageViewModel
     public bool AreSearchResultsVisible { get; private set; }
 
     public bool IsVersionHistoryVisible { get; private set; }
+
+    public string? PendingDeepLinkVideoId { get; private set; }
 
     public bool PendingScrollToEditor { get; private set; }
 
@@ -187,7 +185,10 @@ public sealed class StudioViewModel : PageViewModel
         return true;
     }
 
-    public async Task<bool> InitializeAsync(string? videoId, int? trackId = null)
+    public async Task<bool> InitializeAsync(
+        string? videoId,
+        int? trackId = null,
+        bool requireConfirmation = false)
     {
         if (IsDisposed)
         {
@@ -203,6 +204,7 @@ public sealed class StudioViewModel : PageViewModel
                 return false;
             }
 
+            PendingDeepLinkVideoId = null;
             var requested = SessionTracks.FirstOrDefault(file => file.Id == trackId.Value);
             if (requested is not null)
             {
@@ -210,16 +212,12 @@ public sealed class StudioViewModel : PageViewModel
                 PendingScrollToEditor = true;
             }
 
-            if (!DisposedToken.IsCancellationRequested)
-            {
-                _navigationManager.NavigateTo("/", replace: true);
-            }
-
-            return true;
+            return ReturnToStudio();
         }
 
         if (!YoutubeIds.IsValidVideoId(videoId))
         {
+            PendingDeepLinkVideoId = null;
             return true;
         }
 
@@ -233,15 +231,46 @@ public sealed class StudioViewModel : PageViewModel
 
         if (existing is not null)
         {
+            PendingDeepLinkVideoId = null;
             OperationError = null;
             CurrentTrack = existing;
             PendingScrollToEditor = true;
         }
+        else if (requireConfirmation)
+        {
+            PendingDeepLinkVideoId = videoId;
+            return true;
+        }
         else
         {
+            PendingDeepLinkVideoId = null;
             await LoadYoutubeTrackAsync(videoId!);
         }
 
+        return ReturnToStudio();
+    }
+
+    public async Task ConfirmDeepLinkAsync()
+    {
+        var videoId = PendingDeepLinkVideoId;
+        if (string.IsNullOrWhiteSpace(videoId) || IsBusy || IsDisposed)
+        {
+            return;
+        }
+
+        PendingDeepLinkVideoId = null;
+        await LoadYoutubeTrackAsync(videoId);
+        ReturnToStudio();
+    }
+
+    public void DismissDeepLink()
+    {
+        PendingDeepLinkVideoId = null;
+        ReturnToStudio();
+    }
+
+    private bool ReturnToStudio()
+    {
         if (DisposedToken.IsCancellationRequested)
         {
             return false;
@@ -369,7 +398,6 @@ public sealed class StudioViewModel : PageViewModel
             {
                 if (!_audioService.HasLoadedVideo(videoId))
                 {
-                    EnsureSignedInForDownloadsIfRequired();
                     EnsureAllowed(RateLimitedAction.Download);
                 }
 
@@ -441,7 +469,6 @@ public sealed class StudioViewModel : PageViewModel
             StudioOperation.ApplyingEffects,
             async ct =>
             {
-                EnsureSignedInForDownloadsIfRequired();
                 EnsureAllowed(RateLimitedAction.Process);
                 var snapshot = Settings.Normalized();
                 var rendered = await _audioService.ApplyEffectsAsync(sourceTrackId, snapshot, ct);
@@ -535,8 +562,6 @@ public sealed class StudioViewModel : PageViewModel
             StudioOperation.Downloading,
             async ct =>
             {
-                EnsureSignedInForDownloadsIfRequired();
-
                 if (_audioService.NeedsMp3Conversion(targetId))
                 {
                     EnsureAllowed(RateLimitedAction.Process);
@@ -626,9 +651,6 @@ public sealed class StudioViewModel : PageViewModel
 
         return -1;
     }
-
-    private void EnsureSignedInForDownloadsIfRequired() =>
-        _accessOptions.EnsureDownloadAllowed(UserContext.Current);
 
     private void RefreshLibrary()
     {

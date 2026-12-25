@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -24,7 +23,6 @@ public sealed class CutterViewModel : PageViewModel
 
     private readonly IAudioService _audioService;
     private readonly NavigationManager _navigationManager;
-    private readonly AccessOptions _accessOptions;
     private readonly WaveformPeaksService? _waveformPeaks;
 
     public CutterViewModel(
@@ -33,13 +31,11 @@ public sealed class CutterViewModel : PageViewModel
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
         ILogger<CutterViewModel>? logger = null,
-        IOptions<AccessOptions>? accessOptions = null,
         WaveformPeaksService? waveformPeaks = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<CutterViewModel>.Instance)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
-        _accessOptions = accessOptions?.Value ?? new AccessOptions();
         _waveformPeaks = waveformPeaks;
 
         _audioService.LibraryChanged += HandleLibraryChanged;
@@ -300,7 +296,6 @@ public sealed class CutterViewModel : PageViewModel
                     outputFormat: OutputFormat,
                     mp3BitrateKbps: Mp3BitrateKbps);
 
-                _accessOptions.EnsureDownloadAllowed(UserContext.Current);
                 EnsureAllowed(RateLimitedAction.Process);
 
                 var cut = await _audioService.CutAsync(source.Id, settings, ct);

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
@@ -37,6 +38,9 @@ public static class ServiceCollectionExtensions
         services.AddServerSideBlazor()
             .AddCircuitOptions(options =>
                 options.DetailedErrors = configuration.GetValue<bool>("DetailedErrors"));
+        services.AddScoped<AuthenticationStateProvider, SessionRevalidatingAuthStateProvider>();
+        services.AddScoped<IHostEnvironmentAuthenticationStateProvider>(sp =>
+            (IHostEnvironmentAuthenticationStateProvider)sp.GetRequiredService<AuthenticationStateProvider>());
 
         return services.AddSoundChanger(configuration, environment);
     }
@@ -78,6 +82,7 @@ public static class ServiceCollectionExtensions
         AddValidatedOptions<AudioLimitsOptions>(services, configuration, AudioLimitsOptions.SectionName);
 
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<AudioLimitsOptions>>().Value);
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<WorkspaceOptions>>().Value);
         services.AddSingleton<AudioJobScheduler>();
         services.AddSingleton<ActionRateLimiter>();
     }
@@ -135,6 +140,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IOAuthTokenStore>(sp => sp.GetRequiredService<SqliteOAuthTokenStore>());
         services.AddHostedService<OAuthTokenMaintenanceService>();
         services.AddSingleton<IYoutubeTracksStore, SqliteYoutubeTracksStore>();
+        services.AddSingleton<ISessionCutoffStore, SqliteSessionCutoffStore>();
     }
 
     private static void AddSoundChangerYoutubeAndOAuth(
@@ -187,6 +193,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<CircuitLimiter>();
         services.AddScoped<CircuitAdmission>();
         services.AddScoped<SignInNavigation>();
+        services.AddScoped<CircuitNavigationState>();
         services.AddScoped<CircuitUserContext>();
         services.AddScoped<IUserContext>(sp => sp.GetRequiredService<CircuitUserContext>());
         services.AddScoped<IUserWorkspace>(sp =>

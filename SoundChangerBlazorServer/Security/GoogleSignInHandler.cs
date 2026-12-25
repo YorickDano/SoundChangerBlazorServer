@@ -1,11 +1,14 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Persistence;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Security;
@@ -82,6 +85,10 @@ public static class GoogleSignInHandler
 
         ReplaceClaim(identity, ClaimTypes.NameIdentifier, userId);
 
+        var timeProvider = context.HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        var authTimeMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        ReplaceClaim(identity, AuthConstants.AuthTimeClaim, authTimeMs);
+
         if (!string.IsNullOrWhiteSpace(avatarUrl))
         {
             ReplaceClaim(identity, AuthConstants.AvatarUrlClaim, avatarUrl);
@@ -145,21 +152,33 @@ public static class GoogleSignInHandler
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var accessOptions = context.HttpContext.RequestServices
-            .GetRequiredService<IOptions<AccessOptions>>()
-            .Value;
-
+        var services = context.HttpContext.RequestServices;
+        var access = services.GetRequiredService<IOptions<AccessOptions>>().Value;
         var email = context.Principal?.FindFirstValue(ClaimTypes.Email);
-        if (accessOptions.IsEmailAllowed(email))
+        var reason = "account is no longer on the allowed list";
+        if (access.IsEmailAllowed(email))
         {
-            return;
+            var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+            var verdict = await SessionPolicy.EvaluateAsync(
+                context.Principal,
+                services.GetRequiredService<ISessionCutoffStore>(),
+                services.GetRequiredService<IOptions<WorkspaceOptions>>().Value,
+                clock.GetUtcNow(),
+                context.HttpContext.RequestAborted).ConfigureAwait(false);
+            if (verdict == SessionVerdict.Valid)
+            {
+                return;
+            }
+
+            reason = verdict.ToString();
         }
 
-        var logger = context.HttpContext.RequestServices
+        var logger = services
             .GetService<ILoggerFactory>()
             ?.CreateLogger(typeof(GoogleSignInHandler));
         logger?.LogWarning(
-            "Revoking session cookie: account is no longer on the allowed list (email: {EmailSummary}).",
+            "Revoking session cookie: {Reason} (email: {EmailSummary}).",
+            reason,
             LogRedaction.Summarize(email));
 
         context.RejectPrincipal();

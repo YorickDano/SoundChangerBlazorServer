@@ -62,6 +62,11 @@ public sealed class WorkspaceTabTracker(
     public override Func<CircuitInboundActivityContext, Task> CreateInboundActivityHandler(
         Func<CircuitInboundActivityContext, Task> next) => context =>
     {
+        if (userContext.HasSessionEnded)
+        {
+            return Task.CompletedTask;
+        }
+
         Volatile.Read(ref _workspace)?.MarkActive();
         return next(context);
     };

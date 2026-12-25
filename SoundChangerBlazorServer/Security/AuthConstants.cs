@@ -6,6 +6,7 @@ public static class AuthConstants
     public const string CookiesUnavailableClaim = "sc:cookies_unavailable";
     public const string AvatarUrlClaim = "sc:avatar";
     public const string ClientIpClaim = "sc:client_ip";
+    public const string AuthTimeClaim = "sc:auth_time";
 
     public const string HostPrefix = "__Host-";
     public const string SecurePrefix = "__Secure-";

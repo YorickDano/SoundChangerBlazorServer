@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace SoundChangerBlazorServer.Security;
+namespace SoundChanger.Core.Options;
 
 public sealed class WorkspaceOptions
 {
@@ -15,6 +15,9 @@ public sealed class WorkspaceOptions
     [Range(1, 365)]
     public int CookieLifetimeDays { get; set; } = 7;
 
+    [Range(1, 365)]
+    public int MaxSessionLifetimeDays { get; set; } = 30;
+
     public TimeSpan GuestIdleTimeout =>
         TimeSpan.FromMinutes(Math.Max(1, GuestIdleTimeoutMinutes));
 
@@ -23,4 +26,7 @@ public sealed class WorkspaceOptions
 
     public TimeSpan CookieLifetime =>
         TimeSpan.FromDays(Math.Max(1, CookieLifetimeDays));
+
+    public TimeSpan MaxSessionLifetime =>
+        TimeSpan.FromDays(Math.Max(1, MaxSessionLifetimeDays));
 }

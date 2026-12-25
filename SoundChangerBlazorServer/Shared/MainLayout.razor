@@ -3,6 +3,7 @@
 @using System.Globalization
 @using Microsoft.Extensions.Options
 @using SoundChanger.Core.Jobs
+@using SoundChanger.Core.Options
 @using SoundChanger.Core.Tenancy
 @using SoundChanger.Infrastructure.Options
 @using SoundChangerBlazorServer.Security
@@ -71,12 +72,7 @@
                 else if (GoogleOptions.Value.IsSignInConfigured && !Admission.IsRejected)
                 {
                     <a class="btn btn-ghost btn-sm account-signin-link" href="/auth/google/login" @onclick="SignInAsync" @onclick:preventDefault>
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
-                            <path d="M20.5 12.2c0-.7-.06-1.36-.18-2H12v3.8h4.76a4.07 4.07 0 01-1.77 2.67v2.22h2.86c1.67-1.54 2.65-3.8 2.65-6.69z" fill="currentColor" />
-                            <path d="M12 21c2.38 0 4.37-.79 5.85-2.14l-2.86-2.22c-.79.53-1.8.84-2.99.84-2.3 0-4.25-1.55-4.95-3.64H4.1v2.29A9 9 0 0012 21z" fill="currentColor" opacity=".75" />
-                            <path d="M7.05 13.84A5.4 5.4 0 016.77 12c0-.64.1-1.26.28-1.84V7.87H4.1A9 9 0 003 12c0 1.45.35 2.82 1.1 4.13l2.95-2.29z" fill="currentColor" opacity=".55" />
-                            <path d="M12 6.52c1.3 0 2.46.45 3.38 1.32l2.53-2.53A9 9 0 004.1 7.87l2.95 2.29C7.75 8.07 9.7 6.52 12 6.52z" fill="currentColor" opacity=".9" />
-                        </svg>
+                        <GoogleIcon />
                         <span>Sign in</span>
                     </a>
                 }
@@ -119,7 +115,7 @@
         {
             <AdmissionNotice Message="@Admission.RejectionMessage" CanSignIn="@(!User.IsAuthenticated && GoogleOptions.Value.IsSignInConfigured)" />
         }
-        else if (!_sessionEnded)
+        else if (!_sessionEnded && !UserContext.HasSessionEnded)
         {
             <CascadingValue Name="RetentionText" Value="@_retentionText" IsFixed="true">
                 @Body
@@ -167,6 +163,7 @@
 
     protected override void OnInitialized()
     {
+        UserContext.SessionEnded += ForceReload;
         _workspace = Admission.ResolveWorkspace(Services);
         if (_workspace is null)
         {
@@ -177,7 +174,7 @@
         _workspace.Closed += HandleClosed;
         _workspace.JobStateChanged += HandleWorkspaceChanged;
         _workspace.StorageChanged += HandleWorkspaceChanged;
-        _workspace.Moved += HandleWorkspaceMoved;
+        _workspace.Moved += ForceReload;
     }
 
     private void HandleClosed(WorkspaceCloseReason reason)
@@ -203,7 +200,7 @@
         }
     }
 
-    private void HandleWorkspaceMoved()
+    private void ForceReload()
     {
         if (_disposed)
         {
@@ -212,7 +209,14 @@
 
         try
         {
-            _ = InvokeAsync(() => NavigationManager.NavigateTo(NavigationManager.Uri, forceLoad: true));
+            _ = InvokeAsync(() =>
+            {
+                if (UserContext.HasSessionEnded)
+                {
+                    StateHasChanged();
+                }
+                NavigationManager.NavigateTo(NavigationManager.Uri, forceLoad: true);
+            });
         }
         catch (ObjectDisposedException)
         {
@@ -222,6 +226,7 @@
     public void Dispose()
     {
         _disposed = true;
+        UserContext.SessionEnded -= ForceReload;
         if (_workspace is null)
         {
             return;
@@ -229,6 +234,6 @@
         _workspace.Closed -= HandleClosed;
         _workspace.JobStateChanged -= HandleWorkspaceChanged;
         _workspace.StorageChanged -= HandleWorkspaceChanged;
-        _workspace.Moved -= HandleWorkspaceMoved;
+        _workspace.Moved -= ForceReload;
     }
 }

@@ -5,12 +5,12 @@ using Microsoft.Extensions.Logging;
 namespace SoundChanger.Infrastructure.Persistence;
 
 /// <summary>
-/// Shared SQLite WAL database initializer and schema manager (v5) backing
-/// encrypted Google OAuth tokens and per-user YouTube Music caches.
+/// Shared SQLite WAL database initializer and schema manager (v6) backing
+/// encrypted Google OAuth tokens, per-user YouTube Music caches, and session cutoffs.
 /// </summary>
 public sealed class SqliteDatabase : IDisposable
 {
-    public const int CurrentSchemaVersion = 5;
+    public const int CurrentSchemaVersion = 6;
 
     private readonly string _databasePath;
     private readonly string _connectionString;
@@ -218,6 +218,12 @@ public sealed class SqliteDatabase : IDisposable
                 UserId        TEXT NOT NULL PRIMARY KEY,
                 NextPageToken TEXT NULL,
                 UpdatedAtUtc  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS UserSessionCutoffs
+            (
+                UserId       TEXT NOT NULL PRIMARY KEY,
+                NotBeforeUtc TEXT NOT NULL
             );
             """, cancellationToken).ConfigureAwait(false);
 

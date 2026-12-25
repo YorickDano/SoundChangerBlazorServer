@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Infrastructure.Persistence;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChangerBlazorServer.Endpoints;
@@ -57,11 +58,21 @@ public static class AuthEndpoints
         endpoints.MapPost("/auth/logout", async (
             HttpContext httpContext,
             IAntiforgery antiforgery,
+            ISessionCutoffStore sessionCutoffStore,
+            TimeProvider timeProvider,
             IHostEnvironment environment) =>
         {
             if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
             {
                 return Results.BadRequest();
+            }
+
+            if (CurrentUserClaims.TryRead(httpContext.User) is { IsAuthenticated: true, UserId: { } userId })
+            {
+                await sessionCutoffStore.RevokeAllAsync(
+                    userId,
+                    timeProvider.GetUtcNow(),
+                    httpContext.RequestAborted).ConfigureAwait(false);
             }
 
             await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)

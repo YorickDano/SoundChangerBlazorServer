@@ -290,16 +290,10 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             setError: error => ExploreError = error is null ? null : CombineErrors(ExploreError, error),
             fallbackMessage: "Could not load YouTube Music. Please try again.");
 
-    public Task ConnectAccountAsync()
-    {
-        if (NeedsSignIn)
-        {
-            return _signIn.SignInAsync("/youtubemusic");
-        }
-
-        _navigationManager.NavigateTo("/auth/youtube/connect", forceLoad: true);
-        return Task.CompletedTask;
-    }
+    public Task ConnectAccountAsync() =>
+        NeedsSignIn
+            ? _signIn.SignInAsync("/youtubemusic")
+            : Task.CompletedTask;
 
     public Task SearchAsync()
     {

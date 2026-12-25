@@ -55,6 +55,9 @@ internal sealed class TestSqliteDatabase : IDisposable
     public SqliteYoutubeTracksStore CreateYoutubeTracksStore(TimeProvider? clock = null) =>
         new(Database, clock ?? TimeProvider.System, NullLogger<SqliteYoutubeTracksStore>.Instance);
 
+    public SqliteSessionCutoffStore CreateSessionCutoffStore() =>
+        new(Database);
+
     public async Task ExecuteSqlAsync(string sql, CancellationToken cancellationToken = default)
     {
         var parent = Path.GetDirectoryName(DatabasePath);

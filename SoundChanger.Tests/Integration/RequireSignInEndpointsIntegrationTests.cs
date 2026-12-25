@@ -9,6 +9,19 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
     : IClassFixture<RequireSignInWebAppFixture>
 {
     [Fact]
+    public async Task AnonymousYoutubeConnectGet_RedirectsLocally_AndMusicStillRequiresSignIn()
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        var ct = TestContext.Current.CancellationToken;
+        using var redirect = await client.GetAsync("/auth/youtube/connect", ct);
+        Assert.Equal(HttpStatusCode.Redirect, redirect.StatusCode);
+        Assert.Equal("/youtubemusic", redirect.Headers.Location?.OriginalString);
+
+        using var music = await client.GetAsync("/youtubemusic", ct);
+        Assert.True(music.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
     public async Task HealthEndpoint_RemainsAccessibleWhenRequireSignInIsEnabled()
     {
         var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
@@ -77,5 +90,53 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         var logoutCookies = string.Join(";", goodLogout.Headers.GetValues("Set-Cookie"));
         Assert.Contains("sc_auth=", logoutCookies);
         Assert.Contains("sc_ws=", logoutCookies);
+    }
+
+    [Fact]
+    public async Task Logout_OldCookieRejectedAfterwards()
+    {
+        const string userId = "google:cookie-owner";
+        const string email = "cookie-owner@example.com";
+        await using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.UseTestHeaderAuth = false;
+            o.Configuration["Access:RequireSignIn"] = "true";
+            o.Configuration["Access:AllowedEmails:0"] = email;
+            o.Configuration["Google:ClientId"] = "test-id";
+            o.Configuration["Google:ClientSecret"] = "test-secret";
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        var authCookie = factory.CreateAuthCookie(userId, email, DateTimeOffset.UtcNow.AddSeconds(-5));
+
+        var client = factory.CreateNoRedirectClient(handleCookies: false);
+        using var homeRequest = new HttpRequestMessage(HttpMethod.Get, "/");
+        homeRequest.Headers.Add("Cookie", authCookie);
+        using var homeResponse = await client.SendAsync(homeRequest, ct);
+        Assert.Equal(HttpStatusCode.OK, homeResponse.StatusCode);
+
+        var (afName, afValue) = HttpClientTestExtensions.ParseSetCookie(
+            homeResponse,
+            SoundChangerBlazorServer.Security.AuthConstants.AntiforgeryCookieName + "=");
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(
+            factory,
+            homeResponse,
+            userId,
+            email);
+
+        using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/auth/logout")
+        {
+            Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)])
+        };
+        logoutRequest.Headers.Add("Cookie", $"{authCookie}; {afName}={afValue}");
+        using var logoutResponse = await client.SendAsync(logoutRequest, ct);
+        Assert.Equal(HttpStatusCode.Redirect, logoutResponse.StatusCode);
+
+        // Replaying the stolen/copied auth cookie must now be rejected.
+        using var replayRequest = new HttpRequestMessage(HttpMethod.Get, "/");
+        replayRequest.Headers.Add("Cookie", authCookie);
+        using var replayResponse = await client.SendAsync(replayRequest, ct);
+        Assert.Equal(HttpStatusCode.Redirect, replayResponse.StatusCode);
+        Assert.Contains("accounts.google.com", replayResponse.Headers.Location?.ToString() ?? string.Empty);
     }
 }

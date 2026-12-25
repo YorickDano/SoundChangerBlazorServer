@@ -9,21 +9,27 @@ namespace SoundChangerBlazorServer.Security;
 /// circuit start via <see cref="AuthenticationStateProvider"/> instead of
 /// touching <c>IHttpContextAccessor</c>.
 /// </summary>
-// Sign-in and sign-out always perform full HTTP redirects that start a new circuit,
-// so AuthenticationStateProvider.AuthenticationStateChanged is never raised mid-circuit.
+// Identity is revalidated every 2 minutes; on session end SessionEnded notifies the layout to force-reload.
 #pragma warning disable BL0013
-public sealed class CircuitUserContext : IUserContext
+public sealed class CircuitUserContext : IUserContext, IDisposable
 {
     private readonly AuthenticationStateProvider _authenticationStateProvider;
     private readonly Lock _sync = new();
     private CurrentUser? _currentUser;
     private bool _cookiesUnavailable;
+    private bool _disposed;
+    private volatile bool _sessionEnded;
 
     public CircuitUserContext(AuthenticationStateProvider authenticationStateProvider)
     {
         _authenticationStateProvider = authenticationStateProvider
             ?? throw new ArgumentNullException(nameof(authenticationStateProvider));
+        _authenticationStateProvider.AuthenticationStateChanged += HandleAuthenticationStateChanged;
     }
+
+    public event Action? SessionEnded;
+
+    public bool HasSessionEnded => _sessionEnded;
 
     public CurrentUser Current
     {
@@ -76,6 +82,21 @@ public sealed class CircuitUserContext : IUserContext
         return CacheFromPrincipal(authState.User);
     }
 
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+        }
+
+        _authenticationStateProvider.AuthenticationStateChanged -= HandleAuthenticationStateChanged;
+    }
+
     private CurrentUser CacheFromPrincipal(ClaimsPrincipal? principal)
     {
         var resolved = CurrentUserClaims.ReadOrCreateGuest(principal);
@@ -90,6 +111,60 @@ public sealed class CircuitUserContext : IUserContext
             }
 
             return _currentUser;
+        }
+    }
+
+    private void HandleAuthenticationStateChanged(Task<AuthenticationState> task) =>
+        _ = ObserveAuthenticationStateChangeAsync(task);
+
+    private async Task ObserveAuthenticationStateChangeAsync(Task<AuthenticationState> task)
+    {
+        CurrentUser? updated;
+        try
+        {
+            var state = await task.ConfigureAwait(false);
+            updated = CurrentUserClaims.TryRead(state.User);
+        }
+        catch
+        {
+            // A failed refresh cannot establish continuity of an authenticated session.
+            updated = null;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _sessionEnded || _currentUser is not { IsAuthenticated: true } previous)
+            {
+                return;
+            }
+
+            if (updated is { IsAuthenticated: true }
+                && string.Equals(previous.UserId, updated.UserId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            // The scoped workspace belongs to the previous account. Only a new circuit may resume.
+            _sessionEnded = true;
+            _currentUser = CurrentUserClaims.ReadOrCreateGuest(null);
+        }
+
+        var handlers = SessionEnded;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                handler();
+            }
+            catch
+            {
+                // A disconnected listener must not prevent other listeners from running.
+            }
         }
     }
 }

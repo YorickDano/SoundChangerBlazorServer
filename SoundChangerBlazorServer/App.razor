@@ -1,5 +1,8 @@
 ﻿@inject SoundChangerBlazorServer.Security.CircuitAntiforgeryToken AntiforgeryState
 
+@* Subscribe before Router can synchronously render the first internal destination. *@
+@inject SoundChangerBlazorServer.Security.CircuitNavigationState NavigationState
+
 <Router AppAssembly="@typeof(App).Assembly">
     <Found Context="routeData">
         <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)" />

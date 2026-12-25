@@ -1,3 +1,4 @@
+using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -107,7 +108,7 @@ public class SqliteYoutubeTracksStoreTests
 
         Assert.Empty(loaded.Tracks);
         Assert.Null(loaded.NextPageToken);
-        Assert.Equal(5, await db.GetUserVersionAsync(ct));
+        Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await db.GetUserVersionAsync(ct));
     }
 
     [Fact]
