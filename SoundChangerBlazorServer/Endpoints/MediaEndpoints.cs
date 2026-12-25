@@ -16,12 +16,16 @@ public static class MediaEndpoints
 {
     private const string FileNameHeader = "X-File-Name";
     private const string ServerBusyRetryAfterSeconds = "5";
+    private const string CacheControlPrivateNoStore = "private, no-store";
+    private const string CacheControlPrivateNoCache = "private, no-cache";
+    private const string AudioETagPrefix = "a";
+    private const int PeaksFormatVersion = 1;
 
     public static IEndpointRouteBuilder MapMediaEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/media/covers/{id}", (string id, HttpContext context, IUserWorkspaceManager manager) =>
         {
-            context.Response.Headers.CacheControl = "private, no-store";
+            context.Response.Headers.CacheControl = CacheControlPrivateNoStore;
             var user = CurrentUserClaims.TryRead(context.User);
             if (user is null)
             {
@@ -48,7 +52,27 @@ public static class MediaEndpoints
                 return errorResult!;
             }
 
-            return Results.File(resolved.FullPath, resolved.ContentType, enableRangeProcessing: true);
+            // Switch from private, no-store to private, no-cache only for cacheable success/304 responses;
+            // error statuses (e.g. 416 Range Not Satisfiable, 412 Precondition Failed) retain private, no-store.
+            httpContext.Response.OnStarting(static state =>
+            {
+                var response = (HttpResponse)state;
+                if (response.StatusCode is StatusCodes.Status200OK
+                    or StatusCodes.Status206PartialContent
+                    or StatusCodes.Status304NotModified)
+                {
+                    response.Headers.CacheControl = CacheControlPrivateNoCache;
+                }
+
+                return Task.CompletedTask;
+            }, httpContext.Response);
+
+            return Results.File(
+                resolved.FullPath,
+                resolved.ContentType,
+                lastModified: resolved.File.LastWriteTimeUtc,
+                entityTag: MediaETag(resolved.File, AudioETagPrefix),
+                enableRangeProcessing: true);
         });
 
         endpoints.MapGet("/media/{fileName}/peaks", async (
@@ -63,6 +87,20 @@ public static class MediaEndpoints
                 return errorResult!;
             }
 
+            var etag = MediaETag(resolved.File, $"p{PeaksFormatVersion}");
+            var ifNoneMatch = httpContext.Request.GetTypedHeaders().IfNoneMatch;
+            if (ifNoneMatch.Count > 0
+                && ifNoneMatch.Any(tag =>
+                    tag.Equals(EntityTagHeaderValue.Any)
+                    || tag.Compare(etag, useStrongComparison: false)))
+            {
+                httpContext.Response.Headers.CacheControl = CacheControlPrivateNoCache;
+                var responseHeaders = httpContext.Response.GetTypedHeaders();
+                responseHeaders.ETag = etag;
+                responseHeaders.LastModified = resolved.File.LastWriteTimeUtc;
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
+
             try
             {
                 var peaks = await peaksService.GetPeaksAsync(
@@ -70,7 +108,12 @@ public static class MediaEndpoints
                     resolved.WorkspaceKey,
                     cancellationToken: httpContext.RequestAborted).ConfigureAwait(false);
 
-                return Results.Bytes(peaks, "application/octet-stream");
+                httpContext.Response.Headers.CacheControl = CacheControlPrivateNoCache;
+                return Results.Bytes(
+                    peaks,
+                    "application/octet-stream",
+                    lastModified: resolved.File.LastWriteTimeUtc,
+                    entityTag: etag);
             }
             catch (OperationCanceledException) when (httpContext.RequestAborted.IsCancellationRequested)
             {
@@ -273,7 +316,7 @@ public static class MediaEndpoints
         out IResult? errorResult)
     {
         resolved = default;
-        httpContext.Response.Headers.CacheControl = "private, no-store";
+        httpContext.Response.Headers.CacheControl = CacheControlPrivateNoStore;
 
         var user = CurrentUserClaims.TryRead(httpContext.User);
         if (user is null)
@@ -303,10 +346,20 @@ public static class MediaEndpoints
             return false;
         }
 
-        resolved = new ResolvedMediaFile(fullPath, contentType, user.WorkspaceKey);
+        var fileInfo = new FileInfo(fullPath);
+        if (!fileInfo.Exists)
+        {
+            errorResult = Results.NotFound();
+            return false;
+        }
+
+        resolved = new ResolvedMediaFile(fullPath, fileInfo, contentType, user.WorkspaceKey);
         errorResult = null;
         return true;
     }
 
-    private readonly record struct ResolvedMediaFile(string FullPath, string ContentType, string WorkspaceKey);
+    private static EntityTagHeaderValue MediaETag(FileInfo file, string kind) =>
+        new($"\"{kind}-{file.LastWriteTimeUtc.Ticks:x}-{file.Length:x}\"");
+
+    private readonly record struct ResolvedMediaFile(string FullPath, FileInfo File, string ContentType, string WorkspaceKey);
 }

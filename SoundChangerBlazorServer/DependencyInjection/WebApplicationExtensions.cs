@@ -127,7 +127,6 @@ public static class WebApplicationExtensions
         }
 
         app.UseMiddleware<SecurityHeadersMiddleware>();
-        app.UseStaticFiles();
         app.UseRouting();
 
         var configuredOrigins = app.Configuration.GetSection("WebSockets:AllowedOrigins").Get<string[]>() ?? [];
@@ -164,13 +163,17 @@ public static class WebApplicationExtensions
 
     public static WebApplication MapSoundChangerEndpoints(this WebApplication app)
     {
+        // Static assets are served from the build manifest (precompressed, content ETags, no-cache/immutable).
+        // ShortCircuit keeps them out of auth, WorkspaceIdentityMiddleware (guest cookie) and FallbackPolicy,
+        // matching the former UseStaticFiles position before UseRouting.
+        app.MapStaticAssets().ShortCircuit();
         app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
             .AllowAnonymous()
             .ShortCircuit();
         app.MapAuthEndpoints();
         app.MapYoutubeOAuthEndpoints();
         app.MapMediaEndpoints();
-        app.MapRazorPages();
+        app.MapRazorPages().WithStaticAssets();
         app.MapBlazorHub();
         app.MapFallbackToPage("/_Host");
 

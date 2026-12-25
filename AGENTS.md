@@ -6,18 +6,17 @@
 
 Multi-user **.NET 11 Blazor Server** audio processor: Studio (`/`), Cutter (`/cutter`), YouTube Music (`/youtubemusic`).
 Guests use signed cookie workspaces (`sc_ws`); optional Google Sign-In (`openid email profile`) adds YouTube OAuth (`youtube.readonly`).
-All workspace audio is ephemeral (cleared on restart, idle/lifetime expiry, or storage pressure).
-Persistent state: SQLite (`App_Data/youtube-cache.db`, v6: OAuth tokens, liked-track caches, session cutoffs) and Data Protection keys (`DataProtectionKeys/`).
-Features & config reference: `README.md`.
+Workspace audio is ephemeral (cleared on restart, idle/lifetime expiry, or storage pressure); SQLite (`App_Data/youtube-cache.db`, v6) and `DataProtectionKeys/` persist account state.
+Features & config: `README.md`.
 
 ## 2. Solution map
 
 - `SoundChanger.Core.csproj` - framework-free audio domain, DSP, tenancy, scheduler.
-- `SoundChanger.Infrastructure.csproj` - YouTube API, `yt-dlp` runner, Google OAuth, SQLite v6.
-- `SoundChangerBlazorServer.csproj` - Blazor host, security middleware, Minimal APIs, VMs, UI, JS/CSS.
-- `SoundChanger.Tests.csproj` - xUnit v3 unit, component, and HTTP tests.
+- `SoundChanger.Infrastructure.csproj` - YouTube API, `yt-dlp`, Google OAuth, SQLite v6.
+- `SoundChangerBlazorServer.csproj` - Blazor host, security, Minimal APIs, VMs, UI, JS/CSS.
+- `SoundChanger.Tests.csproj` - xUnit v3 unit, component, HTTP tests.
 - `SoundChanger.IntegrationTests.csproj` - Docker suite (Testcontainers, WireMock, `docker-compose.test.yml`).
-- `HardenedPipelineProbe.csproj` - integration probe exe (`SoundChanger.IntegrationTests/Probe/`, not in `SoundChangerBlazorServer.sln`).
+- `HardenedPipelineProbe.csproj` - probe exe (`SoundChanger.IntegrationTests/Probe/`, outside `.sln`).
 
 ## 3. Layering rules
 
@@ -30,38 +29,38 @@ Features & config reference: `README.md`.
 ## 4. Invariants
 
 - **Workspace isolation:** Workspace key only from claims (`CurrentUserClaims.cs`); tracks only in own workspace (`AudioService.cs`) - `CurrentUserClaimsTests.cs`.
-- **Media serving:** Never mount `App_Data/Audio` via `UseStaticFiles`; serve `/media/*` via `IUserWorkspaceManager.ResolveFilePath` with `Cache-Control: private, no-store` on audio/peaks/errors (`MediaEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
+- **Media serving:** Never expose `App_Data/Audio` via static assets; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304` on hits, `private, no-store` on errors; logout sends `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
+- **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`) - `StaticAssetsIntegrationTests.cs`.
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
-- **Untrusted media:** FFmpeg/ffprobe use `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s timeout, bounded stdout, `-t`/`-fs`, `<= 2` ch / `8-48 kHz` (WAV/AIFF capped in `AudioInput.cs`), `VerifyMp3DurationAsync` (`MediaProbe.cs`, `AudioUploadService.cs`) - `MediaProbeTests.cs`.
-- **Writes & quotas:** Reserve bytes/paths before create, register in `AudioLibrary` before release (`WriteReservation.cs`, `WorkspaceStorage.cs`); `ReleaseBytes()` before `VerifyWithinQuota()` avoids double-counting finished files (partials overlap) - `WorkspaceStorageTests.cs`.
+- **Untrusted media:** FFmpeg/ffprobe use `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s timeout, bounded stdout, `-t`/`-fs`, `<= 2` ch / `8-48 kHz` (WAV/AIFF in `AudioInput.cs`), `VerifyMp3DurationAsync` (`MediaProbe.cs`, `AudioUploadService.cs`) - `MediaProbeTests.cs`.
+- **Writes & quotas:** Reserve bytes/paths before create, register in `AudioLibrary` before release (`WriteReservation.cs`, `WorkspaceStorage.cs`); `ReleaseBytes()` before `VerifyWithinQuota()` prevents finished-file double-count - `WorkspaceStorageTests.cs`.
 - **Job lanes:** Heavy work runs only via `AudioJobScheduler.cs` (`Processing`, `Download`, unscoped `Peaks`); never nest `RunJobAsync` on same lane/workspace - `AudioJobSchedulerTests.cs`.
-- **Rate limits:** `ActionRateLimiter.cs` (`PartitionedRateLimiter`; `AutoReplenishment = false` is intentional, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.
-- **Request & network guards:** Antiforgery on POSTs (`AuthEndpoints.cs`, `YoutubeOAuthEndpoints.cs`, `MediaEndpoints.cs`), side-effect-free GETs, WebSocket `Origin` guard (`WebApplicationExtensions.cs`), CIDR allowlist (`ClientNetworkFilterMiddleware.cs`) - `AuthEndpointsTests.cs`.
-- **Cookies:** Outside Dev use `__Host-`/`__Secure-` + `Secure=Always`, except unprefixed `sc_af` (`SameAsRequest`, `ServiceCollectionExtensions.cs`); guest `sc_ws` uses `ITimeLimitedDataProtector` (`GuestWorkspaceCookie.cs`) - `WorkspaceIdentityMiddlewareTests.cs`.
-- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`) enforced per request and 2-min circuit revalidation (`SessionRevalidatingAuthStateProvider.cs`) - `SessionPolicyTests.cs`.
+- **Rate limits:** `ActionRateLimiter.cs` (`AutoReplenishment = false`, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.
+- **Request & network guards:** Antiforgery on POSTs (`AuthEndpoints.cs`, `YoutubeOAuthEndpoints.cs`, `MediaEndpoints.cs`), safe GETs, WebSocket `Origin` guard (`WebApplicationExtensions.cs`), CIDR allowlist (`ClientNetworkFilterMiddleware.cs`) - `AuthEndpointsTests.cs`.
+- **Cookies:** Outside Dev use `__Host-`/`__Secure-` + `Secure=Always`, except `sc_af` (`SameAsRequest`, `ServiceCollectionExtensions.cs`); guest `sc_ws` uses `ITimeLimitedDataProtector` (`GuestWorkspaceCookie.cs`) - `WorkspaceIdentityMiddlewareTests.cs`.
+- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`) enforced per request and 2-min circuit check (`SessionRevalidatingAuthStateProvider.cs`) - `SessionPolicyTests.cs`.
 - **Healthcheck:** `GET /health` is anonymous, short-circuited, loopback-allowed under `Access:AllowedNetworks`, host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`) - `ContainerHealthAndStaticAssetsTests.cs`.
-- **Errors & logs:** UI shows only `UserFacingException.Message` or correlation ID (`UiErrorFormatting.cs`); redact queries/filenames/emails via `LogRedaction.cs` - `StudioViewModelTests.cs`.
-- **OAuth & YouTube:** Never pass user Bearer tokens to public calls or `YoutubeSearchCache.cs`; protect tokens per user in `SqliteOAuthTokenStore.cs` (v2, no cache); check subject/scope in `YoutubeConsentHandler.cs` - `SqliteOAuthTokenStoreTests.cs`, `YoutubeConsentHandlerTests.cs`.
-- **Persistence & lock:** Forward-only SQLite migrations (`SqliteDatabase.cs`, v6); DP keys encrypt at rest only with `DataProtection:CertificatePath` (required outside Dev with Google sign-in); `StorageCleanupWorker.cs` holds `.instance.lock` (single instance) - `DataProtectionConfigurationTests.cs`.
-- **Lifecycle & locks:** `IUserWorkspace` is not `IDisposable` (closed via `UserWorkspaceManager.cs`; O(1) key locks, global locks for eviction/scans); create `IDisposable` page VMs via `ActivatorUtilities.CreateInstance`, not `AddTransient` - `UserWorkspaceManagerTests.cs`, `DependencyInjectionSmokeTests.cs`.
+- **Errors & logs:** UI shows only `UserFacingException.Message` or correlation ID (`UiErrorFormatting.cs`); redact via `LogRedaction.cs` - `StudioViewModelTests.cs`.
+- **OAuth & YouTube:** Never pass user Bearer tokens to public calls or `YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2, no cache); verify subject/scope in `YoutubeConsentHandler.cs` - `SqliteOAuthTokenStoreTests.cs`.
+- **Persistence & lock:** Forward-only SQLite migrations (`SqliteDatabase.cs`, v6); DP keys encrypt only with `DataProtection:CertificatePath` (required outside Dev with Google); `StorageCleanupWorker.cs` holds `.instance.lock` - `DataProtectionConfigurationTests.cs`.
+- **Lifecycle & locks:** `IUserWorkspace` is not `IDisposable` (closed via `UserWorkspaceManager.cs`; O(1) key locks, global locks for eviction/scans); create `IDisposable` VMs via `ActivatorUtilities.CreateInstance`, not `AddTransient` - `UserWorkspaceManagerTests.cs`.
 
 ## 5. Gotchas
 
 - **Docker:** Read-only rootfs, `HOME=/tmp`, `/tmp` `64m,noexec,nosuid,nodev` (onedir `yt-dlp` in `/opt/yt-dlp`, `/usr/bin/tini`, no `curl`/`python3`). Keep `RequiresAspNetWebAssets=true` in `SoundChangerBlazorServer.csproj`.
 - **Cookies & proxy:** Dev omits `__Host-` (`SameAsRequest`). Outside Dev, guest `X-Forwarded-For` without `ReverseProxy:Enabled` returns 403 unless `RejectUnconfiguredForwardedHeaders=false`.
-- **Preview vs export:** Tempo uses `playbackRate` (`preservesPitch`), `soundtouch-worklet.js` shifts pitch only (~100 ms latency); live preview approximates export DSP (limiter, bass shelf, resampler differ). Cutter splice crossfade is export-only.
+- **Preview vs export:** Tempo uses `playbackRate` (`preservesPitch`), `soundtouch-worklet.js` shifts pitch only (~100 ms); preview approximates export DSP; Cutter crossfade is export-only.
+- **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play + capture click/keydown, closes only in `dispose()` on dock teardown, never routes playing audio into a suspended context (`realtime-audio.interop.js`).
 - **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `OnCreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `OnTicketReceived` (`GoogleSignInHandler.cs`, `YoutubeConsentHandler.cs`).
 - **Removed features:** Canvas Visualizer and AudioExtractor/Waveform pages were intentionally removed; do not re-add.
 - **Configuration:** Full table in `README.md`.
 
 ## 6. UI conventions
 
-- Inline errors near triggering controls (`.inline-error` + `.input.is-invalid`).
-- Prominent workflow toggles (**Live preview**, **Show versions**).
+- Inline errors near controls (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**).
 - Place `@key` on the element/component inside `@foreach`, never only on a child root.
-- Keep `asp-append-version="true"` on CSS/JS links in `_Host.cshtml` and `Error.cshtml`.
-- Use `<img>` for external images, never `style="background-image: url(...)"`.
-- Root-absolute URLs (`/media/...`); `PathBase` is not supported.
+- Keep `asp-append-version="true"` in `_Host.cshtml`/`Error.cshtml` + `MapStaticAssets` (gzip/br, ETag, `no-cache`/`immutable`); import dynamic JS via `$"./{Assets["js/..."]}"`.
+- Use `<img>` for external images, never `style="background-image: url(...)"`; root-absolute URLs only (no `PathBase`).
 
 ## 7. Commands
 
@@ -87,8 +86,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ## 8. Tests & CI
 
 - Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `*TestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
-- `ci-tests.yml`: vulnerable NuGet check, Release build, non-Perf tests, multi-arch `docker buildx`, hardening checks, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
-- `ai-pr-review.yml` / `ai_pr_review.py` loads `AGENTS.md` up to `10_000` chars - keep `<= 10,000` chars.
+- `ci-tests.yml`: NuGet vuln check, Release build, non-Perf tests, multi-arch `docker buildx`, hardening, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
+- `ai-pr-review.yml` / `ai_pr_review.py` loads `AGENTS.md` up to `10_000` chars - keep `<= 10,000`.
 
 ## 9. Where to look
 

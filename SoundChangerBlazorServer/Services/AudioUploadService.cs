@@ -20,13 +20,6 @@ public sealed class AudioUploadService
     private const string StagingExtension = ".upload";
     private const int CopyBufferSize = 81920;
 
-    private readonly WaveformPeaksService? _waveformPeaks;
-
-    public AudioUploadService(WaveformPeaksService? waveformPeaks = null)
-    {
-        _waveformPeaks = waveformPeaks;
-    }
-
     public async Task<AudioFile> SaveUploadAsync(
         IUserWorkspace workspace,
         string fileName,
@@ -141,7 +134,6 @@ public sealed class AudioUploadService
                 // Reference before release: add to library while nameReservation still protects the file.
                 var registered = workspace.AudioService.AddTrack(finalFile);
                 workspace.MarkActive();
-                _waveformPeaks?.ScheduleWarmup(registered.FullPath);
                 return registered;
             }
             catch

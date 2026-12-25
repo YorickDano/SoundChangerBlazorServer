@@ -149,44 +149,6 @@ public class WaveformPeaksServiceTests
     }
 
     [Fact]
-    public async Task ScheduleWarmup_PopulatesCacheAndIgnoresMissingFiles()
-    {
-        using var dir = new TestDirectory();
-        var existingPath = dir.GetFilePath("warm.wav");
-        var missingPath = dir.GetFilePath("missing.wav");
-        await File.WriteAllBytesAsync(existingPath, [1, 2, 3], TestContext.Current.CancellationToken);
-
-        var warmupDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
-
-        using var scheduler = new AudioJobScheduler();
-        using var service = new WaveformPeaksService(
-            scheduler,
-            new AudioLimitsOptions(),
-            (_, buckets, _, _) =>
-            {
-                Interlocked.Increment(ref calls);
-                warmupDone.TrySetResult();
-                return Task.FromResult(Enumerable.Repeat((byte)42, buckets).ToArray());
-            },
-            cacheSizeLimit: 2);
-
-        // Missing file warm-up must be a silent no-op.
-        service.ScheduleWarmup(missingPath);
-        service.ScheduleWarmup(null);
-        service.ScheduleWarmup("   ");
-
-        // Existing file warm-up populates the cache.
-        service.ScheduleWarmup(existingPath);
-        var ct = TestContext.Current.CancellationToken;
-        await warmupDone.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-
-        var cached = await service.GetPeaksAsync(existingPath, "ws-a", cancellationToken: ct);
-        Assert.Equal(1, calls);
-        Assert.Equal((byte)42, cached[0]);
-    }
-
-    [Fact]
     public async Task GetPeaksAsync_RunsOnPeaksLane_NotProcessing()
     {
         using var dir = new TestDirectory();

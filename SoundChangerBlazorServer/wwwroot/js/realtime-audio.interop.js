@@ -7,8 +7,10 @@
 // a WeakMap so re-attaching the same <audio> element never throws InvalidStateError
 // or strands the element muted.
 
-const WORKLET_URL = '/js/soundtouch-worklet.js';
+const WORKLET_URL = new URL('./soundtouch-worklet.js', import.meta.url).href;
 const RAMP_TIME_SECONDS = 0.015;
+const IDLE_SUSPEND_MS = 1500;
+const START_TIMEOUT_MS = 250;
 
 // Web Audio forbids calling createMediaElementSource twice on the same element,
 // and permanently routes that element through its first MediaElementAudioSourceNode.
@@ -18,6 +20,60 @@ const boundGraphs = new WeakMap();
 let controller;
 let connectedElement;
 let activeGraph;
+let idleTimer = 0;
+let warnedUnavailable = false;
+
+function cancelIdleSuspend() {
+  clearTimeout(idleTimer);
+  idleTimer = 0;
+}
+
+function scheduleIdleSuspend() {
+  cancelIdleSuspend();
+  idleTimer = setTimeout(() => {
+    idleTimer = 0;
+    const ctx = activeGraph?.audioContext;
+    if (ctx?.state === 'running' && (!connectedElement || connectedElement.paused)) {
+      ctx.suspend().catch(() => {});
+    }
+  }, IDLE_SUSPEND_MS);
+}
+
+function resumeGraph() {
+  cancelIdleSuspend();
+  const ctx = activeGraph?.audioContext;
+  if (ctx?.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+}
+
+// resume() without a gesture stalls in WebKit: wait at most START_TIMEOUT_MS and check state.
+async function startContext(ctx) {
+  if (ctx.state !== 'running') {
+    await Promise.race([
+      ctx.resume().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, START_TIMEOUT_MS))
+    ]);
+  }
+  return ctx.state === 'running';
+}
+
+function onUserGesture() {
+  if (!connectedElement) {
+    return;
+  }
+
+  if (activeGraph) {
+    resumeGraph();
+    if (connectedElement.paused) {
+      // Click was not Play — return to sleep after idle timeout.
+      scheduleIdleSuspend();
+    }
+  } else if (latestState.enabled) {
+    // Graph creation was deferred until a user gesture (WebKit).
+    void ensureAudioGraphAsync(connectedElement);
+  }
+}
 
 let latestState = {
   enabled: false,
@@ -182,7 +238,29 @@ async function ensureAudioGraphAsync(audioElement) {
       return;
     }
 
-    const audioContext = new AudioCtx();
+    let audioContext;
+    try {
+      audioContext = new AudioCtx();
+    } catch (err) {
+      if (!warnedUnavailable) {
+        warnedUnavailable = true;
+        console.warn('Live preview: AudioContext unavailable', err);
+      }
+      return;
+    }
+
+    if (!(await startContext(audioContext)) && !audioElement.paused) {
+      // Do not mute a playing track; retry on the next user gesture.
+      audioContext.close().catch(() => {});
+      return;
+    }
+
+    if (connectedElement !== audioElement || boundGraphs.has(audioElement)) {
+      // Element changed or a concurrent call created the graph during await.
+      audioContext.close().catch(() => {});
+      return;
+    }
+
     let sourceNode;
     try {
       sourceNode = audioContext.createMediaElementSource(audioElement);
@@ -227,8 +305,10 @@ async function ensureAudioGraphAsync(audioElement) {
 
   activeGraph = graph;
 
-  if (!audioElement.paused && graph.audioContext.state === 'suspended') {
-    graph.audioContext.resume().catch(() => {});
+  if (audioElement.paused) {
+    scheduleIdleSuspend();
+  } else {
+    resumeGraph();
   }
 
   applyState();
@@ -239,6 +319,7 @@ async function ensureAudioGraphAsync(audioElement) {
 }
 
 export function detach() {
+  cancelIdleSuspend();
   controller?.abort();
   controller = undefined;
 
@@ -248,6 +329,18 @@ export function detach() {
 
   connectedElement = undefined;
   activeGraph = undefined;
+}
+
+// Called when the dock is destroyed: the element leaves DOM with the component, so the context
+// is no longer needed. Never call this from detach() or when Live Preview is turned off.
+export function dispose() {
+  const element = connectedElement;
+  const graph = element ? boundGraphs.get(element) : undefined;
+  detach();
+  if (graph) {
+    boundGraphs.delete(element);
+    graph.audioContext.close().catch(() => {});
+  }
 }
 
 export async function attach(elementId, state) {
@@ -268,11 +361,16 @@ export async function attach(elementId, state) {
     const { signal } = controller;
 
     audioElement.addEventListener('play', () => {
-      if (activeGraph && activeGraph.audioContext.state === 'suspended') {
-        activeGraph.audioContext.resume().catch(() => {});
-      }
+      resumeGraph();
       applyState();
     }, { signal });
+
+    audioElement.addEventListener('pause', scheduleIdleSuspend, { signal });
+    audioElement.addEventListener('ended', scheduleIdleSuspend, { signal });
+
+    for (const type of ['click', 'keydown']) {
+      document.addEventListener(type, onUserGesture, { capture: true, passive: true, signal });
+    }
 
     audioElement.addEventListener('seeking', () => {
       resetWorkletBuffers(activeGraph);
@@ -298,8 +396,8 @@ export async function update(state) {
     await ensureAudioGraphAsync(connectedElement);
   }
 
-  if (activeGraph && activeGraph.audioContext.state === 'suspended' && connectedElement && !connectedElement.paused) {
-    activeGraph.audioContext.resume().catch(() => {});
+  if (connectedElement && !connectedElement.paused) {
+    resumeGraph();
   }
 
   applyState();

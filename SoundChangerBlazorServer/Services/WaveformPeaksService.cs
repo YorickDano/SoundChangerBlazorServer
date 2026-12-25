@@ -1,11 +1,8 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
-using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Services;
@@ -13,40 +10,33 @@ namespace SoundChangerBlazorServer.Services;
 /// <summary>
 /// Bounded, single-flight caching service for server-extracted waveform peak envelopes.
 /// Cache entries are keyed by normalized path, last-write UTC ticks, file size, and bucket count,
-/// with waiter-tracked cancellation and dedicated single-lane background warm-up.
+/// with waiter-tracked cancellation and per-workspace concurrency limiting on the Peaks lane.
 /// </summary>
 public sealed class WaveformPeaksService : IDisposable
 {
     public const int DefaultCacheSizeLimit = 512;
-    public const int MaxPendingWarmups = 8;
     public const int MaxPeakJobsPerWorkspace = 2;
     public static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromMinutes(30);
 
     private readonly AudioJobScheduler _jobScheduler;
     private readonly AudioLimitsOptions _limits;
     private readonly Func<string, int, TimeSpan?, CancellationToken, Task<byte[]>> _extractor;
-    private readonly ILogger<WaveformPeaksService> _logger;
     private readonly MemoryCache _cache;
     private readonly TimeSpan _cacheTtl;
     private readonly ConcurrentDictionary<PeakCacheKey, CancellableFlight<byte[]>> _inFlight = new();
     private readonly KeyedConcurrencyGate _workspaceGate = new(MaxPeakJobsPerWorkspace);
-    private readonly SemaphoreSlim _warmupGate = new(1, 1);
-    private readonly CancellationTokenSource _shutdownCts = new();
-    private int _pendingWarmups;
     private int _disposed;
 
     public WaveformPeaksService(
         AudioJobScheduler jobScheduler,
-        AudioLimitsOptions limits,
-        ILogger<WaveformPeaksService>? logger = null)
+        AudioLimitsOptions limits)
         : this(
             jobScheduler,
             limits,
             static (path, bucketCount, maxDuration, ct) =>
                 WaveformPeaksExtractor.ExtractFromFileAsync(path, bucketCount, maxDuration, ct),
             DefaultCacheSizeLimit,
-            DefaultCacheTtl,
-            logger)
+            DefaultCacheTtl)
     {
     }
 
@@ -55,13 +45,11 @@ public sealed class WaveformPeaksService : IDisposable
         AudioLimitsOptions limits,
         Func<string, int, TimeSpan?, CancellationToken, Task<byte[]>> extractor,
         int cacheSizeLimit = DefaultCacheSizeLimit,
-        TimeSpan? cacheTtl = null,
-        ILogger<WaveformPeaksService>? logger = null)
+        TimeSpan? cacheTtl = null)
     {
         _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _extractor = extractor ?? throw new ArgumentNullException(nameof(extractor));
-        _logger = logger ?? NullLogger<WaveformPeaksService>.Instance;
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
         _cache = new MemoryCache(new MemoryCacheOptions
         {
@@ -71,12 +59,13 @@ public sealed class WaveformPeaksService : IDisposable
 
     public async Task<byte[]> GetPeaksAsync(
         string fullPath,
-        string? workspaceKey,
+        string workspaceKey,
         int bucketCount = WaveformPeaksExtractor.DefaultBucketCount,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bucketCount);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -105,23 +94,6 @@ public sealed class WaveformPeaksService : IDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
-    public void ScheduleWarmup(string? fullPath)
-    {
-        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(fullPath))
-        {
-            return;
-        }
-
-        var pending = Interlocked.Increment(ref _pendingWarmups);
-        if (pending > MaxPendingWarmups)
-        {
-            Interlocked.Decrement(ref _pendingWarmups);
-            return;
-        }
-
-        _ = RunWarmupAsync(fullPath);
-    }
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -129,23 +101,13 @@ public sealed class WaveformPeaksService : IDisposable
             return;
         }
 
-        try
-        {
-            _shutdownCts.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-
         _cache.Dispose();
-        _warmupGate.Dispose();
-        _shutdownCts.Dispose();
     }
 
     private async Task<byte[]> ExtractAndCacheAsync(
         PeakCacheKey key,
         string fullPath,
-        string? workspaceKey,
+        string workspaceKey,
         int bucketCount,
         CancellationToken flightCt)
     {
@@ -166,9 +128,7 @@ public sealed class WaveformPeaksService : IDisposable
                     jobCt),
                 ct);
 
-        var peaks = workspaceKey is null
-            ? await RunOnPeaksLane(flightCt).ConfigureAwait(false)
-            : await _workspaceGate.RunAsync(workspaceKey, RunOnPeaksLane, flightCt).ConfigureAwait(false);
+        var peaks = await _workspaceGate.RunAsync(workspaceKey, RunOnPeaksLane, flightCt).ConfigureAwait(false);
 
         if (!flightCt.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
         {
@@ -199,57 +159,6 @@ public sealed class WaveformPeaksService : IDisposable
         {
             peaks = null;
             return false;
-        }
-    }
-
-    private async Task RunWarmupAsync(string fullPath)
-    {
-        var acquired = false;
-        try
-        {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
-
-            var token = _shutdownCts.Token;
-            await _warmupGate.WaitAsync(token).ConfigureAwait(false);
-            acquired = true;
-
-            await GetPeaksAsync(fullPath, workspaceKey: null, WaveformPeaksExtractor.DefaultBucketCount, token)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is OperationCanceledException
-            or FileNotFoundException
-            or DirectoryNotFoundException
-            or IOException
-            or UnauthorizedAccessException
-            or UserFacingException
-            or ObjectDisposedException)
-        {
-            // Warm-up is best-effort; ignore deleted files, cancellations, and limits.
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(
-                ex,
-                "Background waveform peak warm-up failed ({FileSummary}).",
-                LogRedaction.Summarize(Path.GetFileName(fullPath)));
-        }
-        finally
-        {
-            if (acquired)
-            {
-                try
-                {
-                    _warmupGate.Release();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-
-            Interlocked.Decrement(ref _pendingWarmups);
         }
     }
 

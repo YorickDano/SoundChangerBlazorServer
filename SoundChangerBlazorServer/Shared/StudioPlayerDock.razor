@@ -66,6 +66,9 @@
 @code {
     private IJSObjectReference? _realtimeAudioModule;
     private bool _audioAttached;
+    private bool _attaching;
+    private bool _disposed;
+    private bool _previewUnavailable;
     private LiveAudioState? _lastSyncedState;
 
     [Parameter, EditorRequired]
@@ -94,22 +97,73 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         var currentState = BuildLiveState();
+        if (!currentState.Enabled)
+        {
+            _previewUnavailable = false;
+        }
 
         // Defer importing the Web Audio ES module until Live Preview is actually turned on.
-        if (!_audioAttached && currentState.Enabled)
+        if (!_audioAttached && currentState.Enabled && !_previewUnavailable && !_attaching)
         {
-            _realtimeAudioModule ??= await JSRuntime.TryImportModuleAsync("./js/realtime-audio.interop.js");
-            _audioAttached = await _realtimeAudioModule.TryInvokeVoidAsync("attach", "audioPlayer", currentState);
-            if (_audioAttached)
+            _attaching = true;
+            try
             {
-                _lastSyncedState = currentState;
+                if (_realtimeAudioModule is null)
+                {
+                    var imported = await JSRuntime.TryImportModuleAsync($"./{Assets["js/realtime-audio.interop.js"]}");
+                    if (_disposed)
+                    {
+                        await imported.TryDisposeAsync();
+                        return;
+                    }
+
+                    _realtimeAudioModule = imported;
+                }
+
+                var attached = await _realtimeAudioModule.TryInvokeVoidAsync("attach", "audioPlayer", currentState);
+                if (_disposed)
+                {
+                    if (attached)
+                    {
+                        await _realtimeAudioModule.TryInvokeVoidAsync("dispose");
+                    }
+
+                    await _realtimeAudioModule.TryDisposeAsync();
+                    _realtimeAudioModule = null;
+                    return;
+                }
+
+                _audioAttached = attached;
+                if (_audioAttached)
+                {
+                    _lastSyncedState = currentState;
+                    var latestState = BuildLiveState();
+                    if (latestState != _lastSyncedState)
+                    {
+                        _lastSyncedState = latestState;
+                        await _realtimeAudioModule.TryInvokeVoidAsync("update", latestState);
+                    }
+                }
+                else
+                {
+                    _previewUnavailable = true;
+                }
+            }
+            finally
+            {
+                _attaching = false;
             }
 
             return;
         }
 
-        if (_audioAttached && currentState != _lastSyncedState)
+        if (_audioAttached && !_attaching && currentState != _lastSyncedState)
         {
             _lastSyncedState = currentState;
             await _realtimeAudioModule.TryInvokeVoidAsync("update", currentState);
@@ -118,14 +172,24 @@
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+
+        if (_attaching)
+        {
+            // In-flight attach cleans up and disposes the module when its await completes.
+            return;
+        }
+
+        var module = _realtimeAudioModule;
+        _realtimeAudioModule = null;
+
         if (_audioAttached)
         {
             _audioAttached = false;
-            await _realtimeAudioModule.TryInvokeVoidAsync("detach");
+            await module.TryInvokeVoidAsync("dispose");
         }
 
-        await _realtimeAudioModule.TryDisposeAsync();
-        _realtimeAudioModule = null;
+        await module.TryDisposeAsync();
     }
 
     private LiveAudioState BuildLiveState() =>

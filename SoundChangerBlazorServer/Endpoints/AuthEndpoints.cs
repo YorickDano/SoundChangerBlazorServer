@@ -79,6 +79,7 @@ public static class AuthEndpoints
                 .ConfigureAwait(false);
 
             GuestWorkspaceCookie.Delete(httpContext, environment.IsDevelopment());
+            httpContext.Response.Headers["Clear-Site-Data"] = "\"cache\"";
             return Results.Redirect("/");
         }).AllowAnonymous();
 

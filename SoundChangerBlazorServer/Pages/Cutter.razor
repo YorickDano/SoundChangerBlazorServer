@@ -457,6 +457,7 @@
     private DotNetObjectReference<Cutter>? _dotNetReference;
     private IJSObjectReference? _cutterModule;
     private bool _disposed;
+    private bool _importFailed;
     private bool _jsInitialized;
     private bool _jsInitializing;
 
@@ -477,7 +478,7 @@
 
         // Wait until ViewModel.IsReady is true (which may happen on a later render
         // after LoadAsync completes asynchronously) before wiring JS controls.
-        if (_jsInitialized || _jsInitializing || !ViewModel.IsReady)
+        if (_jsInitialized || _jsInitializing || _importFailed || !ViewModel.IsReady)
         {
             return;
         }
@@ -487,9 +488,16 @@
         {
             if (_cutterModule is null)
             {
-                var imported = await JSRuntime.TryImportModuleAsync("./js/cutter.interop.js");
+                var imported = await JSRuntime.TryImportModuleAsync($"./{Assets["js/cutter.interop.js"]}");
                 if (imported is null)
                 {
+                    if (!_disposed)
+                    {
+                        _importFailed = true;
+                        ViewModel.ReportInteropError();
+                        StateHasChanged();
+                    }
+
                     return;
                 }
 
@@ -511,6 +519,13 @@
             var initialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
             if (!initialized)
             {
+                if (!_disposed)
+                {
+                    _importFailed = true;
+                    ViewModel.ReportInteropError();
+                    StateHasChanged();
+                }
+
                 return;
             }
 

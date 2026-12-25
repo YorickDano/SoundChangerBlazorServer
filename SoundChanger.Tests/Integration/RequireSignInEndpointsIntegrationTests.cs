@@ -30,6 +30,18 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("/css/main.css")]
+    [InlineData("/_framework/blazor.server.js")]
+    public async Task StaticAssets_AreServedAnonymouslyWhenRequireSignInIsEnabled(string path)
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        using var response = await client.GetAsync(path, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+    }
+
     [Fact]
     public async Task AuthEndpoints_EnforceRequireSignIn_AllowedEmails_OpenRedirect_AndLogoutAntiforgery()
     {
