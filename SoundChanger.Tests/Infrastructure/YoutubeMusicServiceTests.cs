@@ -1,4 +1,5 @@
 using System.Net;
+using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
@@ -342,6 +343,161 @@ public class YoutubeMusicServiceTests
         Assert.False(await container.OAuthTokenStore.HasTokensAsync("google:u1", TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task SearchTracksAsync_Quota403_ShortCircuitsNextCalls()
+    {
+        var httpCalls = 0;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+        {
+            httpCalls++;
+            return StubYoutubeApiHttpFactory.JsonResponse(
+                """{"error":{"code":403,"message":"The request cannot be completed because you have exceeded your quota.","errors":[{"reason":"quotaExceeded"}]}}""",
+                HttpStatusCode.Forbidden);
+        });
+
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+        var ct = TestContext.Current.CancellationToken;
+
+        var first = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.SearchTracksAsync("synthwave", cancellationToken: ct));
+        Assert.Contains("daily quota", first.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, httpCalls);
+
+        // Subsequent search and channel calls fail fast without touching HTTP.
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.SearchTracksAsync("ambient", cancellationToken: ct));
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.GetChannelTracksAsync("UC_TEST_CHANNEL", cancellationToken: ct));
+        Assert.Equal(1, httpCalls);
+    }
+
+    [Fact]
+    public async Task SearchTracksAsync_KeyInvalid_ThrowsUserFacing()
+    {
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+            StubYoutubeApiHttpFactory.JsonResponse(
+                """{"error":{"code":400,"message":"API key not valid.","errors":[{"reason":"keyInvalid"}]}}""",
+                HttpStatusCode.BadRequest));
+
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
+        var service = container.GetRequiredService<YoutubeMusicService>();
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.SearchTracksAsync("rock", cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(YoutubeApiErrors.UnavailableMessage, ex.Message);
+    }
+
+    [Fact]
+    public async Task SearchTracksAsync_EnrichmentFailure_NotCachedForFullTtl()
+    {
+        var searchCalls = 0;
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/search", StringComparison.Ordinal))
+            {
+                searchCalls++;
+                return StubYoutubeApiHttpFactory.JsonResponse("""
+                {
+                  "items": [
+                    { "id": { "videoId": "vid11111111" }, "snippet": { "title": "Synth Track", "channelTitle": "Artist" } }
+                  ]
+                }
+                """);
+            }
+
+            if (path.EndsWith("/videos", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var container = CreateContainer(
+            ytService,
+            dailyBudgetUnits: 500,
+            cache: new YoutubeSearchCache(emptyDuration: TimeSpan.Zero));
+
+        var service = container.GetRequiredService<YoutubeMusicService>();
+        var ct = TestContext.Current.CancellationToken;
+
+        var first = await service.SearchTracksAsync("degraded query", cancellationToken: ct);
+        var second = await service.SearchTracksAsync("degraded query", cancellationToken: ct);
+
+        Assert.Single(first.Tracks);
+        Assert.Null(first.Tracks[0].Duration);
+        Assert.Single(second.Tracks);
+        Assert.Equal(2, searchCalls);
+    }
+
+    [Fact]
+    public void ToTrack_UsesMediumThumbnail_AndMaxresAsLarge()
+    {
+        var video = new Video
+        {
+            Id = "vid1",
+            Snippet = new VideoSnippet
+            {
+                Title = "Track",
+                ChannelTitle = "Artist",
+                Thumbnails = new ThumbnailDetails
+                {
+                    Default__ = new Thumbnail { Url = "https://i.ytimg.com/vi/vid1/default.jpg" },
+                    Medium = new Thumbnail { Url = "https://i.ytimg.com/vi/vid1/mqdefault.jpg" },
+                    High = new Thumbnail { Url = "https://i.ytimg.com/vi/vid1/hqdefault.jpg" },
+                    Standard = new Thumbnail { Url = "https://i.ytimg.com/vi/vid1/sddefault.jpg" },
+                    Maxres = new Thumbnail { Url = "https://i.ytimg.com/vi/vid1/maxresdefault.jpg" }
+                }
+            }
+        };
+
+        var track = YoutubeMusicService.ToTrack(video);
+
+        Assert.Equal("https://i.ytimg.com/vi/vid1/mqdefault.jpg", track.ThumbnailUrl);
+        Assert.Equal("https://i.ytimg.com/vi/vid1/maxresdefault.jpg", track.LargeThumbnailUrl);
+    }
+
+    [Fact]
+    public void ToTrack_NoMaxres_LargeFallsBackToStandardThenMedium()
+    {
+        var withStandard = YoutubeMusicService.ToTrack(new SearchResult
+        {
+            Id = new ResourceId { VideoId = "vid2" },
+            Snippet = new SearchResultSnippet
+            {
+                Title = "Track 2",
+                Thumbnails = new ThumbnailDetails
+                {
+                    Medium = new Thumbnail { Url = "https://i.ytimg.com/vi/vid2/mqdefault.jpg" },
+                    Standard = new Thumbnail { Url = "https://i.ytimg.com/vi/vid2/sddefault.jpg" }
+                }
+            }
+        });
+
+        Assert.Equal("https://i.ytimg.com/vi/vid2/mqdefault.jpg", withStandard.ThumbnailUrl);
+        Assert.Equal("https://i.ytimg.com/vi/vid2/sddefault.jpg", withStandard.LargeThumbnailUrl);
+
+        var mediumOnly = YoutubeMusicService.ToTrack(new Video
+        {
+            Id = "vid3",
+            Snippet = new VideoSnippet
+            {
+                Title = "Track 3",
+                Thumbnails = new ThumbnailDetails
+                {
+                    Medium = new Thumbnail { Url = "https://i.ytimg.com/vi/vid3/mqdefault.jpg" },
+                    High = new Thumbnail { Url = "https://i.ytimg.com/vi/vid3/hqdefault.jpg" }
+                }
+            }
+        });
+
+        Assert.Equal("https://i.ytimg.com/vi/vid3/mqdefault.jpg", mediumOnly.ThumbnailUrl);
+        Assert.Equal("https://i.ytimg.com/vi/vid3/mqdefault.jpg", mediumOnly.LargeThumbnailUrl);
+    }
+
     private static TestServiceContainer CreateAuthenticatedContainer(
         Google.Apis.YouTube.v3.YouTubeService ytService)
     {
@@ -356,7 +512,8 @@ public class YoutubeMusicServiceTests
 
     private static TestServiceContainer CreateContainer(
         Google.Apis.YouTube.v3.YouTubeService ytService,
-        int dailyBudgetUnits) =>
+        int dailyBudgetUnits,
+        YoutubeSearchCache? cache = null) =>
         new TestServiceContainer().ConfigureServices(services =>
         {
             services.AddSingleton(Options.Create(new YoutubeApiOptions
@@ -365,7 +522,14 @@ public class YoutubeMusicServiceTests
                 DailySearchQuotaUnits = dailyBudgetUnits
             }));
             services.AddSingleton(ytService);
-            services.AddSingleton<YoutubeSearchCache>();
+            if (cache is not null)
+            {
+                services.AddSingleton(cache);
+            }
+            else
+            {
+                services.AddSingleton<YoutubeSearchCache>();
+            }
             services.AddSingleton<YoutubeQuotaBudget>();
             services.AddSingleton<YoutubeMusicService>();
         });

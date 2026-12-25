@@ -7,6 +7,10 @@ public sealed class YoutubeTrack
     public string? ChannelId { get; set; }
     public string ChannelTitle { get; set; } = string.Empty;
     public string? ThumbnailUrl { get; set; }
+    public string? LargeThumbnailUrl { get; set; }
+
+    public string? GetThumbnailUrl(bool large) =>
+        large ? LargeThumbnailUrl ?? ThumbnailUrl : ThumbnailUrl;
     public DateTime? PublishedAtUtc { get; set; }
     public TimeSpan? Duration { get; set; }
     public long? ViewCount { get; set; }
@@ -34,6 +38,7 @@ public sealed class YoutubeTrack
                 ? ChannelTitle
                 : detail.ChannelTitle,
             ThumbnailUrl = detail.ThumbnailUrl ?? ThumbnailUrl,
+            LargeThumbnailUrl = detail.LargeThumbnailUrl ?? LargeThumbnailUrl,
             PublishedAtUtc = detail.PublishedAtUtc ?? PublishedAtUtc,
             CategoryId = detail.CategoryId ?? CategoryId,
             Duration = detail.Duration ?? Duration,

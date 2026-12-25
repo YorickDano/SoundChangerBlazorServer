@@ -205,7 +205,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
     {
         var request = _youtubeService.Videos.List("snippet");
         request.Id = videoId;
-        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        var response = await request
+            .ExecuteMappedAsync(_quotaBudget, _logger, userScoped: false, cancellationToken)
+            .ConfigureAwait(false);
 
         var item = response.Items?.FirstOrDefault();
         if (item?.Snippet is null || !YoutubeIds.IsValidVideoId(item.Id))
@@ -237,7 +239,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         // contentDetails is free on top of snippet (videos.list costs 1 unit).
         var request = _youtubeService.Videos.List("snippet,contentDetails");
         request.Id = id;
-        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        var response = await request
+            .ExecuteMappedAsync(_quotaBudget, _logger, userScoped: false, cancellationToken)
+            .ConfigureAwait(false);
 
         var item = response.Items?.FirstOrDefault()
                    ?? throw new UserFacingException("That YouTube video could not be found.");
@@ -268,7 +272,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         request.Type = "video";
         request.MaxResults = 10;
 
-        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        var response = await request
+            .ExecuteMappedAsync(_quotaBudget, _logger, userScoped: false, cancellationToken)
+            .ConfigureAwait(false);
         var items = response.Items ?? Enumerable.Empty<SearchResult>();
 
         return items.Where(x => YoutubeIds.IsValidVideoId(x.Id?.VideoId))
@@ -299,7 +305,9 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         request.Type = "playlist";
         request.MaxResults = 5;
 
-        var response = await request.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        var response = await request
+            .ExecuteMappedAsync(_quotaBudget, _logger, userScoped: false, cancellationToken)
+            .ConfigureAwait(false);
         var playlistId = response.Items?
             .FirstOrDefault(x => !string.IsNullOrEmpty(x.Id?.PlaylistId))?
             .Id.PlaylistId;

@@ -5,12 +5,12 @@ using Microsoft.Extensions.Logging;
 namespace SoundChanger.Infrastructure.Persistence;
 
 /// <summary>
-/// Shared SQLite WAL database initializer and schema manager (v6) backing
-/// encrypted Google OAuth tokens, per-user YouTube Music caches, and session cutoffs.
+/// Shared SQLite WAL database initializer and schema manager (v7) backing
+/// encrypted Google OAuth tokens and session cutoffs.
 /// </summary>
 public sealed class SqliteDatabase : IDisposable
 {
-    public const int CurrentSchemaVersion = 6;
+    public const int CurrentSchemaVersion = 7;
 
     private readonly string _databasePath;
     private readonly string _connectionString;
@@ -32,8 +32,7 @@ public sealed class SqliteDatabase : IDisposable
             DataSource = _databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = true,
-            DefaultTimeout = 5,
-            ForeignKeys = true
+            DefaultTimeout = 5
         }.ToString();
     }
 
@@ -69,7 +68,6 @@ public sealed class SqliteDatabase : IDisposable
             await using var connection = await OpenRawConnectionAsync(cancellationToken).ConfigureAwait(false);
             await EnableWalAsync(connection, cancellationToken).ConfigureAwait(false);
             await MigrateSchemaAsync(connection, cancellationToken).ConfigureAwait(false);
-            LogLegacyJsonNoticeIfPresent();
 
             _initialized = true;
         }
@@ -109,29 +107,27 @@ public sealed class SqliteDatabase : IDisposable
         SqliteConnection connection,
         CancellationToken cancellationToken)
     {
-        long version;
-        await using (var versionCommand = connection.CreateCommand())
-        {
-            versionCommand.CommandText = "PRAGMA user_version;";
-            version = Convert.ToInt64(
-                await versionCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
-                CultureInfo.InvariantCulture);
-        }
-
-        if (version > CurrentSchemaVersion)
-        {
-            throw new InvalidOperationException(
-                $"The database uses schema version {version}, but this application only supports version {CurrentSchemaVersion}.");
-        }
-
+        // Fast path without acquiring a write lock when the database is already current.
+        var version = await ReadUserVersionAsync(connection, transaction: null, cancellationToken).ConfigureAwait(false);
+        ThrowIfNewerVersion(version);
         if (version == CurrentSchemaVersion)
         {
             return;
         }
 
+        // Default deferred: false issues BEGIN IMMEDIATE to serialize concurrent process startups.
         await using var transaction = (SqliteTransaction)await connection
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
+
+        // Re-read inside the write lock in case another process completed the migration first.
+        version = await ReadUserVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        ThrowIfNewerVersion(version);
+        if (version == CurrentSchemaVersion)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         if (version < 4)
         {
@@ -140,7 +136,7 @@ public sealed class SqliteDatabase : IDisposable
             if (version > 0)
             {
                 _logger.LogInformation(
-                    "Migrating SQLite database schema from v{OldVersion} to v{NewVersion}; dropping unowned single-user cache tables.",
+                    "Migrating SQLite database schema from v{OldVersion} to v{NewVersion}; dropping unowned single-user tables.",
                     version,
                     CurrentSchemaVersion);
             }
@@ -154,8 +150,8 @@ public sealed class SqliteDatabase : IDisposable
         }
         else if (version == 4)
         {
-            // Non-destructive v4 -> v5 migration: recreate UserOAuthTokens without the Users FK
-            // BEFORE dropping Users, otherwise ForeignKeys=true + ON DELETE CASCADE would wipe all tokens.
+            // Non-destructive v4 -> v7 migration: recreate UserOAuthTokens without the legacy
+            // Users foreign key before dropping Users so tokens survive cleanly.
             _logger.LogInformation(
                 "Migrating SQLite database schema from v4 to v{NewVersion}; removing unused Users table while preserving OAuth tokens.",
                 CurrentSchemaVersion);
@@ -184,6 +180,9 @@ public sealed class SqliteDatabase : IDisposable
         }
 
         await ExecuteNonQueryAsync(connection, transaction, """
+            DROP TABLE IF EXISTS YoutubeTracks;
+            DROP TABLE IF EXISTS YoutubeCacheState;
+
             CREATE TABLE IF NOT EXISTS UserOAuthTokens
             (
                 UserId                TEXT NOT NULL PRIMARY KEY,
@@ -192,32 +191,6 @@ public sealed class SqliteDatabase : IDisposable
                 ExpiresAtUtc          TEXT NOT NULL,
                 Scopes                TEXT NULL,
                 UpdatedAtUtc          TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS YoutubeTracks
-            (
-                UserId        TEXT    NOT NULL,
-                Position      INTEGER NOT NULL,
-                Id            TEXT    NOT NULL,
-                Title         TEXT    NOT NULL,
-                ChannelId     TEXT    NULL,
-                ChannelTitle  TEXT    NOT NULL,
-                ThumbnailUrl  TEXT    NULL,
-                PublishedAt   TEXT    NULL,
-                CategoryId    TEXT    NULL,
-                DurationTicks INTEGER NULL,
-                ViewCount     INTEGER NULL,
-                PRIMARY KEY (UserId, Position)
-            );
-
-            CREATE INDEX IF NOT EXISTS IX_YoutubeTracks_UserId_Id
-                ON YoutubeTracks (UserId, Id);
-
-            CREATE TABLE IF NOT EXISTS YoutubeCacheState
-            (
-                UserId        TEXT NOT NULL PRIMARY KEY,
-                NextPageToken TEXT NULL,
-                UpdatedAtUtc  TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS UserSessionCutoffs
@@ -236,20 +209,25 @@ public sealed class SqliteDatabase : IDisposable
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private void LogLegacyJsonNoticeIfPresent()
+    private static async Task<long> ReadUserVersionAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        CancellationToken cancellationToken)
     {
-        var directory = Path.GetDirectoryName(_databasePath);
-        if (string.IsNullOrEmpty(directory))
-        {
-            return;
-        }
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt64(
+            await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            CultureInfo.InvariantCulture);
+    }
 
-        var legacyPath = Path.Combine(directory, "youtube-tracks.json");
-        if (File.Exists(legacyPath))
+    private static void ThrowIfNewerVersion(long version)
+    {
+        if (version > CurrentSchemaVersion)
         {
-            _logger.LogInformation(
-                "Ignored legacy single-user cache file '{LegacyPath}' because it cannot be attributed to a user in multi-user mode.",
-                legacyPath);
+            throw new InvalidOperationException(
+                $"The database uses schema version {version}, but this application only supports version {CurrentSchemaVersion}.");
         }
     }
 

@@ -70,9 +70,12 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
                     HttpCookieAssertions.HasSetCookie(home2, HttpCookieAssertions.WorkspaceCookieName),
                     "Container #2 re-minted sc_ws cookie — DataProtection keys did not persist across restart.");
 
-                // Startup now opens SQLite for token migration. Never overwrite its live database with a marker.
+                // Startup now opens SQLite eagerly. Never overwrite its live database with a marker.
                 var dbCheck = await secondContainer.ExecAsync(["test", "-s", "/app/App_Data/youtube-cache.db"], ct);
                 Assert.Equal(0, dbCheck.ExitCode);
+                var dbHeader = await secondContainer.ExecAsync(["head", "-c", "15", "/app/App_Data/youtube-cache.db"], ct);
+                Assert.Equal(0, dbHeader.ExitCode);
+                Assert.Equal("SQLite format 3", dbHeader.Stdout);
                 var sentinel = await secondContainer.ExecAsync(["cat", "/app/App_Data/persistence-test.txt"], ct);
                 Assert.Equal(0, sentinel.ExitCode);
                 Assert.Equal("persisted-sentinel", sentinel.Stdout);

@@ -98,7 +98,7 @@ public class SqliteOAuthTokenStoreTests
     }
 
     [Fact]
-    public async Task MigrationFromV4ToV5_DropsUsersTableWithoutCascadingDeleteOfOAuthTokens()
+    public async Task MigrationFromV4ToV7_DropsUsersAndLikesTablesWithoutCascadingDeleteOfOAuthTokens()
     {
         using var db = new TestSqliteDatabase("legacy-v4.db");
         var dp = new EphemeralDataProtectionProvider();
@@ -138,11 +138,7 @@ public class SqliteOAuthTokenStoreTests
         Assert.Equal("v4-refresh", migrated.RefreshToken);
         Assert.Equal(expiresAt, migrated.ExpiresAtUtc);
 
-        await using var conn = await db.Database.OpenConnectionAsync(ct);
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='Users';";
-        var usersTableCount = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
-        Assert.Equal(0, usersTableCount);
+        Assert.Equal(0, await db.CountTablesAsync(ct, "Users", "YoutubeTracks", "YoutubeCacheState"));
     }
 
     [Theory]

@@ -3,7 +3,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
-using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChanger.Tests.Testing.Fixtures;
 
@@ -52,9 +51,6 @@ internal sealed class TestSqliteDatabase : IDisposable
             clock ?? TimeProvider.System,
             NullLogger<SqliteOAuthTokenStore>.Instance);
 
-    public SqliteYoutubeTracksStore CreateYoutubeTracksStore(TimeProvider? clock = null) =>
-        new(Database, clock ?? TimeProvider.System, NullLogger<SqliteYoutubeTracksStore>.Instance);
-
     public SqliteSessionCutoffStore CreateSessionCutoffStore() =>
         new(Database);
 
@@ -79,6 +75,15 @@ internal sealed class TestSqliteDatabase : IDisposable
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    public async Task<long> CountTablesAsync(CancellationToken cancellationToken = default, params string[] names)
+    {
+        var quoted = string.Join(", ", names.Select(name => $"'{name}'"));
+        await using var connection = await Database.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ({quoted});";
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
     }
 

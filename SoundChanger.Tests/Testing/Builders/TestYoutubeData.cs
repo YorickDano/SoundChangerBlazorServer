@@ -14,6 +14,7 @@ internal static class TestYoutubeData
         TimeSpan? duration = null,
         long? viewCount = null,
         string? thumbnailUrl = null,
+        string? largeThumbnailUrl = null,
         DateTime? publishedAtUtc = null) =>
         new()
         {
@@ -25,14 +26,8 @@ internal static class TestYoutubeData
             Duration = duration,
             ViewCount = viewCount,
             ThumbnailUrl = thumbnailUrl,
+            LargeThumbnailUrl = largeThumbnailUrl,
             PublishedAtUtc = publishedAtUtc
-        };
-
-    public static CachedYoutubeTracks Cached(string? nextPageToken = null, params YoutubeTrack[] tracks) =>
-        new()
-        {
-            NextPageToken = nextPageToken,
-            Tracks = [.. tracks]
         };
 
     public static YoutubeVideo Video(

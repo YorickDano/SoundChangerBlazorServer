@@ -1,6 +1,5 @@
 using Google.Apis.Auth.OAuth2.Flows;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChangerBlazorServer.Services.OAuth;
 
@@ -11,18 +10,15 @@ namespace SoundChangerBlazorServer.Services.OAuth;
 public sealed class YoutubeConnectionService
 {
     private readonly IOAuthTokenStore _tokenStore;
-    private readonly IYoutubeTracksStore _tracksStore;
     private readonly IAuthorizationCodeFlow? _oauthFlow;
     private readonly ILogger<YoutubeConnectionService> _logger;
 
     public YoutubeConnectionService(
         IOAuthTokenStore tokenStore,
-        IYoutubeTracksStore tracksStore,
         ILogger<YoutubeConnectionService> logger,
         IAuthorizationCodeFlow? oauthFlow = null)
     {
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
-        _tracksStore = tracksStore ?? throw new ArgumentNullException(nameof(tracksStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _oauthFlow = oauthFlow;
     }
@@ -34,7 +30,6 @@ public sealed class YoutubeConnectionService
         var tokens = await _tokenStore.GetTokensAsync(userId, cancellationToken).ConfigureAwait(false);
 
         await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
-        await _tracksStore.ClearAsync(userId, cancellationToken).ConfigureAwait(false);
 
         // Revoking a Google refresh token revokes the whole grant for this client ID, including sign-in scopes.
         await TryRevokeTokenAsync(

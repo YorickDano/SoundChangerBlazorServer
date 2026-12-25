@@ -257,12 +257,13 @@
         {
             var heroViews = Format.Views(hero.ViewCount);
             var heroYoutubeUrl = YoutubeIds.TryVideoUrl(hero.Id);
+            var heroThumbnailUrl = hero.GetThumbnailUrl(large: true);
 
             <section class="yt-feature" aria-label="Featured track">
                 <div class="yt-feature-image" aria-hidden="true">
-                    @if (!string.IsNullOrWhiteSpace(hero.ThumbnailUrl))
+                    @if (!string.IsNullOrWhiteSpace(heroThumbnailUrl))
                     {
-                        <img src="@hero.ThumbnailUrl" alt="" loading="eager" decoding="async" />
+                        <img src="@heroThumbnailUrl" alt="" loading="eager" decoding="async" />
                     }
                 </div>
 
