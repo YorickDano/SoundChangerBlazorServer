@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Http;
 using NSubstitute;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 
@@ -128,35 +130,18 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task ValidateCookiePrincipalAsync_RejectsPrincipalRemovedFromAllowlist()
     {
-        using var harness = new GoogleSignInTestHarness(o => o.AllowedEmails = ["owner@example.com"]);
+        var clock = TestClock.Create();
         var authService = Substitute.For<IAuthenticationService>();
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        var httpContext = harness.CreateHttpContext();
-        var baseServices = httpContext.RequestServices;
-        serviceProvider.GetService(Arg.Any<Type>()).Returns(call =>
-        {
-            var type = call.Arg<Type>();
-            return type == typeof(IAuthenticationService) ? authService : baseServices.GetService(type);
-        });
-        httpContext.RequestServices = serviceProvider;
-
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, "google:removed"),
-            new Claim(ClaimTypes.Email, "removed@example.com")
-        ], CookieAuthenticationDefaults.AuthenticationScheme));
-        var ticket = new AuthenticationTicket(principal, CookieAuthenticationDefaults.AuthenticationScheme);
-        var scheme = new AuthenticationScheme(
-            CookieAuthenticationDefaults.AuthenticationScheme,
-            null,
-            typeof(CookieAuthenticationHandler));
-        var context = new CookieValidatePrincipalContext(httpContext, scheme, new CookieAuthenticationOptions(), ticket);
+        using var harness = new GoogleSignInTestHarness(
+            o => o.AllowedEmails = ["owner@example.com"], clock: clock, authService: authService);
+        var context = CreateValidatePrincipalContext(
+            harness, "google:removed", "removed@example.com", clock.GetUtcNow());
 
         await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
 
         Assert.Null(context.Principal);
         await authService.Received(1).SignOutAsync(
-            httpContext,
+            context.HttpContext,
             CookieAuthenticationDefaults.AuthenticationScheme,
             Arg.Any<AuthenticationProperties?>());
     }
@@ -164,7 +149,7 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task HandleCreatingTicketAsync_AddsAuthTimeClaim()
     {
-        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var clock = TestClock.Create();
         using var harness = new GoogleSignInTestHarness(clock: clock);
         var httpContext = harness.CreateHttpContext();
         var identity = new ClaimsIdentity(
@@ -185,8 +170,8 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task ValidateCookiePrincipalAsync_RevokedUser_Rejects()
     {
-        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
-        var cutoffs = new SoundChanger.Tests.Testing.Fakes.FakeSessionCutoffStore();
+        var clock = TestClock.Create();
+        var cutoffs = new FakeSessionCutoffStore();
         var issuedAt = clock.GetUtcNow();
         clock.Advance(TimeSpan.FromSeconds(10));
         await cutoffs.RevokeAllAsync("google:revoked", clock.GetUtcNow(), TestContext.Current.CancellationToken);
@@ -207,7 +192,7 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task ValidateCookiePrincipalAsync_MissingAuthTime_Rejects()
     {
-        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var clock = TestClock.Create();
         var authService = Substitute.For<IAuthenticationService>();
         using var harness = new GoogleSignInTestHarness(clock: clock, authService: authService);
         var context = CreateValidatePrincipalContext(harness, "google:legacy", "legacy@example.com", authTime: null);
@@ -224,7 +209,7 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task ValidateCookiePrincipalAsync_ExpiredSession_Rejects()
     {
-        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var clock = TestClock.Create();
         var issuedAt = clock.GetUtcNow().AddDays(-31);
         var authService = Substitute.For<IAuthenticationService>();
         using var harness = new GoogleSignInTestHarness(
@@ -249,19 +234,8 @@ public class GoogleSignInHandlerTests
         DateTimeOffset? authTime)
     {
         var httpContext = harness.CreateHttpContext();
-        var claims = new List<Claim>
-        {
-            new(ClaimTypes.NameIdentifier, userId),
-            new(ClaimTypes.Email, email)
-        };
-        if (authTime is { } value)
-        {
-            claims.Add(new Claim(
-                AuthConstants.AuthTimeClaim,
-                value.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
-        }
-
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+        var principal = TestUsers.Authenticated(userId, email,
+            authenticationType: CookieAuthenticationDefaults.AuthenticationScheme, authTime: authTime);
         var ticket = new AuthenticationTicket(principal, CookieAuthenticationDefaults.AuthenticationScheme);
         var scheme = new AuthenticationScheme(
             CookieAuthenticationDefaults.AuthenticationScheme,
@@ -360,7 +334,7 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task HandleCreatingTicketAsync_BusyGuest_CompletesSignInWithDeferredAdoption()
     {
-        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
+        var clock = TestClock.Create();
         using var harness = new GoogleSignInTestHarness(clock: clock);
 
         var guestWs = harness.WorkspaceManager.CreateGuestWorkspace(out var guestKey);
@@ -411,8 +385,8 @@ public class GoogleSignInHandlerTests
     [Fact]
     public async Task PlainSignIn_DoesNotTouchYoutubeTokens()
     {
-        var clock = SoundChanger.Tests.Testing.Fakes.TestClock.Create();
-        var tokenStore = new SoundChanger.Tests.Testing.Fakes.FakeOAuthTokenStore()
+        var clock = TestClock.Create();
+        var tokenStore = new FakeOAuthTokenStore()
             .Seed("google:888", "existing-yt-access", "existing-yt-refresh", clock.GetUtcNow().AddHours(1));
         using var harness = new GoogleSignInTestHarness(clock: clock, tokenStore: tokenStore);
         var httpContext = harness.CreateHttpContext();

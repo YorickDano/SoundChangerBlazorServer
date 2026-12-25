@@ -18,6 +18,7 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
     private CurrentUser? _currentUser;
     private bool _cookiesUnavailable;
     private bool _disposed;
+    private volatile bool _sessionEnded;
 
     public CircuitUserContext(AuthenticationStateProvider authenticationStateProvider)
     {
@@ -27,6 +28,8 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
     }
 
     public event Action? SessionEnded;
+
+    public bool HasSessionEnded => _sessionEnded;
 
     public CurrentUser Current
     {
@@ -116,44 +119,51 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
 
     private async Task ObserveAuthenticationStateChangeAsync(Task<AuthenticationState> task)
     {
-        AuthenticationState state;
+        CurrentUser? updated;
         try
         {
-            state = await task.ConfigureAwait(false);
+            var state = await task.ConfigureAwait(false);
+            updated = CurrentUserClaims.TryRead(state.User);
         }
         catch
         {
-            return;
+            // A failed refresh cannot establish continuity of an authenticated session.
+            updated = null;
         }
 
-        bool shouldNotify;
         lock (_sync)
         {
-            if (_disposed || _currentUser is not { IsAuthenticated: true } previous)
+            if (_disposed || _sessionEnded || _currentUser is not { IsAuthenticated: true } previous)
             {
                 return;
             }
 
-            var updated = CurrentUserClaims.TryRead(state.User);
-            shouldNotify = updated is not { IsAuthenticated: true }
-                || !string.Equals(previous.UserId, updated.UserId, StringComparison.Ordinal);
+            if (updated is { IsAuthenticated: true }
+                && string.Equals(previous.UserId, updated.UserId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            // The scoped workspace belongs to the previous account. Only a new circuit may resume.
+            _sessionEnded = true;
+            _currentUser = CurrentUserClaims.ReadOrCreateGuest(null);
         }
 
-        if (shouldNotify)
+        var handlers = SessionEnded;
+        if (handlers is null)
         {
-            var handlers = SessionEnded;
-            if (handlers is not null)
+            return;
+        }
+
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            try
             {
-                foreach (var handler in handlers.GetInvocationList())
-                {
-                    try
-                    {
-                        ((Action)handler)();
-                    }
-                    catch
-                    {
-                    }
-                }
+                handler();
+            }
+            catch
+            {
+                // A disconnected listener must not prevent other listeners from running.
             }
         }
     }

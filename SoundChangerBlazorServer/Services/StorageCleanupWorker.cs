@@ -101,8 +101,8 @@ public sealed class StorageCleanupWorker : BackgroundService
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (!WorkspaceKey.IsValid(subdirectory.Name)
-                    && !UserWorkspaceManager.IsTombstoneDirectoryName(subdirectory.Name))
+                var isWorkspace = WorkspaceKey.IsValid(subdirectory.Name);
+                if (!isWorkspace && !UserWorkspaceManager.IsTombstoneDirectoryName(subdirectory.Name))
                 {
                     continue;
                 }
@@ -111,13 +111,17 @@ public sealed class StorageCleanupWorker : BackgroundService
                 {
                     subdirectory.Delete(recursive: true);
                 }
-                catch (IOException ex)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    _logger.LogDebug(ex, "Could not remove audio workspace directory '{DirectoryPath}'.", subdirectory.FullName);
-                }
-                catch (UnauthorizedAccessException ex)
-                {
-                    _logger.LogWarning(ex, "Permission denied while removing audio workspace directory '{DirectoryPath}'.", subdirectory.FullName);
+                    // Media paths can be resolved before a workspace is registered in memory.
+                    if (isWorkspace)
+                    {
+                        throw new InvalidOperationException(
+                            "Could not clear a previous audio workspace. Check Storage:AudioPath permissions and file locks.",
+                            ex);
+                    }
+
+                    _logger.LogWarning(ex, "Could not remove detached audio directory '{DirectoryPath}'.", subdirectory.FullName);
                 }
             }
         }, cancellationToken);

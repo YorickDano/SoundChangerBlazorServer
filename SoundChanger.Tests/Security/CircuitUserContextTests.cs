@@ -56,7 +56,9 @@ public class CircuitUserContextTests
         provider.SetPrincipal(TestUsers.Guest());
 
         await ended.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
-        Assert.True(context.Current.IsAuthenticated);
+        Assert.False(context.Current.IsAuthenticated);
+        Assert.Null(context.Current.UserId);
+        Assert.NotEqual(WorkspaceKey.ForUser("google:live"), context.Current.WorkspaceKey);
     }
 
     [Fact]

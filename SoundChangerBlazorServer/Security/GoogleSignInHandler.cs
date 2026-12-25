@@ -152,51 +152,33 @@ public static class GoogleSignInHandler
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var accessOptions = context.HttpContext.RequestServices
-            .GetRequiredService<IOptions<AccessOptions>>()
-            .Value;
-
+        var services = context.HttpContext.RequestServices;
+        var access = services.GetRequiredService<IOptions<AccessOptions>>().Value;
         var email = context.Principal?.FindFirstValue(ClaimTypes.Email);
-        if (!accessOptions.IsEmailAllowed(email))
+        var reason = "account is no longer on the allowed list";
+        if (access.IsEmailAllowed(email))
         {
-            var allowlistLogger = context.HttpContext.RequestServices
-                .GetService<ILoggerFactory>()
-                ?.CreateLogger(typeof(GoogleSignInHandler));
-            allowlistLogger?.LogWarning(
-                "Revoking session cookie: account is no longer on the allowed list (email: {EmailSummary}).",
-                LogRedaction.Summarize(email));
+            var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+            var verdict = await SessionPolicy.EvaluateAsync(
+                context.Principal,
+                services.GetRequiredService<ISessionCutoffStore>(),
+                services.GetRequiredService<IOptions<WorkspaceOptions>>().Value,
+                clock.GetUtcNow(),
+                context.HttpContext.RequestAborted).ConfigureAwait(false);
+            if (verdict == SessionVerdict.Valid)
+            {
+                return;
+            }
 
-            context.RejectPrincipal();
-            await context.HttpContext
-                .SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
-                .ConfigureAwait(false);
-            return;
+            reason = verdict.ToString();
         }
 
-        var cutoffs = context.HttpContext.RequestServices.GetRequiredService<ISessionCutoffStore>();
-        var workspaceOptions = context.HttpContext.RequestServices
-            .GetRequiredService<IOptions<WorkspaceOptions>>()
-            .Value;
-        var timeProvider = context.HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-
-        var verdict = await SessionPolicy.EvaluateAsync(
-            context.Principal,
-            cutoffs,
-            workspaceOptions,
-            timeProvider.GetUtcNow(),
-            context.HttpContext.RequestAborted).ConfigureAwait(false);
-
-        if (verdict == SessionVerdict.Valid)
-        {
-            return;
-        }
-
-        var logger = context.HttpContext.RequestServices
+        var logger = services
             .GetService<ILoggerFactory>()
             ?.CreateLogger(typeof(GoogleSignInHandler));
         logger?.LogWarning(
             "Revoking session cookie: {Reason} (email: {EmailSummary}).",
-            verdict,
+            reason,
             LogRedaction.Summarize(email));
 
         context.RejectPrincipal();

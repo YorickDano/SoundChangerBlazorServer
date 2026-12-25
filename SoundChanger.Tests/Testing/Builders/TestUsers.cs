@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Security;
@@ -13,13 +14,20 @@ internal static class TestUsers
         string? avatarUrl = null,
         string? workspaceKey = null,
         string? clientIp = null,
-        string authenticationType = "Google")
+        string authenticationType = "Google",
+        DateTimeOffset? authTime = null)
     {
         var claims = new List<Claim>
         {
             new(ClaimTypes.NameIdentifier, userId),
             new(ClaimTypes.Email, email)
         };
+
+        if (authTime is { } issuedAt)
+        {
+            claims.Add(new Claim(AuthConstants.AuthTimeClaim,
+                issuedAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
+        }
 
         if (!string.IsNullOrWhiteSpace(name))
         {

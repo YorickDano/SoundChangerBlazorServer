@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
@@ -9,6 +9,7 @@ using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Services;
@@ -29,13 +30,8 @@ public class StorageCleanupWorkerTests
         File.WriteAllText(Path.Combine(workspaceDir, "track.wav"), "nested");
 
         var workspaceManager = Substitute.For<IUserWorkspaceManager>();
-        using var worker = new StorageCleanupWorker(
-            new AudioStorageOptions { RootPath = dir.RootPath },
-            workspaceManager,
-            Options.Create(TestOptions.Workspace()),
-            TestOptions.AudioLimits(),
-            TestClock.Create(),
-            NullLogger<StorageCleanupWorker>.Instance);
+        using var services = WorkerServices(dir, workspaceManager);
+        var worker = services.GetRequiredService<StorageCleanupWorker>();
 
         await worker.CleanOnStartupAsync(TestContext.Current.CancellationToken);
 
@@ -59,13 +55,8 @@ public class StorageCleanupWorkerTests
         File.WriteAllBytes(staleWorkspaceFile, new byte[2048]);
         File.SetLastWriteTimeUtc(staleWorkspaceFile, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2));
 
-        using var worker = new StorageCleanupWorker(
-            new AudioStorageOptions { RootPath = manager.Directory.RootPath },
-            manager.Instance,
-            Options.Create(TestOptions.Workspace()),
-            limits,
-            clock,
-            NullLogger<StorageCleanupWorker>.Instance);
+        using var services = WorkerServices(manager.Directory, manager.Instance, clock, limits);
+        var worker = services.GetRequiredService<StorageCleanupWorker>();
 
         await worker.RunCleanupAsync(TestContext.Current.CancellationToken);
 
@@ -108,13 +99,8 @@ public class StorageCleanupWorkerTests
             o.UnreferencedFileTtlMinutes = 90;
         });
 
-        using var worker = new StorageCleanupWorker(
-            new AudioStorageOptions { RootPath = rootDir.RootPath },
-            workspaceManager,
-            Options.Create(workspaceOptions),
-            limits,
-            clock,
-            NullLogger<StorageCleanupWorker>.Instance);
+        using var services = WorkerServices(rootDir, workspaceManager, clock, limits, workspaceOptions);
+        var worker = services.GetRequiredService<StorageCleanupWorker>();
 
         var ct = TestContext.Current.CancellationToken;
         await worker.StartAsync(ct);
@@ -151,13 +137,8 @@ public class StorageCleanupWorkerTests
             .DeleteUnusedFilesAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(default(FileCleanupResult)));
 
-        using var worker = new StorageCleanupWorker(
-            new AudioStorageOptions { RootPath = rootDir.RootPath },
-            workspaceManager,
-            Options.Create(TestOptions.Workspace()),
-            TestOptions.AudioLimits(),
-            TestClock.Create(),
-            NullLogger<StorageCleanupWorker>.Instance);
+        using var services = WorkerServices(rootDir, workspaceManager);
+        var worker = services.GetRequiredService<StorageCleanupWorker>();
 
         var exception = await Record.ExceptionAsync(() =>
             worker.RunCleanupAsync(TestContext.Current.CancellationToken));
@@ -175,13 +156,8 @@ public class StorageCleanupWorkerTests
         var workspaceManager = Substitute.For<IUserWorkspaceManager>();
         var ct = TestContext.Current.CancellationToken;
 
-        using var first = new StorageCleanupWorker(
-            new AudioStorageOptions { RootPath = rootDir.RootPath },
-            workspaceManager,
-            Options.Create(TestOptions.Workspace()),
-            TestOptions.AudioLimits(),
-            TestClock.Create(),
-            NullLogger<StorageCleanupWorker>.Instance);
+        using var services = WorkerServices(rootDir, workspaceManager);
+        var first = services.GetRequiredService<StorageCleanupWorker>();
 
         await first.StartAsync(ct);
 
@@ -189,13 +165,7 @@ public class StorageCleanupWorkerTests
         var liveTrackPath = Path.Combine(liveWorkspaceDir, "active.mp3");
         File.WriteAllText(liveTrackPath, "live-audio");
 
-        using var second = new StorageCleanupWorker(
-            new AudioStorageOptions { RootPath = rootDir.RootPath },
-            workspaceManager,
-            Options.Create(TestOptions.Workspace()),
-            TestOptions.AudioLimits(),
-            TestClock.Create(),
-            NullLogger<StorageCleanupWorker>.Instance);
+        var second = services.GetRequiredService<StorageCleanupWorker>();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => second.StartAsync(ct));
         Assert.Contains("already used by another SoundChanger instance", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -203,5 +173,58 @@ public class StorageCleanupWorkerTests
         Assert.True(File.Exists(liveTrackPath));
 
         await first.StopAsync(ct);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAsync_OpenFile_NeverServesAPreviousWorkspace_AndReleasesLock(bool detached)
+    {
+        using var root = new TestDirectory();
+        var key = WorkspaceKey.CreateGuest();
+        var directory = detached ? $"{key}.deleting-{Guid.NewGuid():N}" : key;
+        var path = root.WriteText(Path.Combine(directory, "old.wav"), "old");
+        using var services = WorkerServices(root, Substitute.For<IUserWorkspaceManager>());
+        var ct = TestContext.Current.CancellationToken;
+        var first = services.GetRequiredService<StorageCleanupWorker>();
+
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            // Windows blocks deletion of this open file. Unix can unlink it safely.
+            if (OperatingSystem.IsWindows() && !detached)
+            {
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => first.StartAsync(ct));
+                Assert.Contains("Could not clear a previous audio workspace", error.Message);
+            }
+            else
+            {
+                await first.StartAsync(ct);
+                Assert.False(File.Exists(Path.Combine(root.RootPath, key, "old.wav")));
+                await first.StopAsync(ct);
+            }
+        }
+
+        var retry = services.GetRequiredService<StorageCleanupWorker>();
+        await retry.StartAsync(ct);
+        Assert.False(File.Exists(path));
+        await retry.StopAsync(ct);
+    }
+
+    private static TestServiceContainer WorkerServices(
+        TestDirectory root,
+        IUserWorkspaceManager manager,
+        FakeTimeProvider? clock = null,
+        AudioLimitsOptions? limits = null,
+        WorkspaceOptions? settings = null)
+    {
+        var services = new TestServiceContainer(clock, limits);
+        services.Replace(manager);
+        services.Replace(new AudioStorageOptions { RootPath = root.RootPath });
+        if (settings is not null)
+        {
+            services.Replace(Options.Create(settings));
+        }
+
+        return services.ConfigureServices(collection => collection.AddTransient<StorageCleanupWorker>());
     }
 }

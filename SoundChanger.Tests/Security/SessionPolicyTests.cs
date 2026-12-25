@@ -1,8 +1,6 @@
-using System.Globalization;
 using System.Security.Claims;
-using Microsoft.AspNetCore.Authentication.Cookies;
-using SoundChanger.Core.Options;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
 
@@ -17,12 +15,12 @@ public class SessionPolicyTests
     public async Task MissingAuthTime_ReturnsMissingAuthTime()
     {
         var cutoffs = new FakeSessionCutoffStore();
-        var principal = CreateAuthenticatedPrincipal("google:u1", authTime: null);
+        var principal = TestUsers.Authenticated("google:u1", authTime: null);
 
         var verdict = await SessionPolicy.EvaluateAsync(
             principal,
             cutoffs,
-            new WorkspaceOptions(),
+            TestOptions.Workspace(),
             BaseNow,
             TestContext.Current.CancellationToken);
 
@@ -35,12 +33,12 @@ public class SessionPolicyTests
         var ct = TestContext.Current.CancellationToken;
         var cutoffs = new FakeSessionCutoffStore();
         await cutoffs.RevokeAllAsync("google:u1", BaseNow, ct);
-        var principal = CreateAuthenticatedPrincipal("google:u1", BaseNow.AddSeconds(-1));
+        var principal = TestUsers.Authenticated("google:u1", authTime: BaseNow.AddSeconds(-1));
 
         var verdict = await SessionPolicy.EvaluateAsync(
             principal,
             cutoffs,
-            new WorkspaceOptions(),
+            TestOptions.Workspace(),
             BaseNow,
             ct);
 
@@ -53,12 +51,12 @@ public class SessionPolicyTests
         var ct = TestContext.Current.CancellationToken;
         var cutoffs = new FakeSessionCutoffStore();
         await cutoffs.RevokeAllAsync("google:u1", BaseNow.AddSeconds(-5), ct);
-        var principal = CreateAuthenticatedPrincipal("google:u1", BaseNow.AddSeconds(-1));
+        var principal = TestUsers.Authenticated("google:u1", authTime: BaseNow.AddSeconds(-1));
 
         var verdict = await SessionPolicy.EvaluateAsync(
             principal,
             cutoffs,
-            new WorkspaceOptions(),
+            TestOptions.Workspace(),
             BaseNow,
             ct);
 
@@ -69,8 +67,8 @@ public class SessionPolicyTests
     public async Task BeyondMaxLifetime_ReturnsExpired()
     {
         var cutoffs = new FakeSessionCutoffStore();
-        var options = new WorkspaceOptions { MaxSessionLifetimeDays = 30 };
-        var principal = CreateAuthenticatedPrincipal("google:u1", BaseNow.AddDays(-31));
+        var options = TestOptions.Workspace(o => o.MaxSessionLifetimeDays = 30);
+        var principal = TestUsers.Authenticated("google:u1", authTime: BaseNow.AddDays(-31));
 
         var verdict = await SessionPolicy.EvaluateAsync(
             principal,
@@ -82,20 +80,17 @@ public class SessionPolicyTests
         Assert.Equal(SessionVerdict.Expired, verdict);
     }
 
-    private static ClaimsPrincipal CreateAuthenticatedPrincipal(string userId, DateTimeOffset? authTime)
+    [Fact]
+    public async Task MissingUserId_IsDistinctFromMissingAuthTime()
     {
-        var claims = new List<Claim>
-        {
-            new(ClaimTypes.NameIdentifier, userId),
-            new(ClaimTypes.Email, "user@example.com")
-        };
-        if (authTime is { } value)
-        {
-            claims.Add(new Claim(
-                AuthConstants.AuthTimeClaim,
-                value.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
-        }
+        var principal = TestUsers.Authenticated(authTime: BaseNow);
+        var identity = Assert.IsType<ClaimsIdentity>(principal.Identity);
+        identity.RemoveClaim(identity.FindFirst(ClaimTypes.NameIdentifier)!);
 
-        return new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+        var verdict = await SessionPolicy.EvaluateAsync(
+            principal, new FakeSessionCutoffStore(), TestOptions.Workspace(), BaseNow,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(SessionVerdict.MissingUserId, verdict);
     }
 }

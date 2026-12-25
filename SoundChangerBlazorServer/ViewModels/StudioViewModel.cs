@@ -212,12 +212,7 @@ public sealed class StudioViewModel : PageViewModel
                 PendingScrollToEditor = true;
             }
 
-            if (!DisposedToken.IsCancellationRequested)
-            {
-                _navigationManager.NavigateTo("/", replace: true);
-            }
-
-            return true;
+            return ReturnToStudio();
         }
 
         if (!YoutubeIds.IsValidVideoId(videoId))
@@ -252,13 +247,7 @@ public sealed class StudioViewModel : PageViewModel
             await LoadYoutubeTrackAsync(videoId!);
         }
 
-        if (DisposedToken.IsCancellationRequested)
-        {
-            return false;
-        }
-
-        _navigationManager.NavigateTo("/", replace: true);
-        return true;
+        return ReturnToStudio();
     }
 
     public async Task ConfirmDeepLinkAsync()
@@ -271,20 +260,24 @@ public sealed class StudioViewModel : PageViewModel
 
         PendingDeepLinkVideoId = null;
         await LoadYoutubeTrackAsync(videoId);
-
-        if (!DisposedToken.IsCancellationRequested)
-        {
-            _navigationManager.NavigateTo("/", replace: true);
-        }
+        ReturnToStudio();
     }
 
     public void DismissDeepLink()
     {
         PendingDeepLinkVideoId = null;
-        if (!DisposedToken.IsCancellationRequested)
+        ReturnToStudio();
+    }
+
+    private bool ReturnToStudio()
+    {
+        if (DisposedToken.IsCancellationRequested)
         {
-            _navigationManager.NavigateTo("/", replace: true);
+            return false;
         }
+
+        _navigationManager.NavigateTo("/", replace: true);
+        return true;
     }
 
     public Task UploadSelectedFileAsync() =>

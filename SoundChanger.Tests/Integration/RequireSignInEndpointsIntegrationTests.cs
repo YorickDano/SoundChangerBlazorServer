@@ -9,6 +9,19 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
     : IClassFixture<RequireSignInWebAppFixture>
 {
     [Fact]
+    public async Task AnonymousYoutubeConnectGet_RedirectsLocally_AndMusicStillRequiresSignIn()
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        var ct = TestContext.Current.CancellationToken;
+        using var redirect = await client.GetAsync("/auth/youtube/connect", ct);
+        Assert.Equal(HttpStatusCode.Redirect, redirect.StatusCode);
+        Assert.Equal("/youtubemusic", redirect.Headers.Location?.OriginalString);
+
+        using var music = await client.GetAsync("/youtubemusic", ct);
+        Assert.True(music.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
     public async Task HealthEndpoint_RemainsAccessibleWhenRequireSignInIsEnabled()
     {
         var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);

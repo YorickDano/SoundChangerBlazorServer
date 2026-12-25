@@ -8,6 +8,7 @@ namespace SoundChangerBlazorServer.Security;
 public enum SessionVerdict
 {
     Valid,
+    MissingUserId,
     MissingAuthTime,
     Revoked,
     Expired
@@ -33,7 +34,7 @@ public static class SessionPolicy
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrWhiteSpace(userId))
         {
-            return SessionVerdict.MissingAuthTime;
+            return SessionVerdict.MissingUserId;
         }
 
         var rawAuthTime = principal.FindFirstValue(AuthConstants.AuthTimeClaim);

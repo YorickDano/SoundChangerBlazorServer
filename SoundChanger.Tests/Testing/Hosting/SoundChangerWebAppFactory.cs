@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -14,6 +12,7 @@ using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;
@@ -71,14 +70,10 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
             .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
             .Get(CookieAuthenticationDefaults.AuthenticationScheme);
 
-        var identity = new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, userId),
-            new Claim(ClaimTypes.Email, email),
-            new Claim(AuthConstants.AuthTimeClaim, authTime.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture))
-        ], CookieAuthenticationDefaults.AuthenticationScheme);
+        var principal = TestUsers.Authenticated(userId, email,
+            authenticationType: CookieAuthenticationDefaults.AuthenticationScheme, authTime: authTime);
         var ticket = new AuthenticationTicket(
-            new ClaimsPrincipal(identity),
+            principal,
             new AuthenticationProperties { IssuedUtc = authTime, ExpiresUtc = authTime.AddDays(7) },
             CookieAuthenticationDefaults.AuthenticationScheme);
 

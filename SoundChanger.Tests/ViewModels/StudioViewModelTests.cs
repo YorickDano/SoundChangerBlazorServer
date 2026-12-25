@@ -452,10 +452,7 @@ public class StudioViewModelTests
     public async Task ExistingTrack_NoConfirmationNeeded()
     {
         using var harness = new StudioTestHarness();
-        var existing = harness.Workspace.AddWaveTrack("existing.wav", seconds: 0.5);
-        var withVideoId = existing with { VideoId = "dQw4w9WgXcQ" };
-        harness.Workspace.AudioService.DeleteTrack(existing.Id);
-        var added = harness.Workspace.AudioService.AddTrack(withVideoId);
+        var added = harness.Workspace.AddWaveTrack("existing.wav", seconds: 0.5, videoId: "dQw4w9WgXcQ");
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);

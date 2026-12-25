@@ -11,7 +11,8 @@ public static class YoutubeOAuthEndpoints
 {
     public static IEndpointRouteBuilder MapYoutubeOAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/auth/youtube/connect", () => Results.Redirect("/youtubemusic"));
+        endpoints.MapGet("/auth/youtube/connect", () => Results.Redirect("/youtubemusic"))
+            .AllowAnonymous();
 
         endpoints.MapPost("/auth/youtube/connect", async (
             HttpContext httpContext,

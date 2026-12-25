@@ -167,6 +167,42 @@ public class WorkspaceTabTrackerTests
         Assert.Equal(manager.Clock.GetUtcNow(), workspace.LastAccessedUtc);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionEnded_BlocksFurtherActivityWithoutBrowserReload(bool switchAccount)
+    {
+        using var manager = new TestWorkspaceManager();
+        using var services = TrackerServices(manager);
+        var original = TestUsers.Authenticated("google:original");
+        var provider = FakeAuthStateProvider.ForPrincipal(original);
+        using var context = new CircuitUserContext(provider);
+        using var tracker = CreateTracker(services, context);
+        var calls = 0;
+        var dispatch = tracker.CreateInboundActivityHandler(_ =>
+        {
+            calls++;
+            return Task.CompletedTask;
+        });
+
+        await tracker.OnCircuitOpenedAsync(null!, TestContext.Current.CancellationToken);
+        var workspace = (UserWorkspace)manager.Instance.GetOrCreate(context.Current.WorkspaceKey);
+        await dispatch(null!);
+        Assert.Equal(1, calls);
+        var lastActive = workspace.LastAccessedUtc;
+        manager.Clock.Advance(TimeSpan.FromMinutes(2));
+
+        provider.SetPrincipal(switchAccount ? TestUsers.Authenticated("google:other") : TestUsers.Guest());
+        await dispatch(null!);
+        // A reconnect must not revive the old circuit, even for the same account.
+        provider.SetPrincipal(original);
+        await dispatch(null!);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(lastActive, workspace.LastAccessedUtc);
+        Assert.False(context.Current.IsAuthenticated);
+    }
+
     private static TestServiceContainer TrackerServices(TestWorkspaceManager manager, AudioLimitsOptions? limits = null)
     {
         var services = new TestServiceContainer(manager.Clock, limits);

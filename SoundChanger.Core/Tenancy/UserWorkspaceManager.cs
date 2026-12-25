@@ -95,10 +95,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
 
-        if (IsGuestKeyRevoked(workspaceKey))
-        {
-            throw UserFacingException.WorkspaceExpired();
-        }
+        ThrowIfGuestKeyRevoked(workspaceKey);
 
         // Collapse missing/whitespace IPs into one shared bucket matching CircuitLimiter
         // and ActionRateLimiter so null-IP callers cannot bypass MaxGuestWorkspacesPerIp.
@@ -116,10 +113,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     return existing;
                 }
 
-                if (IsGuestKeyRevoked(workspaceKey))
-                {
-                    throw UserFacingException.WorkspaceExpired();
-                }
+                ThrowIfGuestKeyRevoked(workspaceKey);
             }
 
             EnsureGuestWorkspaceCapacityLocked(workspaceKey, normalizedIp);
@@ -132,10 +126,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     return existing;
                 }
 
-                if (IsGuestKeyRevoked(workspaceKey))
-                {
-                    throw UserFacingException.WorkspaceExpired();
-                }
+                ThrowIfGuestKeyRevoked(workspaceKey);
 
                 var guestRootPath = Path.Combine(_baseRootPath, workspaceKey);
                 var createdGuest = CreateWorkspace(workspaceKey, guestRootPath, normalizedIp);
@@ -161,6 +152,14 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         workspace = null;
         return false;
+    }
+
+    private void ThrowIfGuestKeyRevoked(string workspaceKey)
+    {
+        if (IsGuestKeyRevoked(workspaceKey))
+        {
+            throw UserFacingException.WorkspaceExpired();
+        }
     }
 
     public bool IsGuestKeyRevoked(string workspaceKey)

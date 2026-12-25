@@ -1,0 +1,29 @@
+@if (ViewModel.NeedsSignIn)
+{
+    <button type="button" class="btn btn-primary" @onclick="ViewModel.ConnectAccountAsync" disabled="@Disabled">
+        @Label
+    </button>
+}
+else if (ViewModel.NeedsYoutubeConnection)
+{
+    <form method="post" action="/auth/youtube/connect">
+        <input type="hidden" name="__RequestVerificationToken" value="@ViewModel.AntiforgeryRequestToken" />
+        <button type="submit" class="btn btn-primary" disabled="@Disabled">
+            @Label
+        </button>
+    </form>
+}
+
+@code {
+    [Parameter, EditorRequired] public YoutubeMusicViewModel ViewModel { get; set; } = default!;
+    [Parameter] public bool ShowIcon { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+
+    private RenderFragment Label => @<text>
+        @if (ShowIcon)
+        {
+            <GoogleIcon />
+        }
+        @ViewModel.ConnectButtonLabel
+    </text>;
+}

@@ -19,6 +19,12 @@ internal sealed class FakeNavigationManager : NavigationManager
 
     public IReadOnlyList<(string Uri, bool ForceLoad, bool ReplaceHistoryEntry)> Navigations => _navigations;
 
+    public void FollowLink(string uri)
+    {
+        Uri = ToAbsoluteUri(uri).ToString();
+        NotifyLocationChanged(isInterceptedLink: true);
+    }
+
     protected override void NavigateToCore(string uri, NavigationOptions options)
     {
         LastNavigatedUri = uri;
