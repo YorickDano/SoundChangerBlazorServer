@@ -264,8 +264,8 @@ public static class AudioProcessor
             }
         }
 
-        // Soft-knee limiter matches the live Web Audio DynamicsCompressor so high
-        // volume/bass exports stay loud and clean instead of hard-clipping, and
+        // Soft-knee limiter keeps high volume/bass exports loud and clean instead of
+        // hard-clipping (approximating the live Web Audio DynamicsCompressor), and
         // guarantees |x| <= 1 so no separate post-limiter Clamp pass is required.
         return new LimiterSampleProvider(samples);
     }

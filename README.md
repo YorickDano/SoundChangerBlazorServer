@@ -8,16 +8,16 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 - **Tenant-isolated audio & media serving:** Audio files, version histories, and cuts live under per-workspace subdirectories (`App_Data/Audio/<workspaceKey>/`) and are served exclusively through `/media/{fileName}` with tenant verification, `Cache-Control: private, no-store`, and HTTP Range (`206`) support.
 - **Ephemeral audio, persistent account state:** Audio is cleared on restart. Guest files expire after 2 h idle or 6 h total. Signed-in files expire after 12 h idle. Storage pressure can remove sessions without open tabs earlier, starting with guests. Guest tabs silent for 30 minutes can also be reclaimed under pressure. DataProtection-encrypted Google OAuth tokens, per-user YouTube Music liked-track caches, and server-side session revocation cutoffs persist in SQLite (`App_Data/youtube-cache.db`, schema v6). Signing out revokes the account’s sessions on all devices. Open tabs revalidate every two minutes. Once revocation is detected, the server blocks further actions even if the browser cannot reload.
 - **Fair use of shared resources:** Per-workspace disk quotas (guest 500 MB / signed-in 2 GB), maximum track length (30 min) and rendered output length (60 min), a shared audio job queue (bounded concurrent effects/cuts/conversions and YouTube downloads, up to one download and one processing job per workspace, "server busy" when a lane queue is full), and per-caller rate limits for YouTube search, downloads, uploads, and processing (per account for signed-in users, per client IP for guests). Public YouTube search results are cached in a bounded memory cache to protect the Data API quota.
-- **Hardened YouTube OAuth:** YouTube Music authorization uses PKCE (`S256`), a single-use cookie-bound state ticket tied to the signed-in user, per-user refresh locking, and one-click token revocation + local cache clearing (**Disconnect YouTube**).
+- **Hardened YouTube OAuth:** YouTube Music authorization uses ASP.NET Core Google OAuth (`YoutubeConsent`) with PKCE (`S256`), a cookie-bound correlation/state ticket tied to the signed-in user (cookie deleted on callback; authorization code is single-use at Google), per-user single-flight refresh, and one-click token revocation + local cache clearing (**Disconnect YouTube**).
 
 ## Features
 
 ### Audio processing
 - Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg; embedded JPEG, PNG, BMP, GIF and WebP covers appear in Studio and Cutter when readable; files with standard video or subtitle tracks are rejected)
-- Real-time live preview for tempo, pitch, volume, and bass boost in the Studio player (Web Audio API + SoundTouch AudioWorklet)
+- Real-time live preview in the Studio player (tempo via `playbackRate`, pitch via SoundTouch AudioWorklet, bass/volume via Web Audio API; approximates export DSP)
 - Independent tempo and pitch export with SoundTouch
 - Volume, bass boost, quality (output sample rate), output format, and MP3 bitrate controls
-- Trim or remove-and-stitch cuts with fade-in, fade-out, and crossfade in the built-in Cutter
+- Trim or remove-and-stitch cuts with fade-in, fade-out, and export splice crossfade in the built-in Cutter
 - Download tracks as MP3. New MP3s embed the local JPEG thumbnail when available. Direct uploads keep the original and WAV exports omit images. Private thumbnails may remain cached in the browser for 24 hours.
 
 ### YouTube integration
@@ -48,21 +48,63 @@ For a private instance set `Access:AllowedEmails`. With Google configured, leavi
 
 Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed with safe defaults and empty secrets):
 
-- `AllowedHosts` – defaults to `localhost;127.0.0.1;[::1]` (set to your domain(s) in production)
-- `Access:RequireSignIn` – require Google Sign-In before accessing the app (default `false`)
-- `Access:AllowedEmails` – optional email allowlist (empty = any Google account; non-empty = invite-only). Changing `Access:AllowedEmails` or `Access:RequireSignIn` requires a server restart, which closes all active circuits.
-- `Access:AllowedNetworks` – optional CIDR allowlist (e.g. `127.0.0.0/8`, `192.168.1.0/24`). Loopback requests to `/health` are always allowed so Docker `HEALTHCHECK` remains healthy.
-- `Workspace` – idle timeouts and session lifetimes (`GuestIdleTimeoutMinutes`, `UserIdleTimeoutMinutes`, `CookieLifetimeDays`, `MaxSessionLifetimeDays` — default `30`, requiring re-authentication after 30 days regardless of activity)
-- `AudioLimits` – resource limits: `GuestQuotaMegabytes` (500), `UserQuotaMegabytes` (2048), `MaxUploadMegabytes` (256), `MaxTrackDurationMinutes` (30), `MaxOutputDurationMinutes` (60), `MaxConcurrentProcessingJobs` (0 = half the CPU cores), `MaxConcurrentDownloads` (3), `MaxQueuedJobs` (50 per lane), `MaxConcurrentPeakJobs` (0 = quarter of cores, minimum 1), `MaxQueuedPeakJobs` (16), `MaxPlaylistItems` (200), `MaxGlobalStorageMegabytes` (10240), `MaxGuestStoragePercent` (50), `MaxLiveGuestWorkspaces` (200), `MaxUserStoragePercent` (80), `MaxGuestWorkspacesPerIp` (10), `MaxGuestWorkspacesPerNetwork` (20 per IPv6 /48), `MaxGuestCircuitsPerIp` (15), `MaxCircuitsPerWorkspace` (8), `MaxLaneJobsPerGuestIp` (3 queued or running per lane), `GuestTabIdleMinutes` (30), `GuestMaxLifetimeMinutes` (360)
-- `RateLimits` – per-caller token-bucket limits (`Enabled`, and `PermitLimit`/`WindowSeconds` for `Search`, `GuestSearch`, `Download`, `Upload`, `Process`, plus process-wide `Global*` caps). The guest pool uses `GuestGlobalSharePercent` (50%) of each global budget, rounded up to a whole permit with a minimum of one. Guests are keyed by client IP (IPv6 by /56), so behind a reverse proxy enable `ReverseProxy` to get real client addresses.
-- `ReverseProxy` – opt-in forwarded headers (`Enabled`, `RejectUnconfiguredForwardedHeaders`, `ForwardLimit`, `KnownProxies`, `KnownNetworks`). When `Enabled` is `true`, at least one proxy IP or CIDR must be configured; `X-Forwarded-Host` is only accepted against explicit `AllowedHosts`.
-- `YoutubeApiSettings:ApiKey` – YouTube Data API key; `DailySearchQuotaUnits` – instance-wide daily `search.list` unit budget (default `8000`, resets midnight Pacific)
-- `Google` – OAuth `ClientId` and `ClientSecret` (plus optional test-only endpoint overrides `AuthUrl`, `TokenUrl`, `UserInfoUrl`, `RevokeUrl`). Add **both** `https://<host>/signin-google` and `https://<host>/oauthcallback` to Authorized Redirect URIs in Google Cloud Console. OAuth redirect URIs are derived from `Request.Scheme`/`Host`, so always set `AllowedHosts` explicitly (never `*` or empty) in production.
-- `Storage:DatabasePath` – SQLite database path (default `App_Data/youtube-cache.db`)
-- `Storage:AudioPath` – ephemeral audio workspace root (default `App_Data/Audio`). **Single instance only:** run at most one SoundChanger instance per `Storage:AudioPath` (horizontal scaling and blue/green deployments sharing the same volume are not supported; startup acquires `.instance.lock` and fails fast if another instance holds it). Startup also fails if an old workspace cannot be deleted. Check file locks and write permissions before restarting.
-- `ExternalTools` – optional overrides (`BinaryFolder`, `YtDlpPath`, `FFmpegPath`). Leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`.
-- `DataProtection:KeysPath` – key directory (default `DataProtectionKeys`). See [Data Protection and upgrades](#data-protection-and-upgrades) for the certificate requirement and the one-time key reset.
-- `HttpsRedirection:Enabled` – set to `false` when TLS is terminated upstream or serving plain HTTP locally (default `true`)
+| Key | Default | Purpose |
+| :--- | :--- | :--- |
+| `AllowedHosts` | `localhost;127.0.0.1;[::1]` | Allowed request hosts; set to your public domain(s) in production (never `*` or empty — OAuth `redirect_uri` uses request `Host`) |
+| `Access:RequireSignIn` | `false` | Require Google Sign-In before accessing the app (restart required to apply) |
+| `Access:AllowedEmails` | `[]` | Optional Google email allowlist (empty = any verified Google account; restart required to apply) |
+| `Access:AllowedNetworks` | `[]` | Optional CIDR allowlist (e.g. `127.0.0.0/8`); loopback `/health` is always allowed for Docker `HEALTHCHECK` |
+| `Workspace:GuestIdleTimeoutMinutes` | `120` | Idle expiry for guest workspaces without open tabs (minutes) |
+| `Workspace:UserIdleTimeoutMinutes` | `720` | Idle expiry for signed-in workspaces without open tabs (minutes) |
+| `Workspace:CookieLifetimeDays` | `7` | Sliding lifetime for auth and guest workspace cookies (days) |
+| `Workspace:MaxSessionLifetimeDays` | `30` | Absolute session lifetime requiring re-authentication regardless of activity (days) |
+| `AudioLimits:GuestQuotaMegabytes` | `500` | Disk quota per anonymous guest workspace (MB) |
+| `AudioLimits:UserQuotaMegabytes` | `2048` | Disk quota per signed-in user workspace (MB) |
+| `AudioLimits:MaxUploadMegabytes` | `256` | Maximum single upload size (MB) |
+| `AudioLimits:MaxDownloadMegabytes` | `200` | Maximum single YouTube download size passed to `yt-dlp --max-filesize` (MB) |
+| `AudioLimits:MaxTrackDurationMinutes` | `30` | Maximum source track duration for uploads and YouTube (minutes) |
+| `AudioLimits:MaxOutputDurationMinutes` | `60` | Maximum rendered output duration after tempo changes (minutes) |
+| `AudioLimits:MaxConcurrentProcessingJobs` | `0` (half cores, min 1) | Process-wide concurrent effects, cut, and conversion jobs |
+| `AudioLimits:MaxConcurrentDownloads` | `3` | Process-wide concurrent YouTube downloads |
+| `AudioLimits:MaxQueuedJobs` | `50` | Maximum queued jobs per scoped lane (`Processing`/`Download`) before returning server busy |
+| `AudioLimits:MaxConcurrentPeakJobs` | `0` (quarter cores, min 1) | Process-wide concurrent waveform peak extractions |
+| `AudioLimits:MaxQueuedPeakJobs` | `16` | Maximum queued jobs in the `Peaks` lane before returning server busy |
+| `AudioLimits:MaxPlaylistItems` | `200` | Maximum YouTube playlist entries returned to the UI |
+| `AudioLimits:DownloadTimeoutSeconds` | `300` | Timeout per YouTube download or playlist fetch (seconds) |
+| `AudioLimits:ProcessingTimeoutSeconds` | `600` | Timeout per audio processing, cut, or conversion job (seconds) |
+| `AudioLimits:MaxGlobalStorageMegabytes` | `10240` | Combined disk cap across all workspaces (MB) |
+| `AudioLimits:MaxGuestStoragePercent` | `50` | Maximum share (%) of global storage allowed for all guests combined |
+| `AudioLimits:MaxUserStoragePercent` | `80` | Maximum share (%) of global storage allowed for all signed-in accounts combined |
+| `AudioLimits:UnreferencedFileTtlMinutes` | `360` | Retention of unreferenced files inside active workspaces before cleanup (minutes) |
+| `AudioLimits:StorageCleanupIntervalMinutes` | `15` | Interval between periodic storage cleanup sweeps (minutes) |
+| `AudioLimits:MaxLiveGuestWorkspaces` | `200` | Maximum concurrent live guest workspaces across the instance |
+| `AudioLimits:MaxGuestWorkspacesPerIp` | `10` | Maximum live guest workspaces per client IP (IPv6 `/56`); separate from `MaxGuestCircuitsPerIp` |
+| `AudioLimits:MaxGuestWorkspacesPerNetwork` | `20` | Maximum live guest workspaces across all `/56` prefixes of one IPv6 `/48` |
+| `AudioLimits:MaxLaneJobsPerGuestIp` | `3` | Maximum queued or running jobs per scoped lane for guests from one client IP |
+| `AudioLimits:MaxCircuitsPerWorkspace` | `8` | Maximum concurrent Blazor tabs/circuits per guest workspace or signed-in account |
+| `AudioLimits:MaxGuestCircuitsPerIp` | `15` | Maximum concurrent guest Blazor tabs/circuits per client IP (IPv6 `/56`); separate from `MaxGuestWorkspacesPerIp` |
+| `AudioLimits:GuestTabIdleMinutes` | `30` | Inactivity before open guest tabs become eligible for eviction under pressure (minutes) |
+| `AudioLimits:GuestMaxLifetimeMinutes` | `360` | Absolute maximum lifetime of a guest workspace regardless of open tabs (minutes) |
+| `RateLimits:Enabled` | `true` | Enable per-caller token-bucket rate limits (signed-in per account, guests per IP / IPv6 `/56`) |
+| `RateLimits:GuestGlobalSharePercent` | `50` | Share (%) of each global rate-limit budget usable by guests (rounded up, minimum 1) |
+| `RateLimits:Search` / `GuestSearch` / `Download` / `Upload` / `Process` | `30` / `10` / `15` / `10` / `40` per `600s` | Per-caller `PermitLimit` and `WindowSeconds` rules |
+| `RateLimits:GlobalSearch` / `GlobalDownload` / `GlobalUpload` / `GlobalProcess` | `200` / `60` / `60` / `150` per `600s` | Process-wide `PermitLimit` and `WindowSeconds` caps across all callers |
+| `ReverseProxy:Enabled` | `false` | Opt-in `X-Forwarded-*` headers (requires at least one `KnownProxies` or `KnownNetworks` entry) |
+| `ReverseProxy:RejectUnconfiguredForwardedHeaders` | `true` (outside Dev) | Reject guest `X-Forwarded-For` with HTTP 403 when `Enabled=false` (`false` logs warning only) |
+| `ReverseProxy:ForwardLimit` | `1` | Maximum trusted reverse-proxy hops |
+| `ReverseProxy:KnownProxies` / `KnownNetworks` | `[]` | Trusted proxy IPs / CIDRs (`X-Forwarded-Host` requires explicit `AllowedHosts`) |
+| `YoutubeApiSettings:ApiKey` | `""` | YouTube Data API v3 key for search and video metadata |
+| `YoutubeApiSettings:DailySearchQuotaUnits` | `8000` | Daily instance-wide `search.list` unit budget (`0` disables guard; resets midnight Pacific) |
+| `Google:ClientId` / `ClientSecret` | `""` | Google OAuth 2.0 Web Client credentials; register both `/signin-google` and `/oauthcallback` as redirect URIs |
+| `Google:AuthUrl` / `TokenUrl` / `UserInfoUrl` / `RevokeUrl` | `null` | Optional test-only OAuth endpoint overrides (applied to both `Google` sign-in and `YoutubeConsent`) |
+| `Storage:DatabasePath` | `App_Data/youtube-cache.db` | SQLite database path (OAuth tokens, liked-track caches, session cutoffs) |
+| `Storage:AudioPath` | `App_Data/Audio` | Ephemeral workspace root (**single instance only** — acquires `.instance.lock`; fails startup if locked or stale workspace cannot be deleted) |
+| `ExternalTools:BinaryFolder` / `YtDlpPath` / `FFmpegPath` | `""` | Optional CLI tool overrides (leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`) |
+| `DataProtection:KeysPath` | `DataProtectionKeys` | Directory storing Data Protection key files |
+| `DataProtection:CertificatePath` / `CertificatePassword` | `""` | PKCS#12 `.pfx` path and password to encrypt new Data Protection keys at rest |
+| `DataProtection:RequireCertificate` | `Google` configured (outside Dev) | Require certificate outside Development (`false` explicitly opts out; see [Data Protection and upgrades](#data-protection-and-upgrades)) |
+| `HttpsRedirection:Enabled` | `true` | Redirect HTTP to HTTPS (`false` in `docker-compose.yml` or behind TLS-terminating proxy) |
+| `WebSockets:AllowedOrigins` | `[]` | Optional explicit WebSocket `Origin` allowlist (empty enforces same-origin) |
 
 For local development, store secrets outside `appsettings.json` using user secrets (or gitignored `appsettings.Development.json`):
 
@@ -112,10 +154,10 @@ The certificate protects stored keys if a volume backup leaks. FFmpeg and ffprob
 
 ```bash
 dotnet restore SoundChangerBlazorServer/SoundChangerBlazorServer.csproj
-dotnet run --project SoundChangerBlazorServer
+dotnet run --project SoundChangerBlazorServer --launch-profile https
 ```
 
-Open `https://localhost:7242`.
+Open `https://localhost:7242` (omitting `--launch-profile https` starts the default `http` profile on `http://localhost:5282`).
 
 ## Run with Docker
 
@@ -180,11 +222,27 @@ docker compose up -d --build
 - `SoundChanger.Core` – framework-free audio domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), job scheduler, and per-workspace `AudioService`.
 - `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v6 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteYoutubeTracksStore`, `SqliteSessionCutoffStore`).
 - `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Google OAuth middleware (`/signin-google`, `/oauthcallback`), Minimal API endpoints (`/media`, `/auth/*`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
-- `SoundChanger.Tests` – xUnit v3 unit and `WebApplicationFactory` HTTP integration tests.
+- `SoundChanger.Tests` – xUnit v3 unit, component, and `WebApplicationFactory` HTTP integration tests.
+- `SoundChanger.IntegrationTests` – Docker black-box integration tests (Testcontainers, WireMock, `docker-compose.test.yml`; requires Docker), plus `SoundChanger.IntegrationTests/Probe/HardenedPipelineProbe.csproj` (referenced by integration tests, not in `SoundChangerBlazorServer.sln`).
 
 ## Tests
 
 ```bash
+# Build Release solution
 dotnet build SoundChangerBlazorServer.sln -c Release
-dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
+
+# Run unit, component, and in-process integration tests (excludes slow Perf benchmarks; ffmpeg-dependent tests skip without ffmpeg)
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-not-trait Category=Perf
+
+# Run audio pipeline performance benchmarks
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-trait Category=Perf
+
+# Run Docker integration tests via Testcontainers (requires Docker)
+dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
+
+# Run Docker Compose black-box test stack
+docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+docker compose -f docker-compose.test.yml down -v --remove-orphans
 ```
+
+CI (`.github/workflows/ci-tests.yml`) runs vulnerable NuGet checks, Release build, non-Perf tests, multi-arch `docker buildx` verification, hardened container runtime assertions, Trivy `CRITICAL` image scans, Testcontainers integration tests, and the `docker-compose.test.yml` stack.
