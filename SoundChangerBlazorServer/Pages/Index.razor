@@ -110,7 +110,7 @@
                     </div>
                 </div>
 
-                <label class="dropzone file-input-label">
+                <label class="dropzone file-input-label @(ViewModel.IsUploading ? "is-uploading" : string.Empty)">
                     <span class="dropzone-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none">
                             <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
@@ -118,9 +118,15 @@
                             <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.7" />
                         </svg>
                     </span>
-                    <span class="dropzone-title">Drop your file here</span>
-                    <span class="dropzone-hint">or click to browse</span>
+                    <span class="dropzone-title">@(ViewModel.IsUploading ? "Uploading audio…" : "Drop your file here")</span>
+                    <span class="dropzone-hint">@(ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
                     <span class="dropzone-meta">MP3, WAV or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
+                    @if (ViewModel.IsUploading)
+                    {
+                        <span class="dropzone-progress-track" aria-hidden="true">
+                            <span class="jobs-progress-fill is-indeterminate"></span>
+                        </span>
+                    }
                     <input id="studio-file-input"
                            class="file-input"
                            type="file"
@@ -204,6 +210,7 @@
                     <div class="media-list">
                         @foreach (var video in results)
                         {
+                            var activeDownload = ViewModel.TryGetActiveDownloadJob(video.Id);
                             <article class="media-row" @key="video.Id">
                                 <a class="media-thumb" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
                                     <img src="@video.ThumbnailUrl" alt="" loading="lazy" />
@@ -217,15 +224,38 @@
                                     <a class="media-title" href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
                                     <span class="media-meta">@video.ChannelTitle</span>
                                 </div>
-                                <button @onclick="() => ViewModel.LoadYoutubeTrackAsync(video.Id)" class="btn btn-secondary btn-sm" disabled="@ViewModel.IsBusy">
-                                    Load track
-                                </button>
+                                @if (activeDownload is not null)
+                                {
+                                    var dlId = activeDownload.Id;
+                                    <div class="media-job-status">
+                                        <span class="media-job-pill">@Format.JobInlineBadge(activeDownload)</span>
+                                        <button type="button"
+                                                class="jobs-icon-btn"
+                                                title="Cancel download"
+                                                aria-label="@($"Cancel downloading {video.Title}")"
+                                                @onclick="() => ViewModel.CancelJob(dlId)">
+                                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                                            </svg>
+                                        </button>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <button @onclick="() => ViewModel.LoadYoutubeTrackAsync(video.Id, video.Title)" class="btn btn-secondary btn-sm" disabled="@ViewModel.IsBusy">
+                                        Load track
+                                    </button>
+                                }
                             </article>
                         }
                     </div>
                 }
             </div>
         }
+        <InlineJobList Jobs="ViewModel.ActiveDownloadJobs"
+                       IncludeTitle="true"
+                       CancelTooltip="Cancel download"
+                       OnCancel="id => ViewModel.CancelJob(id)" />
     </section>
 
     @if (ViewModel.CurrentTrack is { } currentTrack)
@@ -611,6 +641,10 @@
                     Apply changes
                 </button>
             </div>
+
+            <InlineJobList Jobs="ViewModel.ActiveEffectsJobs"
+                           CancelTooltip="Cancel job"
+                           OnCancel="id => ViewModel.CancelJob(id)" />
         </section>
     }
 
@@ -691,31 +725,11 @@
             }
         </section>
     }
-
-    @if (ViewModel.ShowAudioWorkingOverlay)
-    {
-        <div class="loading-overlay" role="status" aria-live="polite">
-            <div class="loading-card">
-                <span class="spinner"></span>
-                <p>Working on your audio…</p>
-            </div>
-        </div>
-    }
 </div>
 
 <InlineErrorBanner Message="@ViewModel.OperationError"
                    CssClass="studio-operation-error"
                    OnDismiss="ViewModel.DismissOperationError" />
-
-@if (ViewModel.CurrentTrack is { } dockTrack)
-{
-    <StudioPlayerDock AudioFile="dockTrack"
-                      LiveSettings="ViewModel.Settings"
-                      LivePreviewEnabled="ViewModel.IsLivePreviewEnabled"
-                      IsBusy="ViewModel.IsBusy"
-                      IsDownloading="ViewModel.IsDownloading"
-                      OnDownload="id => ViewModel.DownloadTrackAsync(id)" />
-}
 
 @code {
     [CascadingParameter(Name = "RetentionText")] public string RetentionText { get; set; } = "";

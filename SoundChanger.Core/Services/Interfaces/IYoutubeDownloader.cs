@@ -1,3 +1,4 @@
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 
 namespace SoundChanger.Core.Services.Interfaces;
@@ -7,7 +8,8 @@ public interface IYoutubeDownloader
     Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null);
 
     Task<YoutubeVideo?> GetVideoAsync(
         string videoId,

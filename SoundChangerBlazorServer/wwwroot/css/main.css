@@ -4658,3 +4658,519 @@ audio {
     gap: 0.65rem;
     margin-top: 0.35rem;
 }
+
+/* ---------- Background Jobs pill, popover & inline progress ---------- */
+.jobs-anchor {
+    position: relative;
+    flex-shrink: 0;
+}
+
+.jobs-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.48rem;
+    padding: 0.52rem 0.92rem;
+    overflow: hidden;
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-bright);
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), transform var(--transition);
+}
+
+.jobs-pill:hover,
+.jobs-pill.is-open {
+    background: var(--white-08);
+    border-color: var(--border-strong);
+}
+
+.jobs-pill.is-failed {
+    border-color: var(--crimson-border);
+}
+
+.jobs-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--accent-2);
+}
+
+.jobs-dot.is-running {
+    background: var(--ink-bright);
+    box-shadow: 0 0 10px rgba(247, 245, 240, 0.75);
+    animation: jobs-pulse 1.6s ease-in-out infinite;
+}
+
+.jobs-dot.is-queued {
+    background: #d8b25c;
+}
+
+.jobs-dot.is-failed {
+    background: var(--crimson-bright);
+    box-shadow: 0 0 10px rgba(214, 40, 40, 0.75);
+}
+
+.jobs-dot.is-done {
+    background: #77c694;
+}
+
+.jobs-pill-track {
+    position: absolute;
+    left: 0.6rem;
+    right: 0.6rem;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.jobs-pill-bar {
+    display: block;
+    height: 100%;
+    background: var(--ink-bright);
+    border-radius: 2px;
+    transition: width 220ms linear;
+}
+
+.jobs-pill-bar.is-indeterminate {
+    width: 42%;
+    animation: jobs-indeterminate 1.4s ease-in-out infinite;
+}
+
+.jobs-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 140;
+    background: transparent;
+}
+
+.jobs-popover {
+    position: absolute;
+    top: calc(100% + 0.6rem);
+    right: 0;
+    z-index: 150;
+    width: min(390px, calc(100vw - 2rem));
+    max-height: min(440px, 70vh);
+    display: flex;
+    flex-direction: column;
+    background: rgba(14, 14, 18, 0.94);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+    backdrop-filter: blur(22px) saturate(115%);
+    -webkit-backdrop-filter: blur(22px) saturate(115%);
+    overflow: hidden;
+}
+
+.jobs-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.jobs-popover-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--ink-bright);
+}
+
+.jobs-count-pill {
+    padding: 0.14rem 0.5rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    background: var(--white-06);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+}
+
+.jobs-popover-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.jobs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.7rem;
+    overflow-y: auto;
+}
+
+.jobs-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.68rem 0.78rem;
+    background: rgba(255, 255, 255, 0.028);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.jobs-item.is-running {
+    background: rgba(255, 255, 255, 0.048);
+    border-color: var(--border-strong);
+}
+
+.jobs-item.is-failed {
+    background: rgba(214, 40, 40, 0.075);
+    border-color: var(--crimson-border);
+}
+
+.jobs-item-top {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.jobs-kind-icon {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    color: var(--accent-2);
+    background: var(--white-05);
+    border: 1px solid var(--border);
+    border-radius: 50%;
+}
+
+.jobs-kind-icon svg {
+    width: 13px;
+    height: 13px;
+}
+
+.jobs-item-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    line-height: 1.25;
+}
+
+.jobs-item-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--ink-bright);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.jobs-item-kind {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+
+.jobs-item-summary {
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.jobs-item-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-shrink: 0;
+}
+
+.jobs-action-link {
+    padding: 0.24rem 0.62rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--ink-bright);
+    background: var(--white-08);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+    transition: background var(--transition);
+}
+
+.jobs-action-link:hover {
+    background: var(--white-14);
+}
+
+.jobs-icon-btn {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    border-radius: 50%;
+    cursor: pointer;
+    transition: background var(--transition), color var(--transition);
+}
+
+.jobs-icon-btn:hover {
+    color: var(--ink-bright);
+    background: var(--white-08);
+}
+
+.jobs-icon-btn svg {
+    width: 13px;
+    height: 13px;
+}
+
+.jobs-item-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+}
+
+.jobs-progress-track {
+    position: relative;
+    width: 100%;
+    height: 3px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.085);
+    overflow: hidden;
+}
+
+.jobs-progress-fill {
+    height: 100%;
+    background: var(--ink-bright);
+    border-radius: var(--radius-pill);
+    transition: width 220ms linear;
+}
+
+.jobs-progress-fill.is-indeterminate {
+    width: 38%;
+    animation: jobs-indeterminate 1.4s ease-in-out infinite;
+}
+
+.jobs-progress-fill.is-queued {
+    background: rgba(216, 178, 92, 0.75);
+}
+
+.jobs-item-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.jobs-item-metric {
+    color: var(--ink-bright);
+    white-space: nowrap;
+}
+
+.jobs-done-label {
+    color: #8fd4a8;
+}
+
+.jobs-item-error {
+    font-size: 0.76rem;
+    line-height: 1.35;
+    color: #f4a3a3;
+}
+
+/* Inline non-blocking job strips on Studio & Cutter */
+.inline-job-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
+}
+
+.inline-job-strip {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+    padding: 0.6rem 0.85rem;
+    background: rgba(255, 255, 255, 0.032);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.inline-job-copy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    min-width: 0;
+    font-size: 0.8rem;
+}
+
+.inline-job-label {
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.inline-job-metric {
+    color: var(--ink-bright);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.inline-job-strip .jobs-progress-track {
+    grid-column: 1;
+}
+
+.inline-job-strip .jobs-icon-btn {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+}
+
+.media-job-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+}
+
+.media-job-pill {
+    padding: 0.28rem 0.65rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-bright);
+    background: var(--white-06);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+}
+
+.dropzone.is-uploading {
+    border-color: var(--border-strong);
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.dropzone-progress-track {
+    width: min(220px, 80%);
+    height: 3px;
+    margin-top: 0.45rem;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+}
+
+@keyframes jobs-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.38; }
+}
+
+@keyframes jobs-indeterminate {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(290%); }
+}
+
+@media (max-width: 900px) {
+    .jobs-popover {
+        position: fixed;
+        top: 4.5rem;
+        left: 1rem;
+        right: 1rem;
+        width: auto;
+    }
+}
+
+@media (max-width: 540px) {
+    .jobs-pill {
+        padding: 0.42rem 0.68rem;
+        font-size: 0.68rem;
+    }
+}
+
+/* Button-based YouTube Music track triggers & status badges */
+.yt-card-media {
+    position: relative;
+}
+
+button.yt-card-art {
+    width: 100%;
+    padding: 0;
+    cursor: pointer;
+}
+
+button.yt-card-title,
+button.yt-row-title {
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+}
+
+button.yt-row-art {
+    padding: 0;
+    cursor: pointer;
+}
+
+.yt-card-status {
+    position: absolute;
+    top: 0.6rem;
+    left: 0.6rem;
+    z-index: 2;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-bright);
+    background: rgba(6, 6, 8, 0.78);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.yt-card-status.is-loaded {
+    color: #8fd4a8;
+    border-color: rgba(143, 212, 168, 0.35);
+    transition: background var(--transition), border-color var(--transition);
+}
+
+a.yt-card-status.is-loaded:hover {
+    background: rgba(143, 212, 168, 0.16);
+    border-color: rgba(143, 212, 168, 0.65);
+}
+
+.player-close-btn {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    cursor: pointer;
+    transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.player-close-btn:hover {
+    color: var(--ink-bright);
+    background: var(--white-08);
+    border-color: var(--border-strong);
+}
+
+.player-close-btn svg {
+    width: 15px;
+    height: 15px;
+}

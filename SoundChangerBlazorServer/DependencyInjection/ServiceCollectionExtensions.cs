@@ -24,6 +24,7 @@ using SoundChanger.Infrastructure.YouTube;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.OAuth;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
@@ -84,6 +85,20 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<AudioLimitsOptions>>().Value);
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<WorkspaceOptions>>().Value);
         services.AddSingleton<AudioJobScheduler>();
+        services.AddSingleton(sp =>
+        {
+            var limits = sp.GetRequiredService<AudioLimitsOptions>();
+            var timeProvider = sp.GetRequiredService<TimeProvider>();
+            var logger = sp.GetRequiredService<ILogger<AudioJobQueue>>();
+            return new AudioJobQueue(limits, timeProvider, (ex, operation) =>
+            {
+                var fallback = AudioJobQueue.GetFallbackErrorMessage(operation);
+                var message = UiErrorFormatting.WithCorrelationId(fallback, out var correlationId);
+                logger.LogWarning(ex, "Background audio job {Operation} failed (ref: {CorrelationId}).", operation, correlationId);
+                return message;
+            });
+        });
+        services.AddHostedService<AudioJobWorker>();
         services.AddSingleton<ActionRateLimiter>();
     }
 
@@ -206,6 +221,7 @@ public static class ServiceCollectionExtensions
         });
         services.AddScoped<IAudioService>(sp => sp.GetRequiredService<IUserWorkspace>().AudioService);
         services.AddScoped<StudioPresetService>();
+        services.AddScoped<PlayerDockState>();
         services.AddScoped<CircuitAntiforgeryToken>();
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 

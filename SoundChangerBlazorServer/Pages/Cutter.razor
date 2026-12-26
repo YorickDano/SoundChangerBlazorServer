@@ -332,19 +332,14 @@
 
                     <button class="btn btn-primary"
                             type="button"
-                            disabled="@ViewModel.IsCutting"
                             @onclick="ExecuteCutAsync">
-                        @if (ViewModel.IsCutting)
-                        {
-                            <span class="cutter-spinner" aria-hidden="true"></span>
-                            <span>Cutting…</span>
-                        }
-                        else
-                        {
-                            <span>@(ViewModel.Mode == AudioCutMode.KeepSelection ? "Trim & save" : "Cut out & stitch")</span>
-                        }
+                        <span>@(ViewModel.Mode == AudioCutMode.KeepSelection ? "Trim & save" : "Cut out & stitch")</span>
                     </button>
                 </div>
+
+                <InlineJobList Jobs="ViewModel.ActiveCutJobs"
+                               CancelTooltip="Cancel cut"
+                               OnCancel="id => ViewModel.CancelJob(id)" />
 
                 <div class="cutter-shortcuts" aria-label="Keyboard shortcuts">
                     <span><kbd>Space</kbd> Play</span>
@@ -470,12 +465,35 @@
     private bool _importFailed;
     private bool _jsInitialized;
     private bool _jsInitializing;
+    private bool _initialized;
+    private int? _lastTrackId;
 
     [SupplyParameterFromQuery(Name = "trackId")]
     public int? TrackId { get; set; }
 
-    protected override async Task OnInitializedAsync() =>
+    protected override async Task OnInitializedAsync()
+    {
+        _lastTrackId = TrackId;
         await ViewModel.InitializeAsync(TrackId);
+        _initialized = true;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!_initialized || TrackId == _lastTrackId)
+        {
+            return;
+        }
+
+        _lastTrackId = TrackId;
+        if (TrackId is > 0 && ViewModel.CurrentFile?.Id != TrackId.Value)
+        {
+            if (await ViewModel.SelectTrackAsync(TrackId.Value) && _jsInitialized)
+            {
+                await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
+            }
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

@@ -43,22 +43,43 @@
     </div>
 
     <div class="player-actions">
-        <a class="btn btn-ghost btn-sm" href="@($"/cutter?trackId={AudioFile.Id}")">
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.7" />
-                <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.7" />
-                <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-            </svg>
-            Cut
-        </a>
+        @if (ShowStudioLink)
+        {
+            <a class="btn btn-ghost btn-sm" href="@($"/?trackId={AudioFile.Id}")">
+                Studio
+            </a>
+        }
+        @if (ShowCutLink)
+        {
+            <a class="btn btn-ghost btn-sm" href="@($"/cutter?trackId={AudioFile.Id}")">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                    <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.7" />
+                    <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+                Cut
+            </a>
+        }
         <button class="btn btn-primary btn-sm"
                 @onclick="() => OnDownload.InvokeAsync(AudioFile.Id)"
                 disabled="@(IsDownloading || IsBusy)">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            @(IsDownloading ? "Preparing…" : "Download")
+            @DownloadButtonLabel
         </button>
+        @if (ShowCloseButton)
+        {
+            <button type="button"
+                    class="player-close-btn"
+                    title="Hide player"
+                    aria-label="Hide player"
+                    @onclick="() => OnClose.InvokeAsync()">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+            </button>
+        }
     </div>
 </aside>
 
@@ -86,7 +107,27 @@
     public bool IsDownloading { get; set; }
 
     [Parameter]
+    public AudioJobSnapshot? ConversionJob { get; set; }
+
+    [Parameter]
+    public bool ShowStudioLink { get; set; }
+
+    [Parameter]
+    public bool ShowCutLink { get; set; } = true;
+
+    [Parameter]
+    public bool ShowCloseButton { get; set; }
+
+    [Parameter]
     public EventCallback<int> OnDownload { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private string DownloadButtonLabel =>
+        ConversionJob is { IsActive: true } job
+            ? Format.JobInlineBadge(job, runningPrefix: "MP3")
+            : (IsDownloading ? "Preparing…" : "Download");
 
     private double DisplayedTempo =>
         LiveSettings is not null && LivePreviewEnabled ? LiveSettings.Tempo : AudioFile.Tempo;

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
@@ -8,6 +9,7 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
@@ -21,10 +23,15 @@ public sealed class CutterViewModel : PageViewModel
     public const double MaxFadeSeconds = AudioRanges.MaxFadeSeconds;
     public const double MaxCrossfadeSeconds = AudioRanges.MaxCrossfadeSeconds;
 
+    private readonly IUserWorkspace _workspace;
+    private readonly AudioJobQueue _jobQueue;
     private readonly IAudioService _audioService;
     private readonly NavigationManager _navigationManager;
+    private readonly HashSet<Guid> _submittedCutJobIds = [];
 
     public CutterViewModel(
+        IUserWorkspace workspace,
+        AudioJobQueue jobQueue,
         IAudioService audioService,
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
@@ -32,11 +39,15 @@ public sealed class CutterViewModel : PageViewModel
         ILogger<CutterViewModel>? logger = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<CutterViewModel>.Instance)
     {
+        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _jobQueue = jobQueue ?? throw new ArgumentNullException(nameof(jobQueue));
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
 
-        _audioService.LibraryChanged += HandleLibraryChanged;
+        _audioService.LibraryChanged += HandleWorkspaceChanged;
+        _workspace.JobsChanged += HandleWorkspaceChanged;
         RefreshLibrarySnapshots();
+        WorkspaceJobs = _workspace.GetJobs();
     }
 
     public event Action? StateChanged;
@@ -65,7 +76,24 @@ public sealed class CutterViewModel : PageViewModel
 
     public int? NewestCutId { get; private set; }
 
-    public bool IsCutting => IsBusy;
+    public IReadOnlyList<AudioJobSnapshot> WorkspaceJobs { get; private set; } = [];
+
+    public IReadOnlyList<AudioJobSnapshot> ActiveCutJobs =>
+        WorkspaceJobs.Where(static j => j.IsActive && j.Operation == AudioJobOperation.Cut).ToArray();
+
+    internal AudioJobHandle? LastSubmittedJob { get; private set; }
+
+    public bool CancelJob(Guid jobId)
+    {
+        var cancelled = _workspace.CancelJob(jobId);
+        if (cancelled)
+        {
+            _submittedCutJobIds.Remove(jobId);
+            WorkspaceJobs = _workspace.GetJobs();
+        }
+
+        return cancelled;
+    }
 
     public bool IsReady => CurrentFile is not null && string.IsNullOrEmpty(LoadError);
 
@@ -145,7 +173,7 @@ public sealed class CutterViewModel : PageViewModel
 
     public async Task<bool> SelectTrackAsync(int trackId, CancellationToken cancellationToken = default)
     {
-        if (IsCutting)
+        if (IsBusy)
         {
             return false;
         }
@@ -255,31 +283,39 @@ public sealed class CutterViewModel : PageViewModel
 
         StartSeconds = startSeconds;
         EndSeconds = endSeconds;
+        ActionError = null;
         StatusMessage = null;
 
-        return RunAsync(
-            async ct =>
-            {
-                var settings = AudioCutSettings.Create(
-                    startSeconds: startSeconds,
-                    endSeconds: endSeconds,
-                    mode: Mode,
-                    fadeInSeconds: FadeInSeconds,
-                    fadeOutSeconds: FadeOutSeconds,
-                    crossfadeSeconds: Mode == AudioCutMode.RemoveSelection ? CrossfadeSeconds : 0,
-                    outputFormat: OutputFormat,
-                    mp3BitrateKbps: Mp3BitrateKbps);
+        try
+        {
+            var settings = AudioCutSettings.Create(
+                startSeconds: startSeconds,
+                endSeconds: endSeconds,
+                mode: Mode,
+                fadeInSeconds: FadeInSeconds,
+                fadeOutSeconds: FadeOutSeconds,
+                crossfadeSeconds: Mode == AudioCutMode.RemoveSelection ? CrossfadeSeconds : 0,
+                outputFormat: OutputFormat,
+                mp3BitrateKbps: Mp3BitrateKbps);
 
-                EnsureAllowed(RateLimitedAction.Process);
+            EnsureAllowed(RateLimitedAction.Process);
 
-                var cut = await _audioService.CutAsync(source.Id, settings, ct);
-                NewestCutId = cut.Id;
-                StatusMessage = $"Saved \"{cut.Title}\".";
-                RefreshLibrarySnapshots();
-            },
-            error => ActionError = error,
-            "Could not cut the audio file.",
-            externalToken: cancellationToken);
+            var handle = _jobQueue.EnqueueCut(_workspace, source, settings);
+            LastSubmittedJob = handle;
+            _submittedCutJobIds.Add(handle.Id);
+            WorkspaceJobs = _workspace.GetJobs();
+        }
+        catch (UserFacingException ex)
+        {
+            ActionError = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            ActionError = UiErrorFormatting.WithCorrelationId("Could not cut the audio file.", out var correlationId);
+            Logger.LogWarning(ex, "CutAsync enqueue failed (ref: {CorrelationId}).", correlationId);
+        }
+
+        return Task.CompletedTask;
     }
 
     public void OpenCutInStudio(int cutId)
@@ -297,7 +333,7 @@ public sealed class CutterViewModel : PageViewModel
 
     public async Task<bool> LoadCutAsSourceAsync(int cutId, CancellationToken cancellationToken = default)
     {
-        if (IsCutting)
+        if (IsBusy)
         {
             return false;
         }
@@ -371,8 +407,11 @@ public sealed class CutterViewModel : PageViewModel
         return true;
     }
 
-    protected override void OnDisposing() =>
-        _audioService.LibraryChanged -= HandleLibraryChanged;
+    protected override void OnDisposing()
+    {
+        _audioService.LibraryChanged -= HandleWorkspaceChanged;
+        _workspace.JobsChanged -= HandleWorkspaceChanged;
+    }
 
     public void SyncFromLibrary()
     {
@@ -382,9 +421,10 @@ public sealed class CutterViewModel : PageViewModel
         }
 
         RefreshLibrarySnapshots();
+        SyncSubmittedJobs();
     }
 
-    private void HandleLibraryChanged()
+    private void HandleWorkspaceChanged()
     {
         if (IsDisposed)
         {
@@ -392,6 +432,45 @@ public sealed class CutterViewModel : PageViewModel
         }
 
         StateChanged?.Invoke();
+    }
+
+    private void SyncSubmittedJobs()
+    {
+        WorkspaceJobs = _workspace.GetJobs();
+        if (_submittedCutJobIds.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var jobId in _submittedCutJobIds.ToArray())
+        {
+            var job = WorkspaceJobs.FirstOrDefault(j => j.Id == jobId);
+            if (job is null)
+            {
+                _submittedCutJobIds.Remove(jobId);
+                continue;
+            }
+
+            if (!job.IsTerminal)
+            {
+                continue;
+            }
+
+            _submittedCutJobIds.Remove(jobId);
+
+            if (job.Status == AudioJobStatus.Failed)
+            {
+                ActionError = job.ErrorMessage ?? "Could not cut the audio file.";
+                continue;
+            }
+
+            if (job.Status == AudioJobStatus.Completed && job.ResultTrackId is { } cutId)
+            {
+                var cut = _audioService.TryGetById(cutId);
+                NewestCutId = cutId;
+                StatusMessage = cut is not null ? $"Saved \"{cut.Title}\"." : "Cut saved.";
+            }
+        }
     }
 
     private void RefreshLibrarySnapshots()

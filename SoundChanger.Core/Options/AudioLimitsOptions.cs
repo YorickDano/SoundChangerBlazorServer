@@ -17,6 +17,8 @@ public sealed class AudioLimitsOptions
     private const int MaxSafeMaintenanceMinutes = 43_200; // 30 days.
     private const int MaxSafeConcurrency = 10_000;
     private const int MaxSafeQueuedJobs = 100_000;
+    private const int MaxSafePendingJobsPerWorkspaceLane = 50;
+    private const int MaxSafeJobHistoryPerWorkspace = 100;
     private const int MaxSafePlaylistItems = 10_000;
     private const int MaxSafeGuestWorkspaces = 100_000;
     private const int MaxSafePerIpGuests = 10_000;
@@ -55,6 +57,14 @@ public sealed class AudioLimitsOptions
     /// <summary>Jobs allowed to wait per lane before new ones are rejected as "server busy".</summary>
     [Range(0, MaxSafeQueuedJobs)]
     public int MaxQueuedJobs { get; set; } = 50;
+
+    /// <summary>Maximum active plus locally queued background jobs per workspace per lane.</summary>
+    [Range(1, MaxSafePendingJobsPerWorkspaceLane)]
+    public int MaxPendingJobsPerWorkspaceLane { get; set; } = 5;
+
+    /// <summary>Maximum completed, failed, or cancelled job entries kept in memory per workspace.</summary>
+    [Range(1, MaxSafeJobHistoryPerWorkspace)]
+    public int MaxJobHistoryPerWorkspace { get; set; } = 20;
 
     /// <summary>
     /// Concurrent waveform peak extractions across all users.

@@ -1,6 +1,7 @@
 using FFMpegCore;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
@@ -55,13 +56,24 @@ public static class AudioProcessor
         ArgumentNullException.ThrowIfNull(settings);
 
         var snapshot = settings.Normalized();
+        var processingOptions = options ?? default;
+        if (processingOptions.ExpectedOutputDuration is null
+            && processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } known)
+        {
+            processingOptions = processingOptions with
+            {
+                ExpectedOutputDuration = TimeSpan.FromSeconds(known.Duration.TotalSeconds / snapshot.Tempo)
+            };
+        }
 
         return RenderToOutputAsync(
             inputPath,
             outputPath,
             mp3BitrateKbps: snapshot.Mp3BitrateKbps,
             startOffset: null,
-            options ?? default,
+            processingOptions,
+            wavStage: AudioJobStages.RenderingWav,
+            mp3Stage: AudioJobStages.EncodingMp3,
             buildPipeline: reader => BuildEffectsPipeline(reader, snapshot),
             cancellationToken);
     }
@@ -96,12 +108,23 @@ public static class AudioProcessor
             normalizedBitrate,
             processingOptions.MaxOutputBytes);
 
+        var expectedDuration = processingOptions.ExpectedOutputDuration
+            ?? (processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } knownDuration ? knownDuration.Duration : (TimeSpan?)null);
+
         try
         {
             var input = FFMpegArguments.FromFileInput(inputPath, MediaProbe.ApplySafeInputArguments);
             var encoding = new Mp3Encoding(normalizedBitrate, normalizedChannels, mp3SampleRate,
                 effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
-            await EncodeMp3Async(input, outputPath, encoding, processingOptions.Cover, cancellationToken)
+            await EncodeMp3Async(
+                    input,
+                    outputPath,
+                    encoding,
+                    processingOptions.Cover,
+                    expectedDuration,
+                    processingOptions.Progress,
+                    stage: AudioJobStages.ConvertingToMp3,
+                    cancellationToken)
                 .ConfigureAwait(false);
 
             return processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } known
@@ -150,6 +173,8 @@ public static class AudioProcessor
             mp3BitrateKbps: snapshot.Mp3BitrateKbps,
             startOffset: startOffset,
             options ?? default,
+            wavStage: AudioJobStages.CuttingWav,
+            mp3Stage: AudioJobStages.EncodingMp3,
             buildPipeline: reader => BuildCutPipeline(reader, snapshot),
             cancellationToken);
     }
@@ -160,6 +185,8 @@ public static class AudioProcessor
         int mp3BitrateKbps,
         TimeSpan? startOffset,
         AudioProcessingOptions options,
+        string wavStage,
+        string mp3Stage,
         Func<AudioInput, ISampleProvider> buildPipeline,
         CancellationToken cancellationToken)
     {
@@ -184,8 +211,18 @@ public static class AudioProcessor
                 options.KnownSourceInfo,
                 cancellationToken).ConfigureAwait(false);
 
+            var expectedDuration = options.ExpectedOutputDuration is { Ticks: > 0 } explicitDuration
+                ? explicitDuration
+                : reader.TotalTime > TimeSpan.Zero
+                    ? reader.TotalTime
+                    : (TimeSpan?)null;
+
+            var wavProgress = !writeMp3
+                ? CreateProgressCallback(options.Progress, expectedDuration, wavStage)
+                : null;
+
             ISampleProvider samples = buildPipeline(reader);
-            var counter = new CountingSampleProvider(samples);
+            var counter = new CountingSampleProvider(samples, wavProgress);
             samples = counter;
 
             samples = new BoundedOutputSampleProvider(
@@ -207,7 +244,15 @@ public static class AudioProcessor
                 var input = FFMpegArguments.FromPipeInput(new SampleProviderPipeSource(samples));
                 var encoding = new Mp3Encoding(normalizedBitrate, channels, mp3SampleRate,
                     maxOutputDuration, effectiveMaxBytes, MapFirstAudio: false);
-                await EncodeMp3Async(input, outputPath, encoding, options.Cover, cancellationToken)
+                await EncodeMp3Async(
+                        input,
+                        outputPath,
+                        encoding,
+                        options.Cover,
+                        expectedDuration,
+                        options.Progress,
+                        mp3Stage,
+                        cancellationToken)
                     .ConfigureAwait(false);
             }
             else
@@ -284,7 +329,14 @@ public static class AudioProcessor
     }
 
     private static async Task EncodeMp3Async(
-        FFMpegArguments input, string outputPath, Mp3Encoding encoding, CoverArt? cover, CancellationToken ct)
+        FFMpegArguments input,
+        string outputPath,
+        Mp3Encoding encoding,
+        CoverArt? cover,
+        TimeSpan? expectedDuration,
+        IProgress<AudioJobProgress>? progress,
+        string stage,
+        CancellationToken ct)
     {
         using var coverFile = Mp3CoverFile.TryCreate(cover);
         if (coverFile is not null)
@@ -294,10 +346,18 @@ public static class AudioProcessor
         }
 
         var outputArgs = encoding.BuildOutputArgs(includeCover: coverFile is not null);
-        var encoded = await input.OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
+        var processor = input.OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
                 .WithAudioCodec("libmp3lame")
                 .WithCustomArgument(outputArgs))
-            .CancellableThrough(ct)
+            .CancellableThrough(ct);
+
+        var onProgress = CreateProgressCallback(progress, expectedDuration, stage);
+        if (onProgress is not null)
+        {
+            processor = processor.NotifyOnProgress(onProgress);
+        }
+
+        var encoded = await processor
             .ProcessAsynchronously()
             .ConfigureAwait(false);
 
@@ -305,6 +365,39 @@ public static class AudioProcessor
         {
             throw new InvalidOperationException("FFmpeg could not encode MP3.");
         }
+    }
+
+    internal static Action<TimeSpan>? CreateProgressCallback(
+        IProgress<AudioJobProgress>? progress,
+        TimeSpan? expectedDuration,
+        string stage)
+    {
+        if (progress is null)
+        {
+            return null;
+        }
+
+        if (expectedDuration is not { TotalSeconds: > 0 } total)
+        {
+            progress.Report(new AudioJobProgress(null, null, stage));
+            return null;
+        }
+
+        progress.Report(new AudioJobProgress(0, null, stage));
+        var estimator = new ProgressEtaEstimator();
+        return processed =>
+        {
+            if (processed <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var fraction = Math.Clamp(processed.TotalSeconds / total.TotalSeconds, 0.0, 0.99);
+            progress.Report(new AudioJobProgress(
+                fraction * 100.0,
+                estimator.Estimate(fraction),
+                stage));
+        };
     }
 
     private static long ResolveMaxMp3Bytes(TimeSpan maxOutputDuration, int bitrateKbps, long? explicitLimitBytes)

@@ -13,6 +13,7 @@ using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Integration;
 
@@ -42,8 +43,18 @@ public class StudioNavigationTests
             }
 
             Assert.Equal(direct, app.ToHtmlString().Contains("Load this YouTube track into the Studio?"));
-            Assert.Equal(direct ? 0 : 1, harness.Downloader.DownloadCalls);
         });
+
+        if (!direct)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (harness.Workspace.UserWorkspace.HasActiveJobs && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20, TestContext.Current.CancellationToken);
+            }
+        }
+
+        Assert.Equal(direct ? 0 : 1, harness.Downloader.DownloadCalls);
     }
 
     [Fact]
@@ -70,6 +81,84 @@ public class StudioNavigationTests
             Assert.True(harness.Navigation.LastForceLoad);
             Assert.DoesNotContain("/auth/youtube/connect", app.ToHtmlString());
             Assert.DoesNotContain("/auth/logout", app.ToHtmlString());
+        });
+    }
+
+    [Fact]
+    public async Task JobsPanel_HiddenWhenIdleAndVisibleWhenJobsExist()
+    {
+        await using var harness = AppServices("/");
+        var track = harness.Workspace.AddWaveTrack("source.wav", seconds: 0.6);
+        var renderer = harness.GetRequiredService<HtmlRenderer>();
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var app = await renderer.RenderComponentAsync<App>();
+            Assert.DoesNotContain("jobs-pill", app.ToHtmlString());
+
+            var handle = harness.JobQueue.EnqueueApplyEffects(
+                harness.Workspace.UserWorkspace,
+                track,
+                AudioEffectsSettings.Default with { OutputFormat = AudioOutputFormat.Wav });
+            await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var updated = await renderer.RenderComponentAsync<App>();
+            Assert.Contains("jobs-pill", updated.ToHtmlString());
+        });
+    }
+
+    [Fact]
+    public async Task PlayerDock_PersistsAcrossNavigationAndCanBeClosedOffStudio()
+    {
+        await using var harness = AppServices("/");
+        var track = harness.Workspace.AddWaveTrack("groove.wav", seconds: 1.0);
+        var dock = harness.GetRequiredService<PlayerDockState>();
+        var renderer = harness.GetRequiredService<HtmlRenderer>();
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var app = await renderer.RenderComponentAsync<App>();
+            var studioHtml = app.ToHtmlString();
+            Assert.Contains("player-dock", studioHtml);
+            Assert.Contains(track.Title, studioHtml);
+            Assert.DoesNotContain("player-close-btn", studioHtml);
+
+            // Navigate to YouTube Music: dock stays mounted with Close button and Studio link.
+            harness.Navigation.FollowLink("/youtubemusic");
+            var ytHtml = app.ToHtmlString();
+            Assert.Contains("player-dock", ytHtml);
+            Assert.Contains(track.Title, ytHtml);
+            Assert.Contains("player-close-btn", ytHtml);
+
+            // Closing the dock off-Studio hides it immediately.
+            dock.DismissOffStudio();
+            Assert.DoesNotContain("player-dock", app.ToHtmlString());
+
+            // Returning to Studio brings the dock back without losing the track.
+            harness.Navigation.FollowLink("/");
+            var backHtml = app.ToHtmlString();
+            Assert.Contains("player-dock", backHtml);
+            Assert.DoesNotContain("player-close-btn", backHtml);
+            Assert.Equal(track.Id, dock.Track?.Id);
+        });
+    }
+
+    [Fact]
+    public async Task Cutter_SwitchesTrackWhenTrackIdQueryChangesOnSamePage()
+    {
+        await using var harness = AppServices("/cutter");
+        var first = harness.Workspace.AddWaveTrack("first-cut.wav", seconds: 1.0, populateDuration: true);
+        var second = harness.Workspace.AddWaveTrack("second-cut.wav", seconds: 1.0, populateDuration: true);
+        var renderer = harness.GetRequiredService<HtmlRenderer>();
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var app = await renderer.RenderComponentAsync<App>();
+            Assert.Contains(second.Title, app.ToHtmlString());
+
+            harness.Navigation.FollowLink($"/cutter?trackId={first.Id}");
+            var updated = app.ToHtmlString();
+            Assert.Contains($"<h2 class=\"section-title\">{first.Title}</h2>", updated);
         });
     }
 

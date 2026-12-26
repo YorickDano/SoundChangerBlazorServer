@@ -45,7 +45,10 @@
                 @foreach (var track in Shelf.Tracks)
                 {
                     <div class="yt-shelf-item" role="listitem" @key="track.Id">
-                        <YoutubeMusicTrackCard Track="track" />
+                        <YoutubeMusicTrackCard Track="track"
+                                               ActiveJob="GetActiveJob?.Invoke(track.Id)"
+                                               LoadedTrackId="GetLoadedTrackId?.Invoke(track.Id)"
+                                               OnLoadTrack="OnLoadTrack" />
                     </div>
                 }
             </div>
@@ -65,6 +68,18 @@
     [Parameter]
     public bool IsLoadingMore { get; set; }
 
+    [Parameter]
+    public int StateVersion { get; set; }
+
+    [Parameter]
+    public Func<string, AudioJobSnapshot?>? GetActiveJob { get; set; }
+
+    [Parameter]
+    public Func<string, int?>? GetLoadedTrackId { get; set; }
+
+    [Parameter]
+    public EventCallback<YoutubeTrack> OnLoadTrack { get; set; }
+
     protected override void OnInitialized() => _rendered = CaptureSnapshot();
 
     protected override bool ShouldRender()
@@ -80,7 +95,7 @@
     }
 
     private RenderSnapshot CaptureSnapshot() =>
-        new(Shelf, Shelf.Tracks.Count, Shelf.CanLoadMore, Shelf.Subtitle, IsLoadingMore, OnLoadMore.HasDelegate);
+        new(Shelf, Shelf.Tracks.Count, Shelf.CanLoadMore, Shelf.Subtitle, IsLoadingMore, OnLoadMore.HasDelegate, StateVersion);
 
     private readonly record struct RenderSnapshot(
         YoutubeMusicShelf? Shelf,
@@ -88,5 +103,6 @@
         bool CanLoadMore,
         string? Subtitle,
         bool IsLoadingMore,
-        bool HasLoadMoreHandler);
+        bool HasLoadMoreHandler,
+        int StateVersion);
 }

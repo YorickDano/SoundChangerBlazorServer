@@ -15,6 +15,11 @@ public sealed class UserWorkspace : IUserWorkspace
     private readonly AudioService _audioService;
     private readonly WorkspaceStorage _storage;
     private readonly AudioJobScheduler _jobScheduler;
+    private readonly WorkspaceJobStore _jobStore;
+    private readonly CancellationTokenSource _closeCts = new();
+    private readonly Lock _laneIdleLock = new();
+    private TaskCompletionSource? _processingIdleWaiter;
+    private TaskCompletionSource? _downloadIdleWaiter;
     private long _lastAccessedUtcTicks;
     private int _activeTabs;
     private int _closed;
@@ -48,6 +53,8 @@ public sealed class UserWorkspace : IUserWorkspace
         _lastAccessedUtcTicks = CreatedUtc.UtcTicks;
         Limits = limits ?? new AudioLimitsOptions();
         _jobScheduler = jobScheduler;
+        _jobStore = new WorkspaceJobStore(Limits, _timeProvider);
+        CloseToken = _closeCts.Token;
 
         var fullRootPath = Path.GetFullPath(rootPath);
         _library = new AudioLibrary(_timeProvider);
@@ -71,6 +78,8 @@ public sealed class UserWorkspace : IUserWorkspace
 
     public IAudioService AudioService => _audioService;
 
+    internal AudioService AudioServiceInternal => _audioService;
+
     public bool IsGuest { get; }
 
     public DateTimeOffset CreatedUtc { get; }
@@ -87,7 +96,13 @@ public sealed class UserWorkspace : IUserWorkspace
 
     internal bool IsSealedForAdoption => Volatile.Read(ref _sealedForAdoption) != 0;
 
-    internal bool HasWorkInFlight => JobState != AudioJobState.Idle || HasReservedPaths;
+    internal bool HasWorkInFlight => JobState != AudioJobState.Idle || HasReservedPaths || HasActiveJobs;
+
+    public bool HasActiveJobs => _jobStore.HasActiveJobs;
+
+    internal WorkspaceJobStore JobStore => _jobStore;
+
+    internal CancellationToken CloseToken { get; }
 
     public GuestAdoptionResult? AdoptionNotice => Volatile.Read(ref _adoptionNotice);
 
@@ -132,6 +147,20 @@ public sealed class UserWorkspace : IUserWorkspace
     }
 
     public event Action? JobStateChanged;
+
+    public event Action? JobsChanged
+    {
+        add => _jobStore.JobsChanged += value;
+        remove => _jobStore.JobsChanged -= value;
+    }
+
+    public IReadOnlyList<AudioJobSnapshot> GetJobs() => _jobStore.GetJobs();
+
+    public bool CancelJob(Guid jobId) => _jobStore.CancelJob(jobId);
+
+    public bool DismissJob(Guid jobId) => _jobStore.DismissJob(jobId);
+
+    public int ClearFinishedJobs() => _jobStore.ClearFinishedJobs();
 
     public event Action? StorageChanged
     {
@@ -381,8 +410,20 @@ public sealed class UserWorkspace : IUserWorkspace
 
     internal void Close(WorkspaceCloseReason reason)
     {
-        Interlocked.Exchange(ref _closed, (int)reason);
+        if (Interlocked.Exchange(ref _closed, (int)reason) != 0)
+        {
+            return;
+        }
+
         _library.Changed -= _storage.NotifyStorageChanged;
+
+        if (reason != WorkspaceCloseReason.Moved)
+        {
+            _closeCts.Cancel();
+            _jobStore.CancelAll();
+        }
+
+        ReleaseLaneIdleWaiters();
     }
 
     internal void NotifyClosed()
@@ -397,7 +438,8 @@ public sealed class UserWorkspace : IUserWorkspace
     internal void NotifyMoved() =>
         SafeEvents.Raise(Moved, "UserWorkspace.Moved");
 
-    private void EnsureOpen()
+    /// <summary>Checks that the workspace is open (without rejecting adoption-sealed workspaces).</summary>
+    internal void EnsureOpen()
     {
         if (IsClosed)
         {
@@ -431,7 +473,64 @@ public sealed class UserWorkspace : IUserWorkspace
         ref var slot = ref GetJobStateSlot(kind);
         if (Interlocked.Exchange(ref slot, (int)state) != (int)state)
         {
+            _jobStore.SetLaneSchedulerState(kind, state);
+            if (state == AudioJobState.Idle)
+            {
+                SignalLaneIdle(kind);
+            }
+
             SafeEvents.Raise(JobStateChanged, "UserWorkspace.JobStateChanged");
         }
+    }
+
+    internal Task WaitForLaneIdleAsync(AudioJobKind kind, CancellationToken cancellationToken)
+    {
+        if ((AudioJobState)Volatile.Read(ref GetJobStateSlot(kind)) == AudioJobState.Idle)
+        {
+            return Task.CompletedTask;
+        }
+
+        TaskCompletionSource waiter;
+        lock (_laneIdleLock)
+        {
+            if ((AudioJobState)Volatile.Read(ref GetJobStateSlot(kind)) == AudioJobState.Idle)
+            {
+                return Task.CompletedTask;
+            }
+
+            ref var field = ref (kind == AudioJobKind.Download ? ref _downloadIdleWaiter : ref _processingIdleWaiter);
+            waiter = field ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        return waiter.Task.WaitAsync(cancellationToken);
+    }
+
+    private void SignalLaneIdle(AudioJobKind kind)
+    {
+        TaskCompletionSource? waiter;
+        lock (_laneIdleLock)
+        {
+            ref var field = ref (kind == AudioJobKind.Download ? ref _downloadIdleWaiter : ref _processingIdleWaiter);
+            waiter = field;
+            field = null;
+        }
+
+        waiter?.TrySetResult();
+    }
+
+    private void ReleaseLaneIdleWaiters()
+    {
+        TaskCompletionSource? processing;
+        TaskCompletionSource? download;
+        lock (_laneIdleLock)
+        {
+            processing = _processingIdleWaiter;
+            download = _downloadIdleWaiter;
+            _processingIdleWaiter = null;
+            _downloadIdleWaiter = null;
+        }
+
+        processing?.TrySetResult();
+        download?.TrySetResult();
     }
 }

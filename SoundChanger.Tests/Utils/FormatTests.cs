@@ -1,3 +1,4 @@
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Utils;
@@ -66,5 +67,63 @@ public class FormatTests
     public void UserInitials_ComputesExpectedInitials(string? displayName, string? email, string expected)
     {
         Assert.Equal(expected, Format.UserInitials(displayName, email));
+    }
+
+    [Fact]
+    public void FormatsJobPercentEtaAndOperationLabel()
+    {
+        Assert.Equal(string.Empty, Format.JobPercent(null));
+        Assert.Equal(string.Empty, Format.JobPercent(double.NaN));
+        Assert.Equal("0%", Format.JobPercent(-5));
+        Assert.Equal("42%", Format.JobPercent(41.6));
+        Assert.Equal("100%", Format.JobPercent(105));
+
+        Assert.Equal(string.Empty, Format.Eta(null));
+        Assert.Equal(string.Empty, Format.Eta(TimeSpan.FromMilliseconds(500)));
+        Assert.Equal("~12s", Format.Eta(TimeSpan.FromSeconds(11.2)));
+        Assert.Equal("~2m", Format.Eta(TimeSpan.FromSeconds(120)));
+        Assert.Equal("~2m 15s", Format.Eta(TimeSpan.FromSeconds(135)));
+
+        Assert.Equal("YouTube download", Format.JobOperationLabel(AudioJobOperation.YoutubeDownload));
+        Assert.Equal("Apply effects", Format.JobOperationLabel(AudioJobOperation.ApplyEffects));
+        Assert.Equal("Cut audio", Format.JobOperationLabel(AudioJobOperation.Cut));
+        Assert.Equal("Convert to MP3", Format.JobOperationLabel(AudioJobOperation.ConvertToMp3));
+
+        Assert.Equal("YouTube", Format.JobOperationShortLabel(AudioJobOperation.YoutubeDownload));
+        Assert.Equal("Effects", Format.JobOperationShortLabel(AudioJobOperation.ApplyEffects));
+        Assert.Equal("Cut", Format.JobOperationShortLabel(AudioJobOperation.Cut));
+        Assert.Equal("MP3", Format.JobOperationShortLabel(AudioJobOperation.ConvertToMp3));
+
+        var t0 = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        Assert.Equal(string.Empty, Format.JobElapsed(null, t0));
+        Assert.Equal("<1s", Format.JobElapsed(t0, t0.AddMilliseconds(400)));
+        Assert.Equal("12s", Format.JobElapsed(t0, t0.AddSeconds(12)));
+        Assert.Equal("2m 5s", Format.JobElapsed(t0, t0.AddSeconds(125)));
+
+        Assert.Equal("42.5%", Format.ProgressWidth(42.54));
+        var runningJob = new AudioJobSnapshot(
+            Guid.NewGuid(),
+            AudioJobKind.Download,
+            AudioJobOperation.YoutubeDownload,
+            "Song",
+            null,
+            AudioJobStatus.Running,
+            IsWaitingForGlobalSlot: false,
+            Percent: 64.2,
+            Eta: TimeSpan.FromSeconds(12),
+            Stage: AudioJobStages.Downloading,
+            SourceVideoId: "dQw4w9WgXcQ",
+            SourceTrackId: null,
+            ResultTrackId: null,
+            ResultFileName: null,
+            ResultDownloadUrl: null,
+            ErrorMessage: null,
+            CreatedUtc: t0,
+            StartedUtc: t0,
+            FinishedUtc: null);
+        Assert.Equal("64% · ~12s", Format.JobMetric(runningJob));
+        Assert.Equal("64%", Format.JobInlineBadge(runningJob));
+        Assert.Equal("Loading · 64%", Format.JobInlineBadge(runningJob, "Loading"));
+        Assert.Equal("Downloading from YouTube…", Format.JobStageText(runningJob, detailed: true));
     }
 }

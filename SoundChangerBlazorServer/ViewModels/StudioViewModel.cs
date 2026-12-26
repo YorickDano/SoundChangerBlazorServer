@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
@@ -20,10 +21,7 @@ public enum StudioOperation
 {
     None,
     Uploading,
-    SearchingYoutube,
-    LoadingYoutubeTrack,
-    ApplyingEffects,
-    Downloading
+    SearchingYoutube
 }
 
 public enum YoutubeSearchKind
@@ -44,19 +42,29 @@ public enum PitchDisplayMode
 /// </summary>
 public sealed class StudioViewModel : PageViewModel
 {
+    private readonly IUserWorkspace _workspace;
+    private readonly AudioJobQueue _jobQueue;
     private readonly IAudioService _audioService;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly NavigationManager _navigationManager;
     private readonly StudioPresetService _presetService;
+    private readonly PlayerDockState _playerDock;
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
     private readonly IJSRuntime? _jsRuntime;
     private readonly AudioLimitsOptions _limits;
+    private readonly Dictionary<Guid, SubmittedStudioJob> _submittedJobs = [];
 
+    private AudioFile? _currentTrack;
+    private AudioEffectsSettings _settings = AudioEffectsSettings.Default;
+    private bool _isLivePreviewEnabled;
+    private bool _suppressDockSync;
     private string? _youtubeSearchQuery;
     private string? _newPresetName;
     private bool _presetsLoaded;
 
     public StudioViewModel(
+        IUserWorkspace workspace,
+        AudioJobQueue jobQueue,
         IAudioService audioService,
         IYoutubeDownloader youtubeDownloader,
         NavigationManager navigationManager,
@@ -66,9 +74,12 @@ public sealed class StudioViewModel : PageViewModel
         ILogger<StudioViewModel>? logger = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
         IJSRuntime? jsRuntime = null,
-        StudioPresetService? presetService = null)
+        StudioPresetService? presetService = null,
+        PlayerDockState? playerDock = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<StudioViewModel>.Instance)
     {
+        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _jobQueue = jobQueue ?? throw new ArgumentNullException(nameof(jobQueue));
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
@@ -76,19 +87,38 @@ public sealed class StudioViewModel : PageViewModel
         _antiforgeryToken = antiforgeryToken;
         _jsRuntime = jsRuntime;
         _presetService = presetService ?? new StudioPresetService(userContext, presetStore: null, jsRuntime);
+        _playerDock = playerDock ?? new PlayerDockState();
 
-        _audioService.LibraryChanged += HandleLibraryChanged;
+        _audioService.LibraryChanged += HandleWorkspaceChanged;
+        _workspace.JobsChanged += HandleWorkspaceChanged;
+        WorkspaceJobs = _workspace.GetJobs();
     }
 
     public event Action? StateChanged;
 
-    public AudioFile? CurrentTrack { get; private set; }
+    public AudioFile? CurrentTrack
+    {
+        get => _currentTrack;
+        private set
+        {
+            _currentTrack = value;
+            SyncPlayerDock();
+        }
+    }
 
     public IReadOnlyList<AudioFile> SessionTracks { get; private set; } = [];
 
     public IReadOnlyList<YoutubeVideo>? YoutubeSearchResults { get; private set; }
 
-    public AudioEffectsSettings Settings { get; private set; } = AudioEffectsSettings.Default;
+    public AudioEffectsSettings Settings
+    {
+        get => _settings;
+        private set
+        {
+            _settings = value;
+            SyncPlayerDock();
+        }
+    }
 
     public PitchDisplayMode PitchMode { get; private set; } = PitchDisplayMode.Ratio;
 
@@ -149,12 +179,45 @@ public sealed class StudioViewModel : PageViewModel
 
     public StudioOperation ActiveOperation { get; private set; } = StudioOperation.None;
 
-    public bool ShowAudioWorkingOverlay =>
-        ActiveOperation is StudioOperation.Uploading
-            or StudioOperation.LoadingYoutubeTrack
-            or StudioOperation.ApplyingEffects;
+    public bool IsUploading => ActiveOperation == StudioOperation.Uploading;
 
-    public bool IsLivePreviewEnabled { get; private set; }
+    public IReadOnlyList<AudioJobSnapshot> WorkspaceJobs { get; private set; } = [];
+
+    public IReadOnlyList<AudioJobSnapshot> ActiveEffectsJobs =>
+        WorkspaceJobs.Where(static j => j.IsActive && j.Operation == AudioJobOperation.ApplyEffects).ToArray();
+
+    public IReadOnlyList<AudioJobSnapshot> ActiveDownloadJobs =>
+        WorkspaceJobs.Where(static j => j.IsActive && j.Operation == AudioJobOperation.YoutubeDownload).ToArray();
+
+    internal AudioJobHandle? LastSubmittedJob { get; private set; }
+
+    public AudioJobSnapshot? TryGetActiveDownloadJob(string videoId) =>
+        WorkspaceJobs.FirstOrDefault(j =>
+            j.IsActive
+            && j.Operation == AudioJobOperation.YoutubeDownload
+            && string.Equals(j.SourceVideoId, videoId, StringComparison.Ordinal));
+
+    public bool CancelJob(Guid jobId)
+    {
+        var cancelled = _workspace.CancelJob(jobId);
+        if (cancelled)
+        {
+            _submittedJobs.Remove(jobId);
+            WorkspaceJobs = _workspace.GetJobs();
+        }
+
+        return cancelled;
+    }
+
+    public bool IsLivePreviewEnabled
+    {
+        get => _isLivePreviewEnabled;
+        private set
+        {
+            _isLivePreviewEnabled = value;
+            SyncPlayerDock();
+        }
+    }
 
     public bool AreSearchResultsVisible { get; private set; }
 
@@ -168,7 +231,7 @@ public sealed class StudioViewModel : PageViewModel
 
     public string? OperationError { get; private set; }
 
-    public bool IsDownloading => ActiveOperation == StudioOperation.Downloading;
+    public bool IsDownloading => _playerDock.IsDownloading;
 
     public string? YoutubeSearchQuery
     {
@@ -248,6 +311,7 @@ public sealed class StudioViewModel : PageViewModel
             return false;
         }
 
+        HydrateFromPlayerDock();
         RefreshLibrary();
 
         if (trackId is > 0)
@@ -444,30 +508,60 @@ public sealed class StudioViewModel : PageViewModel
             rateLimit: RateLimitedAction.Search);
     }
 
-    public Task LoadYoutubeTrackAsync(string videoId) =>
-        RunStudioAsync(
-            StudioOperation.LoadingYoutubeTrack,
-            async ct =>
+    public Task LoadYoutubeTrackAsync(string videoId, string? title = null)
+    {
+        if (IsDisposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        OperationError = null;
+
+        if (_audioService.HasLoadedVideo(videoId))
+        {
+            RefreshLibrary();
+            var existing = SessionTracks.FirstOrDefault(f => f.VideoId == videoId && !f.IsProcessed);
+            if (existing is not null)
             {
-                if (!_audioService.HasLoadedVideo(videoId))
-                {
-                    EnsureAllowed(RateLimitedAction.Download);
-                }
+                CurrentTrack = existing;
+                PendingScrollToEditor = true;
+                return Task.CompletedTask;
+            }
+        }
 
-                var loaded = await _audioService.LoadYoutubeVideoAsync(videoId, ct);
+        var activeDownload = TryGetActiveDownloadJob(videoId);
+        if (activeDownload is not null)
+        {
+            _submittedJobs[activeDownload.Id] = new SubmittedStudioJob(
+                AudioJobOperation.YoutubeDownload,
+                CurrentTrack?.Id,
+                AutoSelect: true);
+            return Task.CompletedTask;
+        }
 
-                if (loaded is not null)
-                {
-                    CurrentTrack = loaded;
-                    PendingScrollToEditor = true;
-                }
-                else
-                {
-                    OperationError = "Could not download this track. It may be unavailable or blocked by YouTube.";
-                }
-            },
-            "Could not load this YouTube track.",
-            onFinally: RefreshLibrary);
+        try
+        {
+            EnsureAllowed(RateLimitedAction.Download);
+            var handle = _jobQueue.EnqueueYoutubeDownload(_workspace, videoId, title);
+            LastSubmittedJob = handle;
+            _submittedJobs[handle.Id] = new SubmittedStudioJob(
+                AudioJobOperation.YoutubeDownload,
+                CurrentTrack?.Id,
+                AutoSelect: true);
+            WorkspaceJobs = _workspace.GetJobs();
+        }
+        catch (UserFacingException ex)
+        {
+            OperationError = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            OperationError = UiErrorFormatting.WithCorrelationId("Could not load this YouTube track.", out var correlationId);
+            Logger.LogWarning(ex, "LoadYoutubeTrackAsync enqueue failed (ref: {CorrelationId}).", correlationId);
+        }
+
+        return Task.CompletedTask;
+    }
 
     public void OpenTrackVersion(int trackId)
     {
@@ -477,6 +571,7 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         OperationError = null;
+        SuppressPendingAutoSelect();
 
         var target = _audioService.TryGetById(trackId);
         if (target is null)
@@ -500,6 +595,7 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         OperationError = null;
+        SuppressPendingAutoSelect();
         RefreshLibrary();
 
         var index = GetCurrentTrackIndex();
@@ -511,26 +607,37 @@ public sealed class StudioViewModel : PageViewModel
 
     public Task ApplyEffectsAsync()
     {
-        if (CurrentTrack is null)
+        if (CurrentTrack is null || IsDisposed)
         {
             return Task.CompletedTask;
         }
 
-        var sourceTrackId = CurrentTrack.Id;
-        return RunStudioAsync(
-            StudioOperation.ApplyingEffects,
-            async ct =>
-            {
-                EnsureAllowed(RateLimitedAction.Process);
-                var snapshot = Settings.Normalized();
-                var rendered = await _audioService.ApplyEffectsAsync(sourceTrackId, snapshot, ct);
-                CurrentTrack = rendered;
-                // Reset live preview sliders back to neutral so the newly rendered
-                // track is not double-processed when played immediately.
-                Settings = Settings.WithResetEffects();
-            },
-            "Could not process the audio file. Please try again.",
-            onFinally: RefreshLibrary);
+        OperationError = null;
+        var source = CurrentTrack;
+
+        try
+        {
+            EnsureAllowed(RateLimitedAction.Process);
+            var snapshot = Settings.Normalized();
+            var handle = _jobQueue.EnqueueApplyEffects(_workspace, source, snapshot);
+            LastSubmittedJob = handle;
+            _submittedJobs[handle.Id] = new SubmittedStudioJob(
+                AudioJobOperation.ApplyEffects,
+                source.Id,
+                AutoSelect: true);
+            WorkspaceJobs = _workspace.GetJobs();
+        }
+        catch (UserFacingException ex)
+        {
+            OperationError = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            OperationError = UiErrorFormatting.WithCorrelationId("Could not process the audio file. Please try again.", out var correlationId);
+            Logger.LogWarning(ex, "ApplyEffectsAsync enqueue failed (ref: {CorrelationId}).", correlationId);
+        }
+
+        return Task.CompletedTask;
     }
 
     public void DeleteTrackVersion(int trackId)
@@ -730,39 +837,43 @@ public sealed class StudioViewModel : PageViewModel
 
     public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
 
-    public Task DownloadTrackAsync(int? sourceId = null)
+    public async Task DownloadTrackAsync(int? sourceId = null)
     {
+        if (IsDisposed)
+        {
+            return;
+        }
+
         var targetId = sourceId is > 0
             ? sourceId.Value
             : CurrentTrack?.Id ?? _audioService.GetTracks().LastOrDefault()?.Id ?? 0;
 
         if (targetId <= 0)
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        return RunStudioAsync(
-            StudioOperation.Downloading,
-            async ct =>
-            {
-                if (_audioService.NeedsMp3Conversion(targetId))
-                {
-                    EnsureAllowed(RateLimitedAction.Process);
-                }
+        OperationError = null;
+        var immediateMp3 = await _playerDock.RequestDownloadAsync(_workspace, targetId, DisposedToken);
+        if (_playerDock.ErrorMessage is { } error)
+        {
+            OperationError = error;
+            return;
+        }
 
-                var mp3File = await _audioService.ConvertToMp3Async(targetId, ct);
+        if (immediateMp3 is not null && _jsRuntime is not null && !DisposedToken.IsCancellationRequested)
+        {
+            await _jsRuntime.TryTriggerDownloadAsync(immediateMp3, DisposedToken);
+        }
 
-                if (_jsRuntime is not null && !ct.IsCancellationRequested)
-                {
-                    await _jsRuntime.TryTriggerDownloadAsync(mp3File, ct);
-                }
-            },
-            "Could not prepare the MP3 download.");
+        WorkspaceJobs = _workspace.GetJobs();
     }
 
     protected override void OnDisposing()
     {
-        _audioService.LibraryChanged -= HandleLibraryChanged;
+        _audioService.LibraryChanged -= HandleWorkspaceChanged;
+        _workspace.JobsChanged -= HandleWorkspaceChanged;
+        _playerDock.OnLeftStudio();
         if (_jsRuntime is not null && ActiveOperation == StudioOperation.Uploading)
         {
             _ = _jsRuntime.TryInvokeVoidAsync("soundChanger.abortUpload");
@@ -770,6 +881,11 @@ public sealed class StudioViewModel : PageViewModel
     }
 
     internal sealed record UploadResult(string? Status, int? TrackId, string? Error);
+
+    private sealed record SubmittedStudioJob(
+        AudioJobOperation Operation,
+        int? ExpectedCurrentTrackId,
+        bool AutoSelect);
 
     public void SyncFromLibrary()
     {
@@ -779,9 +895,10 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         RefreshLibrary();
+        SyncSubmittedJobs();
     }
 
-    private void HandleLibraryChanged()
+    private void HandleWorkspaceChanged()
     {
         if (IsDisposed)
         {
@@ -789,6 +906,79 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         StateChanged?.Invoke();
+    }
+
+    private void SuppressPendingAutoSelect()
+    {
+        if (_submittedJobs.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var (id, tracked) in _submittedJobs.ToArray())
+        {
+            if (tracked.AutoSelect)
+            {
+                _submittedJobs[id] = tracked with { AutoSelect = false };
+            }
+        }
+    }
+
+    private void SyncSubmittedJobs()
+    {
+        WorkspaceJobs = _workspace.GetJobs();
+        if (_submittedJobs.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var (jobId, tracked) in _submittedJobs.ToArray())
+        {
+            var job = WorkspaceJobs.FirstOrDefault(j => j.Id == jobId);
+            if (job is null)
+            {
+                _submittedJobs.Remove(jobId);
+                continue;
+            }
+
+            if (!job.IsTerminal)
+            {
+                continue;
+            }
+
+            _submittedJobs.Remove(jobId);
+
+            if (job.Status == AudioJobStatus.Failed)
+            {
+                OperationError = job.ErrorMessage ?? "The audio job failed. Please try again.";
+                continue;
+            }
+
+            if (job.Status != AudioJobStatus.Completed || job.ResultTrackId is not { } resultId)
+            {
+                continue;
+            }
+
+            var resultTrack = _audioService.TryGetById(resultId);
+            if (resultTrack is null)
+            {
+                continue;
+            }
+
+            if (tracked.AutoSelect
+                && (CurrentTrack is null || tracked.ExpectedCurrentTrackId is null || CurrentTrack.Id == tracked.ExpectedCurrentTrackId))
+            {
+                CurrentTrack = resultTrack;
+                if (tracked.Operation == AudioJobOperation.ApplyEffects)
+                {
+                    Settings = Settings.WithResetEffects();
+                }
+                else if (tracked.Operation == AudioJobOperation.YoutubeDownload)
+                {
+                    PendingScrollToEditor = true;
+                }
+            }
+        }
     }
 
     private Task<bool> RunStudioAsync(
@@ -805,6 +995,7 @@ public sealed class StudioViewModel : PageViewModel
             {
                 ActiveOperation = busy ? operation : StudioOperation.None;
                 IsBusy = busy;
+                SyncPlayerDock();
             },
             token: DisposedToken,
             body: body,
@@ -833,6 +1024,47 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         return -1;
+    }
+
+    private void HydrateFromPlayerDock()
+    {
+        if (_currentTrack is not null || _playerDock.Track is not { } dockTrack)
+        {
+            return;
+        }
+
+        var existing = _audioService.TryGetById(dockTrack.Id);
+        if (existing is null)
+        {
+            return;
+        }
+
+        _suppressDockSync = true;
+        try
+        {
+            _currentTrack = existing;
+            _settings = _playerDock.LiveSettings;
+            _isLivePreviewEnabled = _playerDock.LivePreviewEnabled;
+        }
+        finally
+        {
+            _suppressDockSync = false;
+        }
+    }
+
+    private void SyncPlayerDock()
+    {
+        if (_suppressDockSync || IsDisposed)
+        {
+            return;
+        }
+
+        _playerDock.SyncFromStudio(
+            _currentTrack,
+            _settings,
+            _isLivePreviewEnabled,
+            IsBusy,
+            IsDownloading);
     }
 
     private void RefreshLibrary()

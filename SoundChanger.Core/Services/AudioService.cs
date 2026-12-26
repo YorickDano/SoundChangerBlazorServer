@@ -78,7 +78,23 @@ public sealed class AudioService : IAudioService
         return _library.ImportRange(normalized);
     }
 
-    public async Task<AudioFile?> LoadYoutubeVideoAsync(string videoId, CancellationToken cancellationToken = default)
+    public Task<AudioFile?> LoadYoutubeVideoAsync(
+        string videoId,
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null) =>
+        LoadYoutubeVideoCoreAsync(videoId, allowSealedWorkspace: false, progress, cancellationToken);
+
+    internal Task<AudioFile?> LoadYoutubeVideoForQueuedJobAsync(
+        string videoId,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken) =>
+        LoadYoutubeVideoCoreAsync(videoId, allowSealedWorkspace: true, progress, cancellationToken);
+
+    private async Task<AudioFile?> LoadYoutubeVideoCoreAsync(
+        string videoId,
+        bool allowSealedWorkspace,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(videoId);
 
@@ -93,17 +109,33 @@ public sealed class AudioService : IAudioService
             _library.RemoveStale(existing.Id, beforeNotify: DeleteFiles);
         }
 
-        return await DownloadAndRegisterAsync(videoId, cancellationToken).ConfigureAwait(false);
+        return await DownloadAndRegisterAsync(videoId, allowSealedWorkspace, progress, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<AudioFile> ApplyEffectsAsync(
+    public Task<AudioFile> ApplyEffectsAsync(
         int sourceId,
         AudioEffectsSettings settings,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null) =>
+        ApplyEffectsCoreAsync(sourceId, settings, allowSealedWorkspace: false, progress, cancellationToken);
+
+    internal Task<AudioFile> ApplyEffectsForQueuedJobAsync(
+        int sourceId,
+        AudioEffectsSettings settings,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken) =>
+        ApplyEffectsCoreAsync(sourceId, settings, allowSealedWorkspace: true, progress, cancellationToken);
+
+    private async Task<AudioFile> ApplyEffectsCoreAsync(
+        int sourceId,
+        AudioEffectsSettings settings,
+        bool allowSealedWorkspace,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var snapshot = settings.Normalized();
-        _workspace.EnsureAcceptingNewWork();
+        EnsureWorkspaceCanExecute(allowSealedWorkspace);
         var source = GetRequiredSource(sourceId);
 
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
@@ -132,7 +164,7 @@ public sealed class AudioService : IAudioService
 
         AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
 
-        var processingOptions = BuildProcessingOptions(source, info);
+        var processingOptions = BuildProcessingOptions(source, info, outputDuration, progress);
         var target = source with
         {
             Id = 0,
@@ -158,10 +190,26 @@ public sealed class AudioService : IAudioService
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<AudioFile> CutAsync(
+    public Task<AudioFile> CutAsync(
         int sourceId,
         AudioCutSettings settings,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null) =>
+        CutCoreAsync(sourceId, settings, allowSealedWorkspace: false, progress, cancellationToken);
+
+    internal Task<AudioFile> CutForQueuedJobAsync(
+        int sourceId,
+        AudioCutSettings settings,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken) =>
+        CutCoreAsync(sourceId, settings, allowSealedWorkspace: true, progress, cancellationToken);
+
+    private async Task<AudioFile> CutCoreAsync(
+        int sourceId,
+        AudioCutSettings settings,
+        bool allowSealedWorkspace,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var snapshot = settings.Normalized();
@@ -173,7 +221,7 @@ public sealed class AudioService : IAudioService
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
 
-        _workspace.EnsureAcceptingNewWork();
+        EnsureWorkspaceCanExecute(allowSealedWorkspace);
         var source = GetRequiredSource(sourceId);
 
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
@@ -196,7 +244,7 @@ public sealed class AudioService : IAudioService
         AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
 
         var modeLabel = snapshot.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
-        var cutOptions = BuildProcessingOptions(source, info);
+        var cutOptions = BuildProcessingOptions(source, info, expectedDuration, progress);
         var target = source with
         {
             Id = 0,
@@ -221,7 +269,23 @@ public sealed class AudioService : IAudioService
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<AudioFile> ConvertToMp3Async(int sourceId, CancellationToken cancellationToken = default)
+    public Task<AudioFile> ConvertToMp3Async(
+        int sourceId,
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null) =>
+        ConvertToMp3CoreAsync(sourceId, allowSealedWorkspace: false, progress, cancellationToken);
+
+    internal Task<AudioFile> ConvertToMp3ForQueuedJobAsync(
+        int sourceId,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken) =>
+        ConvertToMp3CoreAsync(sourceId, allowSealedWorkspace: true, progress, cancellationToken);
+
+    private async Task<AudioFile> ConvertToMp3CoreAsync(
+        int sourceId,
+        bool allowSealedWorkspace,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken)
     {
         var source = GetRequiredSource(sourceId);
         if (source.IsMp3)
@@ -240,7 +304,7 @@ public sealed class AudioService : IAudioService
             _library.RemoveStale(cached.Id);
         }
 
-        _workspace.EnsureAcceptingNewWork();
+        EnsureWorkspaceCanExecute(allowSealedWorkspace);
         using var inputGuard = _workspace.ReserveWrite(0, source.FullPath);
 
         var sourceInfo = source.Duration > TimeSpan.Zero
@@ -252,7 +316,9 @@ public sealed class AudioService : IAudioService
             MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
             MaxOutputBytes: _workspace.QuotaBytes,
             KnownSourceInfo: sourceInfo,
-            Cover: source.Cover);
+            Cover: source.Cover,
+            ExpectedOutputDuration: sourceInfo.Duration,
+            Progress: progress);
 
         var target = source with
         {
@@ -307,7 +373,11 @@ public sealed class AudioService : IAudioService
                ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
     }
 
-    private AudioProcessingOptions BuildProcessingOptions(AudioFile source, AudioMediaInfo knownSourceInfo)
+    private AudioProcessingOptions BuildProcessingOptions(
+        AudioFile source,
+        AudioMediaInfo knownSourceInfo,
+        TimeSpan? expectedOutputDuration = null,
+        IProgress<AudioJobProgress>? progress = null)
     {
         var limits = _workspace.Limits;
         // Processed tracks (e.g. a 30-min source slowed to 0.5x = 60 min) are legitimately
@@ -321,7 +391,9 @@ public sealed class AudioService : IAudioService
             MaxOutputDuration: limits.MaxOutputDuration,
             MaxOutputBytes: _workspace.QuotaBytes,
             KnownSourceInfo: knownSourceInfo,
-            Cover: source.Cover);
+            Cover: source.Cover,
+            ExpectedOutputDuration: expectedOutputDuration,
+            Progress: progress);
     }
 
     private static TimeSpan EstimateCutDuration(TimeSpan sourceDuration, AudioCutSettings settings)
@@ -337,9 +409,24 @@ public sealed class AudioService : IAudioService
         return TimeSpan.FromSeconds(expectedSeconds);
     }
 
-    private async Task<AudioFile?> DownloadAndRegisterAsync(string videoId, CancellationToken cancellationToken)
+    private void EnsureWorkspaceCanExecute(bool allowSealedWorkspace)
     {
+        if (allowSealedWorkspace && _workspace is UserWorkspace concrete)
+        {
+            concrete.EnsureOpen();
+            return;
+        }
+
         _workspace.EnsureAcceptingNewWork();
+    }
+
+    private async Task<AudioFile?> DownloadAndRegisterAsync(
+        string videoId,
+        bool allowSealedWorkspace,
+        IProgress<AudioJobProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        EnsureWorkspaceCanExecute(allowSealedWorkspace);
         var reserveEstimate = _workspace.Limits.MaxDownloadBytes;
         _workspace.EnsureSpaceAvailable(reserveEstimate);
 
@@ -357,7 +444,7 @@ public sealed class AudioService : IAudioService
                 try
                 {
                     var result = await _youtubeDownloader
-                        .DownloadAudioAsync(videoId, stagingDir, ct)
+                        .DownloadAudioAsync(videoId, stagingDir, ct, progress)
                         .ConfigureAwait(false);
 
                     if (string.IsNullOrEmpty(result.FilePath))

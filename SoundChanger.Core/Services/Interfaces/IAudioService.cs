@@ -1,3 +1,4 @@
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 
 namespace SoundChanger.Core.Services.Interfaces;
@@ -30,13 +31,27 @@ public interface IAudioService
 
     IReadOnlyList<AudioFile> ImportTracks(IEnumerable<AudioFile> tracks);
 
-    Task<AudioFile?> LoadYoutubeVideoAsync(string videoId, CancellationToken cancellationToken = default);
+    Task<AudioFile?> LoadYoutubeVideoAsync(
+        string videoId,
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null);
 
-    Task<AudioFile> ApplyEffectsAsync(int sourceId, AudioEffectsSettings settings, CancellationToken cancellationToken = default);
+    Task<AudioFile> ApplyEffectsAsync(
+        int sourceId,
+        AudioEffectsSettings settings,
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null);
 
-    Task<AudioFile> CutAsync(int sourceId, AudioCutSettings settings, CancellationToken cancellationToken = default);
+    Task<AudioFile> CutAsync(
+        int sourceId,
+        AudioCutSettings settings,
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null);
 
-    Task<AudioFile> ConvertToMp3Async(int sourceId, CancellationToken cancellationToken = default);
+    Task<AudioFile> ConvertToMp3Async(
+        int sourceId,
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null);
 
     /// <summary>
     /// Returns true when the original (unprocessed) track for <paramref name="videoId"/>

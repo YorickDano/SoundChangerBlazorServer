@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using FFMpegCore;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 
 namespace SoundChanger.Core.Audio;
@@ -151,4 +152,6 @@ public readonly record struct AudioProcessingOptions(
     TimeSpan? MaxOutputDuration = null,
     long? MaxOutputBytes = null,
     AudioMediaInfo? KnownSourceInfo = null,
-    CoverArt? Cover = null);
+    CoverArt? Cover = null,
+    TimeSpan? ExpectedOutputDuration = null,
+    IProgress<AudioJobProgress>? Progress = null);

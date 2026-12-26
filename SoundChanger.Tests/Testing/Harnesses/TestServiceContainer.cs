@@ -35,6 +35,8 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
     private readonly DisposableBag _ownedDisposables = new();
     private ServiceProvider? _provider;
     private IServiceScope? _scope;
+    private CancellationTokenSource? _jobWorkerCts;
+    private Task? _jobWorkerTask;
 
     public TestServiceContainer(
         FakeTimeProvider? clock = null,
@@ -143,6 +145,9 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton(Options.Create(TestOptions.Workspace()));
         _services.AddSingleton(Workspace.UserWorkspace.Limits);
         _services.AddSingleton<AudioJobScheduler>();
+        _services.AddSingleton(sp => new AudioJobQueue(
+            sp.GetRequiredService<AudioLimitsOptions>(),
+            sp.GetRequiredService<TimeProvider>()));
 
         _services.AddSingleton<ActionRateLimiter>();
 
@@ -167,6 +172,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddTransient<CutterViewModel>();
         _services.AddScoped<SignInNavigation>();
         _services.AddScoped<StudioPresetService>();
+        _services.AddScoped<PlayerDockState>();
         _services.AddTransient<YoutubeMusicViewModel>();
     }
 
@@ -183,11 +189,19 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
             ValidateOnBuild = true
         });
         _scope = _provider.CreateScope();
+
+        var jobQueue = _provider.GetRequiredService<AudioJobQueue>();
+        _jobWorkerCts = new CancellationTokenSource();
+        _jobWorkerTask = Task.Run(() => jobQueue.RunAsync(_jobWorkerCts.Token));
+
         return _scope;
     }
 
+    public AudioJobQueue JobQueue => GetRequiredService<AudioJobQueue>();
+
     public virtual void Dispose()
     {
+        StopJobWorker();
         _scope?.Dispose();
         _scope = null;
         _provider?.Dispose();
@@ -197,6 +211,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
 
     public virtual async ValueTask DisposeAsync()
     {
+        await StopJobWorkerAsync();
         if (_scope is IAsyncDisposable asyncScope)
         {
             await asyncScope.DisposeAsync();
@@ -215,5 +230,54 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         }
 
         _ownedDisposables.Dispose();
+    }
+
+    private void StopJobWorker()
+    {
+        var cts = Interlocked.Exchange(ref _jobWorkerCts, null);
+        var task = Interlocked.Exchange(ref _jobWorkerTask, null);
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+            task?.Wait(TimeSpan.FromSeconds(5));
+        }
+        catch
+        {
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+
+    private async Task StopJobWorkerAsync()
+    {
+        var cts = Interlocked.Exchange(ref _jobWorkerCts, null);
+        var task = Interlocked.Exchange(ref _jobWorkerTask, null);
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await cts.CancelAsync();
+            if (task is not null)
+            {
+                await task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            cts.Dispose();
+        }
     }
 }
