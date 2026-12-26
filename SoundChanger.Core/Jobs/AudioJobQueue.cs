@@ -283,18 +283,18 @@ public sealed class AudioJobQueue : IDisposable
             execute,
             onGlobalRelease: ReleaseGlobalPending);
 
-        if (!workspace.JobStore.TryEnqueueOrReuse(entry, out var existingHandle, out var shouldSchedulePump))
+        if (!workspace.JobStore.TryEnqueueOrReuse(entry, out var handle, out var reusedExisting, out var shouldSchedulePump))
         {
             entry.InvokeGlobalReleaseOnce();
             entry.CancelAndDisposeCts();
             throw UserFacingException.WorkspaceQueueFull(workspace.JobStore.MaxPendingPerLane);
         }
 
-        if (existingHandle is not null)
+        if (reusedExisting)
         {
             entry.InvokeGlobalReleaseOnce();
             entry.CancelAndDisposeCts();
-            return existingHandle;
+            return handle!;
         }
 
         if (shouldSchedulePump)
@@ -307,7 +307,7 @@ public sealed class AudioJobQueue : IDisposable
             }
         }
 
-        return entry.ToHandle();
+        return handle!;
     }
 
     private async Task RunLanePumpAsync(long pumpId, LaneDispatch dispatch, Task registered, CancellationToken stoppingToken)
@@ -329,6 +329,13 @@ public sealed class AudioJobQueue : IDisposable
 
                 await ExecuteEntryAsync(workspace, store, entry, stoppingToken).ConfigureAwait(false);
             }
+        }
+        catch (Exception ex)
+        {
+            store.ResetPumpScheduled(dispatch.Lane);
+            CoreDiagnostics.Warn(
+                $"AudioJobQueue lane pump ({dispatch.Lane}) failed unexpectedly: {ex.Message}",
+                ex);
         }
         finally
         {

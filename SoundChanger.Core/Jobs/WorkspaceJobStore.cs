@@ -73,16 +73,19 @@ internal sealed class WorkspaceJobStore
 
     public bool TryEnqueueOrReuse(
         WorkspaceJobEntry entry,
-        out AudioJobHandle? existingHandle,
+        out AudioJobHandle? handle,
+        out bool reusedExisting,
         out bool shouldSchedulePump)
     {
         ArgumentNullException.ThrowIfNull(entry);
 
         lock (_sync)
         {
-            existingHandle = FindActiveDuplicateLocked(entry);
-            if (existingHandle is not null)
+            var existing = FindActiveDuplicateLocked(entry);
+            if (existing is not null)
             {
+                handle = existing;
+                reusedExisting = true;
                 shouldSchedulePump = false;
                 return true;
             }
@@ -90,6 +93,8 @@ internal sealed class WorkspaceJobStore
             var lane = GetLane(entry.Lane);
             if (lane.PendingCount >= _maxPendingPerLane)
             {
+                handle = null;
+                reusedExisting = false;
                 shouldSchedulePump = false;
                 return false;
             }
@@ -98,6 +103,8 @@ internal sealed class WorkspaceJobStore
             lane.PendingCount++;
             _entries.Add(entry);
             Interlocked.Increment(ref _activeCount);
+            handle = entry.ToHandle();
+            reusedExisting = false;
 
             if (!lane.PumpScheduled)
             {
@@ -112,6 +119,16 @@ internal sealed class WorkspaceJobStore
 
         RaiseChanged();
         return true;
+    }
+
+    public void ResetPumpScheduled(AudioJobKind laneKind)
+    {
+        lock (_sync)
+        {
+            var lane = GetLane(laneKind);
+            lane.PumpScheduled = false;
+            lane.Current = null;
+        }
     }
 
     public bool TryDequeueNext(AudioJobKind laneKind, out WorkspaceJobEntry? entry)
