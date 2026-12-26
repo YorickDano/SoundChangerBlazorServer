@@ -2,18 +2,18 @@ namespace SoundChangerBlazorServer.Security;
 
 /// <summary>
 /// Attaches browser security response headers (CSP, nosniff, Referrer-Policy,
-/// X-Frame-Options, Permissions-Policy) to every HTTP response.
+/// X-Frame-Options, Permissions-Policy, COOP and CORP) to every HTTP response.
 /// </summary>
 public sealed class SecurityHeadersMiddleware
 {
     public const string ContentSecurityPolicyValue =
         "default-src 'self'; " +
         "img-src 'self' https://*.ytimg.com https://*.ggpht.com https://*.googleusercontent.com data:; " +
-        "media-src 'self' blob:; " +
-        "connect-src 'self' ws: wss:; " +
+        "media-src 'self'; " +
+        "connect-src 'self'; " +
         "script-src 'self'; " +
-        "worker-src 'self'; " +
-        "style-src 'self' 'unsafe-inline'; " +
+        "object-src 'none'; " +
+        "style-src 'self'; " +
         "frame-ancestors 'none'; " +
         "base-uri 'self'; " +
         "form-action 'self' https://accounts.google.com";
@@ -32,6 +32,8 @@ public sealed class SecurityHeadersMiddleware
             var headers = ((HttpContext)state).Response.Headers;
 
             headers.TryAdd("X-Content-Type-Options", "nosniff");
+            headers.TryAdd("Cross-Origin-Opener-Policy", "same-origin");
+            headers.TryAdd("Cross-Origin-Resource-Policy", "same-origin");
             headers.TryAdd("Referrer-Policy", "no-referrer");
             // Override Antiforgery's default SAMEORIGIN with DENY to match frame-ancestors 'none'.
             headers["X-Frame-Options"] = "DENY";

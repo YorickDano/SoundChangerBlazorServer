@@ -540,6 +540,33 @@ h3:focus {
     animation-delay: calc(var(--bar-index) * -75ms);
 }
 
+.equalizer span:nth-child(1) { --bar-index: 0; --bar-height: 38%; }
+.equalizer span:nth-child(2) { --bar-index: 1; --bar-height: 58%; }
+.equalizer span:nth-child(3) { --bar-index: 2; --bar-height: 34%; }
+.equalizer span:nth-child(4) { --bar-index: 3; --bar-height: 72%; }
+.equalizer span:nth-child(5) { --bar-index: 4; --bar-height: 48%; }
+.equalizer span:nth-child(6) { --bar-index: 5; --bar-height: 84%; }
+.equalizer span:nth-child(7) { --bar-index: 6; --bar-height: 62%; }
+.equalizer span:nth-child(8) { --bar-index: 7; --bar-height: 44%; }
+.equalizer span:nth-child(9) { --bar-index: 8; --bar-height: 76%; }
+.equalizer span:nth-child(10) { --bar-index: 9; --bar-height: 52%; }
+.equalizer span:nth-child(11) { --bar-index: 10; --bar-height: 90%; }
+.equalizer span:nth-child(12) { --bar-index: 11; --bar-height: 66%; }
+.equalizer span:nth-child(13) { --bar-index: 12; --bar-height: 40%; }
+.equalizer span:nth-child(14) { --bar-index: 13; --bar-height: 74%; }
+.equalizer span:nth-child(15) { --bar-index: 14; --bar-height: 56%; }
+.equalizer span:nth-child(16) { --bar-index: 15; --bar-height: 86%; }
+.equalizer span:nth-child(17) { --bar-index: 16; --bar-height: 48%; }
+.equalizer span:nth-child(18) { --bar-index: 17; --bar-height: 68%; }
+.equalizer span:nth-child(19) { --bar-index: 18; --bar-height: 36%; }
+.equalizer span:nth-child(20) { --bar-index: 19; --bar-height: 80%; }
+.equalizer span:nth-child(21) { --bar-index: 20; --bar-height: 60%; }
+.equalizer span:nth-child(22) { --bar-index: 21; --bar-height: 46%; }
+.equalizer span:nth-child(23) { --bar-index: 22; --bar-height: 70%; }
+.equalizer span:nth-child(24) { --bar-index: 23; --bar-height: 54%; }
+.equalizer span:nth-child(25) { --bar-index: 24; --bar-height: 88%; }
+.equalizer span:nth-child(26) { --bar-index: 25; --bar-height: 42%; }
+
 .hero-visual-footer {
     justify-content: flex-start;
     gap: 0.5rem;
@@ -4007,7 +4034,41 @@ audio {
     }
 }
 
+.auth-status-main {
+    max-width: 560px;
+    margin: 4rem auto;
+    padding: 0 1.5rem;
+}
+
 /* ---------- Framework error UI ---------- */
+#components-reconnect-modal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    place-items: center;
+    background: rgba(6, 6, 8, 0.8);
+    padding: 1rem;
+    text-align: center;
+}
+
+#components-reconnect-modal:is(.components-reconnect-show, .components-reconnect-retrying,
+    .components-reconnect-failed, .components-reconnect-rejected, .components-reconnect-paused,
+    .components-reconnect-resume-failed) {
+    display: grid;
+}
+
+:where(#components-reconnect-modal) p {
+    display: none;
+    margin: 0 0 1rem;
+}
+
+:is(.components-reconnect-show, .components-reconnect-retrying) .reconnect-pending,
+.components-reconnect-paused .reconnect-paused,
+:is(.components-reconnect-failed, .components-reconnect-rejected, .components-reconnect-resume-failed) .reconnect-failed {
+    display: block;
+}
+
 #blazor-error-ui {
     position: fixed;
     right: 0;
@@ -4730,6 +4791,11 @@ audio {
     border-radius: 2px;
     overflow: hidden;
     background: rgba(255, 255, 255, 0.08);
+}
+
+.jobs-meter {
+    display: block;
+    fill: var(--ink-bright);
 }
 
 .jobs-pill-bar {

@@ -5,6 +5,7 @@ using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 
@@ -141,7 +142,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         _apiOptions.RequireApiKey();
 
         var idList = ids
-            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Where(YoutubeIds.IsValidVideoId)
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
@@ -173,7 +174,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         var credential = GoogleCredential.FromAccessToken(accessToken);
         var clampedMaxResults = ClampMaxResults(maxResults);
         var targetMusicCount = Math.Min(MinLikedTracksPerCall, clampedMaxResults);
-        var musicVideos = new List<Video>();
+        var musicTracks = new List<YoutubeTrack>();
         var token = pageToken;
         var pages = 0;
 
@@ -198,15 +199,15 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
                 throw;
             }
 
-            musicVideos.AddRange((response.Items ?? Enumerable.Empty<Video>())
-                .Where(video => string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal)));
+            musicTracks.AddRange(ToTracks(response.Items?.Where(video =>
+                string.Equals(video.Snippet?.CategoryId, MusicCategoryId, StringComparison.Ordinal))));
 
             var nextToken = string.IsNullOrWhiteSpace(response.NextPageToken) ? null : response.NextPageToken;
             token = string.Equals(nextToken, token, StringComparison.Ordinal) ? null : nextToken;
         }
-        while (musicVideos.Count < targetMusicCount && token is not null && ++pages < MaxLikedPagesPerCall);
+        while (musicTracks.Count < targetMusicCount && token is not null && ++pages < MaxLikedPagesPerCall);
 
-        return (ToTracks(musicVideos), token);
+        return (musicTracks, token);
     }
 
     internal static bool TryGetUploadsPlaylistId(string channelId, out string uploadsPlaylistId)
@@ -264,7 +265,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
         var videoIds = (response.Items ?? Enumerable.Empty<PlaylistItem>())
             .Select(static item => item.ContentDetails?.VideoId)
-            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Where(YoutubeIds.IsValidVideoId)
             .Cast<string>()
             .Distinct(StringComparer.Ordinal)
             .ToList();
@@ -313,15 +314,14 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
     private static int ClampMaxResults(int maxResults) => Math.Clamp(maxResults, 1, 50);
 
-    private static List<YoutubeTrack> ToTracks(IEnumerable<Video>? videos) =>
+    private static IEnumerable<YoutubeTrack> ToTracks(IEnumerable<Video>? videos) =>
         (videos ?? Enumerable.Empty<Video>())
-            .Where(video => !string.IsNullOrWhiteSpace(video.Id))
-            .Select(ToTrack)
-            .ToList();
+            .Where(video => YoutubeIds.IsValidVideoId(video.Id))
+            .Select(ToTrack);
 
     private static List<YoutubeTrack> ToTracks(IEnumerable<SearchResult>? results) =>
         (results ?? Enumerable.Empty<SearchResult>())
-            .Where(result => !string.IsNullOrWhiteSpace(result.Id?.VideoId))
+            .Where(result => YoutubeIds.IsValidVideoId(result.Id?.VideoId))
             .Select(ToTrack)
             .ToList();
 

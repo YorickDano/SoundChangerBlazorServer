@@ -19,7 +19,7 @@
                 <div class="jobs-progress-track" aria-hidden="true">
                     @if (job.Status == AudioJobStatus.Running && job.Percent is { } pct)
                     {
-                        <div class="jobs-progress-fill" style="width: @Format.ProgressWidth(pct);"></div>
+                        <svg class="jobs-meter" width="100%" height="100%"><rect width="@Format.ProgressWidth(pct)" height="100%" /></svg>
                     }
                     else
                     {

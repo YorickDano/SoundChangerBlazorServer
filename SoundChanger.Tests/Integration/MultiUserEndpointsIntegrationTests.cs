@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Authentication.Google;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -14,7 +13,6 @@ using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Hosting;
 using SoundChanger.Tests.Testing.Http;
-using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.OAuth;
@@ -490,6 +488,10 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
 
         using var denied = await client.GetAsync("/health", ct);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.True(denied.Headers.Contains("Content-Security-Policy"));
+        Assert.Equal("DENY", Assert.Single(denied.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal("nosniff", Assert.Single(denied.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal("same-origin", Assert.Single(denied.Headers.GetValues("Cross-Origin-Opener-Policy")));
 
         using var forwardedAllowed = new HttpRequestMessage(HttpMethod.Get, "/health");
         forwardedAllowed.Headers.Add("X-Forwarded-For", "198.51.100.42");
@@ -557,8 +559,10 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         }
     }
 
-    [Fact]
-    public async Task ProductionMode_UsesHostPrefixAndSecureFlagOnGuestCookie()
+    [Theory]
+    [InlineData("http://localhost/")]
+    [InlineData("https://localhost/")]
+    public async Task ProductionMode_UsesHostPrefixAndSecureFlagOnGuestCookie(string url)
     {
         await using var factory = new SoundChangerWebAppFactory(options =>
         {
@@ -567,23 +571,28 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         });
 
         using var client = factory.CreateNoRedirectClient(handleCookies: false);
-        using var home = await client.GetAsync("/", TestContext.Current.CancellationToken);
+        using var home = await client.GetAsync(url, TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.OK, home.StatusCode);
         var setCookies = home.Headers.GetValues("Set-Cookie").ToArray();
         var guestCookie = Assert.Single(setCookies, c => c.StartsWith($"{AuthConstants.HostPrefix}{AuthConstants.GuestWorkspaceCookieName}=", StringComparison.Ordinal));
         Assert.Contains("Secure", guestCookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("HttpOnly", guestCookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(setCookies, c => c.StartsWith($"{AuthConstants.AntiforgeryCookieName}=", StringComparison.Ordinal));
-        Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.HostPrefix}{AuthConstants.AntiforgeryCookieName}=", StringComparison.Ordinal));
+        Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.AntiforgeryCookieName}=", StringComparison.Ordinal));
+        var antiforgery = Assert.Single(setCookies, c => c.StartsWith("__Host-sc_af=", StringComparison.Ordinal));
+        Assert.Contains("Secure", antiforgery, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("path=/", antiforgery, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("domain=", antiforgery, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public async Task WebSocketOriginGuard_BlocksCrossOrigin_AndAllowsNormalizedConfiguredAndSameOrigin()
+    [Theory]
+    [InlineData("https://extra.example:443")]
+    [InlineData("https://extra.example:443/")]
+    public async Task WebSocketOriginGuard_BlocksCrossOrigin_AndAllowsNormalizedConfiguredAndSameOrigin(string allowedOrigin)
     {
         await using var factory = new SoundChangerWebAppFactory(options =>
         {
-            options.Configuration["WebSockets:AllowedOrigins:0"] = "https://extra.example:443";
+            options.Configuration["WebSockets:AllowedOrigins:0"] = allowedOrigin;
         });
 
         var ct = TestContext.Current.CancellationToken;
@@ -607,36 +616,6 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         sameOriginClient.ConfigureRequest = req => req.Headers.Origin = "http://localhost";
         using var sameOriginSocket = await sameOriginClient.ConnectAsync(wsUri, ct);
         Assert.NotNull(sameOriginSocket);
-    }
-
-    [Theory]
-    [InlineData("http", "localhost", 5000, "http://localhost:5000", true)]
-    [InlineData("https", "example.com", null, "https://example.com", true)]
-    [InlineData("https", "example.com", 443, "https://example.com", true)]
-    [InlineData("https", "example.com", null, "https://evil.example", false)]
-    [InlineData("https", "example.com", null, "http://example.com", false)]
-    [InlineData("https", "example.com", null, "", false)]
-    [InlineData("https", "example.com", null, "not-a-uri", false)]
-    public void IsAllowedWebSocketOrigin_EnforcesSameOrigin(
-        string scheme,
-        string host,
-        int? port,
-        string origin,
-        bool expected)
-    {
-        var context = new DefaultHttpContext();
-        context.Request.Scheme = scheme;
-        context.Request.Host = port.HasValue ? new HostString(host, port.Value) : new HostString(host);
-        if (!string.IsNullOrEmpty(origin))
-        {
-            context.Request.Headers.Origin = origin;
-        }
-
-        var actual = WebApplicationExtensions.IsAllowedWebSocketOrigin(
-            context.Request,
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-
-        Assert.Equal(expected, actual);
     }
 
     [Fact]

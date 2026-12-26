@@ -39,10 +39,8 @@ public class FormatTests
     }
 
     [Fact]
-    public void FormatsSliderPercentDurationClockSizeAndYoutubeMetadata()
+    public void FormatsDurationClockSizeAndYoutubeMetadata()
     {
-        Assert.Equal("50%", Format.SliderPercent(1.5, 1.0, 2.0));
-        Assert.Equal("0%", Format.SliderPercent(1.5, 2.0, 2.0));
         Assert.Equal("—", Format.Duration(TimeSpan.Zero));
         Assert.Equal(string.Empty, Format.Duration(null, string.Empty));
         Assert.Equal("0:00", Format.Duration(TimeSpan.Zero, "0:00"));

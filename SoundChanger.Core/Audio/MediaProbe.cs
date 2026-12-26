@@ -181,7 +181,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            CoreDiagnostics.Warn($"MediaProbe could not read audio metadata ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.Message}", ex);
+            CoreDiagnostics.Warn($"MediaProbe could not read audio metadata ({LogRedaction.Summarize(Path.GetFileName(path))}): {DescribeProbeFailure(ex)}");
             return null;
         }
     }
@@ -253,7 +253,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            CoreDiagnostics.Warn($"MediaProbe rejected upload ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.Message}", ex);
+            CoreDiagnostics.Warn($"MediaProbe rejected upload ({LogRedaction.Summarize(Path.GetFileName(path))}): {DescribeProbeFailure(ex)}");
             throw UserFacingException.UnreadableAudio();
         }
 
@@ -330,7 +330,9 @@ public static class MediaProbe
 
             if (process.ExitCode != 0)
             {
-                CoreDiagnostics.Warn($"MediaProbe MP3 verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, exit {process.ExitCode}): {stderr}");
+                CoreDiagnostics.Warn(
+                    $"MediaProbe MP3 verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, " +
+                    $"exit {process.ExitCode}, stderr: {LogRedaction.Summarize(stderr)})");
                 throw UserFacingException.UnreadableAudio();
             }
         }
@@ -371,7 +373,7 @@ public static class MediaProbe
 
         if (!File.Exists(path))
         {
-            throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
+            throw new FileNotFoundException("Audio file was not found.");
         }
     }
 
@@ -467,15 +469,18 @@ public static class MediaProbe
 
         if (process.ExitCode != 0)
         {
-            var sanitizedStderr = stderr
-                .Replace(path, LogRedaction.Summarize(Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase)
-                .Trim();
-            throw new InvalidOperationException(
-                $"ffprobe exited with code {process.ExitCode}: {sanitizedStderr}");
+            throw new ProbeExitException(process.ExitCode, stderr);
         }
 
         return ParseProbeOutput(stdout);
     }
+
+    private sealed class ProbeExitException(int exitCode, string stderr)
+        : InvalidOperationException($"ffprobe exited with code {exitCode} (stderr: {LogRedaction.Summarize(stderr)})");
+
+    // Launch and parsing exceptions can include executable paths or untrusted metadata.
+    private static string DescribeProbeFailure(Exception error) =>
+        error is ProbeExitException ? error.Message : error.GetType().Name;
 
     internal static ProbeResult ParseProbeOutput(string json)
     {

@@ -14,17 +14,6 @@ public static class Format
     public static string Number(double value) =>
         value.ToString("0.##", CultureInfo.InvariantCulture);
 
-    public static string SliderPercent(double value, double min, double max)
-    {
-        if (max <= min)
-        {
-            return "0%";
-        }
-
-        var percent = Math.Clamp((value - min) / (max - min) * 100, 0, 100);
-        return $"{percent.ToString("0.#", CultureInfo.InvariantCulture)}%";
-    }
-
     /// <summary>
     /// Formats a track duration uniformly as <c>M:SS</c> or <c>H:MM:SS</c>, returning
     /// <paramref name="empty"/> when null or non-positive.

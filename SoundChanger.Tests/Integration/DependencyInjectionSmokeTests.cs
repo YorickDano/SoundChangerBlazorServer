@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using SoundChanger.Tests.Testing.Hosting;
 using NSubstitute;
@@ -33,6 +34,23 @@ namespace SoundChanger.Tests.Integration;
 [TestCategory(TestCategory.Integration)]
 public class DependencyInjectionSmokeTests
 {
+    [Theory]
+    [InlineData("not-an-origin")]
+    [InlineData("ws://app.example")]
+    [InlineData("https://app.example/private")]
+    [InlineData("https://app.example/private/..")]
+    [InlineData("https://app.example/%2e")]
+    [InlineData(@"https://app.example\private\..")]
+    [InlineData("https://user@app.example")]
+    [InlineData("https://app.example?query")]
+    public void InvalidWebSocketAllowedOrigin_FailsOnStart(string origin)
+    {
+        using var factory = new SoundChangerWebAppFactory(o =>
+            o.Configuration["WebSockets:AllowedOrigins:0"] = origin);
+        var error = Assert.Throws<OptionsValidationException>(() => _ = factory.Services);
+        Assert.Contains("WebSockets:AllowedOrigins:0", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void OpenSignIn_InProduction_LogsWarning()
     {

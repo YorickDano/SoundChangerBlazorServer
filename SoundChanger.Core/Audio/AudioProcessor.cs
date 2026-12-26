@@ -1,4 +1,5 @@
 using FFMpegCore;
+using FFMpegCore.Exceptions;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SoundChanger.Core.Jobs;
@@ -91,7 +92,7 @@ public static class AudioProcessor
 
         if (!File.Exists(inputPath))
         {
-            throw new FileNotFoundException($"Audio file '{inputPath}' was not found.", inputPath);
+            throw new FileNotFoundException("Audio file was not found.");
         }
 
         var processingOptions = options ?? default;
@@ -357,15 +358,27 @@ public static class AudioProcessor
             processor = processor.NotifyOnProgress(onProgress);
         }
 
-        var encoded = await processor
-            .ProcessAsynchronously()
-            .ConfigureAwait(false);
-
-        if (!encoded.Success)
+        try
+        {
+            var encoded = await processor.ProcessAsynchronously().ConfigureAwait(false);
+            if (!encoded.Success)
+            {
+                throw EncodingFailure(encoded);
+            }
+        }
+        catch (FFMpegProcessException ex)
+        {
+            // The original exception embeds raw stderr. Keep only the exit code and digest.
+            throw EncodingFailure(ex.Result);
+        }
+        catch (FFMpegException)
         {
             throw new InvalidOperationException("FFmpeg could not encode MP3.");
         }
     }
+
+    private static InvalidOperationException EncodingFailure(FFMpegResult result) =>
+        new($"FFmpeg failed (exit {result.ExitCode}, stderr: {LogRedaction.Summarize(string.Join('\n', result.StandardError))})");
 
     internal static Action<TimeSpan>? CreateProgressCallback(
         IProgress<AudioJobProgress>? progress,

@@ -26,6 +26,9 @@ public static class AuthConstants
     public static string GetGuestWorkspaceCookieName(bool isDevelopment) =>
         isDevelopment ? GuestWorkspaceCookieName : HostPrefix + GuestWorkspaceCookieName;
 
+    public static string GetAntiforgeryCookieName(bool isDevelopment) =>
+        isDevelopment ? AntiforgeryCookieName : HostPrefix + AntiforgeryCookieName;
+
     public static string GetAuthCookieName(bool isDevelopment) =>
         isDevelopment ? AuthCookieName : HostPrefix + AuthCookieName;
 

@@ -73,7 +73,7 @@ public sealed class WaveformPeaksService : IDisposable
         var fileInfo = new FileInfo(normalizedPath);
         if (!fileInfo.Exists)
         {
-            throw new FileNotFoundException($"Audio file '{normalizedPath}' was not found.", normalizedPath);
+            throw new FileNotFoundException("Audio file was not found.");
         }
 
         var key = new PeakCacheKey(

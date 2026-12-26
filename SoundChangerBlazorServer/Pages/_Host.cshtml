@@ -23,6 +23,14 @@
 <body>
     <component type="typeof(App)" render-mode="Server" param-AntiforgeryToken="antiforgeryToken" />
 
+    <div id="components-reconnect-modal" role="status" aria-live="polite">
+        <div class="panel">
+            <p class="reconnect-pending">Connection lost. Reconnecting…</p>
+            <p class="reconnect-paused">Your session is paused.</p>
+            <p class="reconnect-failed">Unable to reconnect. Reload to start a new session.</p>
+            <button type="button" class="btn btn-primary" id="reconnect-reload">Reload</button>
+        </div>
+    </div>
     <div id="blazor-error-ui">
         <environment include="Staging,Production">
             An error has occurred. This application may no longer respond until reloaded.

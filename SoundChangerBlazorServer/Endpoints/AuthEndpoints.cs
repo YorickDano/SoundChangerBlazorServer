@@ -179,7 +179,7 @@ public static class AuthEndpoints
                 <link rel="stylesheet" href="/css/main.css" />
             </head>
             <body>
-                <main class="app-main" style="max-width: 560px; margin: 4rem auto; padding: 0 1.5rem;">
+                <main class="app-main auth-status-main">
                     <section class="panel empty-state">
                         <h1>{{WebUtility.HtmlEncode(heading)}}</h1>
                         <p>{{WebUtility.HtmlEncode(message)}}</p>{{actionMarkup}}

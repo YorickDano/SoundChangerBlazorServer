@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
+using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -668,5 +669,40 @@ public class MediaProbeTests
         }
 
         await stream.WriteAsync(mp3Bytes.AsMemory(audioOffset), cancellationToken);
+    }
+}
+
+[CollectionDefinition(DisableParallelization = true)]
+public class DiagnosticsCollection;
+
+[Collection(typeof(DiagnosticsCollection))]
+[TestCategory(TestCategory.AudioDsp)]
+public class MediaProbeDiagnosticTests
+{
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task InspectUpload_CorruptFile_WarningHasNoDirectory()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var path = dir.WriteText("private-recording.upload", "corrupt file");
+        var warnings = new List<(string Message, Exception? Error)>();
+        CoreDiagnostics.Configure((message, error) => warnings.Add((message, error)));
+        try
+        {
+            await Assert.ThrowsAsync<UserFacingException>(() =>
+                MediaProbe.InspectUploadAsync(path, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            CoreDiagnostics.Configure(null);
+        }
+
+        var warning = Assert.Single(warnings);
+        Assert.Null(warning.Error);
+        Assert.Contains("rejected upload", warning.Message, StringComparison.Ordinal);
+        Assert.Matches(@"ffprobe exited with code \d+ \(stderr: len=\d+,sha256=[0-9a-f]{8}\)$", warning.Message);
+        Assert.DoesNotContain(dir.RootPath, warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-recording.upload", warning.Message, StringComparison.Ordinal);
     }
 }

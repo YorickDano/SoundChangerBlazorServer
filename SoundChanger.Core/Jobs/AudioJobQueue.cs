@@ -334,8 +334,7 @@ public sealed class AudioJobQueue : IDisposable
         {
             store.ResetPumpScheduled(dispatch.Lane);
             CoreDiagnostics.Warn(
-                $"AudioJobQueue lane pump ({dispatch.Lane}) failed unexpectedly: {ex.Message}",
-                ex);
+                $"AudioJobQueue lane pump ({dispatch.Lane}) failed unexpectedly: {ex.GetType().Name}");
         }
         finally
         {
@@ -389,9 +388,9 @@ public sealed class AudioJobQueue : IDisposable
         {
             store.CompleteEntry(entry, AudioJobStatus.Cancelled);
         }
-        catch (UserFacingException ex)
+        catch (UserFacingException userFacing)
         {
-            store.CompleteEntry(entry, AudioJobStatus.Failed, errorMessage: ex.Message);
+            store.CompleteEntry(entry, AudioJobStatus.Failed, errorMessage: userFacing.Message);
         }
         catch (Exception ex)
         {

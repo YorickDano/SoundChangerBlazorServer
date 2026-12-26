@@ -21,7 +21,7 @@ internal static class SafeEvents
             }
             catch (Exception ex)
             {
-                (onError ?? CoreDiagnostics.Warn)($"{eventName} subscriber threw: {ex.Message}", ex);
+                (onError ?? CoreDiagnostics.Warn)($"{eventName} subscriber threw: {ex.GetType().Name}", null);
             }
         }
     }
@@ -41,7 +41,7 @@ internal static class SafeEvents
             }
             catch (Exception ex)
             {
-                (onError ?? CoreDiagnostics.Warn)($"{eventName} subscriber threw: {ex.Message}", ex);
+                (onError ?? CoreDiagnostics.Warn)($"{eventName} subscriber threw: {ex.GetType().Name}", null);
             }
         }
     }

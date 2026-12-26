@@ -5,7 +5,12 @@ using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
-internal sealed record YtDlpResult(int ExitCode, string StandardOutput, string StandardError);
+internal sealed class YtDlpResult(int exitCode, string standardOutput, string standardError)
+{
+    public int ExitCode { get; } = exitCode;
+    public string StandardOutput { get; } = standardOutput;
+    public string ErrorSummary { get; } = LogRedaction.Summarize(standardError);
+}
 
 internal sealed class YtDlpRunner(string ytDlpPath, ILogger logger)
 {

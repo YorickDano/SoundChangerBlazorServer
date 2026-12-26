@@ -566,9 +566,8 @@ public sealed class CutterViewModel : PageViewModel
             catch (Exception ex)
             {
                 Logger.LogWarning(
-                    ex,
-                    "Could not read duration of audio file ({FileSummary}) for cutter.",
-                    LogRedaction.Summarize(result.FileName));
+                    "Could not read duration of audio file ({FileSummary}) for cutter: {Reason}",
+                    LogRedaction.Summarize(result.FileName), LogRedaction.DescribeException(ex, result.FullPath));
                 return null;
             }
         }

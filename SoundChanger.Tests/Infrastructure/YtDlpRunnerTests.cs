@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -9,6 +10,16 @@ namespace SoundChanger.Tests.Infrastructure;
 [TestCategory(TestCategory.Unit)]
 public class YtDlpRunnerTests
 {
+    [Fact]
+    public void FailureSummary_DoesNotExposeConfiguredToolPathOrStderr()
+    {
+        const string stderr = "WARNING: --ffmpeg-location /private/tools/ffmpeg does not exist\n";
+        var result = new YtDlpResult(1, "", stderr);
+
+        Assert.Equal(LogRedaction.Summarize(stderr), result.ErrorSummary);
+        Assert.DoesNotContain("/private", result.ErrorSummary, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Cancel_KillsProcessAndChildren()
     {
@@ -82,7 +93,7 @@ public class YtDlpRunnerTests
     }
 
     [Fact]
-    public async Task NonZeroExit_ReturnsExitCodeAndStderr()
+    public async Task NonZeroExit_ReturnsExitCodeAndStderrSummary()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux /bin/sh.");
 
@@ -100,7 +111,7 @@ public class YtDlpRunnerTests
         var result = await runner.RunAsync([], dir.RootPath, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Contains("ERROR: boom", result.StandardError, StringComparison.Ordinal);
+        Assert.Equal(LogRedaction.Summarize("ERROR: boom\n"), result.ErrorSummary);
     }
 
     [Fact]

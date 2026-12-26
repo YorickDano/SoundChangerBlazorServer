@@ -276,7 +276,7 @@ public sealed class PlayerDockState
         catch (Exception ex)
         {
             var message = UiErrorFormatting.WithCorrelationId("Could not prepare the MP3 download.", out var correlationId);
-            _logger.LogWarning(ex, "Dock MP3 download failed (ref: {CorrelationId}).", correlationId);
+            _logger.LogWarning("Dock MP3 download failed ({FailureType}, ref: {CorrelationId}).", ex.GetType().Name, correlationId);
             SetError(message);
             return null;
         }

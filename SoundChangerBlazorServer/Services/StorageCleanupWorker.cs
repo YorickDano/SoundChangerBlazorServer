@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Services;
@@ -121,7 +122,8 @@ public sealed class StorageCleanupWorker : BackgroundService
                             ex);
                     }
 
-                    _logger.LogWarning(ex, "Could not remove detached audio directory '{DirectoryPath}'.", subdirectory.FullName);
+                    _logger.LogWarning("Could not remove detached audio directory ({DirectorySummary}, {FailureType}).",
+                        LogRedaction.Summarize(subdirectory.Name), ex.GetType().Name);
                 }
             }
         }, cancellationToken);
@@ -160,7 +162,7 @@ public sealed class StorageCleanupWorker : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Inactive workspace cleanup pass failed.");
+            _logger.LogWarning("Inactive workspace cleanup pass failed ({FailureType}).", ex.GetType().Name);
         }
 
         try
@@ -175,7 +177,7 @@ public sealed class StorageCleanupWorker : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Unused audio file cleanup pass failed.");
+            _logger.LogWarning("Unused audio file cleanup pass failed ({FailureType}).", ex.GetType().Name);
         }
 
         if (inactiveWorkspaces > 0 || orphanedDirectories > 0 || unusedFiles.FilesRemoved > 0)

@@ -30,6 +30,12 @@ public sealed class ContainerHealthAndStaticAssetsTests(SoundChangerDockerFixtur
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
             HttpCookieAssertions.AssertHttpOnlyCookie(response, HttpCookieAssertions.WorkspaceCookieName);
+            Assert.False(response.Headers.Contains("Server"));
+            Assert.Equal("same-origin", Assert.Single(response.Headers.GetValues("Cross-Origin-Opener-Policy")));
+            Assert.Equal("same-origin", Assert.Single(response.Headers.GetValues("Cross-Origin-Resource-Policy")));
+            var policy = Assert.Single(response.Headers.GetValues("Content-Security-Policy"));
+            Assert.Contains("connect-src 'self';", policy, StringComparison.Ordinal);
+            Assert.DoesNotContain("unsafe-inline", policy, StringComparison.Ordinal);
 
             var html = await response.Content.ReadAsStringAsync(ct);
             Assert.Contains("blazor.server.js", html, StringComparison.OrdinalIgnoreCase);
