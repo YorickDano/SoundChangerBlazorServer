@@ -41,7 +41,7 @@ RUN set -eux; \
     ln -s "${exe}" /opt/yt-dlp/yt-dlp
 
 # Stage 3: Pinned multi-arch Deno JS runtime (required by yt-dlp for YouTube JS challenges)
-FROM denoland/deno:bin-2.9.9@sha256:74bca2de49326b26819757c96ba4f88a1dc38e4e63e02793a34891a5f5e704b9 AS deno
+FROM denoland/deno:bin-2.9.10@sha256:dcadea25f8b10026c9242f00d966e51563ef3adaee5d25cc9d2ae416835980c6 AS deno
 
 # Stage 4: Minimal non-root runtime
 FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:5cc5fe85eb117efd296c76547c44d24ff2aea1e90000a881f0a1c15748efda60 AS final
