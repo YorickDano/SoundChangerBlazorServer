@@ -7,6 +7,7 @@ using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.ViewModels;
@@ -566,5 +567,203 @@ public class StudioViewModelTests
         Assert.Null(vm.YoutubeSearchError);
         Assert.Null(vm.OperationError);
         Assert.Equal(0, harness.Downloader.SearchCalls);
+    }
+
+    [Fact]
+    public void ApplyPreset_UpdatesEffectsPreservesFormatAndHighlightsActivePreset()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+        vm.OutputFormat = AudioOutputFormat.Wav;
+        vm.Mp3BitrateKbps = 320;
+
+        vm.ApplyPreset(BuiltInAudioPresets.Nightcore);
+
+        Assert.Equal(1.25, vm.Settings.Tempo);
+        Assert.Equal(1.25, vm.Settings.Pitch);
+        Assert.Equal(0.0, vm.Settings.BassGainDb);
+        Assert.Equal(AudioOutputFormat.Wav, vm.Settings.OutputFormat);
+        Assert.Equal(320, vm.Settings.Mp3BitrateKbps);
+        Assert.True(vm.IsPresetActive(BuiltInAudioPresets.Nightcore));
+        Assert.False(vm.IsPresetActive(BuiltInAudioPresets.BassBoosted));
+
+        vm.ApplyPreset(BuiltInAudioPresets.BassBoosted);
+        Assert.Equal(1.0, vm.Settings.Tempo);
+        Assert.Equal(1.0, vm.Settings.Pitch);
+        Assert.Equal(6.0, vm.Settings.BassGainDb);
+        Assert.True(vm.IsPresetActive(BuiltInAudioPresets.BassBoosted));
+    }
+
+    [Fact]
+    public void PitchSemitoneMode_ConvertsSemitonesToRatioAndFlagsBelowRangePitch()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+
+        Assert.Equal(PitchDisplayMode.Ratio, vm.PitchMode);
+        Assert.False(vm.IsSemitonePitchMode);
+
+        vm.SetPitchMode(PitchDisplayMode.Semitones);
+        Assert.True(vm.IsSemitonePitchMode);
+
+        vm.SetPitchSemitones(7);
+        Assert.Equal(1.4983, vm.Settings.Pitch);
+        Assert.Equal(7, vm.PitchSemitoneSliderValue);
+        Assert.True(vm.IsPitchSnappedToSemitone);
+        Assert.False(vm.ShowPitchBelowSemitoneRangeHint);
+
+        // Non-integer preset pitch (Nightcore 1.25x = +3.86 st) is marked unsnapped until adjusted.
+        vm.ApplyPreset(BuiltInAudioPresets.Nightcore);
+        Assert.Equal(4, vm.PitchSemitoneSliderValue);
+        Assert.False(vm.IsPitchSnappedToSemitone);
+
+        // Slightly below 1.0x rounds cleanly to integer 0 (never "-0").
+        vm.SetPitch(0.99);
+        Assert.Equal(0, vm.PitchSemitoneSliderValue);
+        Assert.Equal("0", vm.PitchSemitoneSliderValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        vm.SetPitchSemitones(-12);
+        Assert.Equal(0.5, vm.Settings.Pitch);
+        Assert.True(vm.IsPitchSnappedToSemitone);
+
+        vm.SetPitch(0.2);
+        Assert.True(vm.ShowPitchBelowSemitoneRangeHint);
+        Assert.False(vm.IsPitchSnappedToSemitone);
+
+        vm.SetPitchMode(PitchDisplayMode.Ratio);
+        Assert.False(vm.ShowPitchBelowSemitoneRangeHint);
+    }
+
+    [Fact]
+    public async Task GuestPresets_LoadSanitizedFromLocalStorage_SaveAndDeleteAtomically()
+    {
+        using var harness = new StudioTestHarness();
+        var storedPayload = new List<StudioPresetService.GuestPresetDto>
+        {
+            new("../bad", "  Chill   Vibe ", 0.85, 0.9439, 1.0, 3.5, 1.0),
+            new("dup", "chill vibe", 1.2, 1.2, 1.0, 0.0, 1.0),
+            new("empty", "   ", 1.0, 1.0, 1.0, 0.0, 1.0)
+        };
+        var upsertCalls = 0;
+        var removeCalls = 0;
+
+        harness.JsRuntime.OnInvoke = (id, args) =>
+        {
+            if (id == "soundChanger.presets.load")
+            {
+                return storedPayload;
+            }
+
+            if (id == "soundChanger.presets.upsert")
+            {
+                upsertCalls++;
+                var incoming = (StudioPresetService.GuestPresetDto)args![0]!;
+                var next = new List<StudioPresetService.GuestPresetDto> { incoming };
+                next.AddRange(storedPayload);
+                storedPayload = next;
+                return new StudioPresetService.GuestPresetMutationResult("ok", storedPayload);
+            }
+
+            if (id == "soundChanger.presets.remove")
+            {
+                removeCalls++;
+                var removeId = (string)args![0]!;
+                storedPayload = storedPayload.Where(p => p.Id != removeId).ToList();
+                return new StudioPresetService.GuestPresetMutationResult("ok", storedPayload);
+            }
+
+            return null;
+        };
+
+        var vm = harness.ViewModel;
+        Assert.False(vm.IsPresetStorageSynced);
+        Assert.True(await vm.LoadUserPresetsAsync());
+
+        var loaded = Assert.Single(vm.UserPresets);
+        Assert.Equal("Chill Vibe", loaded.Name);
+        Assert.Equal(3.5, loaded.BassGainDb);
+
+        vm.SetTempo(1.15);
+        vm.SetPitchSemitones(2);
+        vm.OpenSavePresetForm();
+        vm.NewPresetName = "My Bright";
+        await vm.SaveCurrentPresetAsync();
+
+        Assert.Null(vm.PresetError);
+        Assert.False(vm.IsPresetSaveFormOpen);
+        Assert.Equal(2, vm.UserPresets.Count);
+        Assert.Equal("My Bright", vm.UserPresets[0].Name);
+        Assert.Equal(1, upsertCalls);
+        Assert.Equal(0, harness.PresetStore.SaveCalls);
+
+        await vm.DeleteUserPresetAsync(vm.UserPresets[0].Id);
+        Assert.Single(vm.UserPresets);
+        Assert.Equal(1, removeCalls);
+    }
+
+    [Fact]
+    public async Task GuestPresets_TransientLoadFailureRetries_AndStorageErrorsSurfaceInline()
+    {
+        using var harness = new StudioTestHarness();
+        var loadAttempts = 0;
+        harness.JsRuntime.OnInvoke = (id, _) => id switch
+        {
+            "soundChanger.presets.load" => ++loadAttempts == 1
+                ? null
+                : new List<StudioPresetService.GuestPresetDto> { new("id-1", "Recovered", 1.1, 1.0, 1.0, 2.0, 1.0) },
+            "soundChanger.presets.upsert" => new StudioPresetService.GuestPresetMutationResult("limit", null),
+            _ => null
+        };
+        var vm = harness.ViewModel;
+
+        // First load fails transiently -> should not lock out retry.
+        Assert.False(await vm.LoadUserPresetsAsync());
+        Assert.Empty(vm.UserPresets);
+
+        // Retry succeeds.
+        Assert.True(await vm.LoadUserPresetsAsync());
+        Assert.Single(vm.UserPresets);
+
+        // Limit error surfaces inline without mutating list or closing the form.
+        vm.OpenSavePresetForm();
+        vm.NewPresetName = "Over Cap";
+        await vm.SaveCurrentPresetAsync();
+
+        Assert.Equal(AudioPreset.MaxPresetsReachedMessage, vm.PresetError);
+        Assert.Single(vm.UserPresets);
+        Assert.True(vm.IsPresetSaveFormOpen);
+    }
+
+    [Fact]
+    public async Task AuthenticatedPresets_UsePresetStoreInsteadOfLocalStorage()
+    {
+        using var harness = new StudioTestHarness()
+            .WithUser(FakeUserContext.Authenticated(userId: "google:preset-user"));
+        var vm = harness.ViewModel;
+
+        Assert.True(vm.IsPresetStorageSynced);
+
+        vm.OpenSavePresetForm();
+        vm.NewPresetName = "   ";
+        await vm.SaveCurrentPresetAsync();
+        Assert.NotNull(vm.PresetError);
+
+        vm.NewPresetName = "Club Bass";
+        Assert.Null(vm.PresetError);
+        vm.SetBassGainDb(7.5);
+        await vm.SaveCurrentPresetAsync();
+
+        Assert.Null(vm.PresetError);
+        Assert.Single(vm.UserPresets);
+        Assert.Equal(1, harness.PresetStore.SaveCalls);
+        #pragma warning disable BL0016
+        Assert.Equal(0, harness.JsRuntime.CountCalls("soundChanger.presets.upsert"));
+        #pragma warning restore BL0016
+
+        var savedId = vm.UserPresets[0].Id;
+        await vm.DeleteUserPresetAsync(savedId);
+
+        Assert.Empty(vm.UserPresets);
+        Assert.Equal(1, harness.PresetStore.DeleteCalls);
     }
 }

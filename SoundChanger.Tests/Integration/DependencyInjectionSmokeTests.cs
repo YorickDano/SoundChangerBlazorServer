@@ -109,6 +109,8 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<IAuthorizationCodeFlow>());
         Assert.NotNull(sp.GetRequiredService<GoogleAccessTokenProvider>());
         Assert.NotNull(sp.GetRequiredService<IOAuthTokenStore>());
+        Assert.NotNull(sp.GetRequiredService<IAudioPresetStore>());
+        Assert.NotNull(sp.GetRequiredService<StudioPresetService>());
         Assert.NotNull(sp.GetRequiredService<YoutubeConnectionService>());
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<CircuitLimiter>());

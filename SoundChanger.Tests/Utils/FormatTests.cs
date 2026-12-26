@@ -1,3 +1,4 @@
+using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Utils;
 
@@ -15,6 +16,25 @@ public class FormatTests
     public void BassDecibels_FormatsSignedValues(double bassGainDb, string expected)
     {
         Assert.Equal(expected, Format.BassDecibels(bassGainDb));
+    }
+
+    [Theory]
+    [InlineData(0.0, "0 st")]
+    [InlineData(4.0, "+4 st")]
+    [InlineData(-7.0, "-7 st")]
+    [InlineData(3.86, "+3.9 st")]
+    [InlineData(-0.02, "0 st")]
+    public void PitchSemitones_FormatsSignedValues(double semitones, string expected)
+    {
+        Assert.Equal(expected, Format.PitchSemitones(semitones));
+    }
+
+    [Fact]
+    public void PresetSummary_DescribesNonDefaultParameters()
+    {
+        Assert.Equal("Tempo 1.25x · Pitch 1.25x", Format.PresetSummary(BuiltInAudioPresets.Nightcore));
+        Assert.Equal("Bass +6 dB", Format.PresetSummary(BuiltInAudioPresets.BassBoosted));
+        Assert.Equal("Flat (default)", Format.PresetSummary(AudioPreset.Create("flat", "Flat")));
     }
 
     [Fact]

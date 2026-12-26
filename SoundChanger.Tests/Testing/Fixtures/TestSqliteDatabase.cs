@@ -54,6 +54,9 @@ internal sealed class TestSqliteDatabase : IDisposable
     public SqliteSessionCutoffStore CreateSessionCutoffStore() =>
         new(Database);
 
+    public SqliteAudioPresetStore CreateAudioPresetStore(TimeProvider? clock = null) =>
+        new(Database, clock ?? TimeProvider.System);
+
     public async Task ExecuteSqlAsync(string sql, CancellationToken cancellationToken = default)
     {
         var parent = Path.GetDirectoryName(DatabasePath);

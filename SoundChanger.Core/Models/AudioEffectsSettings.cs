@@ -34,7 +34,7 @@ public sealed record AudioEffectsSettings
         new()
         {
             Tempo = ClampFinite(tempo, AudioRanges.MinTempo, AudioRanges.MaxTempo, AudioRanges.DefaultTempo, 2),
-            Pitch = ClampFinite(pitch, AudioRanges.MinPitch, AudioRanges.MaxPitch, AudioRanges.DefaultPitch, 2),
+            Pitch = ClampFinite(pitch, AudioRanges.MinPitch, AudioRanges.MaxPitch, AudioRanges.DefaultPitch, 4),
             Volume = ClampFinite(volume, AudioRanges.MinVolume, AudioRanges.MaxVolume, AudioRanges.DefaultVolume, 2),
             BassGainDb = ClampFinite(bassGainDb, AudioRanges.MinBassGainDb, AudioRanges.MaxBassGainDb, AudioRanges.DefaultBassGainDb, 1),
             Quality = ClampFinite(quality, AudioRanges.MinQuality, AudioRanges.MaxQuality, AudioRanges.DefaultQuality, 2),

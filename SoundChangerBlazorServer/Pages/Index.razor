@@ -318,6 +318,107 @@
                 </div>
             </div>
 
+            <div class="presets-bar" aria-label="Audio presets">
+                <div class="presets-head">
+                    <div class="presets-title-group">
+                        <span class="presets-label">Presets</span>
+                        <span class="presets-storage-hint">
+                            @(ViewModel.IsPresetStorageSynced ? "Synced to account" : "Saved in this browser")
+                        </span>
+                    </div>
+                    @if (!ViewModel.IsPresetSaveFormOpen)
+                    {
+                        <button type="button"
+                                class="btn btn-ghost btn-xs"
+                                disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)"
+                                @onclick="ViewModel.OpenSavePresetForm">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                            </svg>
+                            Save preset
+                        </button>
+                    }
+                </div>
+
+                <div class="presets-chips">
+                    @foreach (var preset in ViewModel.BuiltInPresets)
+                    {
+                        var isActive = ViewModel.IsPresetActive(preset);
+                        <button type="button"
+                                class="preset-chip @(isActive ? "is-active" : string.Empty)"
+                                @key="preset.Id"
+                                aria-pressed="@isActive"
+                                title="@Format.PresetSummary(preset)"
+                                disabled="@ViewModel.IsBusy"
+                                @onclick="() => ViewModel.ApplyPreset(preset)">
+                            @preset.Name
+                        </button>
+                    }
+
+                    @if (ViewModel.UserPresets.Count > 0)
+                    {
+                        <span class="presets-divider" aria-hidden="true"></span>
+                        @foreach (var preset in ViewModel.UserPresets)
+                        {
+                            var presetId = preset.Id;
+                            var isActive = ViewModel.IsPresetActive(preset);
+                            <span class="preset-chip-group @(isActive ? "is-active" : string.Empty)" @key="presetId">
+                                <button type="button"
+                                        class="preset-chip-apply"
+                                        aria-pressed="@isActive"
+                                        title="@Format.PresetSummary(preset)"
+                                        disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)"
+                                        @onclick="() => ViewModel.ApplyPreset(preset)">
+                                    @preset.Name
+                                </button>
+                                <button type="button"
+                                        class="preset-chip-delete"
+                                        aria-label="@($"Delete preset {preset.Name}")"
+                                        title="Delete preset"
+                                        disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)"
+                                        @onclick="() => ViewModel.DeleteUserPresetAsync(presetId)">
+                                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                        <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                                    </svg>
+                                </button>
+                            </span>
+                        }
+                    }
+                </div>
+
+                @if (ViewModel.IsPresetSaveFormOpen)
+                {
+                    <form class="preset-save-form" @onsubmit="ViewModel.SaveCurrentPresetAsync" @onsubmit:preventDefault>
+                        <input id="preset-name-input"
+                               class="input preset-name-input @(!string.IsNullOrWhiteSpace(ViewModel.PresetError) ? "is-invalid" : string.Empty)"
+                               type="text"
+                               maxlength="@AudioPreset.MaxNameLength"
+                               placeholder="Preset name (e.g. Late night)"
+                               aria-label="Preset name"
+                               aria-invalid="@(!string.IsNullOrWhiteSpace(ViewModel.PresetError))"
+                               aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.PresetError) ? "preset-error" : null)"
+                               @bind="ViewModel.NewPresetName"
+                               disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)" />
+                        <button type="submit"
+                                class="btn btn-primary btn-sm"
+                                disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)">
+                            Save
+                        </button>
+                        <button type="button"
+                                class="btn btn-ghost btn-sm"
+                                disabled="@ViewModel.IsPresetBusy"
+                                @onclick="ViewModel.CloseSavePresetForm">
+                            Cancel
+                        </button>
+                    </form>
+                }
+
+                <InlineErrorBanner Id="preset-error"
+                                   Message="@ViewModel.PresetError"
+                                   DismissAriaLabel="Dismiss preset error"
+                                   OnDismiss="ViewModel.DismissPresetError" />
+            </div>
+
             <div class="settings-grid">
                 <div class="control-card">
                     <div class="control-head">
@@ -345,22 +446,75 @@
 
                 <div class="control-card">
                     <div class="control-head">
-                        <label for="pitch">Pitch</label>
-                        <output data-value-for="pitch">@Format.Number(ViewModel.Settings.Pitch)<span>x</span></output>
+                        <div class="control-label-group">
+                            <label for="pitch">Pitch</label>
+                            <div class="unit-toggle" role="group" aria-label="Pitch unit">
+                                <button type="button"
+                                        class="unit-toggle-btn @(!ViewModel.IsSemitonePitchMode ? "is-active" : string.Empty)"
+                                        aria-pressed="@(!ViewModel.IsSemitonePitchMode)"
+                                        title="Ratio multiplier"
+                                        disabled="@ViewModel.IsBusy"
+                                        @onclick="() => ViewModel.SetPitchMode(PitchDisplayMode.Ratio)">
+                                    x
+                                </button>
+                                <button type="button"
+                                        class="unit-toggle-btn @(ViewModel.IsSemitonePitchMode ? "is-active" : string.Empty)"
+                                        aria-pressed="@ViewModel.IsSemitonePitchMode"
+                                        title="Musical semitones"
+                                        disabled="@ViewModel.IsBusy"
+                                        @onclick="() => ViewModel.SetPitchMode(PitchDisplayMode.Semitones)">
+                                    st
+                                </button>
+                            </div>
+                        </div>
+                        @if (ViewModel.IsSemitonePitchMode)
+                        {
+                            <output @key="PitchDisplayMode.Semitones" data-value-for="pitch">@Format.PitchSemitones(ViewModel.PitchSemitones)</output>
+                        }
+                        else
+                        {
+                            <output @key="PitchDisplayMode.Ratio" data-value-for="pitch">@Format.Number(ViewModel.Settings.Pitch)<span>x</span></output>
+                        }
                     </div>
-                    <input id="pitch"
-                           class="range"
-                           type="range"
-                           min="@Format.Number(ViewModel.MinPitch)"
-                           max="@Format.Number(ViewModel.MaxPitch)"
-                           step="0.01"
-                           value="@Format.Number(ViewModel.Settings.Pitch)"
-                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
-                           data-format="x"
-                           data-live-key="pitch"
-                           disabled="@ViewModel.IsBusy"
-                           @onchange="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@(Format.Number(ViewModel.MinPitch))x</span><span>@(Format.Number(ViewModel.MaxPitch))x</span></div>
+                    @if (ViewModel.IsSemitonePitchMode)
+                    {
+                        <input id="pitch"
+                               @key="PitchDisplayMode.Semitones"
+                               class="range"
+                               type="range"
+                               min="@ViewModel.MinPitchSemitones"
+                               max="@ViewModel.MaxPitchSemitones"
+                               step="1"
+                               value="@ViewModel.PitchSemitoneSliderValue"
+                               style="--fill: @Format.SliderPercent(ViewModel.PitchSemitoneSliderValue, ViewModel.MinPitchSemitones, ViewModel.MaxPitchSemitones);"
+                               data-format="st"
+                               data-live-key="pitchSemitones"
+                               data-unsnapped="@(!ViewModel.IsPitchSnappedToSemitone ? "true" : null)"
+                               disabled="@ViewModel.IsBusy"
+                               @onchange="e => ViewModel.SetPitchSemitones(TryParseInvariantDouble(e))" />
+                        <div class="control-scale"><span>@Format.PitchSemitones(ViewModel.MinPitchSemitones)</span><span>0 st</span><span>@Format.PitchSemitones(ViewModel.MaxPitchSemitones)</span></div>
+                    }
+                    else
+                    {
+                        <input id="pitch"
+                               @key="PitchDisplayMode.Ratio"
+                               class="range"
+                               type="range"
+                               min="@Format.Number(ViewModel.MinPitch)"
+                               max="@Format.Number(ViewModel.MaxPitch)"
+                               step="0.01"
+                               value="@Format.Number(ViewModel.Settings.Pitch)"
+                               style="--fill: @Format.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
+                               data-format="x"
+                               data-live-key="pitch"
+                               disabled="@ViewModel.IsBusy"
+                               @onchange="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
+                        <div class="control-scale"><span>@(Format.Number(ViewModel.MinPitch))x</span><span>@(Format.Number(ViewModel.MaxPitch))x</span></div>
+                    }
+                    @if (ViewModel.ShowPitchBelowSemitoneRangeHint)
+                    {
+                        <p class="control-hint">Current pitch (@(Format.Number(ViewModel.Settings.Pitch))x) is below @Format.PitchSemitones(ViewModel.MinPitchSemitones); adjusting snaps to semitones.</p>
+                    }
                     @if (ViewModel.ShowPitchPreviewClampHint)
                     {
                         <p class="control-hint">Live preview clamps at @(Format.Number(ViewModel.MinLivePreviewPitch))x; export uses @(Format.Number(ViewModel.Settings.Pitch))x.</p>
@@ -613,6 +767,11 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender && await ViewModel.LoadUserPresetsAsync() && !_disposed)
+        {
+            StateHasChanged();
+        }
+
         if (ViewModel.ConsumePendingScrollToEditor())
         {
             await JSRuntime.TryInvokeVoidAsync("soundChanger.scrollToElement", "edit-section");

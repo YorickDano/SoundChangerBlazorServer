@@ -5,12 +5,12 @@ using Microsoft.Extensions.Logging;
 namespace SoundChanger.Infrastructure.Persistence;
 
 /// <summary>
-/// Shared SQLite WAL database initializer and schema manager (v7) backing
-/// encrypted Google OAuth tokens and session cutoffs.
+/// Shared SQLite WAL database initializer and schema manager (v8) backing
+/// encrypted Google OAuth tokens, session cutoffs, and user audio presets.
 /// </summary>
 public sealed class SqliteDatabase : IDisposable
 {
-    public const int CurrentSchemaVersion = 7;
+    public const int CurrentSchemaVersion = 8;
 
     private readonly string _databasePath;
     private readonly string _connectionString;
@@ -198,6 +198,23 @@ public sealed class SqliteDatabase : IDisposable
                 UserId       TEXT NOT NULL PRIMARY KEY,
                 NotBeforeUtc TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS UserAudioPresets
+            (
+                UserId       TEXT NOT NULL,
+                Id           TEXT NOT NULL,
+                Name         TEXT NOT NULL,
+                Tempo        REAL NOT NULL,
+                Pitch        REAL NOT NULL,
+                Volume       REAL NOT NULL,
+                BassGainDb   REAL NOT NULL,
+                Quality      REAL NOT NULL,
+                UpdatedAtUtc TEXT NOT NULL,
+                PRIMARY KEY (UserId, Id)
+            );
+
+            CREATE INDEX IF NOT EXISTS IX_UserAudioPresets_UserId_Updated
+                ON UserAudioPresets (UserId, UpdatedAtUtc DESC);
             """, cancellationToken).ConfigureAwait(false);
 
         await ExecuteNonQueryAsync(

@@ -6,7 +6,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 
 - **Guest workspaces + optional Google Sign-In:** Visitors receive an isolated, server-signed HttpOnly cookie workspace (`sc_ws`) for Studio and Cutter with no sign-in required. Signing in with Google (`openid email profile`) moves completed tracks that fit into your account. An active operation in this tab can be cancelled by sign-in, so choose **Wait** to finish it first. Operations in other tabs can finish before transfer. Failed file moves are retried up to five times.
 - **Tenant-isolated audio & media serving:** Audio files, version histories, and cuts live under per-workspace subdirectories (`App_Data/Audio/<workspaceKey>/`) and are served exclusively through `/media/{fileName}` with tenant verification, `Cache-Control: private, no-store`, and HTTP Range (`206`) support.
-- **Ephemeral audio, persistent account state:** Audio is cleared on restart. Guest files expire after 2 h idle or 6 h total. Signed-in files expire after 12 h idle. Storage pressure can remove sessions without open tabs earlier, starting with guests. Guest tabs silent for 30 minutes can also be reclaimed under pressure. DataProtection-encrypted Google OAuth tokens and server-side session revocation cutoffs persist in SQLite (`App_Data/youtube-cache.db`, schema v7); YouTube Music liked tracks live in ViewModel memory only. Signing out revokes the account’s sessions on all devices. Open tabs revalidate every two minutes. Once revocation is detected, the server blocks further actions even if the browser cannot reload.
+- **Ephemeral audio, persistent account state:** Audio is cleared on restart. Guest files expire after 2 h idle or 6 h total. Signed-in files expire after 12 h idle. Storage pressure can remove sessions without open tabs earlier, starting with guests. Guest tabs silent for 30 minutes can also be reclaimed under pressure. DataProtection-encrypted Google OAuth tokens, server-side session revocation cutoffs, and signed-in custom Studio audio presets persist in SQLite (`App_Data/youtube-cache.db`, schema v8); guest presets stay in browser `localStorage`, and YouTube Music liked tracks live in ViewModel memory only. Signing out revokes the account’s sessions on all devices. Open tabs revalidate every two minutes. Once revocation is detected, the server blocks further actions even if the browser cannot reload.
 - **Fair use of shared resources:** Per-workspace disk quotas (guest 500 MB / signed-in 2 GB), maximum track length (30 min) and rendered output length (60 min), a shared audio job queue (bounded concurrent effects/cuts/conversions and YouTube downloads, up to one download and one processing job per workspace, "server busy" when a lane queue is full), and per-caller rate limits for YouTube search, downloads, uploads, and processing (per account for signed-in users, per client IP for guests). Public YouTube search results are cached in a bounded memory cache to protect the Data API quota.
 - **Hardened YouTube OAuth:** YouTube Music authorization uses ASP.NET Core Google OAuth (`YoutubeConsent`) with PKCE (`S256`), a cookie-bound correlation/state ticket tied to the signed-in user (cookie deleted on callback; authorization code is single-use at Google), per-user single-flight refresh, and one-click token revocation (**Disconnect YouTube**).
 
@@ -15,7 +15,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 ### Audio processing
 - Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg; embedded JPEG, PNG, BMP, GIF and WebP covers appear in Studio and Cutter when readable; files with standard video or subtitle tracks are rejected)
 - Real-time live preview in the Studio player (tempo via `playbackRate`, pitch via SoundTouch AudioWorklet, bass/volume via Web Audio API; approximates export DSP)
-- Independent tempo and pitch export with SoundTouch
+- Independent tempo and pitch export with SoundTouch, musical semitone pitch mode (`±12 st`), and one-click built-in / custom presets
 - Volume, bass boost, quality (output sample rate), output format, and MP3 bitrate controls
 - Trim or remove-and-stitch cuts with fade-in, fade-out, and export splice crossfade in the built-in Cutter
 - Download tracks as MP3. New MP3s embed the local JPEG thumbnail when available. Direct uploads keep the original and WAV exports omit images. Private thumbnails may remain cached in the browser for 24 hours.
@@ -30,7 +30,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 - **Backend:** .NET 11, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
 - **Audio:** NAudio.Core, SoundTouch.Net, FFMpegCore
 - **YouTube:** Google.Apis.YouTube.v3, `yt-dlp` (direct process runner)
-- **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v7)
+- **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v8)
 - **UI:** Custom Sumi-e Ink Noir dark CSS design system (`main.css`), Web Audio real-time preview
 
 ## Prerequisites
@@ -97,7 +97,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 | `YoutubeApiSettings:DailySearchQuotaUnits` | `8000` | Daily instance-wide `search.list` unit budget (`0` disables guard; resets midnight Pacific) |
 | `Google:ClientId` / `ClientSecret` | `""` | Google OAuth 2.0 Web Client credentials; register both `/signin-google` and `/oauthcallback` as redirect URIs |
 | `Google:AuthUrl` / `TokenUrl` / `UserInfoUrl` / `RevokeUrl` | `null` | Optional test-only OAuth endpoint overrides (applied to both `Google` sign-in and `YoutubeConsent`) |
-| `Storage:DatabasePath` | `App_Data/youtube-cache.db` | SQLite database path (OAuth tokens and session cutoffs) |
+| `Storage:DatabasePath` | `App_Data/youtube-cache.db` | SQLite database path (OAuth tokens, session cutoffs, and signed-in user presets) |
 | `Storage:AudioPath` | `App_Data/Audio` | Ephemeral workspace root (**single instance only** — acquires `.instance.lock`; fails startup if locked or stale workspace cannot be deleted) |
 | `ExternalTools:BinaryFolder` / `YtDlpPath` / `FFmpegPath` | `""` | Optional CLI tool overrides (leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`) |
 | `DataProtection:KeysPath` | `DataProtectionKeys` | Directory storing Data Protection key files |
@@ -207,15 +207,15 @@ docker compose up -d --build
 
 ### SQLite startup initialization, recovery & schema rollback
 
-`SqliteDatabaseInitializer` opens and migrates `App_Data/youtube-cache.db` (schema v7: encrypted OAuth tokens and session cutoffs) during host startup so corrupt files or permission issues fail fast. If the database file becomes corrupted, delete `App_Data/youtube-cache.db` (plus `-wal`/`-shm` sidecars) and restart; users simply reconnect YouTube Music.
+`SqliteDatabaseInitializer` opens and migrates `App_Data/youtube-cache.db` (schema v8: encrypted OAuth tokens, session cutoffs, and signed-in audio presets) during host startup so corrupt files or permission issues fail fast. If the database file becomes corrupted, delete `App_Data/youtube-cache.db` (plus `-wal`/`-shm` sidecars) and restart; users simply reconnect YouTube Music.
 
-To roll back from schema v7 to a previous v6 release without losing OAuth tokens or session cutoffs, reset `user_version` to `5` from the host or a helper container (the runtime image omits `sqlite3`) before starting the v6 image:
+To roll back from schema v8 to a previous v7 release without losing OAuth tokens or session cutoffs, reset `user_version` to `7` (or `5` for v6) from the host or a helper container (the runtime image omits `sqlite3`) before starting the older image:
 
 ```bash
-sqlite3 <volume>/App_Data/youtube-cache.db "PRAGMA user_version = 5;"
+sqlite3 <volume>/App_Data/youtube-cache.db "PRAGMA user_version = 7;"
 ```
 
-The v6 image will upgrade from `5` to `6`, preserving `UserOAuthTokens` and `UserSessionCutoffs` while recreating the legacy cache tables. Without `sqlite3`, delete the database file and have users reconnect YouTube.
+The v7 image preserves `UserOAuthTokens` and `UserSessionCutoffs` (leaving the unused `UserAudioPresets` table intact for future upgrades). Without `sqlite3`, delete the database file and have users reconnect YouTube.
 
 ### Bumping the pinned `yt-dlp` version
 
@@ -232,7 +232,7 @@ The v6 image will upgrade from `5` to `6`, preserving `UserOAuthTokens` and `Use
 ## Project structure
 
 - `SoundChanger.Core` – framework-free audio domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), job scheduler, and per-workspace `AudioService`.
-- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v7 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteSessionCutoffStore`).
+- `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v8 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteSessionCutoffStore`, `SqliteAudioPresetStore`).
 - `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Google OAuth middleware (`/signin-google`, `/oauthcallback`), Minimal API endpoints (`/media`, `/auth/*`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit, component, and `WebApplicationFactory` HTTP integration tests.
 - `SoundChanger.IntegrationTests` – Docker black-box integration tests (Testcontainers, WireMock, `docker-compose.test.yml`; requires Docker), plus `SoundChanger.IntegrationTests/Probe/HardenedPipelineProbe.csproj` (referenced by integration tests, not in `SoundChangerBlazorServer.sln`).

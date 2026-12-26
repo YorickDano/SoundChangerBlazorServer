@@ -173,11 +173,20 @@ function mergeServerState(raw) {
 
 function onLiveInput(e) {
   const key = e.target?.dataset?.liveKey;
-  if (!LIVE_KEYS.includes(key)) {
+  let patch;
+  if (key === 'pitchSemitones') {
+    const semitones = Number(e.target.value);
+    if (!Number.isFinite(semitones)) {
+      return;
+    }
+    patch = { pitch: Math.pow(2, semitones / 12) };
+  } else if (LIVE_KEYS.includes(key)) {
+    patch = { [key]: Number(e.target.value) };
+  } else {
     return;
   }
 
-  latestState = normalizeState({ ...latestState, [key]: Number(e.target.value) });
+  latestState = normalizeState({ ...latestState, ...patch });
   if (latestState.enabled && connectedElement) {
     void ensureAudioGraphAsync(connectedElement);
   } else {

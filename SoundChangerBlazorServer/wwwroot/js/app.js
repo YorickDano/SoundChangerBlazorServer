@@ -207,15 +207,133 @@
         activeUploadController.abort();
         activeUploadController = null;
       }
-    }
+    },
+
+    presets: (() => {
+      const STORAGE_KEY = 'sc.presets';
+      const DEFAULT_MAX_PRESETS = 24;
+
+      const finiteNumberOr = (value, fallback) =>
+        typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+
+      const normalizeLimit = (maxCount) =>
+        typeof maxCount === 'number' && Number.isInteger(maxCount) && maxCount > 0
+          ? maxCount
+          : DEFAULT_MAX_PRESETS;
+
+      const sanitizeEntry = (item) => ({
+        id: typeof item.id === 'string' ? item.id : '',
+        name: typeof item.name === 'string' ? item.name : '',
+        tempo: finiteNumberOr(item.tempo, 1.0),
+        pitch: finiteNumberOr(item.pitch, 1.0),
+        volume: finiteNumberOr(item.volume, 1.0),
+        bassGainDb: finiteNumberOr(item.bassGainDb, 0.0),
+        quality: finiteNumberOr(item.quality, 1.0)
+      });
+
+      const readAll = (maxCount) => {
+        const limit = normalizeLimit(maxCount);
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+          return [];
+        }
+
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          return [];
+        }
+
+        const seenNames = new Set();
+        const result = [];
+        for (const item of parsed) {
+          if (result.length >= limit) {
+            break;
+          }
+          if (!item || typeof item !== 'object') {
+            continue;
+          }
+
+          const entry = sanitizeEntry(item);
+          const key = entry.name.trim().toLowerCase();
+          if (!key || seenNames.has(key)) {
+            continue;
+          }
+
+          seenNames.add(key);
+          result.push(entry);
+        }
+
+        return result;
+      };
+
+      return {
+        load(maxCount) {
+          try {
+            return readAll(maxCount);
+          } catch {
+            return null;
+          }
+        },
+
+        upsert(preset, maxCount) {
+          try {
+            if (!preset || typeof preset !== 'object') {
+              return { status: 'error', presets: null };
+            }
+
+            const limit = normalizeLimit(maxCount);
+            const current = readAll(limit);
+            const entry = sanitizeEntry(preset);
+            const targetName = entry.name.trim().toLowerCase();
+            if (!targetName) {
+              return { status: 'error', presets: null };
+            }
+
+            const existing = current.find((p) => p.name.trim().toLowerCase() === targetName);
+            if (!existing && current.length >= limit) {
+              return { status: 'limit', presets: current };
+            }
+
+            const saved = existing ? { ...entry, id: existing.id || entry.id } : entry;
+            const next = [
+              saved,
+              ...current.filter((p) =>
+                p.id !== saved.id && p.name.trim().toLowerCase() !== targetName)
+            ].slice(0, limit);
+
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+            return { status: 'ok', presets: next };
+          } catch {
+            return { status: 'error', presets: null };
+          }
+        },
+
+        remove(presetId, maxCount) {
+          try {
+            const limit = normalizeLimit(maxCount);
+            const current = readAll(limit);
+            const next = current.filter((p) => p.id !== presetId);
+            if (next.length !== current.length) {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+            }
+            return { status: 'ok', presets: next };
+          } catch {
+            return { status: 'error', presets: null };
+          }
+        }
+      };
+    })()
+  };
+
+  const formatSignedTenths = (value, unit) => {
+    const rounded = Math.round(value * 10) / 10;
+    return Math.abs(rounded) < 0.05 ? `0 ${unit}` : `${rounded > 0 ? '+' : ''}${rounded} ${unit}`;
   };
 
   const rangeFormats = {
     x: (v) => String(Math.round(v * 100) / 100),
-    db: (v) => {
-      const d = Math.round(v * 10) / 10;
-      return Math.abs(d) < 0.05 ? '0 dB' : `${d > 0 ? '+' : ''}${d} dB`;
-    },
+    db: (v) => formatSignedTenths(v, 'dB'),
+    st: (v) => formatSignedTenths(v, 'st'),
     f1: (v) => v.toFixed(1),
     f2: (v) => v.toFixed(2)
   };
@@ -224,6 +342,10 @@
     const el = e.target;
     if (!(el instanceof HTMLInputElement) || el.type !== 'range' || !el.dataset.format) {
       return;
+    }
+
+    if (el.dataset.unsnapped === 'true') {
+      el.dataset.commitOnRelease = 'true';
     }
 
     const v = +el.value;
@@ -238,6 +360,27 @@
       text.nodeValue = (rangeFormats[el.dataset.format] ?? rangeFormats.x)(v);
     }
   });
+
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el instanceof HTMLInputElement && el.dataset.commitOnRelease) {
+      delete el.dataset.commitOnRelease;
+    }
+  });
+
+  const flushUnsnappedRange = (el) => {
+    if (el instanceof HTMLInputElement && el.dataset.commitOnRelease === 'true') {
+      delete el.dataset.commitOnRelease;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+
+  document.addEventListener('pointerup', () => {
+    document.querySelectorAll('input[type="range"][data-commit-on-release="true"]').forEach(flushUnsnappedRange);
+  });
+
+  document.addEventListener('keyup', (e) => flushUnsnappedRange(e.target));
+  document.addEventListener('blur', (e) => flushUnsnappedRange(e.target), true);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initDragAndDrop, { once: true });

@@ -13,6 +13,38 @@ public static class AudioRanges
     public const double MaxPitch = 2.0;
     public const double DefaultPitch = 1.0;
 
+    public const int MinPitchSemitones = -12;
+    public const int MaxPitchSemitones = 12;
+    public const int DefaultPitchSemitones = 0;
+
+    public static double SemitonesToPitchRatio(double semitones)
+    {
+        if (!double.IsFinite(semitones))
+        {
+            return DefaultPitch;
+        }
+
+        var clamped = Math.Clamp(semitones, MinPitchSemitones, MaxPitchSemitones);
+        if (Math.Abs(clamped) < NeutralEpsilon)
+        {
+            return DefaultPitch;
+        }
+
+        return Math.Clamp(Math.Round(Math.Pow(2.0, clamped / 12.0), 4), MinPitch, MaxPitch);
+    }
+
+    public static double PitchRatioToSemitones(double ratio)
+    {
+        if (!double.IsFinite(ratio) || ratio <= 0)
+        {
+            return DefaultPitchSemitones;
+        }
+
+        var semitones = 12.0 * Math.Log2(ratio);
+        var clamped = Math.Clamp(semitones, MinPitchSemitones, MaxPitchSemitones);
+        return Math.Abs(clamped) < 0.01 ? 0.0 : Math.Round(clamped, 2);
+    }
+
     public const double MinVolume = 0.0;
     public const double MaxVolume = 10.0;
     public const double DefaultVolume = 1.0;

@@ -52,6 +52,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         JsRuntime = new FakeJsRuntime();
         YoutubeMusicService = new FakeYoutubeMusicService();
         OAuthTokenStore = new FakeOAuthTokenStore();
+        PresetStore = new FakeAudioPresetStore();
         AntiforgeryToken = new CircuitAntiforgeryToken();
         DataProtection = new EphemeralDataProtectionProvider();
 
@@ -66,6 +67,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
     public FakeJsRuntime JsRuntime { get; }
     public FakeYoutubeMusicService YoutubeMusicService { get; }
     public FakeOAuthTokenStore OAuthTokenStore { get; }
+    public FakeAudioPresetStore PresetStore { get; }
     public CircuitAntiforgeryToken AntiforgeryToken { get; }
     public IDataProtectionProvider DataProtection { get; }
 
@@ -147,6 +149,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<IYoutubeDownloader>(Downloader);
         _services.AddSingleton<IYoutubeMusicService>(YoutubeMusicService);
         _services.AddSingleton<IOAuthTokenStore>(OAuthTokenStore);
+        _services.AddSingleton<IAudioPresetStore>(PresetStore);
 
         _services.AddSingleton<IUserContext>(UserContext);
         _services.AddSingleton<IUserWorkspace>(Workspace.UserWorkspace);
@@ -163,6 +166,7 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddTransient<StudioViewModel>();
         _services.AddTransient<CutterViewModel>();
         _services.AddScoped<SignInNavigation>();
+        _services.AddScoped<StudioPresetService>();
         _services.AddTransient<YoutubeMusicViewModel>();
     }
 

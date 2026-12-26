@@ -1,4 +1,6 @@
 using System.Globalization;
+using SoundChanger.Core.Audio;
+using SoundChanger.Core.Models;
 
 namespace SoundChangerBlazorServer.Utils;
 
@@ -67,16 +69,55 @@ public static class Format
             CultureInfo.InvariantCulture,
             $"{Megabytes(usedBytes):F1} / {Megabytes(quotaBytes):F0} MB");
 
-    public static string BassDecibels(double bassGainDb)
+    public static string BassDecibels(double bassGainDb) =>
+        FormatSignedTenths(bassGainDb, "dB");
+
+    public static string PitchSemitones(double semitones) =>
+        FormatSignedTenths(semitones, "st");
+
+    private static string FormatSignedTenths(double value, string unit)
     {
-        var db = Math.Round(bassGainDb, 1);
-        if (Math.Abs(db) < 0.05)
+        var rounded = Math.Round(value, 1);
+        if (Math.Abs(rounded) < 0.05)
         {
-            return "0 dB";
+            return $"0 {unit}";
         }
 
-        var sign = db > 0 ? "+" : string.Empty;
-        return $"{sign}{db.ToString("0.#", CultureInfo.InvariantCulture)} dB";
+        var sign = rounded > 0 ? "+" : string.Empty;
+        return $"{sign}{rounded.ToString("0.#", CultureInfo.InvariantCulture)} {unit}";
+    }
+
+    public static string PresetSummary(AudioPreset preset)
+    {
+        ArgumentNullException.ThrowIfNull(preset);
+
+        var parts = new List<string>(5);
+        if (!AudioRanges.IsNeutralFactor(preset.Tempo))
+        {
+            parts.Add($"Tempo {Number(preset.Tempo)}x");
+        }
+
+        if (!AudioRanges.IsNeutralFactor(preset.Pitch))
+        {
+            parts.Add($"Pitch {Number(preset.Pitch)}x");
+        }
+
+        if (!AudioRanges.IsNeutralBass(preset.BassGainDb))
+        {
+            parts.Add($"Bass {BassDecibels(preset.BassGainDb)}");
+        }
+
+        if (!AudioRanges.IsNeutralFactor(preset.Volume))
+        {
+            parts.Add($"Vol {Number(preset.Volume)}x");
+        }
+
+        if (!AudioRanges.IsNeutralQuality(preset.Quality))
+        {
+            parts.Add($"Quality {Number(preset.Quality)}x");
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : "Flat (default)";
     }
 
     public static string Views(long? views)

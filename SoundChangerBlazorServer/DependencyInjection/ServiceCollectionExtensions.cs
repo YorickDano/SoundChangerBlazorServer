@@ -141,6 +141,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IOAuthTokenStore>(sp => sp.GetRequiredService<SqliteOAuthTokenStore>());
         services.AddHostedService<OAuthTokenMaintenanceService>();
         services.AddSingleton<ISessionCutoffStore, SqliteSessionCutoffStore>();
+        services.AddSingleton<IAudioPresetStore, SqliteAudioPresetStore>();
     }
 
     private static void AddSoundChangerYoutubeAndOAuth(
@@ -204,6 +205,7 @@ public static class ServiceCollectionExtensions
                 userContext.Current.ClientIp);
         });
         services.AddScoped<IAudioService>(sp => sp.GetRequiredService<IUserWorkspace>().AudioService);
+        services.AddScoped<StudioPresetService>();
         services.AddScoped<CircuitAntiforgeryToken>();
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
