@@ -11,6 +11,49 @@ namespace SoundChanger.Tests.Infrastructure;
 public class SqliteDatabaseTests
 {
     [Fact]
+    public async Task Migration_V7ToV8_CreatesPresetsTable_KeepsTokensAndCutoffs()
+    {
+        using var db = new TestSqliteDatabase("legacy-v7.db");
+        var dp = new EphemeralDataProtectionProvider();
+        var protector = dp.CreateProtector(SqliteOAuthTokenStore.ProtectorPurpose, "google:v7");
+        var ct = TestContext.Current.CancellationToken;
+        var expiresAt = new DateTimeOffset(2030, 5, 1, 12, 0, 0, TimeSpan.Zero);
+        var cutoff = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
+
+        await db.ExecuteSqlAsync($"""
+            CREATE TABLE UserOAuthTokens (
+                UserId TEXT NOT NULL PRIMARY KEY,
+                EncryptedAccessToken TEXT NULL,
+                EncryptedRefreshToken TEXT NULL,
+                ExpiresAtUtc TEXT NOT NULL,
+                Scopes TEXT NULL,
+                UpdatedAtUtc TEXT NOT NULL
+            );
+            CREATE TABLE UserSessionCutoffs (UserId TEXT NOT NULL PRIMARY KEY, NotBeforeUtc TEXT NOT NULL);
+            INSERT INTO UserOAuthTokens (UserId, EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc, Scopes, UpdatedAtUtc)
+                VALUES ('google:v7', '{protector.Protect("v7-access")}', '{protector.Protect("v7-refresh")}', '{expiresAt:O}', 'yt', '2026-01-01T00:00:00Z');
+            INSERT INTO UserSessionCutoffs (UserId, NotBeforeUtc)
+                VALUES ('google:v7', '{cutoff:O}');
+            PRAGMA user_version = 7;
+            """, ct);
+
+        await db.Database.EnsureInitializedAsync(ct);
+
+        Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await db.GetUserVersionAsync(ct));
+        Assert.Equal(3, await db.CountTablesAsync(ct, "UserOAuthTokens", "UserSessionCutoffs", "UserAudioPresets"));
+
+        var tokens = await db.CreateOAuthTokenStore(dp).GetTokensAsync("google:v7", ct);
+        Assert.NotNull(tokens);
+        Assert.Equal("v7-access", tokens.AccessToken);
+
+        var cutoffs = db.CreateSessionCutoffStore();
+        Assert.True(await cutoffs.IsRevokedAsync("google:v7", cutoff.AddSeconds(-1), ct));
+
+        var saved = await db.CreateAudioPresetStore().SaveAsync("google:v7", "After V8", SoundChanger.Core.Models.AudioEffectsSettings.Default, ct);
+        Assert.Equal("After V8", saved.Name);
+    }
+
+    [Fact]
     public async Task Migration_V6ToV7_DropsLikesTables_KeepsTokensAndCutoffs()
     {
         using var db = new TestSqliteDatabase("legacy-v6.db");
@@ -119,7 +162,7 @@ public class SqliteDatabaseTests
 
         Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await db.GetUserVersionAsync(ct));
         Assert.Equal(0, await db.CountTablesAsync(ct, "YoutubeTracks", "YoutubeCacheState", "Users"));
-        Assert.Equal(2, await db.CountTablesAsync(ct, "UserOAuthTokens", "UserSessionCutoffs"));
+        Assert.Equal(3, await db.CountTablesAsync(ct, "UserOAuthTokens", "UserSessionCutoffs", "UserAudioPresets"));
     }
 
     [Fact]

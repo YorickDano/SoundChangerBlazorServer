@@ -6,13 +6,13 @@
 
 Multi-user **.NET 11 Blazor Server** audio processor: Studio (`/`), Cutter (`/cutter`), YouTube Music (`/youtubemusic`).
 Guests use signed cookie workspaces (`sc_ws`); optional Google Sign-In (`openid email profile`) adds YouTube OAuth (`youtube.readonly`).
-Workspace audio is ephemeral (cleared on restart, idle/lifetime expiry, or pressure); SQLite (`App_Data/youtube-cache.db`, v7) and `DataProtectionKeys/` persist account state (likes in VM memory only).
+Workspace audio is ephemeral (cleared on restart, idle/lifetime expiry, or pressure); SQLite (`App_Data/youtube-cache.db`, v8) and `DataProtectionKeys/` persist account state (likes in VM memory only).
 Features & config: `README.md`.
 
 ## 2. Solution map
 
 - `SoundChanger.Core.csproj` - audio domain, DSP, tenancy, scheduler (framework-free).
-- `SoundChanger.Infrastructure.csproj` - YouTube API, `yt-dlp`, OAuth, SQLite v7.
+- `SoundChanger.Infrastructure.csproj` - YouTube API, `yt-dlp`, OAuth, SQLite v8.
 - `SoundChangerBlazorServer.csproj` - Blazor host, security, APIs, VMs, UI, JS/CSS.
 - `SoundChanger.Tests.csproj` - xUnit v3 unit, component, HTTP tests.
 - `SoundChanger.IntegrationTests.csproj` - Docker suite (Testcontainers, WireMock, `docker-compose.test.yml`).
@@ -42,7 +42,7 @@ Features & config: `README.md`.
 - **Healthcheck:** `GET /health` is anonymous, short-circuited, loopback-allowed (`Access:AllowedNetworks`), host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`) - `ContainerHealthAndStaticAssetsTests.cs`.
 - **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID (`UiErrorFormatting.cs`); redact via `LogRedaction.cs` - `StudioViewModelTests.cs`.
 - **OAuth & YouTube:** Never pass user Bearer tokens to public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentHandler.cs` - `SqliteOAuthTokenStoreTests.cs`.
-- **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v7, `SqliteDatabaseInitializer.cs`); DP keys encrypt via `DataProtection:CertificatePath` (req outside Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` - `SqliteDatabaseTests.cs`, `DataProtectionConfigurationTests.cs`.
+- **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8, `SqliteDatabaseInitializer.cs`); DP keys encrypt via `DataProtection:CertificatePath` (req outside Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` - `SqliteDatabaseTests.cs`, `DataProtectionConfigurationTests.cs`.
 - **Lifecycle & locks:** `IUserWorkspace` is not `IDisposable` (closed via `UserWorkspaceManager.cs`; O(1) key locks, global locks for eviction/scans); create `IDisposable` VMs via `ActivatorUtilities.CreateInstance`, not `AddTransient` - `UserWorkspaceManagerTests.cs`.
 
 ## 5. Gotchas

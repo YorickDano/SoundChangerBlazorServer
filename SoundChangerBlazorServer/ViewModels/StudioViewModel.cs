@@ -32,6 +32,12 @@ public enum YoutubeSearchKind
     Playlist
 }
 
+public enum PitchDisplayMode
+{
+    Ratio,
+    Semitones
+}
+
 /// <summary>
 /// State and commands for the Studio page. Holds per-tab track selection so
 /// opening or editing tracks in another tab never mutates this view.
@@ -41,11 +47,14 @@ public sealed class StudioViewModel : PageViewModel
     private readonly IAudioService _audioService;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly NavigationManager _navigationManager;
+    private readonly StudioPresetService _presetService;
     private readonly CircuitAntiforgeryToken? _antiforgeryToken;
     private readonly IJSRuntime? _jsRuntime;
     private readonly AudioLimitsOptions _limits;
 
     private string? _youtubeSearchQuery;
+    private string? _newPresetName;
+    private bool _presetsLoaded;
 
     public StudioViewModel(
         IAudioService audioService,
@@ -56,7 +65,8 @@ public sealed class StudioViewModel : PageViewModel
         AudioLimitsOptions? limits = null,
         ILogger<StudioViewModel>? logger = null,
         CircuitAntiforgeryToken? antiforgeryToken = null,
-        IJSRuntime? jsRuntime = null)
+        IJSRuntime? jsRuntime = null,
+        StudioPresetService? presetService = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<StudioViewModel>.Instance)
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
@@ -65,6 +75,7 @@ public sealed class StudioViewModel : PageViewModel
         _limits = limits ?? new AudioLimitsOptions();
         _antiforgeryToken = antiforgeryToken;
         _jsRuntime = jsRuntime;
+        _presetService = presetService ?? new StudioPresetService(userContext, presetStore: null, jsRuntime);
 
         _audioService.LibraryChanged += HandleLibraryChanged;
     }
@@ -78,6 +89,51 @@ public sealed class StudioViewModel : PageViewModel
     public IReadOnlyList<YoutubeVideo>? YoutubeSearchResults { get; private set; }
 
     public AudioEffectsSettings Settings { get; private set; } = AudioEffectsSettings.Default;
+
+    public PitchDisplayMode PitchMode { get; private set; } = PitchDisplayMode.Ratio;
+
+    public bool IsSemitonePitchMode => PitchMode == PitchDisplayMode.Semitones;
+
+    public double PitchSemitones => AudioRanges.PitchRatioToSemitones(Settings.Pitch);
+
+    public int PitchSemitoneSliderValue =>
+        (int)Math.Round(PitchSemitones, MidpointRounding.AwayFromZero);
+
+    public bool IsPitchSnappedToSemitone =>
+        Math.Abs(Settings.Pitch - AudioRanges.SemitonesToPitchRatio(PitchSemitoneSliderValue))
+        <= AudioPreset.FactorMatchEpsilon;
+
+    public int MinPitchSemitones => AudioRanges.MinPitchSemitones;
+
+    public int MaxPitchSemitones => AudioRanges.MaxPitchSemitones;
+
+    public bool ShowPitchBelowSemitoneRangeHint =>
+        IsSemitonePitchMode && Settings.Pitch < AudioRanges.SemitonesToPitchRatio(MinPitchSemitones) - AudioRanges.NeutralEpsilon;
+
+    public IReadOnlyList<AudioPreset> BuiltInPresets => BuiltInAudioPresets.All;
+
+    public IReadOnlyList<AudioPreset> UserPresets { get; private set; } = [];
+
+    public bool IsPresetStorageSynced => _presetService.IsSyncedToAccount;
+
+    public bool IsPresetSaveFormOpen { get; private set; }
+
+    public bool IsPresetBusy { get; private set; }
+
+    public string? PresetError { get; private set; }
+
+    public string? NewPresetName
+    {
+        get => _newPresetName;
+        set
+        {
+            _newPresetName = value;
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                PresetError = null;
+            }
+        }
+    }
 
     public AudioOutputFormat OutputFormat
     {
@@ -493,6 +549,138 @@ public sealed class StudioViewModel : PageViewModel
     public void ResetEffects() => Settings = Settings.WithResetEffects();
 
     public void ToggleLivePreview() => IsLivePreviewEnabled = !IsLivePreviewEnabled;
+
+    public void SetPitchMode(PitchDisplayMode mode) => PitchMode = mode;
+
+    public void SetPitchSemitones(double? value)
+    {
+        if (value is { } semitones && double.IsFinite(semitones))
+        {
+            Settings = Settings with { Pitch = AudioRanges.SemitonesToPitchRatio(semitones) };
+        }
+    }
+
+    public bool IsPresetActive(AudioPreset preset) => preset.Matches(Settings);
+
+    public void ApplyPreset(AudioPreset preset)
+    {
+        ArgumentNullException.ThrowIfNull(preset);
+        if (IsBusy || IsDisposed)
+        {
+            return;
+        }
+
+        PresetError = null;
+        Settings = preset.ApplyTo(Settings);
+    }
+
+    public void OpenSavePresetForm()
+    {
+        if (IsBusy || IsDisposed)
+        {
+            return;
+        }
+
+        PresetError = null;
+        IsPresetSaveFormOpen = true;
+    }
+
+    public void CloseSavePresetForm()
+    {
+        IsPresetSaveFormOpen = false;
+        NewPresetName = null;
+        PresetError = null;
+    }
+
+    public void DismissPresetError() => PresetError = null;
+
+    public async Task<bool> LoadUserPresetsAsync()
+    {
+        if (_presetsLoaded || IsPresetBusy || IsDisposed)
+        {
+            return false;
+        }
+
+        IsPresetBusy = true;
+        try
+        {
+            var (succeeded, presets) = await _presetService.TryListAsync(DisposedToken);
+            if (!succeeded || IsDisposed)
+            {
+                return false;
+            }
+
+            UserPresets = presets;
+            _presetsLoaded = true;
+            return presets.Count > 0;
+        }
+        catch (OperationCanceledException) when (DisposedToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not load saved audio presets.");
+            return false;
+        }
+        finally
+        {
+            IsPresetBusy = false;
+        }
+    }
+
+    public Task SaveCurrentPresetAsync()
+    {
+        if (IsBusy || IsPresetBusy || IsDisposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        PresetError = null;
+
+        if (!AudioPreset.TryNormalizeName(NewPresetName, out var normalizedName, out var validationError))
+        {
+            PresetError = validationError;
+            return Task.CompletedTask;
+        }
+
+        var snapshot = Settings.Normalized();
+        return RunGuardedAsync(
+            isBlocked: () => IsBusy || IsPresetBusy,
+            setBusy: busy => IsPresetBusy = busy,
+            token: DisposedToken,
+            body: async ct =>
+            {
+                var (saved, updatedList) = await _presetService.SaveAsync(normalizedName, snapshot, ct);
+                UserPresets = updatedList ?? AudioPreset.Upsert(UserPresets, saved);
+                _presetsLoaded = true;
+                NewPresetName = null;
+                IsPresetSaveFormOpen = false;
+            },
+            setError: error => PresetError = error,
+            fallbackMessage: "Could not save the preset. Please try again.");
+    }
+
+    public Task DeleteUserPresetAsync(string presetId)
+    {
+        if (IsBusy || IsPresetBusy || IsDisposed || string.IsNullOrWhiteSpace(presetId))
+        {
+            return Task.CompletedTask;
+        }
+
+        return RunGuardedAsync(
+            isBlocked: () => IsBusy || IsPresetBusy,
+            setBusy: busy => IsPresetBusy = busy,
+            token: DisposedToken,
+            body: async ct =>
+            {
+                var updatedList = await _presetService.DeleteAsync(presetId, ct);
+                UserPresets = updatedList
+                    ?? UserPresets.Where(p => !string.Equals(p.Id, presetId, StringComparison.Ordinal)).ToList();
+            },
+            setError: error => PresetError = error,
+            fallbackMessage: "Could not delete the preset. Please try again.");
+    }
 
     public void SetTempo(double? value)
     {
