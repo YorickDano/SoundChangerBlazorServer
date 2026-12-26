@@ -67,6 +67,8 @@ public class StudioViewModelTests
         vm.OutputFormat = AudioOutputFormat.Wav;
 
         await vm.ApplyEffectsAsync();
+        await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        vm.SyncFromLibrary();
 
         Assert.Null(vm.OperationError);
         Assert.Equal(1.0, vm.Settings.Tempo);
@@ -102,6 +104,9 @@ public class StudioViewModelTests
         var vm = harness.ViewModel;
 
         await vm.InitializeAsync("dQw4w9WgXcQ");
+        await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        vm.SyncFromLibrary();
+
         Assert.Null(vm.YoutubeSearchError);
         Assert.Contains("blocked", vm.OperationError, StringComparison.OrdinalIgnoreCase);
 
@@ -158,7 +163,6 @@ public class StudioViewModelTests
         var first = vm.SearchYoutubeAsync();
         Assert.True(vm.IsBusy);
         Assert.Equal(StudioOperation.SearchingYoutube, vm.ActiveOperation);
-        Assert.False(vm.ShowAudioWorkingOverlay);
 
         await vm.SearchYoutubeAsync();
         Assert.Equal(1, harness.Downloader.SearchCalls);
@@ -441,6 +445,8 @@ public class StudioViewModelTests
         Assert.Equal("dQw4w9WgXcQ", vm.PendingDeepLinkVideoId);
 
         await vm.ConfirmDeepLinkAsync();
+        await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        vm.SyncFromLibrary();
 
         Assert.Null(vm.PendingDeepLinkVideoId);
         Assert.Equal(1, harness.Downloader.DownloadCalls);
@@ -765,5 +771,86 @@ public class StudioViewModelTests
 
         Assert.Empty(vm.UserPresets);
         Assert.Equal(1, harness.PresetStore.DeleteCalls);
+    }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_SurvivesViewModelDisposalAndRegistersTrackInWorkspace()
+    {
+        using var harness = new StudioTestHarness();
+        harness.Workspace.AddWaveTrack("source.wav", seconds: 1.5);
+        var vm = harness.ViewModel;
+        await vm.InitializeAsync(null);
+        vm.OutputFormat = AudioOutputFormat.Wav;
+        vm.SetTempo(1.15);
+
+        await vm.ApplyEffectsAsync();
+        Assert.NotNull(vm.LastSubmittedJob);
+        var handle = vm.LastSubmittedJob!;
+
+        // Simulate immediate navigation away from Studio.
+        vm.Dispose();
+
+        var completed = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(SoundChanger.Core.Jobs.AudioJobStatus.Completed, completed.Status);
+        Assert.Equal(2, harness.Workspace.AudioService.GetTracks().Count);
+    }
+
+    [Fact]
+    public async Task LoadYoutubeTrackAsync_DeduplicatesActiveDownloadWithoutChargingRateLimitTwice()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var harness = new StudioTestHarness()
+            .WithRateLimit(o =>
+            {
+                o.Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
+            })
+            .WithDownloader(d => d.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+            {
+                await gate.Task.WaitAsync(ct);
+                var file = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = "Dup Track" }, file);
+            });
+        var vm = harness.ViewModel;
+
+        await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ", "Dup Track");
+        Assert.NotNull(vm.LastSubmittedJob);
+        var firstJob = vm.LastSubmittedJob!;
+
+        // Second click on same video while active should reuse active job and not hit rate limit.
+        await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ", "Dup Track");
+        Assert.Null(vm.OperationError);
+        Assert.Single(vm.ActiveDownloadJobs);
+
+        gate.SetResult();
+        var done = await firstJob.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        vm.SyncFromLibrary();
+
+        Assert.Equal(SoundChanger.Core.Jobs.AudioJobStatus.Completed, done.Status);
+        Assert.Equal(1, harness.Downloader.DownloadCalls);
+        Assert.Equal("dQw4w9WgXcQ", vm.CurrentTrack?.VideoId);
+    }
+
+    [Fact]
+    public async Task StudioViewModel_ReturningToStudio_HydratesTrackAndLivePreviewFromPlayerDock()
+    {
+        using var harness = new StudioTestHarness();
+        var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 0.6);
+        _ = harness.Workspace.AddWaveTrack("second.wav", seconds: 0.6);
+
+        var firstVm = harness.ViewModel;
+        await firstVm.InitializeAsync(null);
+        firstVm.OpenTrackVersion(first.Id);
+        firstVm.SetTempo(1.25);
+        firstVm.ToggleLivePreview();
+
+        // Simulate leaving Studio (disposing page VM) and coming back with a new StudioViewModel.
+        firstVm.Dispose();
+
+        using var returnedVm = harness.GetRequiredService<StudioViewModel>();
+        await returnedVm.InitializeAsync(null);
+
+        Assert.Equal(first.Id, returnedVm.CurrentTrack?.Id);
+        Assert.Equal(1.25, returnedVm.Settings.Tempo);
+        Assert.True(returnedVm.IsLivePreviewEnabled);
     }
 }

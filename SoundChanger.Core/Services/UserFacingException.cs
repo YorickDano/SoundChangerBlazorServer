@@ -31,6 +31,8 @@ public class UserFacingException : Exception
 
     public bool IsServerBusy { get; init; }
 
+    public bool IsWorkspaceBusy { get; init; }
+
     public bool IsTimeout { get; init; }
 
     public static UserFacingException UnreadableAudio() =>
@@ -101,7 +103,7 @@ public class UserFacingException : Exception
             IsTimeout = true
         };
 
-    public static UserFacingException WorkspaceBusy() => new(WorkspaceBusyMessage);
+    public static UserFacingException WorkspaceBusy() => new(WorkspaceBusyMessage) { IsWorkspaceBusy = true };
 
     public static UserFacingException ServerBusy() => new(ServerBusyMessage) { IsServerBusy = true };
 
@@ -110,6 +112,14 @@ public class UserFacingException : Exception
 
     public static UserFacingException TrackInUse() =>
         new("This track is currently in use by an active audio operation. Wait for it to finish before deleting.");
+
+    public static UserFacingException WorkspaceQueueFull(int limit) =>
+        new(string.Create(
+            CultureInfo.InvariantCulture,
+            $"You already have {limit} jobs queued in this lane. Wait for one to finish or cancel one before adding more."));
+
+    public static UserFacingException SourceTrackDeleted() =>
+        new("The source track was removed before processing started.");
 
     private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
 

@@ -1,0 +1,266 @@
+@implements IDisposable
+@using Microsoft.Extensions.DependencyInjection
+@using SoundChanger.Core.Tenancy
+
+@inject IServiceProvider Services
+
+@if (ViewModel.Jobs.Count > 0)
+{
+    var activeCount = ViewModel.ActiveCount;
+    var runningJob = ViewModel.PrimaryRunningJob;
+    var hasFailed = ViewModel.HasUnreadFailure;
+    var pillPercent = runningJob?.Percent;
+
+    <div class="jobs-anchor" @onkeydown="e => ViewModel.HandleKey(e.Key)">
+        <button type="button"
+                class="jobs-pill @(ViewModel.IsOpen ? "is-open" : string.Empty) @(activeCount > 0 ? "is-active" : string.Empty) @(hasFailed ? "is-failed" : string.Empty)"
+                aria-expanded="@ViewModel.IsOpen"
+                aria-controls="jobs-popover"
+                aria-label="@ViewModel.PillAriaLabel"
+                @onclick="ViewModel.Toggle">
+            <span class="jobs-dot @ViewModel.PillDotClass" aria-hidden="true"></span>
+            <span class="jobs-pill-text">@ViewModel.PillLabel</span>
+            @if (runningJob is not null)
+            {
+                <span class="jobs-pill-track" aria-hidden="true">
+                    @if (pillPercent is { } pct)
+                    {
+                        <span class="jobs-pill-bar" style="width: @Format.ProgressWidth(pct);"></span>
+                    }
+                    else
+                    {
+                        <span class="jobs-pill-bar is-indeterminate"></span>
+                    }
+                </span>
+            }
+        </button>
+
+        @if (ViewModel.IsOpen)
+        {
+            <div class="jobs-backdrop" @onclick="ViewModel.Close" aria-hidden="true"></div>
+
+            <section id="jobs-popover" class="jobs-popover" role="region" aria-label="Background jobs">
+                <div class="jobs-popover-head">
+                    <div class="jobs-popover-title">
+                        <span>Jobs</span>
+                        @if (activeCount > 0)
+                        {
+                            <span class="jobs-count-pill">@activeCount active</span>
+                        }
+                    </div>
+                    <div class="jobs-popover-head-actions">
+                        @if (ViewModel.HasTerminalJobs)
+                        {
+                            <button type="button" class="btn btn-ghost btn-xs" @onclick="ViewModel.ClearFinished">
+                                Clear
+                            </button>
+                        }
+                        <button type="button"
+                                class="jobs-icon-btn"
+                                aria-label="Close jobs panel"
+                                @onclick="ViewModel.Close">
+                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="jobs-list">
+                    @foreach (var job in ViewModel.Jobs)
+                    {
+                        var jobId = job.Id;
+                        <article class="jobs-item @JobsPanelViewModel.RowStatusClass(job)" @key="jobId">
+                            <div class="jobs-item-top">
+                                <span class="jobs-kind-icon" aria-hidden="true">
+                                    @switch (job.Operation)
+                                    {
+                                        case AudioJobOperation.YoutubeDownload:
+                                            <svg viewBox="0 0 24 24" fill="none">
+                                                <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                                            </svg>
+                                            break;
+                                        case AudioJobOperation.Cut:
+                                            <svg viewBox="0 0 24 24" fill="none">
+                                                <circle cx="7" cy="7" r="2.3" stroke="currentColor" stroke-width="1.7" />
+                                                <circle cx="17" cy="17" r="2.3" stroke="currentColor" stroke-width="1.7" />
+                                                <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                                            </svg>
+                                            break;
+                                        case AudioJobOperation.ConvertToMp3:
+                                            <svg viewBox="0 0 24 24" fill="none">
+                                                <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                                                <circle cx="6.5" cy="18" r="2.2" stroke="currentColor" stroke-width="1.7" />
+                                                <circle cx="16.5" cy="16" r="2.2" stroke="currentColor" stroke-width="1.7" />
+                                            </svg>
+                                            break;
+                                        default:
+                                            <svg viewBox="0 0 24 24" fill="none">
+                                                <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                                            </svg>
+                                            break;
+                                    }
+                                </span>
+
+                                <div class="jobs-item-copy">
+                                    <span class="jobs-item-title" title="@job.Title">@job.Title</span>
+                                    <span class="jobs-item-kind">@Format.JobOperationLabel(job.Operation)</span>
+                                </div>
+
+                                <div class="jobs-item-actions">
+                                    @if (job.IsActive)
+                                    {
+                                        <button type="button"
+                                                class="jobs-icon-btn"
+                                                title="Cancel job"
+                                                aria-label="@($"Cancel {job.Title}")"
+                                                @onclick="() => ViewModel.Cancel(jobId)">
+                                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                                            </svg>
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        @if (job.Status == AudioJobStatus.Completed)
+                                        {
+                                            if (job.Operation == AudioJobOperation.ConvertToMp3
+                                                && !string.IsNullOrEmpty(job.ResultDownloadUrl))
+                                            {
+                                                <a class="jobs-action-link"
+                                                   href="@job.ResultDownloadUrl"
+                                                   download="@job.ResultFileName">
+                                                    Download
+                                                </a>
+                                            }
+                                            else if (job.ResultTrackId is > 0)
+                                            {
+                                                <button type="button"
+                                                        class="jobs-action-link"
+                                                        @onclick="() => ViewModel.OpenResult(job)">
+                                                    Open
+                                                </button>
+                                            }
+                                        }
+
+                                        <button type="button"
+                                                class="jobs-icon-btn"
+                                                title="Dismiss"
+                                                aria-label="@($"Dismiss {job.Title}")"
+                                                @onclick="() => ViewModel.Dismiss(jobId)">
+                                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                                            </svg>
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(job.Summary))
+                            {
+                                <p class="jobs-item-summary">@job.Summary</p>
+                            }
+
+                            @if (job.IsActive)
+                            {
+                                <div class="jobs-item-progress">
+                                    <div class="jobs-progress-track" aria-hidden="true">
+                                        @if (job.Status == AudioJobStatus.Running && job.Percent is { } pct)
+                                        {
+                                            <div class="jobs-progress-fill" style="width: @Format.ProgressWidth(pct);"></div>
+                                        }
+                                        else
+                                        {
+                                            <div class="jobs-progress-fill is-indeterminate @(job.Status == AudioJobStatus.Queued ? "is-queued" : string.Empty)"></div>
+                                        }
+                                    </div>
+                                    <div class="jobs-item-meta">
+                                        <span>@Format.JobStageText(job, detailed: true)</span>
+                                        <span class="jobs-item-metric">@Format.JobMetric(job)</span>
+                                    </div>
+                                </div>
+                            }
+                            else if (job.Status == AudioJobStatus.Failed)
+                            {
+                                <p class="jobs-item-error" role="alert">@(job.ErrorMessage ?? "Job failed.")</p>
+                            }
+                            else if (job.Status == AudioJobStatus.Cancelled)
+                            {
+                                <div class="jobs-item-meta"><span>Cancelled</span></div>
+                            }
+                            else
+                            {
+                                <div class="jobs-item-meta">
+                                    <span class="jobs-done-label">@JobsPanelViewModel.CompletedStatusText(job)</span>
+                                    @if (Format.JobElapsed(job.StartedUtc, job.FinishedUtc) is { Length: > 0 } elapsed)
+                                    {
+                                        <span class="jobs-item-metric">@elapsed</span>
+                                    }
+                                </div>
+                            }
+                        </article>
+                    }
+                </div>
+            </section>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public IUserWorkspace? Workspace { get; set; }
+
+    private JobsPanelViewModel? _viewModel;
+    private bool _disposed;
+
+    private JobsPanelViewModel ViewModel
+    {
+        get
+        {
+            if (_viewModel is null)
+            {
+                _viewModel = ActivatorUtilities.CreateInstance<JobsPanelViewModel>(Services);
+                _viewModel.StateChanged += HandleViewModelStateChanged;
+            }
+
+            return _viewModel;
+        }
+    }
+
+    protected override void OnParametersSet() => ViewModel.Attach(Workspace);
+
+    private void HandleViewModelStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ViewModel.SyncFromWorkspace();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_viewModel is not null)
+        {
+            _viewModel.StateChanged -= HandleViewModelStateChanged;
+            _viewModel.Dispose();
+        }
+    }
+}

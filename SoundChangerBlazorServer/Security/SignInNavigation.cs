@@ -9,7 +9,7 @@ namespace SoundChangerBlazorServer.Security;
 public sealed class SignInNavigation(IUserWorkspace workspace, NavigationManager navigation, IJSRuntime js)
 {
     internal static bool RequiresConfirmation(IUserWorkspace workspace) =>
-        workspace.JobState != AudioJobState.Idle || workspace.HasReservedPaths;
+        workspace.JobState != AudioJobState.Idle || workspace.HasReservedPaths || workspace.HasActiveJobs;
 
     public async Task SignInAsync(string? returnUrl = null)
     {

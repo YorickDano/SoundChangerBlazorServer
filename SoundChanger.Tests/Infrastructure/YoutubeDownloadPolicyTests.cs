@@ -69,7 +69,11 @@ public class YoutubeDownloadPolicyTests
         Assert.Contains("--ignore-config", args);
         Assert.Contains("--no-plugin-dirs", args);
         Assert.Contains("--no-part", args);
-        Assert.Contains("--no-progress", args);
+        Assert.Contains("--newline", args);
+        Assert.Contains("--progress", args);
+        Assert.Contains(YtDlpProgressParser.DownloadTemplate, args);
+        Assert.Contains(YtDlpProgressParser.PostProcessTemplate, args);
+        Assert.DoesNotContain("--no-progress", args);
         Assert.Equal("--", args[^2]);
         Assert.Equal("https://www.youtube.com/watch?v=dQw4w9WgXcQ", args[^1]);
 

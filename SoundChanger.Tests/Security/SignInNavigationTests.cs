@@ -11,15 +11,17 @@ namespace SoundChanger.Tests.Security;
 public class SignInNavigationTests
 {
     [Theory]
-    [InlineData(AudioJobState.Idle, false, false)]
-    [InlineData(AudioJobState.Idle, true, true)]
-    [InlineData(AudioJobState.Running, false, true)]
-    [InlineData(AudioJobState.Queued, false, true)]
-    public async Task SignInAsync_OnlyPromptsForActiveWork(AudioJobState state, bool reserved, bool prompt)
+    [InlineData(AudioJobState.Idle, false, false, false)]
+    [InlineData(AudioJobState.Idle, true, false, true)]
+    [InlineData(AudioJobState.Idle, false, true, true)]
+    [InlineData(AudioJobState.Running, false, false, true)]
+    [InlineData(AudioJobState.Queued, false, false, true)]
+    public async Task SignInAsync_OnlyPromptsForActiveWork(AudioJobState state, bool reserved, bool activeJobs, bool prompt)
     {
         var workspace = Substitute.For<IUserWorkspace>();
         workspace.JobState.Returns(state);
         workspace.HasReservedPaths.Returns(reserved);
+        workspace.HasActiveJobs.Returns(activeJobs);
         using var services = new TestServiceContainer();
         services.Replace(workspace);
         var navigation = services.Navigation;

@@ -100,6 +100,10 @@
         }
     </div>
 
+    <InlineErrorBanner Message="@ViewModel.DownloadError"
+                       DismissAriaLabel="Dismiss download error"
+                       OnDismiss="ViewModel.DismissDownloadError" />
+
     @if (!string.IsNullOrWhiteSpace(ViewModel.StatusMessage))
     {
         <div class="alert" role="status">
@@ -186,7 +190,12 @@
                 <div class="yt-result-list">
                     @foreach (var track in ViewModel.SearchResults)
                     {
-                        <YoutubeMusicTrackRow @key="track.Id" Track="track" />
+                        <YoutubeMusicTrackRow @key="track.Id"
+                                              Track="track"
+                                              ActiveJob="ViewModel.TryGetActiveDownloadJob(track.Id)"
+                                              LoadedTrackId="ViewModel.TryGetLoadedTrackId(track.Id)"
+                                              OnLoadTrack="ViewModel.LoadTrack"
+                                              OnCancelJob="id => ViewModel.CancelJob(id)" />
                     }
                 </div>
 
@@ -281,12 +290,44 @@
                         }
                     </p>
                     <div class="yt-feature-actions">
-                        <a class="btn btn-primary" href="@($"/{hero.Id}")">
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-                                <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
-                            </svg>
-                            Play in studio
-                        </a>
+                        @{
+                            var heroJob = ViewModel.TryGetActiveDownloadJob(hero.Id);
+                            var heroLoadedId = ViewModel.TryGetLoadedTrackId(hero.Id);
+                        }
+                        @if (heroJob is not null)
+                        {
+                            var heroJobId = heroJob.Id;
+                            <div class="media-job-status">
+                                <span class="media-job-pill">@Format.JobInlineBadge(heroJob, runningPrefix: "Loading")</span>
+                                <button type="button"
+                                        class="jobs-icon-btn"
+                                        title="Cancel download"
+                                        aria-label="@($"Cancel downloading {hero.Title}")"
+                                        @onclick="() => ViewModel.CancelJob(heroJobId)">
+                                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                        <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                                    </svg>
+                                </button>
+                            </div>
+                        }
+                        else if (heroLoadedId is > 0)
+                        {
+                            <a class="btn btn-primary" href="@($"/?trackId={heroLoadedId}")">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+                                    <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
+                                </svg>
+                                Open in studio
+                            </a>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-primary" @onclick="() => ViewModel.LoadTrack(hero)">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+                                    <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                                Load track
+                            </button>
+                        }
                         @if (heroYoutubeUrl is not null)
                         {
                             <a class="btn btn-ghost"
@@ -313,7 +354,12 @@
                 <div class="yt-quick-grid">
                     @foreach (var track in ViewModel.QuickPicks)
                     {
-                        <YoutubeMusicTrackCard @key="track.Id" Track="track" IsLarge="true" />
+                        <YoutubeMusicTrackCard @key="track.Id"
+                                               Track="track"
+                                               IsLarge="true"
+                                               ActiveJob="ViewModel.TryGetActiveDownloadJob(track.Id)"
+                                               LoadedTrackId="ViewModel.TryGetLoadedTrackId(track.Id)"
+                                               OnLoadTrack="ViewModel.LoadTrack" />
                     }
                 </div>
             </section>
@@ -339,7 +385,11 @@
             <YoutubeMusicShelfSection @key="shelf.Key"
                                       Shelf="shelf"
                                       OnLoadMore="ViewModel.LoadMoreLikedAsync"
-                                      IsLoadingMore="shelf.CanLoadMore && ViewModel.IsLoadingMoreLiked" />
+                                      IsLoadingMore="shelf.CanLoadMore && ViewModel.IsLoadingMoreLiked"
+                                      StateVersion="ViewModel.WorkspaceStateVersion"
+                                      GetActiveJob="ViewModel.TryGetActiveDownloadJob"
+                                      GetLoadedTrackId="ViewModel.TryGetLoadedTrackId"
+                                      OnLoadTrack="ViewModel.LoadTrack" />
         }
 
         @if (ViewModel.ShowNoContent)
@@ -387,7 +437,21 @@
 
 @code {
     private YoutubeMusicViewModel? _viewModel;
-    private YoutubeMusicViewModel ViewModel => _viewModel ??= ActivatorUtilities.CreateInstance<YoutubeMusicViewModel>(Services);
+    private bool _disposed;
+
+    private YoutubeMusicViewModel ViewModel
+    {
+        get
+        {
+            if (_viewModel is null)
+            {
+                _viewModel = ActivatorUtilities.CreateInstance<YoutubeMusicViewModel>(Services);
+                _viewModel.StateChanged += HandleViewModelStateChanged;
+            }
+
+            return _viewModel;
+        }
+    }
 
     protected override Task OnInitializedAsync()
     {
@@ -399,5 +463,38 @@
         return ViewModel.InitializeAsync(auth, reason);
     }
 
-    public void Dispose() => _viewModel?.Dispose();
+    private void HandleViewModelStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ViewModel.SyncWorkspaceState();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_viewModel is not null)
+        {
+            _viewModel.StateChanged -= HandleViewModelStateChanged;
+            _viewModel.Dispose();
+        }
+    }
 }

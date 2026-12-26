@@ -1,3 +1,4 @@
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services.Interfaces;
 
@@ -28,6 +29,7 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
     public YoutubePlaylist PlaylistResult { get; set; } = new();
 
     public Func<string, string, CancellationToken, Task<(YoutubeVideo Video, string FilePath)>>? OnDownload { get; set; }
+    public Func<string, string, IProgress<AudioJobProgress>?, CancellationToken, Task<(YoutubeVideo Video, string FilePath)>>? OnDownloadWithProgress { get; set; }
     public Func<string, CancellationToken, Task<YoutubeVideo?>>? OnGetVideo { get; set; }
     public Func<string, CancellationToken, Task<IReadOnlyList<YoutubeVideo>>>? OnSearch { get; set; }
     public Func<string, CancellationToken, Task<YoutubePlaylist>>? OnGetPlaylist { get; set; }
@@ -60,11 +62,17 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
     public Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null)
     {
         Interlocked.Increment(ref _downloadCalls);
         LastVideoId = videoId;
         LastOutputDirectory = outputDirectory;
+
+        if (OnDownloadWithProgress is not null)
+        {
+            return OnDownloadWithProgress(videoId, outputDirectory, progress, cancellationToken);
+        }
 
         return OnDownload is not null
             ? OnDownload(videoId, outputDirectory, cancellationToken)

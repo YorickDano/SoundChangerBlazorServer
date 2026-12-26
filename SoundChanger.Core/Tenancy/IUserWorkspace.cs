@@ -31,6 +31,9 @@ public interface IUserWorkspace
     /// </summary>
     int QueuedJobCount { get; }
 
+    /// <summary>True while any background job is queued or running in this workspace.</summary>
+    bool HasActiveJobs { get; }
+
     /// <summary>True while any file or staging directory path is reserved in this workspace.</summary>
     bool HasReservedPaths { get; }
 
@@ -39,6 +42,9 @@ public interface IUserWorkspace
 
     /// <summary>Raised (on any thread) when <see cref="JobState"/> changes.</summary>
     event Action? JobStateChanged;
+
+    /// <summary>Raised (on any thread) when the workspace's background job list or progress changes.</summary>
+    event Action? JobsChanged;
 
     /// <summary>Raised (on any thread) when files in this workspace change on disk.</summary>
     event Action? StorageChanged;
@@ -60,6 +66,18 @@ public interface IUserWorkspace
 
     /// <summary>Entry gate for new user operations; in-flight work is not affected.</summary>
     void EnsureAcceptingNewWork();
+
+    /// <summary>Returns a snapshot of active and recent background jobs for this workspace.</summary>
+    IReadOnlyList<AudioJobSnapshot> GetJobs();
+
+    /// <summary>Cancels a queued or running background job in this workspace.</summary>
+    bool CancelJob(Guid jobId);
+
+    /// <summary>Removes a completed, failed, or cancelled job entry from this workspace's job list.</summary>
+    bool DismissJob(Guid jobId);
+
+    /// <summary>Clears all completed, failed, and cancelled job entries in this workspace.</summary>
+    int ClearFinishedJobs();
 
     /// <summary>Clears the current <see cref="AdoptionNotice"/> and notifies storage listeners.</summary>
     void DismissAdoptionNotice();

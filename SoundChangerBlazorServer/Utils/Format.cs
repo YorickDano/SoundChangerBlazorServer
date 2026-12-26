@@ -1,5 +1,6 @@
 using System.Globalization;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 
 namespace SoundChangerBlazorServer.Utils;
@@ -68,6 +69,145 @@ public static class Format
         string.Create(
             CultureInfo.InvariantCulture,
             $"{Megabytes(usedBytes):F1} / {Megabytes(quotaBytes):F0} MB");
+
+    public static string JobPercent(double? percent) =>
+        percent is { } value && double.IsFinite(value)
+            ? string.Create(CultureInfo.InvariantCulture, $"{Math.Clamp((int)Math.Round(value, MidpointRounding.AwayFromZero), 0, 100)}%")
+            : string.Empty;
+
+    public static string Eta(TimeSpan? eta)
+    {
+        if (eta is not { } value || value < TimeSpan.FromSeconds(1))
+        {
+            return string.Empty;
+        }
+
+        var totalSeconds = (int)Math.Ceiling(value.TotalSeconds);
+        if (totalSeconds < 60)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"~{totalSeconds}s");
+        }
+
+        var minutes = totalSeconds / 60;
+        var seconds = totalSeconds % 60;
+        return seconds == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"~{minutes}m")
+            : string.Create(CultureInfo.InvariantCulture, $"~{minutes}m {seconds}s");
+    }
+
+    public static string JobOperationLabel(AudioJobOperation operation) => operation switch
+    {
+        AudioJobOperation.YoutubeDownload => "YouTube download",
+        AudioJobOperation.ApplyEffects => "Apply effects",
+        AudioJobOperation.Cut => "Cut audio",
+        AudioJobOperation.ConvertToMp3 => "Convert to MP3",
+        _ => "Audio job"
+    };
+
+    public static string JobOperationShortLabel(AudioJobOperation operation) => operation switch
+    {
+        AudioJobOperation.YoutubeDownload => "YouTube",
+        AudioJobOperation.ApplyEffects => "Effects",
+        AudioJobOperation.Cut => "Cut",
+        AudioJobOperation.ConvertToMp3 => "MP3",
+        _ => "Job"
+    };
+
+    public static string JobElapsed(DateTimeOffset? startedUtc, DateTimeOffset? finishedUtc)
+    {
+        if (startedUtc is not { } start || finishedUtc is not { } finish || finish <= start)
+        {
+            return string.Empty;
+        }
+
+        var elapsed = finish - start;
+        if (elapsed < TimeSpan.FromSeconds(1))
+        {
+            return "<1s";
+        }
+
+        var totalSeconds = (int)Math.Round(elapsed.TotalSeconds, MidpointRounding.AwayFromZero);
+        if (totalSeconds < 60)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{totalSeconds}s");
+        }
+
+        var minutes = totalSeconds / 60;
+        var seconds = totalSeconds % 60;
+        return seconds == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{minutes}m")
+            : string.Create(CultureInfo.InvariantCulture, $"{minutes}m {seconds}s");
+    }
+
+    public static string ProgressWidth(double percent) =>
+        string.Create(CultureInfo.InvariantCulture, $"{Math.Clamp(percent, 0, 100):0.#}%");
+
+    public static string JobMetric(AudioJobSnapshot job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.Status != AudioJobStatus.Running)
+        {
+            return string.Empty;
+        }
+
+        var pct = JobPercent(job.Percent);
+        var eta = Eta(job.Eta);
+        if (!string.IsNullOrEmpty(pct) && !string.IsNullOrEmpty(eta))
+        {
+            return $"{pct} · {eta}";
+        }
+
+        return !string.IsNullOrEmpty(pct) ? pct : eta;
+    }
+
+    public static string JobInlineBadge(AudioJobSnapshot job, string? runningPrefix = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.Status == AudioJobStatus.Queued)
+        {
+            return "Queued";
+        }
+
+        var pct = JobPercent(job.Percent);
+        if (!string.IsNullOrEmpty(pct))
+        {
+            return string.IsNullOrEmpty(runningPrefix) ? pct : $"{runningPrefix} · {pct}";
+        }
+
+        return !string.IsNullOrWhiteSpace(job.Stage)
+            ? job.Stage
+            : (string.IsNullOrEmpty(runningPrefix) ? "Loading…" : $"{runningPrefix}…");
+    }
+
+    public static string JobStageText(AudioJobSnapshot job, bool detailed = false)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.Status == AudioJobStatus.Queued)
+        {
+            if (detailed)
+            {
+                return job.IsWaitingForGlobalSlot
+                    ? "Queued · waiting for server slot"
+                    : "Queued · waiting in workspace";
+            }
+
+            return job.IsWaitingForGlobalSlot ? "Waiting for server slot" : "Queued";
+        }
+
+        if (detailed && job.Operation == AudioJobOperation.YoutubeDownload)
+        {
+            return job.Stage switch
+            {
+                AudioJobStages.FetchingMetadata => "Fetching YouTube info…",
+                AudioJobStages.Downloading => "Downloading from YouTube…",
+                AudioJobStages.ConvertingToMp3 => "Converting YouTube audio to MP3…",
+                AudioJobStages.Finalizing => "Saving to workspace…",
+                _ => string.IsNullOrWhiteSpace(job.Stage) ? "Downloading from YouTube…" : job.Stage
+            };
+        }
+
+        return string.IsNullOrWhiteSpace(job.Stage) ? "Processing…" : job.Stage;
+    }
 
     public static string BassDecibels(double bassGainDb) =>
         FormatSignedTenths(bassGainDb, "dB");

@@ -10,11 +10,17 @@ namespace SoundChanger.Core.Audio;
 public sealed class CountingSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
+    private readonly Action<TimeSpan>? _onProgress;
+    private readonly long _progressStepFrames;
     private long _totalSamples;
+    private long _nextProgressFrame;
 
-    public CountingSampleProvider(ISampleProvider source)
+    public CountingSampleProvider(ISampleProvider source, Action<TimeSpan>? onProgress = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
+        _onProgress = onProgress;
+        _progressStepFrames = Math.Max(1, source.WaveFormat.SampleRate / 4);
+        _nextProgressFrame = _progressStepFrames;
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
@@ -36,6 +42,15 @@ public sealed class CountingSampleProvider : ISampleProvider
         if (read > 0)
         {
             _totalSamples += read;
+            if (_onProgress is not null)
+            {
+                var frames = TotalFrames;
+                if (frames >= _nextProgressFrame)
+                {
+                    _nextProgressFrame = frames + _progressStepFrames;
+                    _onProgress(Duration);
+                }
+            }
         }
 
         return read;

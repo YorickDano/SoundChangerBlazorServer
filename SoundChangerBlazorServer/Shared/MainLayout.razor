@@ -7,6 +7,7 @@
 @using SoundChanger.Core.Tenancy
 @using SoundChanger.Infrastructure.Options
 @using SoundChangerBlazorServer.Security
+@using SoundChangerBlazorServer.Services
 
 @inject CircuitUserContext UserContext
 @inject IServiceProvider Services
@@ -15,6 +16,8 @@
 @inject IOptions<GoogleOAuthOptions> GoogleOptions
 @inject CircuitAntiforgeryToken AntiforgeryToken
 @inject NavigationManager NavigationManager
+@inject PlayerDockState PlayerDock
+@inject IJSRuntime JSRuntime
 
 <PageTitle>SoundChanger</PageTitle>
 
@@ -42,6 +45,8 @@
             <div class="header-right">
                 @if (_workspace is not null)
                 {
+                    <JobsPanel Workspace="_workspace" />
+
                     <div class="storage-chip" title="@_retentionText">
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                             <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="currentColor" stroke-width="1.6" />
@@ -127,7 +132,7 @@
     {
         <dialog id="sign-in-confirmation" aria-labelledby="sign-in-title" aria-describedby="sign-in-warning">
             <h2 id="sign-in-title">Sign in now?</h2>
-            <p id="sign-in-warning">An operation is still running. Signing in now can cancel work in this tab. Operations in other tabs can finish. Completed files will move to your account within its storage limit.</p>
+            <p id="sign-in-warning">Audio jobs are still queued or running. Background jobs will finish automatically and completed files will move to your account within its storage limit.</p>
             <form method="dialog">
                 <button class="btn btn-primary" value="wait" autofocus>Wait</button>
                 <button class="btn btn-ghost" value="sign-in">Sign in anyway</button>
@@ -142,6 +147,33 @@
         <span class="footer-sep" aria-hidden="true">·</span>
         <span>MP3, WAV and YouTube</span>
     </footer>
+
+    @if (!string.IsNullOrWhiteSpace(PlayerDock.ErrorMessage))
+    {
+        <InlineErrorBanner Message="@PlayerDock.ErrorMessage"
+                           CssClass="studio-operation-error"
+                           OnDismiss="() => PlayerDock.SetError(null)" />
+    }
+
+    @if (!Admission.IsRejected
+         && !_sessionEnded
+         && !UserContext.HasSessionEnded
+         && PlayerDock.IsVisible()
+         && PlayerDock.Track is { } dockTrack)
+    {
+        var conversionJob = PlayerDock.GetActiveConversionJob(_workspace, dockTrack.Id);
+        <StudioPlayerDock AudioFile="dockTrack"
+                          LiveSettings="PlayerDock.LiveSettings"
+                          LivePreviewEnabled="PlayerDock.LivePreviewEnabled"
+                          IsBusy="PlayerDock.IsStudioBusy"
+                          IsDownloading="@(PlayerDock.IsDownloading || conversionJob is not null)"
+                          ConversionJob="conversionJob"
+                          ShowStudioLink="!PlayerDock.IsOnStudio"
+                          ShowCutLink="!PlayerDock.IsOnCutter"
+                          ShowCloseButton="!PlayerDock.IsOnStudio"
+                          OnDownload="DownloadDockTrackAsync"
+                          OnClose="PlayerDock.DismissOffStudio" />
+    }
 </div>
 
 @code {
@@ -163,6 +195,9 @@
 
     protected override void OnInitialized()
     {
+        PlayerDock.UpdateRoute(NavigationManager.ToBaseRelativePath(NavigationManager.Uri));
+        NavigationManager.LocationChanged += HandleLocationChanged;
+        PlayerDock.Changed += HandleWorkspaceChanged;
         UserContext.SessionEnded += ForceReload;
         _workspace = Admission.ResolveWorkspace(Services);
         if (_workspace is null)
@@ -173,8 +208,21 @@
         _retentionText = CircuitAdmission.RetentionText(_workspace, User.IsAuthenticated, Retention.Value);
         _workspace.Closed += HandleClosed;
         _workspace.JobStateChanged += HandleWorkspaceChanged;
+        _workspace.JobsChanged += HandleWorkspaceJobsChanged;
         _workspace.StorageChanged += HandleWorkspaceChanged;
+        _workspace.AudioService.LibraryChanged += HandleLibraryChanged;
         _workspace.Moved += ForceReload;
+    }
+
+    private void HandleLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        PlayerDock.UpdateRoute(NavigationManager.ToBaseRelativePath(e.Location));
+        StateHasChanged();
     }
 
     private void HandleClosed(WorkspaceCloseReason reason)
@@ -197,6 +245,74 @@
         catch (ObjectDisposedException)
         {
             // The circuit shut down between the event and the dispatch.
+        }
+    }
+
+    private void HandleLibraryChanged()
+    {
+        if (_disposed || _workspace is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed || _workspace is null)
+                {
+                    return;
+                }
+
+                PlayerDock.SyncWithLibrary(_workspace.AudioService);
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void HandleWorkspaceJobsChanged()
+    {
+        if (_disposed || _workspace is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(async () =>
+            {
+                if (_disposed || _workspace is null)
+                {
+                    return;
+                }
+
+                foreach (var completedMp3 in PlayerDock.SyncJobsAndTakeCompletedDownloads(_workspace))
+                {
+                    await JSRuntime.TryTriggerDownloadAsync(completedMp3);
+                }
+
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task DownloadDockTrackAsync(int trackId)
+    {
+        if (_disposed || _workspace is null)
+        {
+            return;
+        }
+
+        var immediateMp3 = await PlayerDock.RequestDownloadAsync(_workspace, trackId);
+        if (immediateMp3 is not null && !_disposed)
+        {
+            await JSRuntime.TryTriggerDownloadAsync(immediateMp3);
         }
     }
 
@@ -226,6 +342,8 @@
     public void Dispose()
     {
         _disposed = true;
+        NavigationManager.LocationChanged -= HandleLocationChanged;
+        PlayerDock.Changed -= HandleWorkspaceChanged;
         UserContext.SessionEnded -= ForceReload;
         if (_workspace is null)
         {
@@ -233,7 +351,9 @@
         }
         _workspace.Closed -= HandleClosed;
         _workspace.JobStateChanged -= HandleWorkspaceChanged;
+        _workspace.JobsChanged -= HandleWorkspaceJobsChanged;
         _workspace.StorageChanged -= HandleWorkspaceChanged;
+        _workspace.AudioService.LibraryChanged -= HandleLibraryChanged;
         _workspace.Moved -= ForceReload;
     }
 }

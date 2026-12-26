@@ -1,0 +1,528 @@
+using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Models;
+using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
+using SoundChanger.Core.Tenancy;
+using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Fixtures;
+
+namespace SoundChanger.Tests.Core;
+
+[TestCategory(TestCategory.Unit)]
+public class AudioJobQueueTests
+{
+    private static async Task<(AudioJobQueue Queue, CancellationTokenSource Cts, Task Worker)> StartQueueAsync(
+        AudioLimitsOptions? limits = null,
+        TimeProvider? timeProvider = null,
+        Func<Exception, AudioJobOperation, string>? formatError = null)
+    {
+        var queue = new AudioJobQueue(limits, timeProvider, formatError);
+        var cts = new CancellationTokenSource();
+        var worker = Task.Run(() => queue.RunAsync(cts.Token));
+        await Task.Yield();
+        return (queue, cts, worker);
+    }
+
+    private static async Task StopQueueAsync(AudioJobQueue queue, CancellationTokenSource cts, Task worker)
+    {
+        await cts.CancelAsync();
+        try
+        {
+            await worker.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            cts.Dispose();
+            queue.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task EnqueueYoutubeDownload_RunsOutsideCallerAndReportsProgress()
+    {
+        var clock = TestClock.Create();
+        var limits = new AudioLimitsOptions { MaxPendingJobsPerWorkspaceLane = 5 };
+        var (queue, cts, worker) = await StartQueueAsync(limits, clock);
+
+        try
+        {
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var observedNotifications = 0;
+
+            using var ws = new TestWorkspace(limits: limits, clock: clock);
+            ws.UserWorkspace.JobsChanged += () => Interlocked.Increment(ref observedNotifications);
+            ws.Downloader.OnDownloadWithProgress = async (videoId, dir, progress, ct) =>
+            {
+                started.TrySetResult();
+                progress?.Report(new AudioJobProgress(10, TimeSpan.FromSeconds(9), "Downloading"));
+                // Burst within 250ms throttle window should be coalesced.
+                progress?.Report(new AudioJobProgress(20, TimeSpan.FromSeconds(8), "Downloading"));
+                progress?.Report(new AudioJobProgress(30, TimeSpan.FromSeconds(7), "Downloading"));
+
+                clock.Advance(TimeSpan.FromMilliseconds(300));
+                progress?.Report(new AudioJobProgress(65, TimeSpan.FromSeconds(3), "Downloading"));
+
+                await release.Task.WaitAsync(ct);
+
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.5);
+                return (new YoutubeVideo { Id = videoId, Title = "Async Track" }, file);
+            };
+
+            var handle = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "dQw4w9WgXcQ", "Async Track");
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            // Workspace reports active jobs while running (protects against eviction).
+            Assert.True(ws.UserWorkspace.HasActiveJobs);
+            Assert.True(ws.UserWorkspace.HasWorkInFlight);
+
+            // Deduplicating same videoId returns the same active handle.
+            var duplicate = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "dQw4w9WgXcQ", "Async Track");
+            Assert.Equal(handle.Id, duplicate.Id);
+
+            release.SetResult();
+            var completed = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal(AudioJobStatus.Completed, completed.Status);
+            Assert.Equal(100.0, completed.Percent);
+            Assert.NotNull(completed.ResultTrackId);
+            Assert.False(ws.UserWorkspace.HasActiveJobs);
+            Assert.True(observedNotifications >= 3);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task PerWorkspaceLaneQueue_ExecutesSequentiallyAndEnforcesLocalCap()
+    {
+        var limits = new AudioLimitsOptions
+        {
+            MaxConcurrentDownloads = 3,
+            MaxPendingJobsPerWorkspaceLane = 2
+        };
+        var (queue, cts, worker) = await StartQueueAsync(limits);
+
+        try
+        {
+            var activeDownloads = 0;
+            var maxObservedConcurrent = 0;
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var order = new List<string>();
+
+            using var ws = new TestWorkspace(limits: limits);
+            ws.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+            {
+                var current = Interlocked.Increment(ref activeDownloads);
+                maxObservedConcurrent = Math.Max(maxObservedConcurrent, current);
+                lock (order)
+                {
+                    order.Add(videoId);
+                }
+
+                if (videoId == "aaaaaaaaaaa")
+                {
+                    firstStarted.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                }
+
+                Interlocked.Decrement(ref activeDownloads);
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = videoId }, file);
+            };
+
+            var first = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "Track A");
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var second = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "bbbbbbbbbbb", "Track B");
+
+            // 3rd job in same lane exceeds MaxPendingJobsPerWorkspaceLane = 2.
+            var ex = Assert.Throws<UserFacingException>(() =>
+                queue.EnqueueYoutubeDownload(ws.UserWorkspace, "ccccccccccc", "Track C"));
+            Assert.Contains("2 jobs queued", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+            releaseFirst.SetResult();
+            var results = await Task.WhenAll(first.Completion, second.Completion)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.All(results, r => Assert.Equal(AudioJobStatus.Completed, r.Status));
+            Assert.Equal(["aaaaaaaaaaa", "bbbbbbbbbbb"], order);
+            // Fairness invariant: never more than 1 concurrent slot per workspace lane even with MaxConcurrentDownloads=3.
+            Assert.Equal(1, maxObservedConcurrent);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task CancelJob_CancelsBothQueuedAndRunningJobsCleanly()
+    {
+        var limits = new AudioLimitsOptions { MaxPendingJobsPerWorkspaceLane = 5 };
+        var (queue, cts, worker) = await StartQueueAsync(limits);
+
+        try
+        {
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondExecuted = false;
+
+            using var ws = new TestWorkspace(limits: limits);
+            ws.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+            {
+                if (videoId == "aaaaaaaaaaa")
+                {
+                    firstStarted.TrySetResult();
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                }
+                else
+                {
+                    secondExecuted = true;
+                }
+
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = videoId }, file);
+            };
+
+            var first = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "Running");
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var second = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "bbbbbbbbbbb", "Queued");
+
+            // Cancel queued job first -> transitions immediately without ever starting.
+            Assert.True(ws.UserWorkspace.CancelJob(second.Id));
+            var secondDone = await second.Completion.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            Assert.Equal(AudioJobStatus.Cancelled, secondDone.Status);
+
+            // Cancel running job -> propagates CT and cleans up.
+            Assert.True(ws.UserWorkspace.CancelJob(first.Id));
+            var firstDone = await first.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Equal(AudioJobStatus.Cancelled, firstDone.Status);
+
+            Assert.False(secondExecuted);
+            Assert.False(ws.UserWorkspace.HasActiveJobs);
+            Assert.Equal(0, queue.GlobalPendingCount);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task HistoryCap_AndUnexpectedErrorRedaction_AreEnforced()
+    {
+        var limits = new AudioLimitsOptions
+        {
+            MaxPendingJobsPerWorkspaceLane = 5,
+            MaxJobHistoryPerWorkspace = 2
+        };
+        var (queue, cts, worker) = await StartQueueAsync(
+            limits,
+            formatError: (_, _) => "Safe redacted failure (ref: abc12345).");
+
+        try
+        {
+            using var ws = new TestWorkspace(limits: limits);
+            ws.Downloader.OnDownloadWithProgress = (_, _, _, _) =>
+                throw new InvalidOperationException("Secret internal path C:\\secrets\\key.pfx");
+
+            var j1 = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "One");
+            var r1 = await j1.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Equal(AudioJobStatus.Failed, r1.Status);
+            Assert.Equal("Safe redacted failure (ref: abc12345).", r1.ErrorMessage);
+            Assert.DoesNotContain("secrets", r1.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+            var j2 = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "bbbbbbbbbbb", "Two");
+            await j2.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var j3 = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "ccccccccccc", "Three");
+            await j3.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var history = ws.UserWorkspace.GetJobs();
+            Assert.Equal(2, history.Count);
+            Assert.Equal(["Three", "Two"], history.Select(h => h.Title).ToArray());
+
+            Assert.True(ws.UserWorkspace.DismissJob(j2.Id));
+            Assert.Single(ws.UserWorkspace.GetJobs());
+
+            Assert.Equal(1, ws.UserWorkspace.ClearFinishedJobs());
+            Assert.Empty(ws.UserWorkspace.GetJobs());
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task SourceDeletedWhileQueued_FailsWithSafeUserFacingMessage()
+    {
+        var limits = new AudioLimitsOptions { MaxPendingJobsPerWorkspaceLane = 5 };
+        var (queue, cts, worker) = await StartQueueAsync(limits);
+
+        try
+        {
+            using var ws = new TestWorkspace(limits: limits);
+            var track1 = ws.AddWaveTrack("one.wav", seconds: 0.5);
+            var track2 = ws.AddWaveTrack("two.wav", seconds: 0.5);
+
+            // Queue two jobs: delete track2 immediately while first is still processing or before second starts.
+            ws.AudioService.DeleteTrack(track2.Id);
+            var handle = queue.EnqueueApplyEffects(
+                ws.UserWorkspace,
+                track2,
+                AudioEffectsSettings.Default with { OutputFormat = AudioOutputFormat.Wav });
+
+            var result = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Equal(AudioJobStatus.Failed, result.Status);
+            Assert.Equal(UserFacingException.SourceTrackDeleted().Message, result.ErrorMessage);
+            Assert.NotNull(ws.AudioService.TryGetById(track1.Id));
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task SealedWorkspace_RejectsNewEnqueues()
+    {
+        var (queue, cts, worker) = await StartQueueAsync();
+        try
+        {
+            using var ws = new TestWorkspace();
+            ws.UserWorkspace.SealForAdoption();
+
+            var ex = Assert.Throws<UserFacingException>(() =>
+                queue.EnqueueYoutubeDownload(ws.UserWorkspace, "dQw4w9WgXcQ"));
+            Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public void AudioJobSummaryFormatter_DescribesOperationsAndParametersClearly()
+    {
+        Assert.Equal(
+            "Audio from YouTube (dQw4w9WgXcQ) → MP3",
+            AudioJobSummaryFormatter.ForYoutubeDownload("dQw4w9WgXcQ"));
+
+        Assert.Equal(
+            "Tempo 1.25x · Pitch 1.25x · Bass +6 dB → MP3 192k",
+            AudioJobSummaryFormatter.ForEffects(new AudioEffectsSettings
+            {
+                Tempo = 1.25,
+                Pitch = 1.25,
+                BassGainDb = 6.0,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 192
+            }));
+
+        Assert.Equal(
+            "No effect changes → WAV",
+            AudioJobSummaryFormatter.ForEffects(AudioEffectsSettings.Default with
+            {
+                OutputFormat = AudioOutputFormat.Wav
+            }));
+
+        Assert.Equal(
+            "Keep 0:15–1:30 · Fade 0.5s/0.5s → MP3 320k",
+            AudioJobSummaryFormatter.ForCut(AudioCutSettings.Create(
+                startSeconds: 15,
+                endSeconds: 90,
+                mode: AudioCutMode.KeepSelection,
+                fadeInSeconds: 0.5,
+                fadeOutSeconds: 0.5,
+                outputFormat: AudioOutputFormat.Mp3,
+                mp3BitrateKbps: 320)));
+
+        Assert.Equal(
+            "Remove 0:30–0:45 · Splice 0.15s → WAV",
+            AudioJobSummaryFormatter.ForCut(AudioCutSettings.Create(
+                startSeconds: 30,
+                endSeconds: 45,
+                mode: AudioCutMode.RemoveSelection,
+                crossfadeSeconds: 0.15,
+                outputFormat: AudioOutputFormat.Wav)));
+
+        Assert.Equal(
+            "WAV → MP3 192k",
+            AudioJobSummaryFormatter.ForConvertToMp3(new AudioFile { Extension = ".wav" }));
+    }
+
+    [Fact]
+    public async Task ConcurrentDuplicateEnqueues_DeduplicateAtomically()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (queue, cts, worker) = await StartQueueAsync();
+
+        try
+        {
+            using var ws = new TestWorkspace();
+            ws.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+            {
+                await gate.Task.WaitAsync(ct);
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = "Atomic Dedup" }, file);
+            };
+
+            var handles = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+                Task.Run(() => queue.EnqueueYoutubeDownload(ws.UserWorkspace, "dQw4w9WgXcQ", "Atomic Dedup"))));
+
+            Assert.Single(handles.Select(h => h.Id).Distinct());
+            Assert.Equal(1, queue.GlobalPendingCount);
+
+            gate.SetResult();
+            var done = await handles[0].Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Equal(AudioJobStatus.Completed, done.Status);
+            Assert.Equal(1, ws.Downloader.DownloadCalls);
+            Assert.Equal(0, queue.GlobalPendingCount);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task ProgressReports_StayMonotonicAndGlobalQueueWaitDoesNotStampStartedUtc()
+    {
+        var clock = TestClock.Create();
+        var limits = new AudioLimitsOptions { MaxConcurrentDownloads = 1, MaxQueuedJobs = 5 };
+        using var sharedScheduler = new AudioJobScheduler(limits);
+        var (queue, cts, worker) = await StartQueueAsync(limits, clock);
+
+        try
+        {
+            var ws1Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ws1Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ws2Queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ws2ProgressCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using var ws1 = new TestWorkspace(limits: limits, clock: clock, jobScheduler: sharedScheduler);
+            using var ws2 = new TestWorkspace(limits: limits, clock: clock, jobScheduler: sharedScheduler);
+
+            ws1.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+            {
+                ws1Started.TrySetResult();
+                await ws1Release.Task.WaitAsync(ct);
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = "First" }, file);
+            };
+
+            ws2.UserWorkspace.JobsChanged += () =>
+            {
+                var j = ws2.UserWorkspace.GetJobs().FirstOrDefault();
+                if (j is { Status: AudioJobStatus.Queued, IsWaitingForGlobalSlot: true })
+                {
+                    ws2Queued.TrySetResult();
+                }
+            };
+
+            ws2.Downloader.OnDownloadWithProgress = async (videoId, dir, progress, ct) =>
+            {
+                progress?.Report(new AudioJobProgress(99.0, null, AudioJobStages.Finalizing));
+                clock.Advance(TimeSpan.FromMilliseconds(300));
+                // Simulate a second yt-dlp postprocessor reporting 92% and a transient NA tick after 99%.
+                progress?.Report(new AudioJobProgress(92.0, null, AudioJobStages.ConvertingToMp3));
+                clock.Advance(TimeSpan.FromMilliseconds(300));
+                progress?.Report(new AudioJobProgress(null, null, AudioJobStages.Downloading));
+                ws2ProgressCheck.TrySetResult();
+                await Task.Yield();
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = "Second" }, file);
+            };
+
+            var h1 = queue.EnqueueYoutubeDownload(ws1.UserWorkspace, "aaaaaaaaaaa", "First");
+            await ws1Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var h2 = queue.EnqueueYoutubeDownload(ws2.UserWorkspace, "bbbbbbbbbbb", "Second");
+            await ws2Queued.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var queuedSnap = Assert.Single(ws2.UserWorkspace.GetJobs());
+            Assert.Equal(AudioJobStatus.Queued, queuedSnap.Status);
+            Assert.True(queuedSnap.IsWaitingForGlobalSlot);
+            Assert.Null(queuedSnap.StartedUtc);
+
+            // Advance clock while queued, then release ws1 -> ws2 StartedUtc must reflect execution start, not queue time.
+            clock.Advance(TimeSpan.FromSeconds(10));
+            var expectedStart = clock.GetUtcNow();
+            ws1Release.SetResult();
+
+            await ws2ProgressCheck.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var runningSnap = Assert.Single(ws2.UserWorkspace.GetJobs());
+            Assert.True(runningSnap.Percent >= 99.0);
+
+            var done2 = await h2.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await h1.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal(AudioJobStatus.Completed, done2.Status);
+            Assert.NotNull(done2.StartedUtc);
+            Assert.True(done2.StartedUtc >= expectedStart);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task SealedWorkspace_FinishesAlreadyQueuedJobsAndRejectsNewEnqueues()
+    {
+        var limits = new AudioLimitsOptions { MaxPendingJobsPerWorkspaceLane = 5 };
+        var (queue, cts, worker) = await StartQueueAsync(limits);
+
+        try
+        {
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using var ws = new TestWorkspace(limits: limits);
+            ws.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+            {
+                if (videoId == "aaaaaaaaaaa")
+                {
+                    firstStarted.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                }
+
+                var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+                return (new YoutubeVideo { Id = videoId, Title = videoId }, file);
+            };
+
+            var first = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "First");
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            var queuedBeforeSeal = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "bbbbbbbbbbb", "Second");
+
+            // Guest signs in -> workspace is sealed for deferred adoption.
+            ws.UserWorkspace.SealForAdoption();
+
+            // New enqueues are rejected, while already-queued jobs must finish cleanly.
+            var ex = Assert.Throws<UserFacingException>(() =>
+                queue.EnqueueYoutubeDownload(ws.UserWorkspace, "ccccccccccc", "Third"));
+            Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
+
+            releaseFirst.SetResult();
+
+            var results = await Task.WhenAll(first.Completion, queuedBeforeSeal.Completion)
+                .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.All(results, r => Assert.Equal(AudioJobStatus.Completed, r.Status));
+            Assert.Equal(2, ws.AudioService.GetTracks().Count);
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+}

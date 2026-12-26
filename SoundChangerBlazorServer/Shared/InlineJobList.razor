@@ -1,0 +1,55 @@
+@if (Jobs.Count > 0)
+{
+    <div class="inline-job-list" role="status" aria-live="polite">
+        @foreach (var job in Jobs)
+        {
+            var jobId = job.Id;
+            var stageText = Format.JobStageText(job);
+            var label = IncludeTitle ? $"{job.Title} · {stageText}" : stageText;
+            var metric = Format.JobMetric(job);
+
+            <div class="inline-job-strip" @key="jobId">
+                <div class="inline-job-copy">
+                    <span class="inline-job-label">@label</span>
+                    @if (!string.IsNullOrEmpty(metric))
+                    {
+                        <span class="inline-job-metric">@metric</span>
+                    }
+                </div>
+                <div class="jobs-progress-track" aria-hidden="true">
+                    @if (job.Status == AudioJobStatus.Running && job.Percent is { } pct)
+                    {
+                        <div class="jobs-progress-fill" style="width: @Format.ProgressWidth(pct);"></div>
+                    }
+                    else
+                    {
+                        <div class="jobs-progress-fill is-indeterminate @(job.Status == AudioJobStatus.Queued ? "is-queued" : string.Empty)"></div>
+                    }
+                </div>
+                <button type="button"
+                        class="jobs-icon-btn"
+                        title="@CancelTooltip"
+                        aria-label="@($"Cancel {job.Title}")"
+                        @onclick="() => OnCancel.InvokeAsync(jobId)">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                </button>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<AudioJobSnapshot> Jobs { get; set; } = [];
+
+    [Parameter]
+    public bool IncludeTitle { get; set; }
+
+    [Parameter]
+    public string CancelTooltip { get; set; } = "Cancel job";
+
+    [Parameter]
+    public EventCallback<Guid> OnCancel { get; set; }
+}

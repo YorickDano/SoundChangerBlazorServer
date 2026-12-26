@@ -59,7 +59,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
     public async Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<AudioJobProgress>? progress = null)
     {
         if (!YoutubeIds.IsValidVideoId(videoId))
         {
@@ -67,6 +68,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+
+        progress?.Report(new AudioJobProgress(null, null, AudioJobStages.FetchingMetadata));
 
         // Check metadata first so long videos and live streams are rejected
         // before yt-dlp spends bandwidth, CPU, and workspace quota on them.
@@ -83,10 +86,22 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
 
         try
         {
+            progress?.Report(new AudioJobProgress(0, null, AudioJobStages.Downloading));
+            Action<string>? onProgressLine = progress is null
+                ? null
+                : line =>
+                {
+                    if (YtDlpProgressParser.TryParse(line, out var parsed))
+                    {
+                        progress.Report(parsed);
+                    }
+                };
+
             var result = await _ytDlp.RunAsync(
                 YoutubeDownloadPolicy.BuildDownloadArguments(_limits, videoId, _ffmpegPath),
                 workDir,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                onProgressLine).ConfigureAwait(false);
 
             var downloadedPath = TryGetPrintedFilePath(result.StandardOutput, workDir);
             if (result.ExitCode != 0 || downloadedPath is null)

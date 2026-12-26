@@ -69,6 +69,7 @@ public class CutterViewModelTests
         vm.SetFadeOut(0.1);
 
         await vm.CutAsync(0.5, 2.0, ct);
+        await WaitForLastJobAsync(vm, ct);
 
         Assert.Null(vm.ActionError);
         Assert.NotNull(vm.StatusMessage);
@@ -92,6 +93,7 @@ public class CutterViewModelTests
         vm.SetOutputFormat(AudioOutputFormat.Wav);
 
         await vm.CutAsync(1.0, 2.0, ct);
+        await WaitForLastJobAsync(vm, ct);
 
         Assert.Null(vm.ActionError);
         Assert.Single(vm.SavedCuts);
@@ -127,6 +129,7 @@ public class CutterViewModelTests
         await vm.InitializeAsync(ct);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         await vm.CutAsync(0.5, 2.0, ct);
+        await WaitForLastJobAsync(vm, ct);
 
         var cutFile = vm.SavedCuts[0];
         var loaded = await vm.LoadCutAsSourceAsync(cutFile.Id, ct);
@@ -165,6 +168,7 @@ public class CutterViewModelTests
         await vm.InitializeAsync(ct);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         await vm.CutAsync(0.2, 1.2, ct);
+        await WaitForLastJobAsync(vm, ct);
 
         var cutId = vm.SavedCuts[0].Id;
         vm.OpenCutInStudio(cutId);
@@ -208,6 +212,7 @@ public class CutterViewModelTests
         await vm.InitializeAsync(ct);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         await vm.CutAsync(0.2, 1.0, ct);
+        await WaitForLastJobAsync(vm, ct);
         var cut = vm.SavedCuts[0];
 
         // Delete track from another tab before selecting it in Cutter.
@@ -329,5 +334,37 @@ public class CutterViewModelTests
 
         vm.SetFadeIn(double.NaN);
         Assert.Equal(SoundChangerBlazorServer.ViewModels.CutterViewModel.MaxFadeSeconds, vm.FadeInSeconds);
+    }
+
+    [Fact]
+    public async Task CutAsync_SurvivesViewModelDisposalAndSavesCutToWorkspace()
+    {
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
+        var vm = harness.ViewModel;
+        var ct = TestContext.Current.CancellationToken;
+
+        await vm.InitializeAsync(ct);
+        vm.SetOutputFormat(AudioOutputFormat.Wav);
+
+        await vm.CutAsync(0.2, 1.2, ct);
+        Assert.NotNull(vm.LastSubmittedJob);
+        var handle = vm.LastSubmittedJob!;
+
+        // Simulate navigating away from Cutter immediately after clicking Trim & save.
+        vm.Dispose();
+
+        var completed = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(SoundChanger.Core.Jobs.AudioJobStatus.Completed, completed.Status);
+        Assert.Single(harness.Workspace.AudioService.GetTracks(AudioFileKind.Cut));
+    }
+
+    private static async Task WaitForLastJobAsync(
+        SoundChangerBlazorServer.ViewModels.CutterViewModel vm,
+        CancellationToken ct)
+    {
+        Assert.NotNull(vm.LastSubmittedJob);
+        await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        vm.SyncFromLibrary();
     }
 }

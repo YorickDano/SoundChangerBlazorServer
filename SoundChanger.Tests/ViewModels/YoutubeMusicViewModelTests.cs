@@ -380,4 +380,57 @@ public class YoutubeMusicViewModelTests
 
         Assert.Null(vm.ExploreError);
     }
+
+    [Fact]
+    public async Task LoadTrack_QueuesBackgroundDownloadWithoutNavigatingToStudio()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var harness = new YoutubeMusicTestHarness().AsGuest();
+        harness.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+        {
+            await gate.Task.WaitAsync(ct);
+            var file = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.5);
+            return (new SoundChanger.Core.Models.YoutubeVideo { Id = videoId, Title = "Queued Track" }, file);
+        };
+
+        var vm = harness.ViewModel;
+        var track = TestYoutubeData.Track("dQw4w9WgXcQ", "Queued Track");
+
+        vm.LoadTrack(track);
+
+        Assert.Null(harness.Navigation.LastNavigatedUri);
+        Assert.Null(vm.DownloadError);
+        Assert.NotNull(vm.LastSubmittedJob);
+        Assert.NotNull(vm.TryGetActiveDownloadJob(track.Id));
+
+        // Repeat click while active deduplicates without navigating or throwing.
+        vm.LoadTrack(track);
+        Assert.Null(harness.Navigation.LastNavigatedUri);
+
+        gate.SetResult();
+        var completed = await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        vm.SyncWorkspaceState();
+
+        Assert.Equal(SoundChanger.Core.Jobs.AudioJobStatus.Completed, completed.Status);
+        Assert.Null(harness.Navigation.LastNavigatedUri);
+        Assert.Equal(1, harness.Downloader.DownloadCalls);
+        Assert.NotNull(vm.TryGetLoadedTrackId(track.Id));
+    }
+
+    [Fact]
+    public void LoadTrack_WhenRateLimited_ShowsDownloadErrorAndStaysOnPage()
+    {
+        using var harness = new YoutubeMusicTestHarness()
+            .AsGuest()
+            .WithRateLimit(o => o.Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        harness.ExhaustRateLimit(RateLimitedAction.Download);
+
+        var vm = harness.ViewModel;
+        vm.LoadTrack(TestYoutubeData.Track("dQw4w9WgXcQ", "Blocked Track"));
+
+        Assert.Null(harness.Navigation.LastNavigatedUri);
+        Assert.NotNull(vm.DownloadError);
+        Assert.StartsWith("Too many requests", vm.DownloadError, StringComparison.Ordinal);
+        Assert.Equal(0, harness.Downloader.DownloadCalls);
+    }
 }

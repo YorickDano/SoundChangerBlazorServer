@@ -1,5 +1,6 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
@@ -555,6 +556,76 @@ public class AudioProcessorTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             pipeSource.WriteAsync(sink, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_AndCutAsync_Wav_ReportMonotonicProgress()
+    {
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WriteWave(dir.RootPath, "prog-in.wav", seconds: 2.0);
+        var effectsOutput = dir.GetFilePath("prog-fx.wav");
+        var cutOutput = dir.GetFilePath("prog-cut.wav");
+
+        var fxReports = new List<AudioJobProgress>();
+        var fxProgress = new SyncProgress(fxReports);
+        await AudioProcessor.ApplyEffectsAsync(
+            input,
+            effectsOutput,
+            TestAudioData.WavEffects(tempo: 1.0),
+            new AudioProcessingOptions(
+                ExpectedOutputDuration: TimeSpan.FromSeconds(2.0),
+                Progress: fxProgress),
+            ct);
+
+        Assert.True(fxReports.Count >= 2);
+        Assert.Equal("Rendering WAV", fxReports[0].Stage);
+        Assert.True(fxReports[^1].Percent > 50);
+        for (var i = 1; i < fxReports.Count; i++)
+        {
+            Assert.True(fxReports[i].Percent >= fxReports[i - 1].Percent);
+        }
+
+        var cutReports = new List<AudioJobProgress>();
+        var cutProgress = new SyncProgress(cutReports);
+        await AudioProcessor.CutAsync(
+            input,
+            cutOutput,
+            TestAudioData.WavCut(0.2, 1.8),
+            new AudioProcessingOptions(
+                ExpectedOutputDuration: TimeSpan.FromSeconds(1.6),
+                Progress: cutProgress),
+            ct);
+
+        Assert.True(cutReports.Count >= 2);
+        Assert.Equal("Cutting WAV", cutReports[0].Stage);
+        Assert.True(cutReports[^1].Percent > 50);
+    }
+
+    [Fact]
+    public void CreateProgressCallback_UnknownExpectedDuration_ReportsIndeterminatePercent()
+    {
+        var reports = new List<AudioJobProgress>();
+        var callback = AudioProcessor.CreateProgressCallback(
+            new SyncProgress(reports),
+            expectedDuration: null,
+            AudioJobStages.EncodingMp3);
+
+        Assert.Null(callback);
+        var single = Assert.Single(reports);
+        Assert.Null(single.Percent);
+        Assert.Equal(AudioJobStages.EncodingMp3, single.Stage);
+    }
+
+    private sealed class SyncProgress(List<AudioJobProgress> sink) : IProgress<AudioJobProgress>
+    {
+        public void Report(AudioJobProgress value)
+        {
+            lock (sink)
+            {
+                sink.Add(value);
+            }
+        }
     }
 
     private sealed class BrokenPipeStream(int failAfterWrites) : Stream

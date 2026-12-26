@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
@@ -32,6 +33,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     private const int LikedBatchSize = 50;
     private const int SearchPageSize = 25;
 
+    private readonly IUserWorkspace _workspace;
+    private readonly AudioJobQueue _jobQueue;
     private readonly IYoutubeMusicService _musicService;
     private readonly IOAuthTokenStore _tokenStore;
     private readonly NavigationManager _navigationManager;
@@ -44,6 +47,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     private readonly List<YoutubeMusicShelf> _shelves = [];
     private readonly List<YoutubeMusicShelf> _recommendationShelves = [];
     private readonly List<YoutubeTrack> _searchResults = [];
+    private readonly HashSet<Guid> _submittedDownloadJobIds = [];
 
     private CancellationTokenSource? _searchCancellation;
     private CancellationToken _searchToken;
@@ -52,6 +56,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     private string? _lastSearchQuery;
 
     public YoutubeMusicViewModel(
+        IUserWorkspace workspace,
+        AudioJobQueue jobQueue,
         IYoutubeMusicService musicService,
         IOAuthTokenStore tokenStore,
         IUserContext userContext,
@@ -63,6 +69,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         ILogger<YoutubeMusicViewModel>? logger = null)
         : base(rateLimiter, userContext, logger ?? NullLogger<YoutubeMusicViewModel>.Instance)
     {
+        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _jobQueue = jobQueue ?? throw new ArgumentNullException(nameof(jobQueue));
         _musicService = musicService ?? throw new ArgumentNullException(nameof(musicService));
         _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
         _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
@@ -70,7 +78,12 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         _antiforgeryToken = antiforgeryToken;
 
         IsGoogleAuthConfigured = googleOptions?.Value.IsSignInConfigured == true;
+        _workspace.JobsChanged += HandleWorkspaceChanged;
+        _workspace.AudioService.LibraryChanged += HandleWorkspaceChanged;
+        SyncWorkspaceState();
     }
+
+    public event Action? StateChanged;
 
     public static IReadOnlyList<string> Genres { get; } =
     [
@@ -105,6 +118,126 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     public string? StatusMessage { get; private set; }
 
     public string? SearchError { get; private set; }
+
+    public string? DownloadError { get; private set; }
+
+    public int WorkspaceStateVersion { get; private set; }
+
+    internal AudioJobHandle? LastSubmittedJob { get; private set; }
+
+    private IReadOnlyList<AudioJobSnapshot> _workspaceJobs = [];
+    private Dictionary<string, int> _loadedVideoTrackIds = new(StringComparer.Ordinal);
+
+    public AudioJobSnapshot? TryGetActiveDownloadJob(string videoId) =>
+        _workspaceJobs.FirstOrDefault(j =>
+            j.IsActive
+            && j.Operation == AudioJobOperation.YoutubeDownload
+            && string.Equals(j.SourceVideoId, videoId, StringComparison.Ordinal));
+
+    public int? TryGetLoadedTrackId(string videoId) =>
+        !string.IsNullOrWhiteSpace(videoId) && _loadedVideoTrackIds.TryGetValue(videoId, out var id)
+            ? id
+            : null;
+
+    public void DismissDownloadError() => DownloadError = null;
+
+    public void LoadTrack(YoutubeTrack track)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+        if (IsDisposed || string.IsNullOrWhiteSpace(track.Id))
+        {
+            return;
+        }
+
+        DownloadError = null;
+
+        if (_workspace.AudioService.HasLoadedVideo(track.Id))
+        {
+            SyncWorkspaceState();
+            return;
+        }
+
+        if (TryGetActiveDownloadJob(track.Id) is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            EnsureAllowed(RateLimitedAction.Download);
+            var handle = _jobQueue.EnqueueYoutubeDownload(_workspace, track.Id, track.Title);
+            LastSubmittedJob = handle;
+            _submittedDownloadJobIds.Add(handle.Id);
+            SyncWorkspaceState();
+        }
+        catch (UserFacingException ex)
+        {
+            DownloadError = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            DownloadError = UiErrorFormatting.WithCorrelationId("Could not load this YouTube track.", out var correlationId);
+            Logger.LogWarning(ex, "YoutubeMusic LoadTrack enqueue failed (ref: {CorrelationId}).", correlationId);
+        }
+    }
+
+    public bool CancelJob(Guid jobId)
+    {
+        var cancelled = _workspace.CancelJob(jobId);
+        if (cancelled)
+        {
+            _submittedDownloadJobIds.Remove(jobId);
+            SyncWorkspaceState();
+        }
+
+        return cancelled;
+    }
+
+    public void SyncWorkspaceState()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _workspaceJobs = _workspace.GetJobs();
+        var loaded = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var file in _workspace.AudioService.GetTracks())
+        {
+            if (!file.IsProcessed && !string.IsNullOrWhiteSpace(file.VideoId))
+            {
+                loaded[file.VideoId] = file.Id;
+            }
+        }
+
+        _loadedVideoTrackIds = loaded;
+
+        if (_submittedDownloadJobIds.Count > 0)
+        {
+            foreach (var jobId in _submittedDownloadJobIds.ToArray())
+            {
+                var job = _workspaceJobs.FirstOrDefault(j => j.Id == jobId);
+                if (job is null)
+                {
+                    _submittedDownloadJobIds.Remove(jobId);
+                    continue;
+                }
+
+                if (!job.IsTerminal)
+                {
+                    continue;
+                }
+
+                _submittedDownloadJobIds.Remove(jobId);
+                if (job.Status == AudioJobStatus.Failed)
+                {
+                    DownloadError = job.ErrorMessage ?? "Could not load this YouTube track.";
+                }
+            }
+        }
+
+        WorkspaceStateVersion++;
+    }
 
     public string SearchQuery { get; set; } = string.Empty;
 
@@ -476,7 +609,22 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             });
     }
 
-    protected override void OnDisposing() => CancelActiveSearch();
+    protected override void OnDisposing()
+    {
+        _workspace.JobsChanged -= HandleWorkspaceChanged;
+        _workspace.AudioService.LibraryChanged -= HandleWorkspaceChanged;
+        CancelActiveSearch();
+    }
+
+    private void HandleWorkspaceChanged()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        StateChanged?.Invoke();
+    }
 
     private void CancelActiveSearch()
     {
