@@ -12,13 +12,35 @@ public sealed class WebSocketOriginOptions : IValidatableObject
     {
         for (var i = 0; i < AllowedOrigins.Length; i++)
         {
-            var origin = AllowedOrigins[i];
-            if (WebSocketOriginMiddleware.NormalizeOrigin(origin) is null
-                || !Uri.TryCreate(origin, UriKind.Absolute, out var uri)
-                || uri.UserInfo.Length != 0 || uri.PathAndQuery != "/" || uri.Fragment.Length != 0)
+            if (!IsValidOrigin(AllowedOrigins[i]))
             {
                 yield return new ValidationResult($"WebSockets:AllowedOrigins:{i} must be an HTTP or HTTPS origin.");
             }
         }
+    }
+
+    private static bool IsValidOrigin(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        // Check the original authority before Uri can collapse a path such as /private/..
+        var origin = value.Trim();
+        var schemeEnd = origin.IndexOf(Uri.SchemeDelimiter, StringComparison.Ordinal);
+        if (schemeEnd < 0)
+        {
+            return false;
+        }
+
+        var authority = origin.AsSpan(schemeEnd + Uri.SchemeDelimiter.Length);
+        if (authority.EndsWith('/'))
+        {
+            authority = authority[..^1];
+        }
+
+        return !authority.IsEmpty && !authority.ContainsAny("/\\?#@")
+            && WebSocketOriginMiddleware.NormalizeOrigin(origin) is not null;
     }
 }

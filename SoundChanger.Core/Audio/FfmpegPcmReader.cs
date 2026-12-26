@@ -23,7 +23,6 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
     private const int ProcessExitWaitMs = 5_000;
     private const long PipeFsHeadroomBytes = 64 * 1024;
 
-    private readonly string _sourcePath;
     private readonly Process _process;
     private readonly Stream _stdout;
     private readonly Task<string> _stderrTask;
@@ -40,7 +39,6 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
     private bool _disposed;
 
     private FfmpegPcmReader(
-        string sourcePath,
         Process process,
         Task<string> stderrTask,
         WaveFormat waveFormat,
@@ -50,7 +48,6 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         TimeSpan? maxDuration,
         CancellationToken cancellationToken)
     {
-        _sourcePath = sourcePath;
         _process = process;
         _stdout = process.StandardOutput.BaseStream;
         _stderrTask = stderrTask;
@@ -147,7 +144,6 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         var waveFormat = WaveFormat.CreateIeeeFloatWaveFormat(effectiveSampleRate, effectiveChannels);
 
         return new FfmpegPcmReader(
-            path,
             process,
             stderrTask,
             waveFormat,
@@ -252,14 +248,11 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
 
         _cancellationToken.ThrowIfCancellationRequested();
 
-        var stderr = GetStderrExcerpt();
         if (_process.ExitCode != 0)
         {
+            var summary = LogRedaction.Summarize(GetStderrExcerpt());
             throw new InvalidOperationException(
-                string.IsNullOrWhiteSpace(stderr)
-                    ? $"FFmpeg could not decode the input (exit code {_process.ExitCode})."
-                    : $"FFmpeg could not decode the input (exit code {_process.ExitCode}): " +
-                      LogRedaction.SanitizeExternalOutput(LogRedaction.ScrubPaths(stderr, _sourcePath)));
+                $"FFmpeg could not decode the input (exit code {_process.ExitCode}, stderr: {summary}).");
         }
 
         if (_decodedFrames == 0)

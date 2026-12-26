@@ -119,7 +119,6 @@ public static class AudioProcessor
                 effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
             await EncodeMp3Async(
                     input,
-                    inputPath,
                     outputPath,
                     encoding,
                     processingOptions.Cover,
@@ -248,7 +247,6 @@ public static class AudioProcessor
                     maxOutputDuration, effectiveMaxBytes, MapFirstAudio: false);
                 await EncodeMp3Async(
                         input,
-                        inputPath,
                         outputPath,
                         encoding,
                         options.Cover,
@@ -333,7 +331,6 @@ public static class AudioProcessor
 
     private static async Task EncodeMp3Async(
         FFMpegArguments input,
-        string inputPath,
         string outputPath,
         Mp3Encoding encoding,
         CoverArt? cover,
@@ -366,16 +363,22 @@ public static class AudioProcessor
             var encoded = await processor.ProcessAsynchronously().ConfigureAwait(false);
             if (!encoded.Success)
             {
-                throw new InvalidOperationException("FFmpeg could not encode MP3.");
+                throw EncodingFailure(encoded);
             }
         }
-        catch (FFMpegException ex)
+        catch (FFMpegProcessException ex)
         {
-            // Do not retain the original exception. Its message includes raw stderr.
-            var reason = LogRedaction.DescribeException(ex, inputPath, outputPath, coverFile?.Path);
-            throw new InvalidOperationException($"FFmpeg failed: {reason}");
+            // The original exception embeds raw stderr. Keep only the exit code and digest.
+            throw EncodingFailure(ex.Result);
+        }
+        catch (FFMpegException)
+        {
+            throw new InvalidOperationException("FFmpeg could not encode MP3.");
         }
     }
+
+    private static InvalidOperationException EncodingFailure(FFMpegResult result) =>
+        new($"FFmpeg failed (exit {result.ExitCode}, stderr: {LogRedaction.Summarize(string.Join('\n', result.StandardError))})");
 
     internal static Action<TimeSpan>? CreateProgressCallback(
         IProgress<AudioJobProgress>? progress,

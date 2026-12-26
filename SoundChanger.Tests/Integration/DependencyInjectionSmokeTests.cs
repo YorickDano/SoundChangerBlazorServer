@@ -38,6 +38,9 @@ public class DependencyInjectionSmokeTests
     [InlineData("not-an-origin")]
     [InlineData("ws://app.example")]
     [InlineData("https://app.example/private")]
+    [InlineData("https://app.example/private/..")]
+    [InlineData("https://app.example/%2e")]
+    [InlineData(@"https://app.example\private\..")]
     [InlineData("https://user@app.example")]
     [InlineData("https://app.example?query")]
     public void InvalidWebSocketAllowedOrigin_FailsOnStart(string origin)

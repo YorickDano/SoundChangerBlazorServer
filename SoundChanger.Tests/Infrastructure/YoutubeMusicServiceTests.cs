@@ -195,6 +195,38 @@ public class YoutubeMusicServiceTests
     }
 
     [Fact]
+    public async Task GetLikedTracksAsync_InvalidIdsDoNotCountTowardPageTarget()
+    {
+        var requests = 0;
+        using var youtube = StubYoutubeApiHttpFactory.CreateService(request =>
+        {
+            requests++;
+            if (request.RequestUri!.Query.Contains("pageToken=PAGE_2", StringComparison.Ordinal))
+            {
+                return StubYoutubeApiHttpFactory.JsonResponse("""
+                    { "nextPageToken": "PAGE_3", "items": [
+                      { "id": "vid22222222", "snippet": { "categoryId": "10" } }
+                    ] }
+                    """);
+            }
+
+            return StubYoutubeApiHttpFactory.JsonResponse("""
+                { "nextPageToken": "PAGE_2", "items": [
+                  { "id": "vid11111111", "snippet": { "categoryId": "10" } },
+                  { "id": "/invalid", "snippet": { "categoryId": "10" } }
+                ] }
+                """);
+        });
+        using var container = CreateAuthenticatedContainer(youtube);
+        var page = await container.GetRequiredService<YoutubeMusicService>()
+            .GetLikedTracksAsync("google:u1", maxResults: 2, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, requests);
+        Assert.Equal(["vid11111111", "vid22222222"], page.Tracks.Select(track => track.Id));
+        Assert.Equal("PAGE_3", page.NextPageToken);
+    }
+
+    [Fact]
     public async Task GetLikedTracksAsync_SkipsNonMusicPagesUntilMinTracks()
     {
         var requests = new List<Uri>();

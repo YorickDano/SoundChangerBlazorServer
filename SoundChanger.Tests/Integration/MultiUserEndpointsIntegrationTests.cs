@@ -585,12 +585,14 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.DoesNotContain("domain=", antiforgery, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public async Task WebSocketOriginGuard_BlocksCrossOrigin_AndAllowsNormalizedConfiguredAndSameOrigin()
+    [Theory]
+    [InlineData("https://extra.example:443")]
+    [InlineData("https://extra.example:443/")]
+    public async Task WebSocketOriginGuard_BlocksCrossOrigin_AndAllowsNormalizedConfiguredAndSameOrigin(string allowedOrigin)
     {
         await using var factory = new SoundChangerWebAppFactory(options =>
         {
-            options.Configuration["WebSockets:AllowedOrigins:0"] = "https://extra.example:443";
+            options.Configuration["WebSockets:AllowedOrigins:0"] = allowedOrigin;
         });
 
         var ct = TestContext.Current.CancellationToken;

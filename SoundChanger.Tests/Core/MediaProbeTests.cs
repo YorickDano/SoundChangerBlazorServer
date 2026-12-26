@@ -701,6 +701,7 @@ public class MediaProbeDiagnosticTests
         var warning = Assert.Single(warnings);
         Assert.Null(warning.Error);
         Assert.Contains("rejected upload", warning.Message, StringComparison.Ordinal);
+        Assert.Matches(@"ffprobe exited with code \d+ \(stderr: len=\d+,sha256=[0-9a-f]{8}\)$", warning.Message);
         Assert.DoesNotContain(dir.RootPath, warning.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("private-recording.upload", warning.Message, StringComparison.Ordinal);
     }

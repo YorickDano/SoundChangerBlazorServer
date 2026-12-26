@@ -37,6 +37,8 @@ public class AudioProcessorTests
         Assert.DoesNotContain(dir.RootPath, error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("private-recording.wav", error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("private-result.mp3", error.ToString(), StringComparison.Ordinal);
+        Assert.Matches(@"^FFmpeg failed \(exit -?\d+, stderr: len=\d+,sha256=[0-9a-f]{8}\)$", error.Message);
+        Assert.Null(error.InnerException);
         Assert.False(File.Exists(output));
     }
 
