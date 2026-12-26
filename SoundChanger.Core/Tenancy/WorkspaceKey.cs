@@ -38,7 +38,7 @@ public static class WorkspaceKey
     {
         if (!IsValid(key))
         {
-            throw new ArgumentException($"Invalid workspace key '{key}'.", paramName);
+            throw new ArgumentException("Invalid workspace key.", paramName);
         }
     }
 

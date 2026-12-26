@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
@@ -78,6 +79,7 @@ public static class ServiceCollectionExtensions
         AddValidatedOptions<GoogleOAuthOptions>(services, configuration, GoogleOAuthOptions.SectionName);
         AddValidatedOptions<WorkspaceOptions>(services, configuration, WorkspaceOptions.SectionName);
         AddValidatedOptions<AccessOptions>(services, configuration, AccessOptions.SectionName);
+        AddValidatedOptions<WebSocketOriginOptions>(services, configuration, WebSocketOriginOptions.SectionName);
         AddValidatedOptions<ReverseProxyOptions>(services, configuration, ReverseProxyOptions.SectionName);
         AddValidatedOptions<RateLimitOptions>(services, configuration, RateLimitOptions.SectionName);
         AddValidatedOptions<AudioLimitsOptions>(services, configuration, AudioLimitsOptions.SectionName);
@@ -94,7 +96,8 @@ public static class ServiceCollectionExtensions
             {
                 var fallback = AudioJobQueue.GetFallbackErrorMessage(operation);
                 var message = UiErrorFormatting.WithCorrelationId(fallback, out var correlationId);
-                logger.LogWarning(ex, "Background audio job {Operation} failed (ref: {CorrelationId}).", operation, correlationId);
+                logger.LogWarning("Background audio job {Operation} failed ({FailureType}, ref: {CorrelationId}).",
+                    operation, ex.GetType().Name, correlationId);
                 return message;
             });
         });
@@ -238,16 +241,20 @@ public static class ServiceCollectionExtensions
         var isDevelopment = environment.IsDevelopment();
         var securePolicy = isDevelopment ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
 
+        services.AddHsts(options => options.MaxAge = TimeSpan.FromDays(365));
+        services.Configure<KestrelServerOptions>(options => options.AddServerHeader = false);
         services.AddAntiforgery(options =>
         {
-            // Omit the __Host- prefix on the antiforgery cookie so plain-HTTP Docker/local
-            // Production runs remain browser-compatible (RFC 6265bis rejects __Host- without Secure);
-            // SameAsRequest still emits Secure on HTTPS and behind ReverseProxy:Enabled=true proxies.
-            options.Cookie.Name = AuthConstants.AntiforgeryCookieName;
-            options.Cookie.Path = "/";
-            options.Cookie.HttpOnly = true;
-            options.Cookie.SameSite = SameSiteMode.Lax;
-            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+            options.Cookie = new AntiforgeryCookieBuilder
+            {
+                Name = AuthConstants.GetAntiforgeryCookieName(isDevelopment),
+                Path = "/",
+                HttpOnly = true,
+                SameSite = SameSiteMode.Lax,
+                IsEssential = true,
+                SecurePolicy = CookieSecurePolicy.SameAsRequest,
+                ForceSecure = !isDevelopment
+            };
         });
 
         var authBuilder = services.AddAuthentication(options =>

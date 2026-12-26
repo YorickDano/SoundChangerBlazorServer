@@ -117,7 +117,7 @@ public static class GoogleSignInHandler
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 adoptionThrew = true;
-                logger?.LogError(ex, "Guest workspace adoption failed; continuing sign-in.");
+                logger?.LogError("Guest workspace adoption failed ({FailureType}); continuing sign-in.", ex.GetType().Name);
                 adoption = new GuestAdoptionResult(GuestAdoptionStatus.Failed);
             }
 

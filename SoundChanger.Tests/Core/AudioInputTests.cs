@@ -112,8 +112,11 @@ public class AudioInputTests
     {
         using var dir = new TestDirectory();
 
-        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+        var error = await Assert.ThrowsAsync<FileNotFoundException>(() =>
             AudioInput.OpenAsync(dir.GetFilePath("does-not-exist.wav"), TestContext.Current.CancellationToken));
+        Assert.Null(error.FileName);
+        Assert.DoesNotContain(dir.RootPath, error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("does-not-exist.wav", error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

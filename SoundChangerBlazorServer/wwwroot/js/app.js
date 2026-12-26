@@ -5,6 +5,8 @@
 // Blazor InputFile and small DOM/download helpers under window.soundChanger.
 
 (() => {
+  document.getElementById('reconnect-reload')?.addEventListener('click', () => location.reload());
+
   let dragAndDropInitialized = false;
   let activeUploadController = null;
 
@@ -114,6 +116,10 @@
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+    },
+
+    syncStudioSliders() {
+      document.querySelectorAll('#edit-section input[type="range"][data-format]').forEach(updateRangeFill);
     },
 
     scrollToElement(elementId) {
@@ -330,6 +336,14 @@
     return Math.abs(rounded) < 0.05 ? `0 ${unit}` : `${rounded > 0 ? '+' : ''}${rounded} ${unit}`;
   };
 
+  function updateRangeFill(el) {
+    const min = +el.min;
+    const max = +el.max;
+    if (!el.classList.contains('range-static')) {
+      el.style.setProperty('--fill', `${max > min ? Math.round((+el.value - min) / (max - min) * 1000) / 10 : 0}%`);
+    }
+  }
+
   const rangeFormats = {
     x: (v) => String(Math.round(v * 100) / 100),
     db: (v) => formatSignedTenths(v, 'dB'),
@@ -349,11 +363,7 @@
     }
 
     const v = +el.value;
-    const min = +el.min;
-    const max = +el.max;
-    if (!el.classList.contains('range-static')) {
-      el.style.setProperty('--fill', `${max > min ? Math.round((v - min) / (max - min) * 1000) / 10 : 0}%`);
-    }
+    updateRangeFill(el);
 
     const text = el.id ? document.querySelector(`[data-value-for="${el.id}"]`)?.firstChild : null;
     if (text?.nodeType === Node.TEXT_NODE) {

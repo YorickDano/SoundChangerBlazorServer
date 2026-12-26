@@ -42,9 +42,9 @@
                 <span class="status-light">Live</span>
             </div>
             <div class="equalizer">
-                @for (var i = 0; i < EqualizerHeights.Length; i++)
+                @for (var i = 0; i < EqualizerBarCount; i++)
                 {
-                    <span style="--bar-index: @i; --bar-height: @EqualizerHeights[i]%;"></span>
+                    <span></span>
                 }
             </div>
             <div class="hero-visual-footer">
@@ -462,7 +462,6 @@
                            max="@Format.Number(ViewModel.MaxTempo)"
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Tempo)"
-                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Tempo, ViewModel.MinTempo, ViewModel.MaxTempo);"
                            data-format="x"
                            data-live-key="tempo"
                            disabled="@ViewModel.IsBusy"
@@ -516,7 +515,6 @@
                                max="@ViewModel.MaxPitchSemitones"
                                step="1"
                                value="@ViewModel.PitchSemitoneSliderValue"
-                               style="--fill: @Format.SliderPercent(ViewModel.PitchSemitoneSliderValue, ViewModel.MinPitchSemitones, ViewModel.MaxPitchSemitones);"
                                data-format="st"
                                data-live-key="pitchSemitones"
                                data-unsnapped="@(!ViewModel.IsPitchSnappedToSemitone ? "true" : null)"
@@ -534,7 +532,6 @@
                                max="@Format.Number(ViewModel.MaxPitch)"
                                step="0.01"
                                value="@Format.Number(ViewModel.Settings.Pitch)"
-                               style="--fill: @Format.SliderPercent(ViewModel.Settings.Pitch, ViewModel.MinPitch, ViewModel.MaxPitch);"
                                data-format="x"
                                data-live-key="pitch"
                                disabled="@ViewModel.IsBusy"
@@ -563,7 +560,6 @@
                            max="@Format.Number(ViewModel.MaxVolume)"
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Volume)"
-                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Volume, ViewModel.MinVolume, ViewModel.MaxVolume);"
                            data-format="x"
                            data-live-key="volume"
                            disabled="@ViewModel.IsBusy"
@@ -583,7 +579,6 @@
                            max="@Format.Number(ViewModel.MaxBassGainDb)"
                            step="0.5"
                            value="@Format.Number(ViewModel.Settings.BassGainDb)"
-                           style="--fill: @Format.SliderPercent(ViewModel.Settings.BassGainDb, ViewModel.MinBassGainDb, ViewModel.MaxBassGainDb);"
                            data-format="db"
                            data-live-key="bassGainDb"
                            disabled="@ViewModel.IsBusy"
@@ -603,7 +598,6 @@
                            max="@Format.Number(ViewModel.MaxQuality)"
                            step="0.01"
                            value="@Format.Number(ViewModel.Settings.Quality)"
-                           style="--fill: @Format.SliderPercent(ViewModel.Settings.Quality, ViewModel.MinQuality, ViewModel.MaxQuality);"
                            data-format="x"
                            disabled="@ViewModel.IsBusy"
                            @onchange="e => ViewModel.SetQuality(TryParseInvariantDouble(e))" />
@@ -733,11 +727,8 @@
 
 @code {
     [CascadingParameter(Name = "RetentionText")] public string RetentionText { get; set; } = "";
-    private static readonly int[] EqualizerHeights =
-    {
-        38, 58, 34, 72, 48, 84, 62, 44, 76, 52, 90, 66, 40,
-        74, 56, 86, 48, 68, 36, 80, 60, 46, 70, 54, 88, 42
-    };
+    private const int EqualizerBarCount = 26;
+    private (AudioEffectsSettings Settings, bool Semitones)? _renderedSliders;
 
     private StudioViewModel? _viewModel;
     private StudioViewModel ViewModel
@@ -781,6 +772,16 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (ViewModel.CurrentTrack is null)
+        {
+            _renderedSliders = null;
+        }
+        else if (_renderedSliders != (ViewModel.Settings, ViewModel.IsSemitonePitchMode))
+        {
+            _renderedSliders = (ViewModel.Settings, ViewModel.IsSemitonePitchMode);
+            await JSRuntime.TryInvokeVoidAsync("soundChanger.syncStudioSliders");
+        }
+
         if (firstRender && await ViewModel.LoadUserPresetsAsync() && !_disposed)
         {
             StateHasChanged();

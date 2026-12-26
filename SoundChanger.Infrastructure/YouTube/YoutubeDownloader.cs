@@ -110,7 +110,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                     "yt-dlp failed to download YouTube video '{VideoId}' (exit {ExitCode}): {ErrorOutput}",
                     videoId,
                     result.ExitCode,
-                    FormatErrorOutput(result.StandardError));
+                    FormatErrorOutput(result.StandardError, workDir));
                 throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
             }
 
@@ -362,7 +362,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
                 "yt-dlp failed to fetch YouTube playlist '{PlaylistId}' (exit {ExitCode}): {ErrorOutput}",
                 playlistId,
                 result.ExitCode,
-                FormatErrorOutput(result.StandardError));
+                FormatErrorOutput(result.StandardError, Path.GetTempPath()));
             throw new UserFacingException("Could not load that YouTube playlist. It may be private or unavailable.");
         }
 
@@ -492,8 +492,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             && string.Equals(Path.GetFileName(parent), ".dl", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string FormatErrorOutput(string stderr) =>
+    private static string FormatErrorOutput(string stderr, string workDir) =>
         !string.IsNullOrWhiteSpace(stderr)
-            ? stderr.Trim()
+            ? LogRedaction.SanitizeExternalOutput(LogRedaction.ScrubPaths(stderr.Trim(), workDir))
             : "No error output reported.";
 }

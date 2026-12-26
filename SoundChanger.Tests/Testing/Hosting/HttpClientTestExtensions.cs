@@ -2,7 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using SoundChangerBlazorServer.Security;
+using Microsoft.Extensions.Options;
 
 namespace SoundChanger.Tests.Testing.Hosting;
 
@@ -24,7 +24,7 @@ internal static class HttpClientTestExtensions
         string? email = null)
     {
         var antiforgery = factory.Services.GetRequiredService<IAntiforgery>();
-        var cookiePrefix = AuthConstants.AntiforgeryCookieName + "=";
+        var cookiePrefix = factory.Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value.Cookie.Name + "=";
         var (afCookieName, afCookieValue) = ParseSetCookie(tokenSourceResponse, cookiePrefix);
 
         var claims = new List<Claim>();
@@ -45,6 +45,7 @@ internal static class HttpClientTestExtensions
                 ? new ClaimsPrincipal(new ClaimsIdentity(claims, TestHeaderAuthHandler.SchemeName))
                 : new ClaimsPrincipal()
         };
+        afHttpContext.Request.Scheme = tokenSourceResponse.RequestMessage!.RequestUri!.Scheme;
         afHttpContext.Request.Headers.Cookie = $"{afCookieName}={afCookieValue}";
 
         return antiforgery.GetTokens(afHttpContext).RequestToken

@@ -16,6 +16,40 @@ namespace SoundChanger.Tests.Infrastructure;
 public class YoutubeMusicServiceTests
 {
     [Fact]
+    public async Task Search_DropsInvalidVideoIds()
+    {
+        using var youtube = StubYoutubeApiHttpFactory.CreateService(request =>
+            StubYoutubeApiHttpFactory.JsonResponse(request.RequestUri!.AbsolutePath.EndsWith("/search", StringComparison.Ordinal)
+                ? """
+                  { "items": [
+                    { "id": { "videoId": "/evil.example" } },
+                    { "id": { "videoId": "vid11111111\n" } },
+                    { "id": { "videoId": "vid11111111" } }
+                  ] }
+                  """
+                : """{ "items": [] }"""));
+        using var container = CreateContainer(youtube, dailyBudgetUnits: 500);
+        var page = await container.GetRequiredService<YoutubeMusicService>()
+            .SearchTracksAsync("test", cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("vid11111111", Assert.Single(page.Tracks).Id);
+    }
+
+    [Fact]
+    public async Task GetLikedTracks_DropsInvalidVideoIds()
+    {
+        using var youtube = StubYoutubeApiHttpFactory.CreateService(_ => StubYoutubeApiHttpFactory.JsonResponse("""
+            { "items": [
+              { "id": "x&trackId=5", "snippet": { "categoryId": "10" } },
+              { "id": "vid11111111", "snippet": { "categoryId": "10" } }
+            ] }
+            """));
+        using var container = CreateAuthenticatedContainer(youtube);
+        var page = await container.GetRequiredService<YoutubeMusicService>()
+            .GetLikedTracksAsync("google:u1", cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("vid11111111", Assert.Single(page.Tracks).Id);
+    }
+
+    [Fact]
     public async Task SearchTracksAsync_CachesByNormalizedQueryAndPageToken_AndConsumesQuotaOnlyOnMiss()
     {
         var requests = new List<Uri>();

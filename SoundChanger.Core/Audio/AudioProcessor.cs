@@ -1,4 +1,5 @@
 using FFMpegCore;
+using FFMpegCore.Exceptions;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SoundChanger.Core.Jobs;
@@ -91,7 +92,7 @@ public static class AudioProcessor
 
         if (!File.Exists(inputPath))
         {
-            throw new FileNotFoundException($"Audio file '{inputPath}' was not found.", inputPath);
+            throw new FileNotFoundException("Audio file was not found.");
         }
 
         var processingOptions = options ?? default;
@@ -118,6 +119,7 @@ public static class AudioProcessor
                 effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
             await EncodeMp3Async(
                     input,
+                    inputPath,
                     outputPath,
                     encoding,
                     processingOptions.Cover,
@@ -246,6 +248,7 @@ public static class AudioProcessor
                     maxOutputDuration, effectiveMaxBytes, MapFirstAudio: false);
                 await EncodeMp3Async(
                         input,
+                        inputPath,
                         outputPath,
                         encoding,
                         options.Cover,
@@ -330,6 +333,7 @@ public static class AudioProcessor
 
     private static async Task EncodeMp3Async(
         FFMpegArguments input,
+        string inputPath,
         string outputPath,
         Mp3Encoding encoding,
         CoverArt? cover,
@@ -357,13 +361,19 @@ public static class AudioProcessor
             processor = processor.NotifyOnProgress(onProgress);
         }
 
-        var encoded = await processor
-            .ProcessAsynchronously()
-            .ConfigureAwait(false);
-
-        if (!encoded.Success)
+        try
         {
-            throw new InvalidOperationException("FFmpeg could not encode MP3.");
+            var encoded = await processor.ProcessAsynchronously().ConfigureAwait(false);
+            if (!encoded.Success)
+            {
+                throw new InvalidOperationException("FFmpeg could not encode MP3.");
+            }
+        }
+        catch (FFMpegException ex)
+        {
+            // Do not retain the original exception. Its message includes raw stderr.
+            var reason = LogRedaction.DescribeException(ex, inputPath, outputPath, coverFile?.Path);
+            throw new InvalidOperationException($"FFmpeg failed: {reason}");
         }
     }
 

@@ -65,7 +65,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
         if (!File.Exists(path))
         {
-            throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
+            throw new FileNotFoundException("Audio file was not found.");
         }
 
         var directInput = OpenDirectOrNull(path, startOffset, cancellationToken);

@@ -13,6 +13,34 @@ namespace SoundChanger.Tests.Core;
 public class AudioProcessorTests
 {
     [Fact]
+    public async Task ConvertToMp3Async_MissingInput_ExceptionTextHasNoPath()
+    {
+        using var dir = new TestDirectory();
+        var error = await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            AudioProcessor.ConvertToMp3Async(dir.GetFilePath("private.wav"), dir.GetFilePath("out.mp3"),
+                cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Null(error.FileName);
+        Assert.DoesNotContain(dir.RootPath, error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("private.wav", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ConvertToMp3Async_InvalidInput_ScrubsFfmpegErrorAndCleansOutput()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var source = dir.WriteText("private-recording.wav", "not audio");
+        var output = dir.GetFilePath("private-result.mp3");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            AudioProcessor.ConvertToMp3Async(source, output, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.DoesNotContain(dir.RootPath, error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("private-recording.wav", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("private-result.mp3", error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
     public void BuildEffectsPipeline_NeutralSettings_ReturnsSourceUnchanged()
     {
         var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);

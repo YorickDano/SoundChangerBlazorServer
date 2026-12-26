@@ -7,6 +7,14 @@ namespace SoundChanger.Tests.Core;
 public class WorkspaceKeyTests
 {
     [Fact]
+    public void ThrowIfInvalid_MessageDoesNotContainKey()
+    {
+        const string key = "g_sensitive!invalid";
+        var error = Assert.Throws<ArgumentException>(() => WorkspaceKey.ThrowIfInvalid(key));
+        Assert.DoesNotContain(key, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CreateGuest_ProducesValidHighEntropyUniqueGuestKeys()
     {
         var a = WorkspaceKey.CreateGuest();

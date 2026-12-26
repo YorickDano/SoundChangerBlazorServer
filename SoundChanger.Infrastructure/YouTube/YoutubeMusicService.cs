@@ -5,6 +5,7 @@ using Google.Apis.YouTube.v3;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 
@@ -141,7 +142,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
         _apiOptions.RequireApiKey();
 
         var idList = ids
-            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Where(YoutubeIds.IsValidVideoId)
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
@@ -264,7 +265,7 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
         var videoIds = (response.Items ?? Enumerable.Empty<PlaylistItem>())
             .Select(static item => item.ContentDetails?.VideoId)
-            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Where(YoutubeIds.IsValidVideoId)
             .Cast<string>()
             .Distinct(StringComparer.Ordinal)
             .ToList();
@@ -315,13 +316,13 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
     private static List<YoutubeTrack> ToTracks(IEnumerable<Video>? videos) =>
         (videos ?? Enumerable.Empty<Video>())
-            .Where(video => !string.IsNullOrWhiteSpace(video.Id))
+            .Where(video => YoutubeIds.IsValidVideoId(video.Id))
             .Select(ToTrack)
             .ToList();
 
     private static List<YoutubeTrack> ToTracks(IEnumerable<SearchResult>? results) =>
         (results ?? Enumerable.Empty<SearchResult>())
-            .Where(result => !string.IsNullOrWhiteSpace(result.Id?.VideoId))
+            .Where(result => YoutubeIds.IsValidVideoId(result.Id?.VideoId))
             .Select(ToTrack)
             .ToList();
 

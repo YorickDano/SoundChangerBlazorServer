@@ -139,9 +139,8 @@ public static class MediaEndpoints
             {
                 var logger = loggerFactory.CreateLogger(typeof(MediaEndpoints).FullName!);
                 logger.LogWarning(
-                    ex,
-                    "Failed to extract waveform peaks ({FileSummary}).",
-                    LogRedaction.Summarize(fileName));
+                    "Failed to extract waveform peaks ({FileSummary}, {FailureType}).",
+                    LogRedaction.Summarize(fileName), ex.GetType().Name);
                 return Results.StatusCode(StatusCodes.Status500InternalServerError);
             }
         });
@@ -288,9 +287,8 @@ public static class MediaEndpoints
             "Could not save the file. Please try again later.",
             out var correlationId);
         logger.LogError(
-            ex,
-            "Upload failed due to storage I/O error ({FileSummary}, ref: {CorrelationId}).",
-            LogRedaction.Summarize(safeFileName),
+            "Upload failed due to storage I/O error ({FileSummary}, {FailureType}, ref: {CorrelationId}).",
+            LogRedaction.Summarize(safeFileName), ex.GetType().Name,
             correlationId);
         return Results.Json(new { error = message }, statusCode: StatusCodes.Status500InternalServerError);
     }
@@ -301,9 +299,8 @@ public static class MediaEndpoints
             "Could not open the selected file. Please choose a valid audio file.",
             out var correlationId);
         logger.LogWarning(
-            ex,
-            "Failed to upload or convert file ({FileSummary}, ref: {CorrelationId}).",
-            LogRedaction.Summarize(safeFileName),
+            "Failed to upload or convert file ({FileSummary}, {FailureType}, ref: {CorrelationId}).",
+            LogRedaction.Summarize(safeFileName), ex.GetType().Name,
             correlationId);
         return Results.Json(new { error = message }, statusCode: StatusCodes.Status500InternalServerError);
     }

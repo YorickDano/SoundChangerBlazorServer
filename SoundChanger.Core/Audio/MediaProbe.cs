@@ -181,7 +181,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            CoreDiagnostics.Warn($"MediaProbe could not read audio metadata ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.Message}", ex);
+            CoreDiagnostics.Warn($"MediaProbe could not read audio metadata ({LogRedaction.Summarize(Path.GetFileName(path))}): {LogRedaction.DescribeException(ex, path)}");
             return null;
         }
     }
@@ -253,7 +253,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            CoreDiagnostics.Warn($"MediaProbe rejected upload ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.Message}", ex);
+            CoreDiagnostics.Warn($"MediaProbe rejected upload ({LogRedaction.Summarize(Path.GetFileName(path))}): {LogRedaction.DescribeException(ex, path)}");
             throw UserFacingException.UnreadableAudio();
         }
 
@@ -330,7 +330,8 @@ public static class MediaProbe
 
             if (process.ExitCode != 0)
             {
-                CoreDiagnostics.Warn($"MediaProbe MP3 verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, exit {process.ExitCode}): {stderr}");
+                CoreDiagnostics.Warn($"MediaProbe MP3 verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, exit {process.ExitCode}): " +
+                    LogRedaction.SanitizeExternalOutput(LogRedaction.ScrubPaths(stderr, path)));
                 throw UserFacingException.UnreadableAudio();
             }
         }
@@ -371,7 +372,7 @@ public static class MediaProbe
 
         if (!File.Exists(path))
         {
-            throw new FileNotFoundException($"Audio file '{path}' was not found.", path);
+            throw new FileNotFoundException("Audio file was not found.");
         }
     }
 
@@ -467,9 +468,7 @@ public static class MediaProbe
 
         if (process.ExitCode != 0)
         {
-            var sanitizedStderr = stderr
-                .Replace(path, LogRedaction.Summarize(Path.GetFileName(path)), StringComparison.OrdinalIgnoreCase)
-                .Trim();
+            var sanitizedStderr = LogRedaction.SanitizeExternalOutput(LogRedaction.ScrubPaths(stderr.Trim(), path));
             throw new InvalidOperationException(
                 $"ffprobe exited with code {process.ExitCode}: {sanitizedStderr}");
         }

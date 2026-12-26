@@ -107,6 +107,8 @@ public static class WebApplicationExtensions
 
     public static WebApplication UseSoundChangerPipeline(this WebApplication app)
     {
+        app.UseMiddleware<SecurityHeadersMiddleware>();
+
         var reverseProxyOptions = app.Services.GetRequiredService<IOptions<ReverseProxyOptions>>().Value;
         var forwardedHeadersOptions = reverseProxyOptions.BuildForwardedHeadersOptions(
             app.Configuration["AllowedHosts"]);
@@ -132,32 +134,11 @@ public static class WebApplicationExtensions
             app.UseHttpsRedirection();
         }
 
-        app.UseMiddleware<SecurityHeadersMiddleware>();
         app.UseRouting();
 
-        var configuredOrigins = app.Configuration.GetSection("WebSockets:AllowedOrigins").Get<string[]>() ?? [];
-        var normalizedOrigins = configuredOrigins
-            .Select(NormalizeOrigin)
-            .Where(static origin => origin is not null)
-            .Cast<string>()
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        // Call UseWebSockets before inspecting context.WebSockets.IsWebSocketRequest
-        // (WebSocketMiddleware attaches IHttpWebSocketFeature) and leave AllowedOrigins
-        // empty so our guard handles both same-origin and configured origins uniformly.
+        // UseWebSockets attaches the feature needed to recognize upgrade requests.
         app.UseWebSockets();
-
-        app.Use(async (context, next) =>
-        {
-            if (context.WebSockets.IsWebSocketRequest
-                && !IsAllowedWebSocketOrigin(context.Request, normalizedOrigins))
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return;
-            }
-
-            await next().ConfigureAwait(false);
-        });
+        app.UseMiddleware<WebSocketOriginMiddleware>();
 
         app.UseAuthentication();
         app.UseMiddleware<WorkspaceIdentityMiddleware>();
@@ -184,43 +165,5 @@ public static class WebApplicationExtensions
         app.MapFallbackToPage("/_Host");
 
         return app;
-    }
-
-    internal static string? NormalizeOrigin(string? origin)
-    {
-        if (string.IsNullOrWhiteSpace(origin)
-            || !Uri.TryCreate(origin.Trim(), UriKind.Absolute, out var uri)
-            || (uri.Scheme is not ("http" or "https")))
-        {
-            return null;
-        }
-
-        return uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
-    }
-
-    internal static bool IsAllowedWebSocketOrigin(
-        HttpRequest request,
-        IReadOnlySet<string> configuredOrigins)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(configuredOrigins);
-
-        var originHeader = request.Headers.Origin.ToString();
-        var normalizedOrigin = NormalizeOrigin(originHeader);
-        if (normalizedOrigin is null
-            || !Uri.TryCreate(originHeader.Trim(), UriKind.Absolute, out var originUri))
-        {
-            return false;
-        }
-
-        if (configuredOrigins.Contains(normalizedOrigin))
-        {
-            return true;
-        }
-
-        var requestPort = request.Host.Port ?? (request.IsHttps ? 443 : 80);
-        return string.Equals(originUri.Scheme, request.Scheme, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(originUri.Host, request.Host.Host, StringComparison.OrdinalIgnoreCase)
-            && originUri.Port == requestPort;
     }
 }

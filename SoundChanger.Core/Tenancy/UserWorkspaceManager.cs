@@ -243,7 +243,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         if (!WorkspaceKey.IsValid(userWorkspaceKey) || !WorkspaceKey.IsUser(userWorkspaceKey))
         {
-            throw new ArgumentException($"Invalid user workspace key '{userWorkspaceKey}'.", nameof(userWorkspaceKey));
+            throw new ArgumentException("Invalid user workspace key.", nameof(userWorkspaceKey));
         }
 
         return Task.Run(() =>
@@ -389,8 +389,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             catch (Exception ex)
             {
                 CoreDiagnostics.Warn(
-                    $"Guest workspace adoption failed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.Message}",
-                    ex);
+                    $"Guest workspace adoption failed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.GetType().Name}");
                 RestoreFailedAdoption(guestKey, guestRootPath, guestWorkspace, tombstone, movedTrackIds);
                 return (AdoptionAttemptStatus.RetryLater, null);
             }
@@ -471,8 +470,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         catch (Exception ex)
         {
             CoreDiagnostics.Warn(
-                $"Deferred guest adoption crashed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.Message}",
-                ex);
+                $"Deferred guest adoption crashed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.GetType().Name}");
             try
             {
                 GiveUpAdoption(guestKey, userKey, "after an unexpected error");
@@ -480,8 +478,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             catch (Exception giveUpEx)
             {
                 CoreDiagnostics.Warn(
-                    $"Failed to clean up after deferred adoption crash ({LogRedaction.Summarize(guestKey)}): {giveUpEx.Message}",
-                    giveUpEx);
+                    $"Failed to clean up after deferred adoption crash ({LogRedaction.Summarize(guestKey)}): {giveUpEx.GetType().Name}");
             }
         }
         finally
@@ -573,8 +570,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             var suffix = string.IsNullOrEmpty(context) ? string.Empty : $" {context}";
             CoreDiagnostics.Warn(
-                $"Could not restore guest workspace directory{suffix} ({LogRedaction.Summarize(guestKey)}): {ex.Message}",
-                ex);
+                $"Could not restore guest workspace directory{suffix} ({LogRedaction.Summarize(guestKey)}): " +
+                LogRedaction.DescribeException(ex, tombstonePath, guestRootPath));
         }
     }
 
@@ -1175,8 +1172,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         StorageFileHelper.TryDeleteFile(destinationPath);
                         filesFailed++;
                         CoreDiagnostics.Warn(
-                            $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: {ex.Message}",
-                            ex);
+                            $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: " +
+                            LogRedaction.DescribeException(ex, sourcePath, destinationPath));
                     }
                 }
             }
@@ -1263,8 +1260,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             _activeMigrationTombstones.TryRemove(fullTombstone, out _);
             CoreDiagnostics.Warn(
-                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: {ex.Message}",
-                ex);
+                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: " +
+                LogRedaction.DescribeException(ex, tombstone, directoryPath));
             return null;
         }
     }
@@ -1285,8 +1282,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
         {
             CoreDiagnostics.Warn(
-                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: {ex.Message}",
-                ex);
+                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: " +
+                LogRedaction.DescribeException(ex, tombstone, directoryPath));
             return null;
         }
     }
@@ -1335,7 +1332,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         var deleted = StorageFileHelper.TryDeleteDirectory(path);
         if (!deleted && Directory.Exists(path))
         {
-            CoreDiagnostics.Warn($"Could not delete workspace directory '{Path.GetFileName(path)}'.");
+            CoreDiagnostics.Warn($"Could not delete workspace directory ({LogRedaction.Summarize(Path.GetFileName(path))}).");
         }
 
         return deleted;

@@ -238,7 +238,7 @@ public static partial class YoutubeIds
         return trimmed;
     }
 
-    [GeneratedRegex("^[A-Za-z0-9_-]{11}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{11}\z")]
     private static partial Regex VideoIdRegex();
 
     [GeneratedRegex("^[A-Za-z0-9_-]{2,64}$")]

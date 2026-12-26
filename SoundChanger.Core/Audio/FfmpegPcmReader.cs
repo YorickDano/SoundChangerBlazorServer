@@ -134,7 +134,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         {
             if (!process.Start())
             {
-                throw new InvalidOperationException($"Could not start FFmpeg to decode '{path}'.");
+                throw new InvalidOperationException("Could not start FFmpeg to decode the input.");
             }
         }
         catch
@@ -257,8 +257,9 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         {
             throw new InvalidOperationException(
                 string.IsNullOrWhiteSpace(stderr)
-                    ? $"FFmpeg could not decode '{_sourcePath}' (exit code {_process.ExitCode})."
-                    : $"FFmpeg could not decode '{_sourcePath}' (exit code {_process.ExitCode}): {stderr}");
+                    ? $"FFmpeg could not decode the input (exit code {_process.ExitCode})."
+                    : $"FFmpeg could not decode the input (exit code {_process.ExitCode}): " +
+                      LogRedaction.SanitizeExternalOutput(LogRedaction.ScrubPaths(stderr, _sourcePath)));
         }
 
         if (_decodedFrames == 0)
