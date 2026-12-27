@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -19,7 +20,11 @@ public class AudioJobQueueTests
         TimeProvider? timeProvider = null,
         Func<Exception, AudioJobOperation, string>? formatError = null)
     {
-        var queue = new AudioJobQueue(limits, timeProvider, formatError);
+        var queue = new AudioJobQueue(
+            limits ?? new AudioLimitsOptions(),
+            timeProvider ?? TimeProvider.System,
+            NullLogger<AudioJobQueue>.Instance,
+            formatError);
         var cts = new CancellationTokenSource();
         var worker = Task.Run(() => queue.RunAsync(cts.Token));
         await Task.Yield();
@@ -106,7 +111,7 @@ public class AudioJobQueueTests
             var observedNotifications = 0;
 
             using var ws = new TestWorkspace(limits: limits, clock: clock);
-            ws.UserWorkspace.JobsChanged += () => Interlocked.Increment(ref observedNotifications);
+            ws.UserWorkspace.Changed += () => Interlocked.Increment(ref observedNotifications);
             ws.Downloader.OnDownloadWithProgress = async (videoId, dir, progress, ct) =>
             {
                 started.TrySetResult();
@@ -451,7 +456,7 @@ public class AudioJobQueueTests
     {
         var clock = TestClock.Create();
         var limits = new AudioLimitsOptions { MaxConcurrentDownloads = 1, MaxQueuedJobs = 5 };
-        using var sharedScheduler = new AudioJobScheduler(limits);
+        var sharedScheduler = new AudioJobScheduler(limits, NullLogger<AudioJobScheduler>.Instance);
         var (queue, cts, worker) = await StartQueueAsync(limits, clock);
 
         try
@@ -472,7 +477,7 @@ public class AudioJobQueueTests
                 return (new YoutubeVideo { Id = videoId, Title = "First" }, file);
             };
 
-            ws2.UserWorkspace.JobsChanged += () =>
+            ws2.UserWorkspace.Changed += () =>
             {
                 var j = ws2.UserWorkspace.GetJobs().FirstOrDefault();
                 if (j is { Status: AudioJobStatus.Queued, IsWaitingForGlobalSlot: true })

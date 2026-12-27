@@ -141,23 +141,16 @@
       }
 
       if (files.length > 1) {
-        return { status: 'error', error: 'Please upload one audio file at a time.' };
+        return { status: 'error', code: 'multiple' };
       }
 
       const file = files[0];
       if (file.size <= 0) {
-        return {
-          status: 'error',
-          error: 'Could not read this audio file. Make sure it is a valid, uncorrupted audio track.'
-        };
+        return { status: 'error', code: 'empty-file' };
       }
 
       if (maxUploadBytes > 0 && file.size > maxUploadBytes) {
-        const limitMb = Math.round(maxUploadBytes / 1024 / 1024);
-        return {
-          status: 'error',
-          error: `Files larger than ${limitMb} MB are not supported.`
-        };
+        return { status: 'error', code: 'too-large' };
       }
 
       activeUploadController?.abort();
@@ -188,19 +181,15 @@
           return { status: 'ok', trackId: payload.trackId };
         }
 
-        return {
-          status: 'error',
-          error: payload?.error || 'Could not open the selected file. Please choose a valid audio file.'
-        };
+        return payload?.error
+          ? { status: 'error', error: payload.error }
+          : { status: 'error', code: 'unexpected' };
       } catch (err) {
         if (err?.name === 'AbortError') {
           return { status: 'aborted' };
         }
 
-        return {
-          status: 'error',
-          error: 'Could not upload the selected file. Please try again.'
-        };
+        return { status: 'error', code: 'network' };
       } finally {
         if (activeUploadController === controller) {
           activeUploadController = null;

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Audio;
@@ -737,7 +738,7 @@ public class UserWorkspaceManagerTests
         using (var handle = File.OpenHandle(retained, FileMode.Open, FileAccess.ReadWrite,
             FileShare.ReadWrite | FileShare.Delete))
         {
-            UserWorkspaceManager.MovePlaybackPair(playback, destination, retained);
+            SoundChanger.Core.Utils.StorageFileHelper.MovePlaybackPair(playback, destination, retained);
 
             // Writes through a handle opened before the move must reach the destination.
             RandomAccess.Write(handle, "N"u8, 0);
@@ -1054,5 +1055,42 @@ public class UserWorkspaceManagerTests
 
         clock.Advance(TimeSpan.FromDays(23));
         Assert.False(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspace_FileMoveFails_LogsWarningToInjectedLogger()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var loggerFactory = new CapturingLoggerFactory();
+        using var workspaces = new TestWorkspaceManager(loggerFactory: loggerFactory);
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var user = workspaces.CreateUserWorkspace("google:logger-check", out var userKey);
+        workspaces.AddTextFile(guest, "locked.mp3", "audio");
+
+        // Block the target path with a non-empty directory so File.Move/File.Copy fail
+        // deterministically on both Windows and Linux (POSIX rename/open fails with EISDIR even as root).
+        var blockerDir = Path.Combine(user.RootPath, "locked.mp3");
+        Directory.CreateDirectory(blockerDir);
+        File.WriteAllText(Path.Combine(blockerDir, "keep"), "x");
+
+        try
+        {
+            var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+            Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        }
+        finally
+        {
+            if (Directory.Exists(blockerDir))
+            {
+                Directory.Delete(blockerDir, recursive: true);
+            }
+        }
+
+        Assert.Contains(
+            loggerFactory.Entries,
+            e => e.Level == LogLevel.Warning
+                 && e.Category.Contains(nameof(UserWorkspaceManager), StringComparison.Ordinal)
+                 && !e.Message.Contains(guestKey, StringComparison.Ordinal)
+                 && !e.Message.Contains("locked.mp3", StringComparison.Ordinal));
     }
 }

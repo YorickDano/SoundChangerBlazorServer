@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Components;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
@@ -44,13 +43,13 @@ public sealed class StudioViewModel : PageViewModel
 {
     private readonly IUserWorkspace _workspace;
     private readonly AudioJobQueue _jobQueue;
-    private readonly IAudioService _audioService;
+    private readonly AudioService _audioService;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly NavigationManager _navigationManager;
     private readonly StudioPresetService _presetService;
     private readonly PlayerDockState _playerDock;
-    private readonly CircuitAntiforgeryToken? _antiforgeryToken;
-    private readonly IJSRuntime? _jsRuntime;
+    private readonly CircuitAntiforgeryToken _antiforgeryToken;
+    private readonly IJSRuntime _jsRuntime;
     private readonly AudioLimitsOptions _limits;
     private readonly Dictionary<Guid, SubmittedStudioJob> _submittedJobs = [];
 
@@ -65,32 +64,42 @@ public sealed class StudioViewModel : PageViewModel
     public StudioViewModel(
         IUserWorkspace workspace,
         AudioJobQueue jobQueue,
-        IAudioService audioService,
+        AudioService audioService,
         IYoutubeDownloader youtubeDownloader,
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
-        AudioLimitsOptions? limits = null,
-        ILogger<StudioViewModel>? logger = null,
-        CircuitAntiforgeryToken? antiforgeryToken = null,
-        IJSRuntime? jsRuntime = null,
-        StudioPresetService? presetService = null,
-        PlayerDockState? playerDock = null)
-        : base(rateLimiter, userContext, logger ?? NullLogger<StudioViewModel>.Instance)
+        AudioLimitsOptions limits,
+        ILogger<StudioViewModel> logger,
+        CircuitAntiforgeryToken antiforgeryToken,
+        IJSRuntime jsRuntime,
+        StudioPresetService presetService,
+        PlayerDockState playerDock)
+        : base(rateLimiter, userContext, logger)
     {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        _jobQueue = jobQueue ?? throw new ArgumentNullException(nameof(jobQueue));
-        _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
-        _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
-        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
-        _limits = limits ?? new AudioLimitsOptions();
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(jobQueue);
+        ArgumentNullException.ThrowIfNull(audioService);
+        ArgumentNullException.ThrowIfNull(youtubeDownloader);
+        ArgumentNullException.ThrowIfNull(navigationManager);
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(antiforgeryToken);
+        ArgumentNullException.ThrowIfNull(jsRuntime);
+        ArgumentNullException.ThrowIfNull(presetService);
+        ArgumentNullException.ThrowIfNull(playerDock);
+
+        _workspace = workspace;
+        _jobQueue = jobQueue;
+        _audioService = audioService;
+        _youtubeDownloader = youtubeDownloader;
+        _navigationManager = navigationManager;
+        _limits = limits;
         _antiforgeryToken = antiforgeryToken;
         _jsRuntime = jsRuntime;
-        _presetService = presetService ?? new StudioPresetService(userContext, presetStore: null, jsRuntime);
-        _playerDock = playerDock ?? new PlayerDockState();
+        _presetService = presetService;
+        _playerDock = playerDock;
 
-        _audioService.LibraryChanged += HandleWorkspaceChanged;
-        _workspace.JobsChanged += HandleWorkspaceChanged;
+        _workspace.Changed += HandleWorkspaceChanged;
         WorkspaceJobs = _workspace.GetJobs();
     }
 
@@ -402,17 +411,12 @@ public sealed class StudioViewModel : PageViewModel
             StudioOperation.Uploading,
             async ct =>
             {
-                if (_jsRuntime is null)
-                {
-                    return;
-                }
-
                 var result = await _jsRuntime.TryInvokeAsync<UploadResult?>(
                     "soundChanger.uploadSelectedFile",
                     ct,
                     fallback: null,
                     "studio-file-input",
-                    _antiforgeryToken?.RequestToken ?? string.Empty,
+                    _antiforgeryToken.RequestToken ?? string.Empty,
                     _limits.MaxUploadBytes);
 
                 if (result is null)
@@ -443,12 +447,21 @@ public sealed class StudioViewModel : PageViewModel
                     }
                 }
 
-                OperationError = string.IsNullOrWhiteSpace(result.Error)
-                    ? "Could not open the selected file. Please choose a valid audio file."
-                    : result.Error;
+                OperationError = !string.IsNullOrWhiteSpace(result.Error)
+                    ? result.Error
+                    : MapUploadErrorCode(result.Code);
             },
-            "Could not open the selected file. Please choose a valid audio file.",
+            UserFacingException.UnreadableAudio().Message,
             onFinally: RefreshLibrary);
+
+    private string MapUploadErrorCode(string? code) => code switch
+    {
+        "multiple" => "Please upload one audio file at a time.",
+        "empty-file" => UserFacingException.UnreadableAudio().Message,
+        "too-large" => UserFacingException.UploadTooLarge(_limits.MaxUploadBytes).Message,
+        "network" => "Could not upload the selected file. Please try again.",
+        _ => UserFacingException.UnreadableAudio().Message
+    };
 
     public Task SearchYoutubeAsync()
     {
@@ -861,7 +874,7 @@ public sealed class StudioViewModel : PageViewModel
             return;
         }
 
-        if (immediateMp3 is not null && _jsRuntime is not null && !DisposedToken.IsCancellationRequested)
+        if (immediateMp3 is not null && !DisposedToken.IsCancellationRequested)
         {
             await _jsRuntime.TryTriggerDownloadAsync(immediateMp3, DisposedToken);
         }
@@ -871,16 +884,15 @@ public sealed class StudioViewModel : PageViewModel
 
     protected override void OnDisposing()
     {
-        _audioService.LibraryChanged -= HandleWorkspaceChanged;
-        _workspace.JobsChanged -= HandleWorkspaceChanged;
+        _workspace.Changed -= HandleWorkspaceChanged;
         _playerDock.OnLeftStudio();
-        if (_jsRuntime is not null && ActiveOperation == StudioOperation.Uploading)
+        if (ActiveOperation == StudioOperation.Uploading)
         {
             _ = _jsRuntime.TryInvokeVoidAsync("soundChanger.abortUpload");
         }
     }
 
-    internal sealed record UploadResult(string? Status, int? TrackId, string? Error);
+    internal sealed record UploadResult(string? Status, int? TrackId, string? Error, string? Code = null);
 
     private sealed record SubmittedStudioJob(
         AudioJobOperation Operation,

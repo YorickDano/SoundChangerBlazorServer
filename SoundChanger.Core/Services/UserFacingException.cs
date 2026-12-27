@@ -1,4 +1,5 @@
 using System.Globalization;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Services;
 
@@ -25,23 +26,21 @@ public class UserFacingException : Exception
     {
     }
 
+    public int StatusCode { get; init; } = 422;
+
     public TimeSpan? RetryAfter { get; init; }
-
-    public bool IsPayloadTooLarge { get; init; }
-
-    public bool IsServerBusy { get; init; }
 
     public bool IsWorkspaceBusy { get; init; }
 
-    public bool IsTimeout { get; init; }
-
-    public static UserFacingException UnreadableAudio() =>
-        new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.");
+    public static UserFacingException UnreadableAudio(Exception? cause = null) =>
+        cause is null
+            ? new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.")
+            : new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.", cause);
 
     public static UserFacingException Quota(long usedBytes, long quotaBytes) =>
         new(string.Create(
             CultureInfo.InvariantCulture,
-            $"Workspace storage limit reached ({ToMegabytes(usedBytes):F0} of {ToMegabytes(quotaBytes):F0} MB). Delete some versions or cuts and try again."));
+            $"Workspace storage limit reached ({ByteSize.ToMegabytes(usedBytes):F0} of {ByteSize.ToMegabytes(quotaBytes):F0} MB). Delete some versions or cuts and try again."));
 
     public static UserFacingException GlobalStorageFull() =>
         new("The server's temporary audio storage is full right now. Please try again in a few minutes.");
@@ -77,9 +76,9 @@ public class UserFacingException : Exception
     public static UserFacingException UploadTooLarge(long limitBytes) =>
         new(string.Create(
             CultureInfo.InvariantCulture,
-            $"Files larger than {ToMegabytes(limitBytes):F0} MB are not supported."))
+            $"Files larger than {ByteSize.ToMegabytes(limitBytes):F0} MB are not supported."))
         {
-            IsPayloadTooLarge = true
+            StatusCode = 413
         };
 
     public static UserFacingException WavTooLarge(long maxSafeBytes) =>
@@ -92,7 +91,7 @@ public class UserFacingException : Exception
             CultureInfo.InvariantCulture,
             $"YouTube download timed out after {FormatTimeout(timeout)}. Please try again."))
         {
-            IsTimeout = true
+            StatusCode = 504
         };
 
     public static UserFacingException ProcessingTimedOut(TimeSpan timeout) =>
@@ -100,15 +99,15 @@ public class UserFacingException : Exception
             CultureInfo.InvariantCulture,
             $"Audio processing timed out after {FormatTimeout(timeout)}. Try a shorter track or simpler export settings."))
         {
-            IsTimeout = true
+            StatusCode = 504
         };
 
     public static UserFacingException WorkspaceBusy() => new(WorkspaceBusyMessage) { IsWorkspaceBusy = true };
 
-    public static UserFacingException ServerBusy() => new(ServerBusyMessage) { IsServerBusy = true };
+    public static UserFacingException ServerBusy() => new(ServerBusyMessage) { StatusCode = 503 };
 
     public static UserFacingException RateLimited(TimeSpan? retryAfter) =>
-        new(BuildRateLimitMessage(retryAfter)) { RetryAfter = retryAfter };
+        new(BuildRateLimitMessage(retryAfter)) { StatusCode = 429, RetryAfter = retryAfter };
 
     public static UserFacingException TrackInUse() =>
         new("This track is currently in use by an active audio operation. Wait for it to finish before deleting.");
@@ -120,8 +119,6 @@ public class UserFacingException : Exception
 
     public static UserFacingException SourceTrackDeleted() =>
         new("The source track was removed before processing started.");
-
-    private static double ToMegabytes(long bytes) => bytes / 1024.0 / 1024.0;
 
     private static string FormatTimeout(TimeSpan timeout) =>
         timeout.TotalMinutes >= 1

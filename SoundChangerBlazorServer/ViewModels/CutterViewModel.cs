@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
@@ -15,7 +14,7 @@ namespace SoundChangerBlazorServer.ViewModels;
 
 /// <summary>
 /// State and commands for the waveform cutter page backed directly by the
-/// workspace's unified <see cref="IAudioService"/> track library.
+/// workspace's unified <see cref="AudioService"/> track library.
 /// </summary>
 public sealed class CutterViewModel : PageViewModel
 {
@@ -25,27 +24,31 @@ public sealed class CutterViewModel : PageViewModel
 
     private readonly IUserWorkspace _workspace;
     private readonly AudioJobQueue _jobQueue;
-    private readonly IAudioService _audioService;
+    private readonly AudioService _audioService;
     private readonly NavigationManager _navigationManager;
     private readonly HashSet<Guid> _submittedCutJobIds = [];
 
     public CutterViewModel(
         IUserWorkspace workspace,
         AudioJobQueue jobQueue,
-        IAudioService audioService,
+        AudioService audioService,
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
-        ILogger<CutterViewModel>? logger = null)
-        : base(rateLimiter, userContext, logger ?? NullLogger<CutterViewModel>.Instance)
+        ILogger<CutterViewModel> logger)
+        : base(rateLimiter, userContext, logger)
     {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        _jobQueue = jobQueue ?? throw new ArgumentNullException(nameof(jobQueue));
-        _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
-        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(jobQueue);
+        ArgumentNullException.ThrowIfNull(audioService);
+        ArgumentNullException.ThrowIfNull(navigationManager);
 
-        _audioService.LibraryChanged += HandleWorkspaceChanged;
-        _workspace.JobsChanged += HandleWorkspaceChanged;
+        _workspace = workspace;
+        _jobQueue = jobQueue;
+        _audioService = audioService;
+        _navigationManager = navigationManager;
+
+        _workspace.Changed += HandleWorkspaceChanged;
         RefreshLibrarySnapshots();
         WorkspaceJobs = _workspace.GetJobs();
     }
@@ -328,7 +331,7 @@ public sealed class CutterViewModel : PageViewModel
             return;
         }
 
-        _navigationManager.NavigateTo($"/?trackId={cut.Id}", forceLoad: false);
+        _navigationManager.NavigateTo(Routes.StudioTrack(cut.Id), forceLoad: false);
     }
 
     public async Task<bool> LoadCutAsSourceAsync(int cutId, CancellationToken cancellationToken = default)
@@ -409,8 +412,7 @@ public sealed class CutterViewModel : PageViewModel
 
     protected override void OnDisposing()
     {
-        _audioService.LibraryChanged -= HandleWorkspaceChanged;
-        _workspace.JobsChanged -= HandleWorkspaceChanged;
+        _workspace.Changed -= HandleWorkspaceChanged;
     }
 
     public void SyncFromLibrary()

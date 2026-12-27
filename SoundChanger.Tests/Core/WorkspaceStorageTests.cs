@@ -354,6 +354,7 @@ public class WorkspaceStorageTests
             new AudioLimitsOptions(),
             TestClock.Create(),
             static () => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            onChanged: null,
             ensureGlobalCapacity: null,
             getAvailableFreeSpace: static _ => 4096);
 
@@ -425,5 +426,25 @@ public class WorkspaceStorageTests
         // After Guest A releases its reservation, Guest B succeeds.
         resA.Dispose();
         using var resB = guestB.ReserveWrite(500 * 1024);
+    }
+
+    [Fact]
+    public void GetUsedBytes_IncludesHiddenDotStagingDirectory()
+    {
+        using var testWs = new TestWorkspace();
+        var stagingRoot = Path.Combine(testWs.RootPath, WorkspaceStorage.StagingFolderName);
+        var stagingDir = Path.Combine(stagingRoot, "run1");
+        Directory.CreateDirectory(stagingDir);
+
+        // Simulate Linux dot-directory Hidden attribute on Windows as well.
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetAttributes(stagingRoot, File.GetAttributes(stagingRoot) | FileAttributes.Hidden);
+        }
+
+        var stagedFile = Path.Combine(stagingDir, "out.wav");
+        File.WriteAllBytes(stagedFile, new byte[12 * 1024]);
+
+        Assert.Equal(12 * 1024, testWs.UserWorkspace.GetUsedBytes());
     }
 }

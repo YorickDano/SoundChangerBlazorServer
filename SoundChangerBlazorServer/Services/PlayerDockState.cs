@@ -177,7 +177,7 @@ public sealed class PlayerDockState
         Changed?.Invoke();
     }
 
-    public void SyncWithLibrary(IAudioService audioService)
+    public void SyncWithLibrary(AudioService audioService)
     {
         ArgumentNullException.ThrowIfNull(audioService);
         if (Track is null)

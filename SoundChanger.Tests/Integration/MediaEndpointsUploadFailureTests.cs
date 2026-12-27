@@ -86,7 +86,7 @@ public class MediaEndpointsUploadFailureTests
     }
 
     [Fact]
-    public void MapUploadFailure_UnreadableAudio_Returns400()
+    public void MapUploadFailure_UnreadableAudio_Returns422()
     {
         var context = new DefaultHttpContext();
         var result = MediaEndpoints.MapUploadFailure(
@@ -96,6 +96,6 @@ public class MediaEndpointsUploadFailureTests
             "song.mp3");
 
         var status = Assert.IsAssignableFrom<IStatusCodeHttpResult>(result);
-        Assert.Equal(StatusCodes.Status400BadRequest, status.StatusCode);
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, status.StatusCode);
     }
 }

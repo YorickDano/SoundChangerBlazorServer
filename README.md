@@ -96,7 +96,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 | `RateLimits:Enabled` | `true` | Enable per-caller token-bucket rate limits (signed-in per account, guests per IP / IPv6 `/56`) |
 | `RateLimits:GuestGlobalSharePercent` | `50` | Share (%) of each global rate-limit budget usable by guests (rounded up, minimum 1) |
 | `RateLimits:Search` / `GuestSearch` / `Download` / `Upload` / `Process` | `30` / `10` / `15` / `10` / `40` per `600s` | Per-caller `PermitLimit` and `WindowSeconds` rules |
-| `RateLimits:GlobalSearch` / `GlobalDownload` / `GlobalUpload` / `GlobalProcess` | `200` / `60` / `60` / `150` per `600s` | Process-wide `PermitLimit` and `WindowSeconds` caps across all callers |
+| `RateLimits:GlobalSearch` / `GlobalDownload` / `GlobalUpload` | `200` / `60` / `60` per `600s` | Process-wide `PermitLimit` and `WindowSeconds` caps across all callers |
 | `ReverseProxy:Enabled` | `false` | Opt-in `X-Forwarded-*` headers (requires at least one `KnownProxies` or `KnownNetworks` entry) |
 | `ReverseProxy:RejectUnconfiguredForwardedHeaders` | `true` (outside Dev) | Reject guest `X-Forwarded-For` with HTTP 403 when `Enabled=false` (`false` logs warning only) |
 | `ReverseProxy:ForwardLimit` | `1` | Maximum trusted reverse-proxy hops |

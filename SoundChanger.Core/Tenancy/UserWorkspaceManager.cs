@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -17,12 +18,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private const int MaxPartialFailureRetries = 5;
     private const int ForcedAdoptionAttempts = 30;
     private static readonly TimeSpan AdoptionPollInterval = TimeSpan.FromSeconds(1);
-    public const string UnknownClientIpKey = "unknown";
 
     private readonly string _baseRootPath;
     private readonly IYoutubeDownloader _youtubeDownloader;
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;
+    private readonly ILoggerFactory _loggerFactory;
+    private readonly ILogger<UserWorkspaceManager> _logger;
     private readonly TimeSpan _guestRevocationTtl;
     private readonly AudioJobScheduler _jobScheduler;
     private readonly ConcurrentDictionary<string, UserWorkspace> _workspaces = new(StringComparer.Ordinal);
@@ -39,18 +41,26 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         AudioStorageOptions storageOptions,
         IYoutubeDownloader youtubeDownloader,
         AudioJobScheduler jobScheduler,
-        TimeProvider? timeProvider = null,
-        AudioLimitsOptions? limits = null,
+        TimeProvider timeProvider,
+        AudioLimitsOptions limits,
+        ILoggerFactory loggerFactory,
         WorkspaceOptions? workspaceOptions = null)
     {
         ArgumentNullException.ThrowIfNull(storageOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(storageOptions.RootPath);
+        ArgumentNullException.ThrowIfNull(youtubeDownloader);
+        ArgumentNullException.ThrowIfNull(jobScheduler);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(loggerFactory);
 
         _baseRootPath = Path.GetFullPath(storageOptions.RootPath);
-        _youtubeDownloader = youtubeDownloader ?? throw new ArgumentNullException(nameof(youtubeDownloader));
-        _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _limits = limits ?? new AudioLimitsOptions();
+        _youtubeDownloader = youtubeDownloader;
+        _jobScheduler = jobScheduler;
+        _timeProvider = timeProvider;
+        _limits = limits;
+        _loggerFactory = loggerFactory;
+        _logger = loggerFactory.CreateLogger<UserWorkspaceManager>();
         _guestRevocationTtl = TimeSpan.FromTicks(Math.Max(
             (workspaceOptions ?? new WorkspaceOptions()).CookieLifetime.Ticks,
             _limits.GuestMaxLifetime.Ticks));
@@ -99,7 +109,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
         // Collapse missing/whitespace IPs into one shared bucket matching CircuitLimiter
         // and ActionRateLimiter so null-IP callers cannot bypass MaxGuestWorkspacesPerIp.
-        var normalizedIp = string.IsNullOrWhiteSpace(clientIp) ? UnknownClientIpKey : clientIp.Trim();
+        var normalizedIp = ClientKey.For(clientIp);
 
         // Enforce live guest and per-IP workspace caps outside individual key locks so
         // evicting older guest workspaces preserves strict lock ordering (_guestCreationLock -> _keyLocks).
@@ -398,8 +408,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
             catch (Exception ex)
             {
-                CoreDiagnostics.Warn(
-                    $"Guest workspace adoption failed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.GetType().Name}");
+                _logger.LogWarning(
+                    "Guest workspace adoption failed ({GuestKey} -> {UserKey}): {ExceptionType}",
+                    LogRedaction.Summarize(guestKey),
+                    LogRedaction.Summarize(userKey),
+                    ex.GetType().Name);
                 RestoreFailedAdoption(guestKey, guestRootPath, guestWorkspace, tombstone, movedTrackIds);
                 return (AdoptionAttemptStatus.RetryLater, null);
             }
@@ -479,16 +492,21 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
         catch (Exception ex)
         {
-            CoreDiagnostics.Warn(
-                $"Deferred guest adoption crashed ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}): {ex.GetType().Name}");
+            _logger.LogWarning(
+                "Deferred guest adoption crashed ({GuestKey} -> {UserKey}): {ExceptionType}",
+                LogRedaction.Summarize(guestKey),
+                LogRedaction.Summarize(userKey),
+                ex.GetType().Name);
             try
             {
                 GiveUpAdoption(guestKey, userKey, "after an unexpected error");
             }
             catch (Exception giveUpEx)
             {
-                CoreDiagnostics.Warn(
-                    $"Failed to clean up after deferred adoption crash ({LogRedaction.Summarize(guestKey)}): {giveUpEx.GetType().Name}");
+                _logger.LogWarning(
+                    "Failed to clean up after deferred adoption crash ({GuestKey}): {ExceptionType}",
+                    LogRedaction.Summarize(guestKey),
+                    giveUpEx.GetType().Name);
             }
         }
         finally
@@ -557,11 +575,14 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
 
         ApplyAdoptionNotice(userKey, new GuestAdoptionResult(GuestAdoptionStatus.Failed));
-        CoreDiagnostics.Warn(
-            $"Gave up adopting guest workspace ({LogRedaction.Summarize(guestKey)} -> {LogRedaction.Summarize(userKey)}) {reason}.");
+        _logger.LogWarning(
+            "Gave up adopting guest workspace ({GuestKey} -> {UserKey}) {Reason}.",
+            LogRedaction.Summarize(guestKey),
+            LogRedaction.Summarize(userKey),
+            reason);
     }
 
-    private static void TryRestoreTombstoneDirectory(
+    private void TryRestoreTombstoneDirectory(
         string tombstonePath,
         string guestRootPath,
         string guestKey,
@@ -579,8 +600,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
         {
             var suffix = string.IsNullOrEmpty(context) ? string.Empty : $" {context}";
-            CoreDiagnostics.Warn(
-                $"Could not restore guest workspace directory{suffix} ({LogRedaction.Summarize(guestKey)}): " +
+            _logger.LogWarning(
+                "Could not restore guest workspace directory{Suffix} ({GuestKey}): {Error}",
+                suffix,
+                LogRedaction.Summarize(guestKey),
                 LogRedaction.DescribeException(ex, tombstonePath, guestRootPath));
         }
     }
@@ -806,6 +829,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             _jobScheduler,
             _timeProvider,
             _limits,
+            _loggerFactory,
             ensureGlobalCapacity: (additionalBytes, alreadyReserved) =>
                 EnsureGlobalCapacity(workspaceKey, additionalBytes, isGuest, alreadyReserved),
             ownerClientIp: ownerClientIp);
@@ -1136,11 +1160,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         List<int> movedTrackIds,
         AdoptionProgress progress)
     {
-        Directory.CreateDirectory(userWorkspace.RootPath);
-
         var tracksByFileName = new Dictionary<string, AudioFile>(PathComparer);
-        foreach (var track in userTracksToImport)
+        var originalOrder = new Dictionary<int, int>(userTracksToImport.Count);
+        for (var i = 0; i < userTracksToImport.Count; i++)
         {
+            var track = userTracksToImport[i];
+            originalOrder[track.Id] = i;
             if (!string.IsNullOrWhiteSpace(track.FileName))
             {
                 tracksByFileName[track.FileName] = track;
@@ -1150,9 +1175,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         var remainingQuotaBytes = Math.Max(
             0,
             userWorkspace.QuotaBytes - userWorkspace.GetUsedBytes() - userWorkspace.ReservedBytes);
-        var movedMap = new Dictionary<string, (string NewFileName, string NewFullPath)>(PathComparer);
-        var destinationReservations = new List<WriteReservation>();
-        var filesMoved = 0;
+        var pinReservations = new List<WriteReservation>();
         var filesFailed = 0;
 
         try
@@ -1161,7 +1184,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             {
                 var availableSources = progress.ImportedIds.Count == 0
                     ? new HashSet<Guid>()
-                    : PinPreviouslyMovedSources(userWorkspace, userTracksToImport, destinationReservations);
+                    : PinPreviouslyMovedSources(userWorkspace, userTracksToImport, pinReservations);
+
+                var candidateItems = new List<CommitItem>();
+                var itemLengths = new Dictionary<string, long>(PathComparer);
 
                 foreach (var fileInfo in OrderForAdoption(migrationSourceRoot, tracksByFileName))
                 {
@@ -1172,9 +1198,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
-                    var baseName = Path.GetFileNameWithoutExtension(sourcePath);
-                    var extension = Path.GetExtension(sourcePath);
-                    if (string.IsNullOrWhiteSpace(baseName))
+                    if (string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(sourcePath)))
                     {
                         continue;
                     }
@@ -1193,133 +1217,100 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
-                    if (fileLength > remainingQuotaBytes || progress.DroppedSources.Contains(track.SourceId))
-                    {
-                        // Leave quota-dropped files untouched in the tombstone so a mid-adoption
-                        // failure never destroys source files before retry; tombstone deletion cleans
-                        // them up once adoption succeeds.
-                        progress.DropForQuota(track, fileLength);
-                        continue;
-                    }
-
-                    if (!track.Edits.IsEmpty && !availableSources.Contains(track.SourceId))
-                    {
-                        // A failed source move must defer its descendants to the same retry.
-                        remainingQuotaBytes -= fileLength;
-                        filesFailed++;
-                        continue;
-                    }
-
-                    var (uniqueBaseName, destReservation) = userWorkspace.ReserveUniqueFileName(
-                        baseName, retained is null ? [extension] : [extension, AudioFile.RetainedSourceExtension]);
-                    // Track destination reservation immediately so it can never leak; keep it alive
-                    // until ImportTracks finishes (CORE-05).
-                    destinationReservations.Add(destReservation);
-                    var destinationPath = Path.Combine(userWorkspace.RootPath, uniqueBaseName + extension);
-
-                    try
-                    {
-                        // Keep the newest file's place in the quota even if its move needs a retry.
-                        remainingQuotaBytes -= fileLength;
-                        using var transfer = userWorkspace.ReserveTransfer(fileLength);
-                        EnsureCapacityBudget(userWorkspace.WorkspaceKey, 0, _limits.MaxUserStorageBytes, CapacityScope.Users);
-                        if (retained is null)
-                        {
-                            MoveOrCopyFile(sourcePath, destinationPath);
-                        }
-                        else
-                        {
-                            MovePlaybackPair(sourcePath, destinationPath, retained);
-                        }
-
-                        if (track.Edits.IsEmpty)
-                        {
-                            availableSources.Add(track.SourceId);
-                        }
-
-                        movedMap[fileInfo.Name] = (uniqueBaseName, destinationPath);
-                        filesMoved++;
-                    }
-                    catch (UserFacingException)
-                    {
-                        progress.DropForQuota(track, fileLength);
-                        remainingQuotaBytes += fileLength;
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException)
-                    {
-                        if (retained is null)
-                        {
-                            StorageFileHelper.TryDeleteFile(destinationPath);
-                        }
-
-                        destinationReservations.Remove(destReservation);
-                        destReservation.Dispose();
-                        filesFailed++;
-                        CoreDiagnostics.Warn(
-                            $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: " +
-                            LogRedaction.DescribeException(ex, sourcePath, destinationPath));
-                    }
+                    itemLengths[sourcePath] = fileLength;
+                    candidateItems.Add(new CommitItem(sourcePath, track, Info: null, RetainedSourcePath: retained));
                 }
-            }
 
-            return new GuestAdoptionResult(
-                GuestAdoptionStatus.Completed,
-                progress.ImportedIds.Count + filesMoved,
-                progress.QuotaDrops.Count,
-                progress.QuotaDrops.Values.Sum(),
-                filesFailed);
-        }
-        finally
-        {
-            try
-            {
-                if (movedMap.Count > 0)
-                {
-                    var imported = new List<AudioFile>(movedMap.Count);
-                    foreach (var sourceFile in userTracksToImport)
+                userWorkspace.CommitFiles(
+                    candidateItems,
+                    register: moved =>
                     {
-                        if (string.IsNullOrWhiteSpace(sourceFile.FileName)
-                            || !movedMap.TryGetValue(sourceFile.FileName, out var moved))
+                        var ordered = moved
+                            .OrderBy(t => originalOrder.GetValueOrDefault(t.Id, int.MaxValue))
+                            .ToList();
+                        var added = userWorkspace.AudioService.ImportTracks(ordered);
+                        foreach (var (original, current) in ordered.Zip(added))
                         {
-                            continue;
-                        }
-
-                        var migrated = sourceFile with
-                        {
-                            DirectoryPath = userWorkspace.RootPath,
-                            FileNameWithoutExtension = moved.NewFileName
-                        };
-
-                        if (!File.Exists(migrated.FullPath))
-                        {
-                            continue;
-                        }
-
-                        imported.Add(migrated);
-                        movedTrackIds.Add(sourceFile.Id);
-                    }
-
-                    if (imported.Count > 0)
-                    {
-                        var added = userWorkspace.AudioService.ImportTracks(imported);
-                        foreach (var (original, current) in imported.Zip(added))
-                        {
+                            movedTrackIds.Add(original.Id);
                             progress.ImportedIds[original.Id] = current.Id;
                             if (original.ParentId is { } parent && current.ParentId is null)
                             {
                                 progress.PendingParents[current.Id] = parent;
                             }
                         }
+
                         userWorkspace.Library.ResolveImportedParents(progress.PendingParents, progress.ImportedIds);
-                    }
-                }
+                        return added;
+                    },
+                    skipFailed: true,
+                    beforeItemMove: item =>
+                    {
+                        var track = item.Template;
+                        var fileLength = itemLengths[item.SourcePath];
+
+                        if (fileLength > remainingQuotaBytes || progress.DroppedSources.Contains(track.SourceId))
+                        {
+                            // Leave quota-dropped files untouched in the tombstone so a mid-adoption
+                            // failure never destroys source files before retry; tombstone deletion cleans
+                            // them up once adoption succeeds.
+                            progress.DropForQuota(track, fileLength);
+                            return (false, null);
+                        }
+
+                        if (!track.Edits.IsEmpty && !availableSources.Contains(track.SourceId))
+                        {
+                            // A failed source move must defer its descendants to the same retry.
+                            remainingQuotaBytes -= fileLength;
+                            filesFailed++;
+                            return (false, null);
+                        }
+
+                        // Keep the newest file's place in the quota even if its move needs a retry.
+                        remainingQuotaBytes -= fileLength;
+                        WriteReservation? transfer = null;
+                        try
+                        {
+                            transfer = userWorkspace.ReserveTransfer(fileLength);
+                            EnsureCapacityBudget(userWorkspace.WorkspaceKey, 0, _limits.MaxUserStorageBytes, CapacityScope.Users);
+                            return (true, transfer);
+                        }
+                        catch (UserFacingException)
+                        {
+                            transfer?.Dispose();
+                            progress.DropForQuota(track, fileLength);
+                            remainingQuotaBytes += fileLength;
+                            return (false, null);
+                        }
+                    },
+                    onItemFailed: (item, ex) =>
+                    {
+                        filesFailed++;
+                        _logger.LogWarning(
+                            "Could not move guest file ({File}) to user workspace: {Error}",
+                            LogRedaction.Summarize(Path.GetFileName(item.SourcePath)),
+                            LogRedaction.DescribeException(ex, item.SourcePath, userWorkspace.RootPath));
+                    },
+                    onItemMoved: (item, _) =>
+                    {
+                        if (item.Template.Edits.IsEmpty)
+                        {
+                            availableSources.Add(item.Template.SourceId);
+                        }
+                    });
             }
-            finally
+
+            return new GuestAdoptionResult(
+                GuestAdoptionStatus.Completed,
+                progress.ImportedIds.Count,
+                progress.QuotaDrops.Count,
+                progress.QuotaDrops.Values.Sum(),
+                filesFailed);
+        }
+        finally
+        {
+            foreach (var reservation in pinReservations)
             {
-                foreach (var reservation in destinationReservations)
-                {
-                    reservation.Dispose();
-                }
+                reservation.Dispose();
             }
         }
     }
@@ -1343,14 +1334,15 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
         {
             _activeMigrationTombstones.TryRemove(fullTombstone, out _);
-            CoreDiagnostics.Warn(
-                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: " +
+            _logger.LogWarning(
+                "Could not detach workspace directory ({Directory}) via rename: {Error}",
+                LogRedaction.Summarize(Path.GetFileName(directoryPath)),
                 LogRedaction.DescribeException(ex, tombstone, directoryPath));
             return null;
         }
     }
 
-    private static string? TryMoveToTombstone(string directoryPath)
+    private string? TryMoveToTombstone(string directoryPath)
     {
         if (!Directory.Exists(directoryPath))
         {
@@ -1365,8 +1357,9 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
         catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
         {
-            CoreDiagnostics.Warn(
-                $"Could not detach workspace directory ({LogRedaction.Summarize(Path.GetFileName(directoryPath))}) via rename: " +
+            _logger.LogWarning(
+                "Could not detach workspace directory ({Directory}) via rename: {Error}",
+                LogRedaction.Summarize(Path.GetFileName(directoryPath)),
                 LogRedaction.DescribeException(ex, tombstone, directoryPath));
             return null;
         }
@@ -1396,44 +1389,14 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return latest;
     }
 
-    // Both workspace directories share the storage volume. ReserveTransfer covers
-    // ownership changes only, so never duplicate the native file during migration.
-    internal static void MovePlaybackPair(string playback, string destination, string retained)
-    {
-        var nativeDestination = Path.ChangeExtension(destination, AudioFile.RetainedSourceExtension);
-        File.Move(retained, nativeDestination);
-        try
-        {
-            File.Move(playback, destination);
-        }
-        catch
-        {
-            File.Move(nativeDestination, retained);
-            throw;
-        }
-    }
-
-    private static void MoveOrCopyFile(string sourcePath, string destinationPath)
-    {
-        try
-        {
-            File.Move(sourcePath, destinationPath);
-        }
-        catch (IOException)
-        {
-            // If the source is currently open for streaming (read-shared), copy it
-            // into the user workspace and attempt best-effort cleanup of the source.
-            File.Copy(sourcePath, destinationPath, overwrite: false);
-            StorageFileHelper.TryDeleteFile(sourcePath);
-        }
-    }
-
-    private static bool TryDeleteDirectory(string path)
+    private bool TryDeleteDirectory(string path)
     {
         var deleted = StorageFileHelper.TryDeleteDirectory(path);
         if (!deleted && Directory.Exists(path))
         {
-            CoreDiagnostics.Warn($"Could not delete workspace directory ({LogRedaction.Summarize(Path.GetFileName(path))}).");
+            _logger.LogWarning(
+                "Could not delete workspace directory ({Directory}).",
+                LogRedaction.Summarize(Path.GetFileName(path)));
         }
 
         return deleted;

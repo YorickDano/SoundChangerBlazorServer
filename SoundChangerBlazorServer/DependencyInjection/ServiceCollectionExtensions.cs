@@ -12,10 +12,12 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
@@ -37,9 +39,7 @@ public static class ServiceCollectionExtensions
         IWebHostEnvironment environment)
     {
         services.AddRazorPages();
-        services.AddServerSideBlazor()
-            .AddCircuitOptions(options =>
-                options.DetailedErrors = configuration.GetValue<bool>("DetailedErrors"));
+        services.AddServerSideBlazor();
         services.AddScoped<AuthenticationStateProvider, SessionRevalidatingAuthStateProvider>();
         services.AddScoped<IHostEnvironmentAuthenticationStateProvider>(sp =>
             (IHostEnvironmentAuthenticationStateProvider)sp.GetRequiredService<AuthenticationStateProvider>());
@@ -52,9 +52,11 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration,
         IWebHostEnvironment environment)
     {
-        var audioStoragePath = ResolveAudioPath(configuration, environment);
-        var databasePath = ResolveDatabasePath(configuration, environment);
-        var keysDirectory = ResolveDataProtectionKeysPath(configuration, environment);
+        var storage = configuration.GetSection(StorageOptions.SectionName).Get<StorageOptions>() ?? new();
+        var dataProtection = configuration.GetSection(DataProtectionSettings.SectionName).Get<DataProtectionSettings>() ?? new();
+        var audioStoragePath = ResolveAudioPath(storage, environment);
+        var databasePath = ResolveDatabasePath(storage, environment);
+        var keysDirectory = ResolveDataProtectionKeysPath(dataProtection, environment);
         StoragePathValidator.ValidateAudioPath(
             audioStoragePath,
             environment.ContentRootPath,
@@ -68,7 +70,7 @@ public static class ServiceCollectionExtensions
         AddSoundChangerYoutubeAndOAuth(services, google);
         AddSoundChangerWorkspacesAndViewModels(services);
         AddSoundChangerAuth(services, google, environment);
-        AddSoundChangerDataProtection(services, configuration, environment, keysDirectory, google.IsSignInConfigured);
+        AddSoundChangerDataProtection(services, dataProtection, environment, keysDirectory, google.IsSignInConfigured);
 
         return services;
     }
@@ -83,6 +85,7 @@ public static class ServiceCollectionExtensions
         AddValidatedOptions<ReverseProxyOptions>(services, configuration, ReverseProxyOptions.SectionName);
         AddValidatedOptions<RateLimitOptions>(services, configuration, RateLimitOptions.SectionName);
         AddValidatedOptions<AudioLimitsOptions>(services, configuration, AudioLimitsOptions.SectionName);
+        AddValidatedOptions<DataProtectionSettings>(services, configuration, DataProtectionSettings.SectionName);
 
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<AudioLimitsOptions>>().Value);
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<WorkspaceOptions>>().Value);
@@ -92,7 +95,7 @@ public static class ServiceCollectionExtensions
             var limits = sp.GetRequiredService<AudioLimitsOptions>();
             var timeProvider = sp.GetRequiredService<TimeProvider>();
             var logger = sp.GetRequiredService<ILogger<AudioJobQueue>>();
-            return new AudioJobQueue(limits, timeProvider, (ex, operation) =>
+            return new AudioJobQueue(limits, timeProvider, logger, (ex, operation) =>
             {
                 var fallback = AudioJobQueue.GetFallbackErrorMessage(operation);
                 var message = UiErrorFormatting.WithCorrelationId(fallback, out var correlationId);
@@ -130,8 +133,6 @@ public static class ServiceCollectionExtensions
                 PooledConnectionLifetime = TimeSpan.FromMinutes(2)
             });
 
-        Directory.CreateDirectory(audioStoragePath);
-
         var externalTools = (configuration.GetSection(ExternalToolsOptions.SectionName).Get<ExternalToolsOptions>()
             ?? new ExternalToolsOptions())
             .Resolve(environment.ContentRootPath);
@@ -140,6 +141,9 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(externalTools);
+        services.AddSingleton<ExternalToolsStatus>();
+        services.AddHealthChecks()
+            .AddCheck<ExternalToolsHealthCheck>("external-tools", HealthStatus.Degraded);
         services.AddSingleton(new AudioStorageOptions
         {
             RootPath = audioStoragePath
@@ -222,13 +226,12 @@ public static class ServiceCollectionExtensions
                 userContext.WorkspaceKey,
                 userContext.Current.ClientIp);
         });
-        services.AddScoped<IAudioService>(sp => sp.GetRequiredService<IUserWorkspace>().AudioService);
+        services.AddScoped(sp => sp.GetRequiredService<IUserWorkspace>().AudioService);
         services.AddScoped<StudioPresetService>();
         services.AddScoped<PlayerDockState>();
         services.AddScoped<CircuitAntiforgeryToken>();
         services.AddScoped<CircuitHandler, WorkspaceTabTracker>();
 
-        services.AddSingleton<AudioUploadService>();
         services.AddSingleton<WaveformPeaksService>();
         services.AddHostedService<StorageCleanupWorker>();
     }
@@ -257,6 +260,10 @@ public static class ServiceCollectionExtensions
             };
         });
 
+        services.AddScoped<AuthCookieEvents>();
+        services.AddScoped<GoogleAuthEvents>();
+        services.AddScoped<YoutubeConsentEvents>();
+
         var authBuilder = services.AddAuthentication(options =>
         {
             options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
@@ -275,10 +282,7 @@ public static class ServiceCollectionExtensions
             options.SlidingExpiration = true;
             options.LoginPath = "/auth/google/login";
             options.AccessDeniedPath = "/auth/denied";
-            options.Events = new CookieAuthenticationEvents
-            {
-                OnValidatePrincipal = GoogleSignInHandler.ValidateCookiePrincipalAsync
-            };
+            options.EventsType = typeof(AuthCookieEvents);
         });
 
         services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -301,12 +305,7 @@ public static class ServiceCollectionExtensions
                 options.Scope.Add("openid");
                 options.Scope.Add("email");
                 options.Scope.Add("profile");
-                options.Events = new OAuthEvents
-                {
-                    OnCreatingTicket = GoogleSignInHandler.HandleCreatingTicketAsync,
-                    OnTicketReceived = GoogleSignInHandler.HandleTicketReceivedAsync,
-                    OnRemoteFailure = GoogleSignInHandler.HandleRemoteFailureAsync
-                };
+                options.EventsType = typeof(GoogleAuthEvents);
             });
 
             authBuilder.AddGoogle(AuthConstants.YoutubeConsentScheme, options =>
@@ -323,12 +322,7 @@ public static class ServiceCollectionExtensions
                 options.Scope.Add(YoutubeScopes.ReadOnly);
                 options.AccessType = "offline";
                 options.SaveTokens = false;
-                options.Events = new OAuthEvents
-                {
-                    OnCreatingTicket = YoutubeConsentHandler.HandleCreatingTicketAsync,
-                    OnTicketReceived = YoutubeConsentHandler.HandleTicketReceivedAsync,
-                    OnRemoteFailure = YoutubeConsentHandler.HandleRemoteFailureAsync
-                };
+                options.EventsType = typeof(YoutubeConsentEvents);
             });
         }
 
@@ -354,21 +348,18 @@ public static class ServiceCollectionExtensions
 
     private static void AddSoundChangerDataProtection(
         IServiceCollection services,
-        IConfiguration configuration,
+        DataProtectionSettings settings,
         IWebHostEnvironment environment,
         string keysDirectory,
         bool googleConfigured)
     {
-        Directory.CreateDirectory(keysDirectory);
-
         var dpBuilder = services.AddDataProtection()
             .PersistKeysToFileSystem(new DirectoryInfo(keysDirectory))
             .SetApplicationName("SoundChangerBlazorServer");
 
-        var certPath = configuration["DataProtection:CertificatePath"];
-        var certPassword = configuration["DataProtection:CertificatePassword"];
-        var requireCertificate = configuration.GetValue<bool?>("DataProtection:RequireCertificate")
-            ?? googleConfigured;
+        var certPath = settings.CertificatePath;
+        var certPassword = settings.CertificatePassword;
+        var requireCertificate = settings.RequireCertificate ?? googleConfigured;
 
         if (!string.IsNullOrWhiteSpace(certPath))
         {
@@ -426,14 +417,14 @@ public static class ServiceCollectionExtensions
         string revokeTokenUrl)
         : GoogleAuthorizationCodeFlow.Initializer(authorizationServerUrl, tokenServerUrl, revokeTokenUrl);
 
-    private static string ResolveAudioPath(IConfiguration configuration, IWebHostEnvironment environment) =>
-        ResolvePath(configuration["Storage:AudioPath"], environment.ContentRootPath, "App_Data", "Audio");
+    private static string ResolveAudioPath(StorageOptions storage, IWebHostEnvironment environment) =>
+        ResolvePath(storage.AudioPath, environment.ContentRootPath, "App_Data", "Audio");
 
-    private static string ResolveDatabasePath(IConfiguration configuration, IWebHostEnvironment environment) =>
-        ResolvePath(configuration["Storage:DatabasePath"], environment.ContentRootPath, "App_Data", "youtube-cache.db");
+    private static string ResolveDatabasePath(StorageOptions storage, IWebHostEnvironment environment) =>
+        ResolvePath(storage.DatabasePath, environment.ContentRootPath, "App_Data", "youtube-cache.db");
 
-    internal static string ResolveDataProtectionKeysPath(IConfiguration configuration, IWebHostEnvironment environment) =>
-        ResolvePath(configuration["DataProtection:KeysPath"], environment.ContentRootPath, "DataProtectionKeys");
+    internal static string ResolveDataProtectionKeysPath(DataProtectionSettings settings, IWebHostEnvironment environment) =>
+        ResolvePath(settings.KeysPath, environment.ContentRootPath, "DataProtectionKeys");
 
     private static string ResolvePath(string? configuredPath, string contentRootPath, params string[] defaultSegments) =>
         string.IsNullOrWhiteSpace(configuredPath)

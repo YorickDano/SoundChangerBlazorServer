@@ -20,7 +20,7 @@ Features & config: `README.md`.
 
 ## 3. Layering rules
 
-1. Keep `SoundChanger.Core` free of ASP.NET Core and `Microsoft.Extensions.*` packages.
+1. Keep `SoundChanger.Core` free of ASP.NET Core; `Microsoft.Extensions.*.Abstractions` only.
 2. Program to interfaces at I/O boundaries; inject single-implementation helpers directly.
 3. No `IHttpContextAccessor` in components/VMs; identity flows `ClaimsPrincipal` -> `SessionRevalidatingAuthStateProvider` -> `CircuitUserContext` (HTTP uses `CurrentUserClaims`).
 4. Components own markup and JS interop; state, validation, and logic live in `ViewModels/` and `Services/`.
@@ -30,36 +30,36 @@ Features & config: `README.md`.
 
 - **Cutter:** Server chooses ~200 peaks/s (3200–131072 bytes). Cache 16 MiB, entries in KiB, key includes `BucketCount` (0 = auto). Zoom stops at 1 peak/bar or 1 s.
 - **Workspace isolation:** Workspace key only from claims (`CurrentUserClaims.cs`); tracks only in own workspace (`AudioService.cs`) - `CurrentUserClaimsTests.cs`.
-- **Media serving:** Never expose `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout sends `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
+- **Media serving:** Never serve `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
 - **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`) - `StaticAssetsIntegrationTests.cs`.
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
-- **Untrusted media:** FFmpeg/ffprobe `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
+- **Untrusted media:** `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
 - **Versions:** Queue Apply/Cut on submit. Replay from original and encode once.
-- **Writes & quotas:** Reserve bytes/paths before create, register in `AudioLibrary` before release (`WriteReservation.cs`, `WorkspaceStorage.cs`); `ReleaseBytes()` before `VerifyWithinQuota()` prevents finished-file double-count - `WorkspaceStorageTests.cs`.
+- **Writes & quotas:** Writes use `IUserWorkspace.WriteNewFileAsync` (staging `.dl/<guid>`, upload `AudioService.ImportUploadAsync`); migration uses `CommitFiles`. Reserve bytes/paths before create, register before release (`WriteReservation.cs`, `WorkspaceStorage.cs`); `ReleaseBytes()` before `VerifyWithinQuota()` - `WorkspaceStorageTests.cs`, `WritePipelineTests.cs`.
 - **Job lanes:** Heavy work runs only via `AudioJobScheduler.cs` (`Processing`, `Download`, unscoped `Peaks`); never nest `RunJobAsync` on same lane/workspace - `AudioJobSchedulerTests.cs`.
 - **Rate limits:** `ActionRateLimiter.cs` (`AutoReplenishment = false`, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.
 - **Requests:** Security headers first (CSP blocks inline styles). Safe GETs, antiforgery on POSTs, CIDR filter. Validate `WebSockets:AllowedOrigins` at startup. Run `WebSocketOriginMiddleware` after `UseWebSockets`.
 - **Cookies:** Outside Dev always set `Secure` and `__Host-`/`__Secure-` (including `__Host-sc_af`). Guest `sc_ws` uses `ITimeLimitedDataProtector` (`GuestWorkspaceCookie.cs`).
-- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`) enforced per request and 2-min circuit check (`SessionRevalidatingAuthStateProvider.cs`) - `SessionPolicyTests.cs`.
-- **Healthcheck:** `GET /health` is anonymous, short-circuited, loopback-allowed (`Access:AllowedNetworks`), host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`) - `ContainerHealthAndStaticAssetsTests.cs`.
-- **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID. Warning and above must omit raw keys, user IDs, paths and stderr, including in exceptions. Use `LogRedaction`.
-- **OAuth & YouTube:** Never pass user Bearer tokens to public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentHandler.cs` - `SqliteOAuthTokenStoreTests.cs`.
-- **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8, `SqliteDatabaseInitializer.cs`); DP keys encrypt via `DataProtection:CertificatePath` (req outside Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` - `SqliteDatabaseTests.cs`, `DataProtectionConfigurationTests.cs`.
-- **Lifecycle & locks:** `IUserWorkspace` is not `IDisposable` (closed via `UserWorkspaceManager.cs`; O(1) key locks, global locks for eviction/scans); create `IDisposable` VMs via `ActivatorUtilities.CreateInstance`, not `AddTransient` - `UserWorkspaceManagerTests.cs`.
+- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`), enforced per request and 2-min circuit check (`SessionRevalidatingAuthStateProvider.cs`) - `SessionPolicyTests.cs`.
+- **Healthcheck:** `GET /health` (`ExternalToolsHealthCheck`) is anonymous, short-circuited, HTTP 200 (`ok`/`degraded`), loopback-allowed, host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`) - `ContainerHealthAndStaticAssetsTests.cs`.
+- **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID. Warning+ must omit raw keys, user IDs, paths and stderr (incl. exceptions). Use `LogRedaction`.
+- **OAuth & YouTube:** Never pass user Bearer tokens to public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentEvents.cs` - `SqliteOAuthTokenStoreTests.cs`.
+- **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8); DP keys encrypt via `DataProtection:CertificatePath` (req non-Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` - `SqliteDatabaseTests.cs`, `DataProtectionConfigurationTests.cs`.
+- **Lifecycle & locks:** `IUserWorkspace` is not `IDisposable` (closed via `UserWorkspaceManager.cs`; O(1) key locks, global locks for eviction/scans); create `IDisposable` VMs via `ActivatorUtilities.CreateInstance` - `UserWorkspaceManagerTests.cs`.
 
 ## 5. Gotchas
 
-- **Docker:** Read-only rootfs, `HOME=/tmp`, `/tmp` `64m,noexec,nosuid,nodev` (onedir `yt-dlp` in `/opt/yt-dlp`, `/usr/bin/tini`, no `curl`/`python3`). Keep `RequiresAspNetWebAssets=true` in `SoundChangerBlazorServer.csproj`.
-- **Cookies & proxy:** Dev omits `__Host-` (`SameAsRequest`). Outside Dev, guest `X-Forwarded-For` without `ReverseProxy:Enabled` returns 403 unless `RejectUnconfiguredForwardedHeaders=false`.
+- **Docker:** Read-only rootfs, `HOME=/tmp`, `/tmp` `64m,noexec,nosuid,nodev` (onedir `yt-dlp` in `/opt/yt-dlp`, `/usr/bin/tini`, no `curl`/`python3`). Keep `RequiresAspNetWebAssets=true`.
+- **Cookies & proxy:** Dev omits `__Host-` (`SameAsRequest`). Non-Dev guest `X-Forwarded-For` without `ReverseProxy:Enabled` returns 403 unless `RejectUnconfiguredForwardedHeaders=false`.
 - **Preview vs export:** Server is DSP ref (neutral passthrough, `Pcm16WaveWriter`, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality, export-only crossfade.
-- **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play/gesture, closes only in `dispose()`, never routes playing audio into suspended ctx (`realtime-audio`/`cutter.interop.js`).
-- **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `OnCreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `OnTicketReceived` (`GoogleSignInHandler.cs`, `YoutubeConsentHandler.cs`).
+- **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play/gesture, closes only in `dispose()`, never routes into suspended ctx (`realtime-audio`/`cutter.interop.js`).
+- **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `CreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `TicketReceived` (`GoogleAuthEvents.cs`, `YoutubeConsentEvents.cs`).
 - **Removed:** Canvas Visualizer and AudioExtractor/Waveform; do not re-add. Config: `README.md`.
 
 ## 6. UI conventions
 
 - Inline errors (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**); `@key` on `@foreach` items, never only child roots.
-- Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated`; `AudioPlayerBar` delegates globally + `sc.volume` (no interop). Mutate Blazor text via `firstChild.nodeValue`, never `textContent`.
+- Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated`; `AudioPlayerBar` delegates globally + `sc.volume`. Mutate Blazor text via `firstChild.nodeValue`, never `textContent`.
 - Keep `asp-append-version="true"` (`_Host.cshtml`/`Error.cshtml`) + `MapStaticAssets`; dynamic JS via `$"./{Assets["js/..."]}"`; external images via `<img>`; root-absolute URLs only.
 
 ## 7. Commands

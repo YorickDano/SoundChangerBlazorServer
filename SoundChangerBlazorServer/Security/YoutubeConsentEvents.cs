@@ -13,17 +13,24 @@ namespace SoundChangerBlazorServer.Security;
 /// Handles incremental YouTube Music OAuth consent on the dedicated <c>YoutubeConsent</c>
 /// Google scheme without modifying or re-issuing the caller's sign-in session cookie.
 /// </summary>
-public static class YoutubeConsentHandler
+public sealed class YoutubeConsentEvents(
+    IOAuthTokenStore tokenStore,
+    TimeProvider timeProvider,
+    ILogger<YoutubeConsentEvents> logger,
+    IAuthorizationCodeFlow? oauthFlow = null) : OAuthEvents
 {
     private const string FailureReasonItemKey = "sc_yt_consent_failure";
     private static readonly TimeSpan DefaultTokenLifetime = TimeSpan.FromHours(1);
 
-    public static async Task HandleCreatingTicketAsync(OAuthCreatingTicketContext context)
+    private readonly IOAuthTokenStore _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
+    private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly ILogger<YoutubeConsentEvents> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly IAuthorizationCodeFlow? _oauthFlow = oauthFlow;
+
+    public override async Task CreatingTicket(OAuthCreatingTicketContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var services = context.HttpContext.RequestServices;
-        var logger = services.GetService<ILoggerFactory>()?.CreateLogger(typeof(YoutubeConsentHandler));
         var ct = context.HttpContext.RequestAborted;
 
         if (!context.Properties.Items.TryGetValue(AuthConstants.YoutubeConsentUserIdItem, out var expectedUserId)
@@ -52,7 +59,7 @@ public static class YoutubeConsentHandler
 
         if (!string.Equals(consentedUserId, expectedUserId, StringComparison.Ordinal))
         {
-            await RevokeAndFailAsync(context, services, expectedUserId, logger, OAuthCallbackFeedback.ReasonAccount, ct)
+            await RevokeAndFailAsync(context, expectedUserId, OAuthCallbackFeedback.ReasonAccount, ct)
                 .ConfigureAwait(false);
             return;
         }
@@ -61,7 +68,7 @@ public static class YoutubeConsentHandler
         var scopes = (grantedScope ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (!scopes.Contains(YoutubeScopes.ReadOnly, StringComparer.Ordinal))
         {
-            await RevokeAndFailAsync(context, services, expectedUserId, logger, OAuthCallbackFeedback.ReasonScope, ct)
+            await RevokeAndFailAsync(context, expectedUserId, OAuthCallbackFeedback.ReasonScope, ct)
                 .ConfigureAwait(false);
             return;
         }
@@ -72,14 +79,12 @@ public static class YoutubeConsentHandler
             return;
         }
 
-        var timeProvider = services.GetService<TimeProvider>() ?? TimeProvider.System;
         var lifetime = context.ExpiresIn is { } expiresIn && expiresIn > TimeSpan.Zero
             ? expiresIn
             : DefaultTokenLifetime;
-        var expiresAtUtc = timeProvider.GetUtcNow().Add(lifetime);
+        var expiresAtUtc = _timeProvider.GetUtcNow().Add(lifetime);
 
-        var tokenStore = services.GetRequiredService<IOAuthTokenStore>();
-        await tokenStore.StoreTokensAsync(
+        await _tokenStore.StoreTokensAsync(
             expectedUserId,
             context.AccessToken,
             context.RefreshToken,
@@ -88,7 +93,7 @@ public static class YoutubeConsentHandler
             ct).ConfigureAwait(false);
     }
 
-    public static Task HandleTicketReceivedAsync(TicketReceivedContext context)
+    public override Task TicketReceived(TicketReceivedContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -98,10 +103,7 @@ public static class YoutubeConsentHandler
         if (context.HttpContext.Items.TryGetValue(FailureReasonItemKey, out var value)
             && value is string failureReason)
         {
-            var logger = context.HttpContext.RequestServices
-                .GetService<ILoggerFactory>()
-                ?.CreateLogger(typeof(YoutubeConsentHandler));
-            logger?.LogWarning("YouTube consent failed ({Reason}).", failureReason);
+            _logger.LogWarning("YouTube consent failed ({Reason}).", failureReason);
 
             context.Response.Redirect(OAuthCallbackFeedback.BuildRedirect(
                 OAuthCallbackFeedback.StatusFailed,
@@ -116,20 +118,30 @@ public static class YoutubeConsentHandler
         return Task.CompletedTask;
     }
 
-    private static async Task RevokeAndFailAsync(
+    public override Task RemoteFailure(RemoteFailureContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var reason = MapFailureReason(context.Failure);
+        _logger.LogWarning("YouTube consent failed ({Reason}).", reason);
+
+        context.Response.Redirect(OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusFailed, reason));
+        context.HandleResponse();
+        return Task.CompletedTask;
+    }
+
+    private async Task RevokeAndFailAsync(
         OAuthCreatingTicketContext context,
-        IServiceProvider services,
         string userId,
-        ILogger? logger,
         string reason,
         CancellationToken cancellationToken)
     {
         await YoutubeConnectionService.TryRevokeTokenAsync(
-            services.GetService<IAuthorizationCodeFlow>(),
+            _oauthFlow,
             userId,
             context.RefreshToken,
             context.AccessToken,
-            logger,
+            _logger,
             "Best-effort revocation of rejected YouTube consent token failed.",
             cancellationToken).ConfigureAwait(false);
         FailConsent(context, reason);
@@ -139,21 +151,6 @@ public static class YoutubeConsentHandler
     {
         context.HttpContext.Items[FailureReasonItemKey] = reason;
         context.Fail(reason);
-    }
-
-    public static Task HandleRemoteFailureAsync(RemoteFailureContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-
-        var reason = MapFailureReason(context.Failure);
-        var logger = context.HttpContext.RequestServices
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger(typeof(YoutubeConsentHandler));
-        logger?.LogWarning("YouTube consent failed ({Reason}).", reason);
-
-        context.Response.Redirect(OAuthCallbackFeedback.BuildRedirect(OAuthCallbackFeedback.StatusFailed, reason));
-        context.HandleResponse();
-        return Task.CompletedTask;
     }
 
     internal static string MapFailureReason(Exception? failure)

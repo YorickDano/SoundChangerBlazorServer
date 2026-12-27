@@ -55,7 +55,7 @@ public class AudioServiceTests
         Assert.Equal(2, service.GetTracks().Count);
 
         long? bytesObservedOnChange = null;
-        testWs.UserWorkspace.StorageChanged += () => bytesObservedOnChange = testWs.UserWorkspace.CachedUsedBytes;
+        testWs.UserWorkspace.Changed += () => bytesObservedOnChange = testWs.UserWorkspace.CachedUsedBytes;
 
         service.DeleteTrack(second.Id);
 
@@ -82,13 +82,13 @@ public class AudioServiceTests
     }
 
     [Fact]
-    public void LibraryChanged_FailingSubscriberDoesNotBreakOtherSubscribersOrOperation()
+    public void Changed_FailingSubscriberDoesNotBreakOtherSubscribersOrOperation()
     {
         using var testWs = new TestWorkspace();
         var secondCalled = 0;
 
-        testWs.AudioService.LibraryChanged += () => throw new InvalidOperationException("broken listener");
-        testWs.AudioService.LibraryChanged += () => Interlocked.Increment(ref secondCalled);
+        testWs.UserWorkspace.Changed += () => throw new InvalidOperationException("broken listener");
+        testWs.UserWorkspace.Changed += () => Interlocked.Increment(ref secondCalled);
 
         var added = testWs.AddMetadataTrack("resilient");
 
@@ -148,7 +148,7 @@ public class AudioServiceTests
         using var testWs = new TestWorkspace(downloader: downloader);
         var service = testWs.AudioService;
         var notifications = 0;
-        service.LibraryChanged += () => Interlocked.Increment(ref notifications);
+        testWs.UserWorkspace.Changed += () => Interlocked.Increment(ref notifications);
 
         var stale = testWs.AddWaveTrack("stale.wav", seconds: 1.0, videoId: "dQw4w9WgXcQ");
         var convertedPath = Path.Combine(testWs.RootPath, "stale.mp3");
@@ -162,9 +162,9 @@ public class AudioServiceTests
         File.Delete(stale.FullPath);
         notifications = 0;
 
-        var replacement = await service.LoadYoutubeVideoAsync("dQw4w9WgXcQ", TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.LoadYoutubeVideoAsync("dQw4w9WgXcQ", TestContext.Current.CancellationToken));
 
-        Assert.Null(replacement);
         Assert.Empty(service.GetTracks());
         Assert.False(File.Exists(convertedPath));
         Assert.True(notifications >= 1);
@@ -196,11 +196,12 @@ public class AudioServiceTests
     }
 
     [Fact]
-    public async Task LoadYoutubeVideoAsync_ReturnsNullWhenDownloadFails()
+    public async Task LoadYoutubeVideoAsync_ThrowsUserFacingWhenDownloadReturnsEmptyPath()
     {
         using var testWs = new TestWorkspace(downloader: new FakeYoutubeDownloader());
 
-        Assert.Null(await testWs.AudioService.LoadYoutubeVideoAsync("missing", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            testWs.AudioService.LoadYoutubeVideoAsync("missing", TestContext.Current.CancellationToken));
         Assert.Empty(testWs.AudioService.GetTracks());
     }
 
@@ -307,7 +308,7 @@ public class AudioServiceTests
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.7));
         var storageNotifications = 0;
-        testWs.UserWorkspace.StorageChanged += () => Interlocked.Increment(ref storageNotifications);
+        testWs.UserWorkspace.Changed += () => Interlocked.Increment(ref storageNotifications);
 
         var source = testWs.AddWaveTrack("source.wav", seconds: 3.0, title: "Original Song", populateDuration: true);
         var cut = await testWs.AudioService.CutAsync(source.Id, TestAudioData.WavCut(0.5, 1.0), ct);
@@ -445,7 +446,7 @@ public class AudioServiceTests
     }
 
     [Fact]
-    public async Task RenderNewFileAsync_CompletesRegistrationEvenIfCallerCancelsAfterRender()
+    public async Task WriteNewFileAsync_CompletesRegistrationEvenIfCallerCancelsAfterRender()
     {
         using var testWs = new TestWorkspace();
         using var cts = new CancellationTokenSource();
@@ -457,17 +458,19 @@ public class AudioServiceTests
             Kind = AudioFileKind.Effect
         };
 
-        var registered = await testWs.UserWorkspace.RenderNewFileAsync(
-            target,
-            estimatedBytes: 4096,
-            AudioJobKind.Processing,
-            (outputPath, _) =>
-            {
-                AudioTestFiles.WriteWave(Path.GetDirectoryName(outputPath)!, Path.GetFileName(outputPath), seconds: 0.5);
-                // Cancel the caller's token right after writing completes (CORE-13).
-                cts.Cancel();
-                return Task.FromResult<AudioMediaInfo?>(null);
-            },
+        var registered = await testWs.UserWorkspace.WriteNewFileAsync(
+            new WriteRequest(
+                target,
+                EstimatedBytes: 4096,
+                AudioJobKind.Processing,
+                (staging, _) =>
+                {
+                    var outputPath = staging.GetPath("out.wav");
+                    AudioTestFiles.WriteWave(staging.DirectoryPath, "out.wav", seconds: 0.5);
+                    // Cancel the caller's token right after writing completes (CORE-13).
+                    cts.Cancel();
+                    return Task.FromResult(new ProducedFile(outputPath, Info: null));
+                }),
             cancellationToken: cts.Token);
 
         Assert.True(registered.Id > 0);

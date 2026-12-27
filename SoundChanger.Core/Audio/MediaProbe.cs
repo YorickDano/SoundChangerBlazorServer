@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using FFMpegCore;
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
@@ -164,30 +165,20 @@ public static class MediaProbe
     /// </summary>
     public static async Task<AudioMediaInfo?> ProbeAsync(
         string path,
+        ILogger logger,
         CancellationToken cancellationToken = default)
     {
-        ValidateExistingFile(path);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (AudioInput.IsDirectFormat(path) && AudioInput.TryProbeDirect(path, out var directInfo))
+        ArgumentNullException.ThrowIfNull(logger);
+        var (info, error) = await TryProbeCoreAsync(path, logger, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
         {
-            return directInfo.Duration > TimeSpan.Zero ? directInfo : null;
+            logger.LogWarning(
+                "MediaProbe could not read audio metadata ({File}): {Reason}",
+                LogRedaction.Summarize(Path.GetFileName(path)),
+                DescribeProbeFailure(error));
         }
 
-        try
-        {
-            var probe = await AnalyseAsync(path, cancellationToken).ConfigureAwait(false);
-            return TryExtractMediaInfo(probe, out var probed) ? probed : null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            CoreDiagnostics.Warn($"MediaProbe could not read audio metadata ({LogRedaction.Summarize(Path.GetFileName(path))}): {DescribeProbeFailure(ex)}");
-            return null;
-        }
+        return info;
     }
 
     /// <summary>
@@ -197,15 +188,44 @@ public static class MediaProbe
     /// </summary>
     public static async Task<AudioMediaInfo> ProbeOrThrowAsync(
         string path,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ILogger? logger = null)
     {
-        var info = await ProbeAsync(path, cancellationToken).ConfigureAwait(false);
+        var (info, error) = await TryProbeCoreAsync(path, logger, cancellationToken).ConfigureAwait(false);
         if (info is null || info.Value.Duration <= TimeSpan.Zero)
         {
-            throw UserFacingException.UnreadableAudio();
+            throw UserFacingException.UnreadableAudio(error);
         }
 
         return info.Value;
+    }
+
+    private static async Task<(AudioMediaInfo? Info, Exception? Error)> TryProbeCoreAsync(
+        string path,
+        ILogger? logger,
+        CancellationToken cancellationToken)
+    {
+        ValidateExistingFile(path);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (AudioInput.IsDirectFormat(path) && AudioInput.TryProbeDirect(path, out var directInfo))
+        {
+            return (directInfo.Duration > TimeSpan.Zero ? directInfo : null, null);
+        }
+
+        try
+        {
+            var probe = await AnalyseAsync(path, ProbeTimeout, logger, cancellationToken).ConfigureAwait(false);
+            return (TryExtractMediaInfo(probe, out var probed) ? probed : null, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (null, ex);
+        }
     }
 
     /// <summary>
@@ -216,13 +236,14 @@ public static class MediaProbe
         string path,
         AudioMediaInfo cached,
         AudioOutputFormat outputFormat,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ILogger? logger = null)
     {
         var needsProbe = cached.Duration <= TimeSpan.Zero
             || (outputFormat == AudioOutputFormat.Wav && (cached.SampleRateHz <= 0 || cached.Channels <= 0));
 
         return needsProbe
-            ? ProbeOrThrowAsync(path, cancellationToken)
+            ? ProbeOrThrowAsync(path, cancellationToken, logger)
             : Task.FromResult(cached);
     }
 
@@ -233,7 +254,8 @@ public static class MediaProbe
     /// </summary>
     public static async Task<MediaInspectionResult> InspectUploadAsync(
         string path,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ILogger? logger = null)
     {
         ValidateExistingFile(path);
         cancellationToken.ThrowIfCancellationRequested();
@@ -244,7 +266,7 @@ public static class MediaProbe
             probe = await RunGatedAsync(
                 UploadProbeGate,
                 UploadProbeQueueTimeout,
-                ct => AnalyseAsync(path, ct),
+                ct => AnalyseAsync(path, ProbeTimeout, logger, ct),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (UserFacingException)
@@ -257,8 +279,7 @@ public static class MediaProbe
         }
         catch (Exception ex)
         {
-            CoreDiagnostics.Warn($"MediaProbe rejected upload ({LogRedaction.Summarize(Path.GetFileName(path))}): {DescribeProbeFailure(ex)}");
-            throw UserFacingException.UnreadableAudio();
+            throw UserFacingException.UnreadableAudio(ex);
         }
 
         if (!TryExtractMediaInfo(probe, out var audioInfo))
@@ -347,10 +368,8 @@ public static class MediaProbe
 
             if (process.ExitCode != 0)
             {
-                CoreDiagnostics.Warn(
-                    $"MediaProbe audio verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, " +
-                    $"exit {process.ExitCode}, stderr: {LogRedaction.Summarize(stderr)})");
-                throw UserFacingException.UnreadableAudio();
+                throw UserFacingException.UnreadableAudio(
+                    new InvalidDataException($"ffmpeg exit {process.ExitCode} (stderr: {LogRedaction.Summarize(stderr)})"));
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -418,11 +437,18 @@ public static class MediaProbe
     internal static Task<ProbeResult> AnalyseAsync(
         string path,
         CancellationToken cancellationToken = default) =>
-        AnalyseAsync(path, ProbeTimeout, cancellationToken);
+        AnalyseAsync(path, ProbeTimeout, logger: null, cancellationToken);
 
-    internal static async Task<ProbeResult> AnalyseAsync(
+    internal static Task<ProbeResult> AnalyseAsync(
         string path,
         TimeSpan timeout,
+        CancellationToken cancellationToken) =>
+        AnalyseAsync(path, timeout, logger: null, cancellationToken);
+
+    private static async Task<ProbeResult> AnalyseAsync(
+        string path,
+        TimeSpan timeout,
+        ILogger? logger,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -469,8 +495,10 @@ public static class MediaProbe
             }
             catch (TimeoutException)
             {
-                CoreDiagnostics.Warn(
-                    $"ffprobe (pid {process.Id}) did not exit within {ExitWaitAfterKill.TotalSeconds:0} s after kill.");
+                logger?.LogWarning(
+                    "ffprobe (pid {Pid}) did not exit within {TimeoutSeconds:0} s after kill.",
+                    process.Id,
+                    ExitWaitAfterKill.TotalSeconds);
             }
 
             if (cancellationToken.IsCancellationRequested)

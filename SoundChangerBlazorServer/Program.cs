@@ -6,7 +6,7 @@ builder.Services.AddSoundChangerWeb(builder.Configuration, builder.Environment);
 
 var app = builder.Build();
 
-await app.InitializeSoundChangerAsync();
+app.ConfigureSoundChangerDiagnostics();
 app.UseSoundChangerPipeline();
 app.MapSoundChangerEndpoints();
 

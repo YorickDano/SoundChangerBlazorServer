@@ -27,22 +27,30 @@ public sealed class WorkspaceIdentityMiddleware
         IUserWorkspaceManager workspaceManager,
         IOptions<WorkspaceOptions> workspaceOptions,
         ILogger<WorkspaceIdentityMiddleware> logger,
-        IOptions<ReverseProxyOptions>? reverseProxyOptions = null,
-        IHostEnvironment? hostEnvironment = null,
-        TimeProvider? timeProvider = null)
+        IOptions<ReverseProxyOptions> reverseProxyOptions,
+        IHostEnvironment hostEnvironment,
+        TimeProvider timeProvider)
     {
-        _next = next ?? throw new ArgumentNullException(nameof(next));
+        ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
+        ArgumentNullException.ThrowIfNull(workspaceManager);
+        ArgumentNullException.ThrowIfNull(workspaceOptions);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(reverseProxyOptions);
+        ArgumentNullException.ThrowIfNull(hostEnvironment);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        _next = next;
         _protector = dataProtectionProvider
             .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
             .ToTimeLimitedDataProtector();
-        _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
-        _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _reverseProxyEnabled = reverseProxyOptions?.Value.Enabled == true;
-        _isDevelopment = hostEnvironment?.IsDevelopment() == true;
-        _rejectUnconfiguredForwardedHeaders = reverseProxyOptions?.Value.RejectUnconfiguredForwardedHeaders ?? !_isDevelopment;
+        _workspaceManager = workspaceManager;
+        _workspaceOptions = workspaceOptions.Value;
+        _timeProvider = timeProvider;
+        _logger = logger;
+        _reverseProxyEnabled = reverseProxyOptions.Value.Enabled;
+        _isDevelopment = hostEnvironment.IsDevelopment();
+        _rejectUnconfiguredForwardedHeaders = reverseProxyOptions.Value.RejectUnconfiguredForwardedHeaders ?? !_isDevelopment;
     }
 
     public async Task InvokeAsync(HttpContext context)

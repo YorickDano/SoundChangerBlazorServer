@@ -207,6 +207,20 @@ public class YoutubeDownloaderTests
         Assert.Null(YoutubeDownloader.MapPlaylistJson("PL9876543210", """{"title":"Empty"}""", maxItems: 10));
     }
 
+    [Fact]
+    public async Task DownloadAudioAsync_RequiresExistingOutputDirectory()
+    {
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
+            new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 100);
+        var downloader = container.GetRequiredService<YoutubeDownloader>();
+        using var dir = new TestDirectory();
+        var missingDir = Path.Combine(dir.RootPath, "does-not-exist");
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            downloader.DownloadAudioAsync("dQw4w9WgXcQ", missingDir, TestContext.Current.CancellationToken));
+    }
+
     private static TestServiceContainer CreateContainer(
         Google.Apis.YouTube.v3.YouTubeService ytService,
         int dailyBudgetUnits) =>

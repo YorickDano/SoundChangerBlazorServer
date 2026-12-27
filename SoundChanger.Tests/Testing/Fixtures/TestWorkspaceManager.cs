@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
@@ -15,24 +17,24 @@ internal sealed class TestWorkspaceManager : IDisposable
         FakeYoutubeDownloader? downloader = null,
         AudioLimitsOptions? limits = null,
         AudioJobScheduler? jobScheduler = null,
-        WorkspaceOptions? workspaceOptions = null)
+        WorkspaceOptions? workspaceOptions = null,
+        ILoggerFactory? loggerFactory = null)
     {
         Directory = new TestDirectory();
         Clock = clock ?? TestClock.Create();
         Downloader = downloader ?? new FakeYoutubeDownloader();
         var effectiveLimits = limits ?? new AudioLimitsOptions();
-        JobScheduler = jobScheduler ?? new AudioJobScheduler(effectiveLimits);
-        _ownsScheduler = jobScheduler is null;
+        var effectiveLoggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
+        JobScheduler = jobScheduler ?? new AudioJobScheduler(effectiveLimits, effectiveLoggerFactory.CreateLogger<AudioJobScheduler>());
         Instance = new UserWorkspaceManager(
             new AudioStorageOptions { RootPath = Directory.RootPath },
             Downloader,
             JobScheduler,
             Clock,
             effectiveLimits,
+            effectiveLoggerFactory,
             workspaceOptions);
     }
-
-    private readonly bool _ownsScheduler;
 
     public TestDirectory Directory { get; }
 
@@ -75,11 +77,6 @@ internal sealed class TestWorkspaceManager : IDisposable
     public void Dispose()
     {
         Instance.Dispose();
-        if (_ownsScheduler)
-        {
-            JobScheduler.Dispose();
-        }
-
         Directory.Dispose();
     }
 }

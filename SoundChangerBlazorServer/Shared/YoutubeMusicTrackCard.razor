@@ -60,7 +60,7 @@
         else if (isLoaded)
         {
             <a class="yt-card-status is-loaded"
-               href="@($"/?trackId={LoadedTrackId}")"
+               href="@Routes.StudioTrack(LoadedTrackId!.Value)"
                title="Open in Studio">In studio</a>
         }
     </div>

@@ -144,6 +144,11 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
             }
 
             services.Replace(ServiceDescriptor.Singleton<IYoutubeDownloader>(YoutubeDownloader));
+            services.Replace(ServiceDescriptor.Singleton(sp => new ExternalToolsStatus(
+                sp.GetRequiredService<SoundChanger.Infrastructure.Options.ExternalToolsOptions>(),
+                sp.GetRequiredService<TimeProvider>(),
+                static (_, _, _, _) => Task.FromResult(true),
+                sp.GetRequiredService<ILogger<ExternalToolsStatus>>())));
 
             if (_options.UseTestHeaderAuth)
             {

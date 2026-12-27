@@ -1,6 +1,5 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
-using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Jobs;
 
@@ -15,6 +14,7 @@ internal sealed class WorkspaceJobStore
 
     private readonly Lock _sync = new();
     private readonly TimeProvider _timeProvider;
+    private readonly Action _onChanged;
     private readonly int _maxPendingPerLane;
     private readonly int _maxHistory;
     private readonly LaneState _processing = new();
@@ -22,16 +22,16 @@ internal sealed class WorkspaceJobStore
     private readonly List<WorkspaceJobEntry> _entries = [];
     private int _activeCount;
 
-    public WorkspaceJobStore(AudioLimitsOptions limits, TimeProvider? timeProvider = null)
+    public WorkspaceJobStore(AudioLimitsOptions limits, TimeProvider timeProvider, Action? onChanged = null)
     {
         ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        _timeProvider = timeProvider;
+        _onChanged = onChanged ?? (static () => { });
         _maxPendingPerLane = Math.Max(1, limits.MaxPendingJobsPerWorkspaceLane);
         _maxHistory = Math.Max(1, limits.MaxJobHistoryPerWorkspace);
     }
-
-    public event Action? JobsChanged;
 
     public bool HasActiveJobs => Volatile.Read(ref _activeCount) > 0;
 
@@ -592,8 +592,7 @@ internal sealed class WorkspaceJobStore
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only Processing and Download lanes are tracked.")
     };
 
-    private void RaiseChanged() =>
-        SafeEvents.Raise(JobsChanged, "WorkspaceJobStore.JobsChanged");
+    private void RaiseChanged() => _onChanged();
 
     private sealed class LaneState
     {

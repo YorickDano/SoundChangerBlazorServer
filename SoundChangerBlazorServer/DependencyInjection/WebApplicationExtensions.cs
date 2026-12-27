@@ -1,6 +1,7 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
-using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
@@ -11,12 +12,10 @@ namespace SoundChangerBlazorServer.DependencyInjection;
 
 public static class WebApplicationExtensions
 {
-    public static Task InitializeSoundChangerAsync(this WebApplication app)
+    public static void ConfigureSoundChangerDiagnostics(this WebApplication app)
     {
         var loggerFactory = app.Services.GetRequiredService<ILoggerFactory>();
         JsRuntimeExtensions.ConfigureLoggerFactory(loggerFactory);
-        var coreLogger = loggerFactory.CreateLogger("SoundChanger.Core");
-        CoreDiagnostics.Configure((message, ex) => coreLogger.LogWarning(ex, "{CoreMessage}", message));
 
         if (string.IsNullOrWhiteSpace(app.Services.GetRequiredService<IOptions<YoutubeApiOptions>>().Value.ApiKey))
         {
@@ -24,9 +23,10 @@ public static class WebApplicationExtensions
                 "YoutubeApiSettings:ApiKey is not configured. YouTube search and channel recommendations will be unavailable.");
         }
 
-        if (!string.IsNullOrWhiteSpace(app.Configuration["DataProtection:CertificatePath"]))
+        var dataProtection = app.Services.GetRequiredService<IOptions<DataProtectionSettings>>().Value;
+        if (!string.IsNullOrWhiteSpace(dataProtection.CertificatePath))
         {
-            var directory = ServiceCollectionExtensions.ResolveDataProtectionKeysPath(app.Configuration, app.Environment);
+            var directory = ServiceCollectionExtensions.ResolveDataProtectionKeysPath(dataProtection, app.Environment);
             var unencrypted = CountUnencryptedDataProtectionKeys(directory, app.Logger);
             if (unencrypted > 0)
             {
@@ -68,12 +68,8 @@ public static class WebApplicationExtensions
         }
 
         app.Lifetime.ApplicationStarted.Register(() =>
-            ExternalToolsStartupCheck.StartBackgroundCheck(
-                app.Services.GetRequiredService<ExternalToolsOptions>(),
-                app.Logger,
-                app.Lifetime.ApplicationStopping));
-
-        return Task.CompletedTask;
+            app.Services.GetRequiredService<ExternalToolsStatus>()
+                .TriggerRefreshIfStale(app.Lifetime.ApplicationStopping));
     }
 
     internal static int CountUnencryptedDataProtectionKeys(string directory, ILogger logger)
@@ -141,8 +137,8 @@ public static class WebApplicationExtensions
         app.UseMiddleware<WebSocketOriginMiddleware>();
 
         app.UseAuthentication();
-        app.UseMiddleware<WorkspaceIdentityMiddleware>();
         app.UseAuthorization();
+        app.UseMiddleware<WorkspaceIdentityMiddleware>();
         app.UseAntiforgery();
 
         return app;
@@ -154,9 +150,20 @@ public static class WebApplicationExtensions
         // ShortCircuit keeps them out of auth, WorkspaceIdentityMiddleware (guest cookie) and FallbackPolicy,
         // matching the former UseStaticFiles position before UseRouting.
         app.MapStaticAssets().ShortCircuit();
-        app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
-            .AllowAnonymous()
-            .ShortCircuit();
+        app.MapHealthChecks("/health", new HealthCheckOptions
+        {
+            ResultStatusCodes =
+            {
+                [HealthStatus.Healthy] = StatusCodes.Status200OK,
+                [HealthStatus.Degraded] = StatusCodes.Status200OK,
+                [HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable
+            },
+            ResponseWriter = static (context, report) =>
+            {
+                var status = report.Status == HealthStatus.Healthy ? "ok" : "degraded";
+                return context.Response.WriteAsJsonAsync(new { status }, context.RequestAborted);
+            }
+        }).AllowAnonymous().ShortCircuit();
         app.MapAuthEndpoints();
         app.MapYoutubeOAuthEndpoints();
         app.MapMediaEndpoints();

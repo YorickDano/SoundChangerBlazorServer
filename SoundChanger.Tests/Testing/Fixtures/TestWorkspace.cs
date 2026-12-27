@@ -1,8 +1,10 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
@@ -17,29 +19,20 @@ namespace SoundChanger.Tests.Testing.Fixtures;
 /// </summary>
 internal sealed class TestWorkspace : IDisposable
 {
-    private readonly AudioJobScheduler? _ownedScheduler;
-
     public TestWorkspace(
         string? workspaceKey = null,
         AudioLimitsOptions? limits = null,
         FakeYoutubeDownloader? downloader = null,
         FakeTimeProvider? clock = null,
         AudioJobScheduler? jobScheduler = null,
-        bool ownsScheduler = false)
+        ILoggerFactory? loggerFactory = null)
     {
         Directory = new TestDirectory();
         Clock = clock ?? TestClock.Create();
         Downloader = downloader ?? new FakeYoutubeDownloader();
         var effectiveLimits = limits ?? new AudioLimitsOptions();
-        if (jobScheduler is null)
-        {
-            jobScheduler = new AudioJobScheduler(effectiveLimits);
-            _ownedScheduler = jobScheduler;
-        }
-        else if (ownsScheduler)
-        {
-            _ownedScheduler = jobScheduler;
-        }
+        var effectiveLoggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
+        jobScheduler ??= new AudioJobScheduler(effectiveLimits, effectiveLoggerFactory.CreateLogger<AudioJobScheduler>());
 
         UserWorkspace = new UserWorkspace(
             workspaceKey ?? SoundChanger.Core.Tenancy.WorkspaceKey.CreateGuest(),
@@ -47,7 +40,8 @@ internal sealed class TestWorkspace : IDisposable
             Downloader,
             jobScheduler,
             Clock,
-            effectiveLimits);
+            effectiveLimits,
+            effectiveLoggerFactory);
     }
 
     public TestDirectory Directory { get; }
@@ -58,7 +52,7 @@ internal sealed class TestWorkspace : IDisposable
 
     public UserWorkspace UserWorkspace { get; }
 
-    public IAudioService AudioService => UserWorkspace.AudioService;
+    public AudioService AudioService => UserWorkspace.AudioService;
 
     public string WorkspaceKey => UserWorkspace.WorkspaceKey;
 
@@ -116,7 +110,6 @@ internal sealed class TestWorkspace : IDisposable
     public void Dispose()
     {
         UserWorkspace.Close(WorkspaceCloseReason.Shutdown);
-        _ownedScheduler?.Dispose();
         Directory.Dispose();
     }
 }

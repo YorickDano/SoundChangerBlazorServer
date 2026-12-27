@@ -200,4 +200,23 @@ public class ActionRateLimiterTests
         Assert.Throws<UserFacingException>(() =>
             limiter.EnsureAllowed(RateLimitedAction.Search, TestUsers.GuestSnapshot("198.51.100.4")));
     }
+
+    [Fact]
+    public void ActionRateLimiter_RuleMissing_DoesNotLimit()
+    {
+        using var limiter = new ActionRateLimiter(Options.Create(new RateLimitOptions
+        {
+            Enabled = true,
+            Process = null!
+        }));
+
+        var singleCaller = TestUsers.GuestSnapshot("198.51.100.1");
+        for (var i = 0; i < 10; i++)
+        {
+            // Repeated requests from the same caller verify the missing per-caller rule uses GetNoLimiter,
+            // while distinct callers verify the removed global Process rule does not cap across callers.
+            limiter.EnsureAllowed(RateLimitedAction.Process, singleCaller);
+            limiter.EnsureAllowed(RateLimitedAction.Process, TestUsers.GuestSnapshot($"198.51.100.{i + 2}"));
+        }
+    }
 }

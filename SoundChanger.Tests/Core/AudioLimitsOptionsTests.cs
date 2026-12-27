@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Tests.Testing.Attributes;
 
@@ -6,33 +9,54 @@ namespace SoundChanger.Tests.Core;
 [TestCategory(TestCategory.Unit)]
 public class AudioLimitsOptionsTests
 {
-    [Fact]
-    public void Validate_RejectsInvalidValues()
+    [Theory]
+    [InlineData(nameof(AudioLimitsOptions.GuestQuotaMegabytes), "0")]
+    [InlineData(nameof(AudioLimitsOptions.UserQuotaMegabytes), "-1")]
+    [InlineData(nameof(AudioLimitsOptions.MaxTrackDurationMinutes), "-5")]
+    [InlineData(nameof(AudioLimitsOptions.MaxUploadMegabytes), "0")]
+    [InlineData(nameof(AudioLimitsOptions.MaxConcurrentDownloads), "0")]
+    [InlineData(nameof(AudioLimitsOptions.MaxQueuedJobs), "-1")]
+    [InlineData(nameof(AudioLimitsOptions.MaxDownloadMegabytes), "0")]
+    [InlineData(nameof(AudioLimitsOptions.MaxGlobalStorageMegabytes), "-10")]
+    [InlineData(nameof(AudioLimitsOptions.DownloadTimeoutSeconds), "0")]
+    [InlineData(nameof(AudioLimitsOptions.ProcessingTimeoutSeconds), "-1")]
+    [InlineData(nameof(AudioLimitsOptions.UnreferencedFileTtlMinutes), "0")]
+    [InlineData(nameof(AudioLimitsOptions.StorageCleanupIntervalMinutes), "0")]
+    [InlineData(nameof(AudioLimitsOptions.MaxQueuedPeakJobs), "-1")]
+    [InlineData(nameof(AudioLimitsOptions.MaxConcurrentPeakJobs), "-1")]
+    [InlineData(nameof(AudioLimitsOptions.MaxGuestStoragePercent), "0")]
+    [InlineData(nameof(AudioLimitsOptions.MaxUserStoragePercent), "101")]
+    public void AudioLimitsOptions_OutOfRange_FailsValidation(string key, string value)
     {
-        new AudioLimitsOptions().Validate();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{AudioLimitsOptions.SectionName}:{key}"] = value
+            })
+            .Build();
 
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { GuestQuotaMegabytes = 0 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxTrackDurationMinutes = -5 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxUploadMegabytes = double.PositiveInfinity }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxConcurrentDownloads = 0 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxQueuedJobs = -1 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxDownloadMegabytes = 0 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxGlobalStorageMegabytes = -10 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { DownloadTimeoutSeconds = 0 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { ProcessingTimeoutSeconds = -1 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { UnreferencedFileTtlMinutes = 0 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { StorageCleanupIntervalMinutes = 0 }.Validate());
+        var services = new ServiceCollection();
+        services.AddOptions<AudioLimitsOptions>()
+            .Bind(config.GetSection(AudioLimitsOptions.SectionName))
+            .ValidateDataAnnotations();
+
+        using var sp = services.BuildServiceProvider();
+        Assert.Throws<OptionsValidationException>(() =>
+            sp.GetRequiredService<IOptions<AudioLimitsOptions>>().Value);
+    }
+
+    [Fact]
+    public void AudioLimitsOptions_DefaultValues_PassValidation()
+    {
+        var config = new ConfigurationBuilder().Build();
+        var services = new ServiceCollection();
+        services.AddOptions<AudioLimitsOptions>()
+            .Bind(config.GetSection(AudioLimitsOptions.SectionName))
+            .ValidateDataAnnotations();
+
+        using var sp = services.BuildServiceProvider();
+        var options = sp.GetRequiredService<IOptions<AudioLimitsOptions>>().Value;
+        Assert.True(options.GuestQuotaBytes > 0);
     }
 
     [Fact]
@@ -43,14 +67,5 @@ public class AudioLimitsOptionsTests
 
         var explicitOptions = new AudioLimitsOptions { MaxConcurrentPeakJobs = 3 };
         Assert.Equal(3, explicitOptions.EffectiveMaxConcurrentPeakJobs);
-    }
-
-    [Fact]
-    public void Validate_NegativeMaxQueuedPeakJobs_Throws()
-    {
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxQueuedPeakJobs = -1 }.Validate());
-        Assert.Throws<InvalidOperationException>(() =>
-            new AudioLimitsOptions { MaxConcurrentPeakJobs = -1 }.Validate());
     }
 }

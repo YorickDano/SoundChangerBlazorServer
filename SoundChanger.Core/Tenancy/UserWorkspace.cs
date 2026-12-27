@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
@@ -11,6 +12,7 @@ namespace SoundChanger.Core.Tenancy;
 public sealed class UserWorkspace : IUserWorkspace
 {
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<UserWorkspace> _logger;
     private readonly AudioLibrary _library;
     private readonly AudioService _audioService;
     private readonly WorkspaceStorage _storage;
@@ -33,8 +35,9 @@ public sealed class UserWorkspace : IUserWorkspace
         string rootPath,
         IYoutubeDownloader youtubeDownloader,
         AudioJobScheduler jobScheduler,
-        TimeProvider? timeProvider = null,
-        AudioLimitsOptions? limits = null,
+        TimeProvider timeProvider,
+        AudioLimitsOptions limits,
+        ILoggerFactory loggerFactory,
         Action<long, bool>? ensureGlobalCapacity = null,
         string? ownerClientIp = null)
     {
@@ -43,31 +46,40 @@ public sealed class UserWorkspace : IUserWorkspace
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         ArgumentNullException.ThrowIfNull(youtubeDownloader);
         ArgumentNullException.ThrowIfNull(jobScheduler);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(loggerFactory);
 
         WorkspaceKey = workspaceKey;
         IsGuest = Tenancy.WorkspaceKey.IsGuest(workspaceKey);
         OwnerClientIp = string.IsNullOrWhiteSpace(ownerClientIp) ? null : ownerClientIp.Trim();
         OwnerClientNetwork = ClientNetwork.FromNormalizedIp(OwnerClientIp);
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        _timeProvider = timeProvider;
+        _logger = loggerFactory.CreateLogger<UserWorkspace>();
         CreatedUtc = _timeProvider.GetUtcNow();
         _lastAccessedUtcTicks = CreatedUtc.UtcTicks;
-        Limits = limits ?? new AudioLimitsOptions();
+        Limits = limits;
         _jobScheduler = jobScheduler;
-        _jobStore = new WorkspaceJobStore(Limits, _timeProvider);
+        _jobStore = new WorkspaceJobStore(Limits, _timeProvider, RaiseChanged);
         CloseToken = _closeCts.Token;
 
         var fullRootPath = Path.GetFullPath(rootPath);
-        _library = new AudioLibrary(_timeProvider);
-        _audioService = new AudioService(fullRootPath, _library, youtubeDownloader, this);
+        _library = new AudioLibrary(_timeProvider, () =>
+        {
+            if (!IsClosed)
+            {
+                _storage?.NotifyStorageChanged();
+            }
+        });
+        _audioService = new AudioService(_library, youtubeDownloader, this, loggerFactory.CreateLogger<AudioService>());
         _storage = new WorkspaceStorage(
             fullRootPath,
             Limits.GetQuotaBytes(IsGuest),
             Limits,
             _timeProvider,
             _library.GetReferencedPaths,
+            onChanged: RaiseChanged,
             ensureGlobalCapacity);
-
-        _library.Changed += _storage.NotifyStorageChanged;
     }
 
     public string WorkspaceKey { get; }
@@ -76,9 +88,7 @@ public sealed class UserWorkspace : IUserWorkspace
 
     internal AudioLibrary Library => _library;
 
-    public IAudioService AudioService => _audioService;
-
-    internal AudioService AudioServiceInternal => _audioService;
+    public AudioService AudioService => _audioService;
 
     public bool IsGuest { get; }
 
@@ -146,13 +156,7 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
-    public event Action? JobStateChanged;
-
-    public event Action? JobsChanged
-    {
-        add => _jobStore.JobsChanged += value;
-        remove => _jobStore.JobsChanged -= value;
-    }
+    public event Action? Changed;
 
     public IReadOnlyList<AudioJobSnapshot> GetJobs() => _jobStore.GetJobs();
 
@@ -161,12 +165,6 @@ public sealed class UserWorkspace : IUserWorkspace
     public bool DismissJob(Guid jobId) => _jobStore.DismissJob(jobId);
 
     public int ClearFinishedJobs() => _jobStore.ClearFinishedJobs();
-
-    public event Action? StorageChanged
-    {
-        add => _storage.StorageChanged += value;
-        remove => _storage.StorageChanged -= value;
-    }
 
     public event Action? Moved;
     public event Action<WorkspaceCloseReason>? Closed;
@@ -326,7 +324,7 @@ public sealed class UserWorkspace : IUserWorkspace
         {
             return await _jobScheduler
                 .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state), cancellationToken,
-                    clientKey: IsGuest ? "ip:" + (OwnerClientIp ?? UserWorkspaceManager.UnknownClientIpKey) : null)
+                    clientKey: IsGuest ? "ip:" + ClientKey.For(OwnerClientIp) : null)
                 .ConfigureAwait(false);
         }
         finally
@@ -335,76 +333,350 @@ public sealed class UserWorkspace : IUserWorkspace
         }
     }
 
-    public async Task<AudioFile> RenderNewFileAsync(
-        AudioFile target,
-        long estimatedBytes,
-        AudioJobKind kind,
-        Func<string, CancellationToken, Task<AudioMediaInfo?>> render,
+    public StagingArea OpenStaging(long reserveBytes)
+    {
+        EnsureOpen();
+        return OpenStagingCore(reserveBytes);
+    }
+
+    private StagingArea OpenStagingCore(long reserveBytes)
+    {
+        var stagingDir = Path.Combine(RootPath, WorkspaceStorage.StagingFolderName, Guid.NewGuid().ToString("N"));
+        var reservation = _storage.ReserveWrite(reserveBytes, stagingDir);
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+            return new StagingArea(stagingDir, reservation, _storage.NotifyStorageChanged);
+        }
+        catch
+        {
+            reservation.Dispose();
+            throw;
+        }
+    }
+
+    public async Task<AudioFile> WriteNewFileAsync(
+        WriteRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(target);
-        ArgumentNullException.ThrowIfNull(render);
-        EnsureOpen();
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Template);
+        ArgumentNullException.ThrowIfNull(request.Produce);
 
-        // Fail fast before waiting in the job queue.
-        _storage.EnsureSpaceAvailable(estimatedBytes);
-
-        var (uniqueBaseName, outputPathReservation) = _storage.ReserveUniqueFileName(
-            target.FileNameWithoutExtension,
-            target.Extension);
-
-        using (outputPathReservation)
+        if (request.AllowSealedWorkspace)
         {
-            var outputPath = Path.Combine(RootPath, uniqueBaseName + target.Extension);
-            try
+            EnsureOpen();
+        }
+        else
+        {
+            EnsureAcceptingNewWork();
+        }
+
+        using var pins = request.PinnedInputs.Count > 0
+            ? _storage.ReserveWrite(0, [.. request.PinnedInputs])
+            : null;
+
+        if (request.Staging is null)
+        {
+            // Fail fast before waiting in the job queue.
+            _storage.EnsureSpaceAvailable(request.EstimatedBytes);
+        }
+
+        var staging = request.Staging;
+        try
+        {
+            async Task<ProducedFile> Body(CancellationToken ct)
             {
-                var renderedInfo = await RunJobAsync(kind, async ct =>
+                using var extra = request.Staging is not null && request.EstimatedBytes > 0
+                    ? _storage.ReserveWrite(request.EstimatedBytes)
+                    : null;
+                staging ??= OpenStagingCore(request.EstimatedBytes);
+
+                var produced = await request.Produce(staging, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(produced.Path))
                 {
-                    using var byteReservation = _storage.ReserveWrite(estimatedBytes);
-                    Directory.CreateDirectory(RootPath);
-
-                    var info = await render(outputPath, ct).ConfigureAwait(false);
-
-                    // Release the upfront byte estimate before verifying actual on-disk usage
-                    // so the written file is not double-counted against the workspace quota.
-                    byteReservation.ReleaseBytes();
-                    _storage.VerifyWithinQuota();
-                    return info;
-                }, cancellationToken).ConfigureAwait(false);
-
-                // Post-job stat, probe, and registration use CancellationToken.None so a caller
-                // navigating away right after a finished render never loses or orphans the output.
-                var resolvedInfo = renderedInfo;
-                if (resolvedInfo is null && target.Duration <= TimeSpan.Zero)
-                {
-                    resolvedInfo = await MediaProbe.ProbeAsync(outputPath, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    throw new InvalidOperationException("Producer returned an empty path.");
                 }
 
-                var finalized = target with
+                var fullProduced = Path.GetFullPath(produced.Path);
+                if (!WorkspacePathGuard.IsWithinRoot(staging.DirectoryPath, fullProduced) || !File.Exists(fullProduced))
                 {
-                    Id = 0,
-                    CreatedAt = default,
-                    DirectoryPath = RootPath,
-                    FileNameWithoutExtension = uniqueBaseName,
-                    SizeBytes = new FileInfo(outputPath).Length,
-                    Duration = resolvedInfo?.Duration is { Ticks: > 0 } d ? d : target.Duration,
-                    SampleRateHz = resolvedInfo?.SampleRateHz is > 0 ? resolvedInfo.Value.SampleRateHz : target.SampleRateHz,
-                    Channels = resolvedInfo?.Channels is > 0 ? resolvedInfo.Value.Channels : target.Channels
-                };
+                    throw new InvalidOperationException("Producer returned a path outside its staging directory.");
+                }
 
-                // Reference before release: add to library while outputPathReservation is still active.
-                return _library.Add(finalized);
+                if (produced.RetainedSourcePath is { } retained)
+                {
+                    var fullRetained = Path.GetFullPath(retained);
+                    if (!WorkspacePathGuard.IsWithinRoot(staging.DirectoryPath, fullRetained) || !File.Exists(fullRetained))
+                    {
+                        throw new InvalidOperationException("Producer returned a retained source path outside its staging directory.");
+                    }
+                }
+
+                // Release upfront byte estimates before verifying actual on-disk usage
+                // so written files are not double-counted against workspace quota.
+                staging.ReleaseBytes();
+                extra?.ReleaseBytes();
+                _storage.VerifyWithinQuota();
+                return produced;
             }
-            catch
+
+            var result = request.JobKind is { } kind
+                ? await RunJobAsync(kind, Body, cancellationToken).ConfigureAwait(false)
+                : await Body(cancellationToken).ConfigureAwait(false);
+
+        // Post-job probe, validation, and registration use CancellationToken.None so a caller
+        // navigating away right after a finished job never loses or orphans the output (CORE-13).
+        var template = result.Template ?? request.Template;
+        var resolvedInfo = result.Info
+            ?? await MediaProbe.ProbeAsync(result.Path, _logger, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            request.ValidateAfterProbe?.Invoke(result.Path, resolvedInfo);
+
+            var committed = CommitFiles(
+                [new CommitItem(result.Path, template with { Id = 0, CreatedAt = default }, resolvedInfo, result.RetainedSourcePath)],
+                register: items => [_library.Add(items[0])],
+                skipFailed: false);
+
+            return committed[0];
+        }
+        finally
+        {
+            staging?.Dispose();
+        }
+    }
+
+    internal IReadOnlyList<AudioFile> CommitFiles(
+        IReadOnlyList<CommitItem> items,
+        Func<IReadOnlyList<AudioFile>, IReadOnlyList<AudioFile>> register,
+        bool skipFailed,
+        Func<CommitItem, (bool Proceed, IDisposable? Scope)>? beforeItemMove = null,
+        Action<CommitItem, Exception>? onItemFailed = null,
+        Action<CommitItem, AudioFile>? onItemMoved = null)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(register);
+
+        if (items.Count == 0)
+        {
+            return [];
+        }
+
+        Directory.CreateDirectory(RootPath);
+
+        var reservations = new List<WriteReservation>(items.Count);
+        var movedEntries = new List<(CommitItem Item, string DestinationPath, string? RetainedDestinationPath)>(items.Count);
+        var finalized = new List<AudioFile>(items.Count);
+        var registerAttempted = false;
+        var registeredSuccessfully = false;
+
+        try
+        {
+            foreach (var item in items)
             {
-                if (StorageFileHelper.TryDeleteFile(outputPath))
+                IDisposable? itemScope = null;
+                if (beforeItemMove is not null)
+                {
+                    var (proceed, scope) = beforeItemMove(item);
+                    if (!proceed)
+                    {
+                        scope?.Dispose();
+                        continue;
+                    }
+
+                    itemScope = scope;
+                }
+
+                using (itemScope)
+                {
+                    var sourceExt = Path.GetExtension(item.SourcePath).ToLowerInvariant();
+                    var ext = string.IsNullOrWhiteSpace(sourceExt)
+                        ? item.Template.Extension.ToLowerInvariant()
+                        : sourceExt;
+                    var baseName = !string.IsNullOrWhiteSpace(item.Template.FileNameWithoutExtension)
+                        ? item.Template.FileNameWithoutExtension
+                        : Path.GetFileNameWithoutExtension(item.SourcePath);
+                    if (string.IsNullOrWhiteSpace(baseName))
+                    {
+                        baseName = "audio";
+                    }
+
+                    var extensions = item.RetainedSourcePath is null
+                        ? new[] { ext }
+                        : new[] { ext, AudioFile.RetainedSourceExtension };
+                    var (uniqueBaseName, nameReservation) = _storage.ReserveUniqueFileName(baseName, extensions);
+                    reservations.Add(nameReservation);
+
+                    var destinationPath = Path.Combine(RootPath, uniqueBaseName + ext);
+                    try
+                    {
+                        if (item.RetainedSourcePath is null)
+                        {
+                            StorageFileHelper.MoveOrCopyFile(item.SourcePath, destinationPath);
+                        }
+                        else
+                        {
+                            StorageFileHelper.MovePlaybackPair(item.SourcePath, destinationPath, item.RetainedSourcePath);
+                        }
+                    }
+                    catch (Exception ex) when (skipFailed && ex is not OutOfMemoryException)
+                    {
+                        if (item.RetainedSourcePath is null)
+                        {
+                            StorageFileHelper.TryDeleteFile(destinationPath);
+                        }
+
+                        reservations.Remove(nameReservation);
+                        nameReservation.Dispose();
+                        onItemFailed?.Invoke(item, ex);
+                        continue;
+                    }
+                    catch
+                    {
+                        if (item.RetainedSourcePath is null)
+                        {
+                            StorageFileHelper.TryDeleteFile(destinationPath);
+                        }
+
+                        throw;
+                    }
+
+                    var retainedDestination = item.RetainedSourcePath is not null
+                        ? Path.ChangeExtension(destinationPath, AudioFile.RetainedSourceExtension)
+                        : null;
+                    movedEntries.Add((item, destinationPath, retainedDestination));
+
+                    var fileFinalized = item.Template with
+                    {
+                        DirectoryPath = RootPath,
+                        FileNameWithoutExtension = uniqueBaseName,
+                        Extension = ext,
+                        SizeBytes = new FileInfo(destinationPath).Length,
+                        Duration = item.Info?.Duration is { Ticks: > 0 } d ? d : item.Template.Duration,
+                        SampleRateHz = item.Info?.SampleRateHz is > 0 ? item.Info.Value.SampleRateHz : item.Template.SampleRateHz,
+                        Channels = item.Info?.Channels is > 0 ? item.Info.Value.Channels : item.Template.Channels
+                    };
+
+                    onItemMoved?.Invoke(item, fileFinalized);
+                    finalized.Add(fileFinalized);
+                }
+            }
+
+            if (finalized.Count == 0)
+            {
+                return [];
+            }
+
+            // Reference before release: register while name reservations are still active (CORE-05).
+            registerAttempted = true;
+            var registered = register(finalized);
+            MarkActive();
+            registeredSuccessfully = true;
+            return registered;
+        }
+        catch
+        {
+            if (skipFailed)
+            {
+                if (!registerAttempted && finalized.Count > 0)
+                {
+                    try
+                    {
+                        register(finalized);
+                        MarkActive();
+                        registeredSuccessfully = true;
+                    }
+                    catch (Exception registerEx)
+                    {
+                        _logger.LogWarning(
+                            "Failed to register partially moved files after migration error: {ExceptionType}",
+                            registerEx.GetType().Name);
+                    }
+                }
+
+                if (!registeredSuccessfully)
+                {
+                    TryRollbackMovedFiles(movedEntries);
+                }
+            }
+            else
+            {
+                var referenced = _library.GetReferencedPaths();
+                var deletedAny = false;
+                foreach (var entry in movedEntries)
+                {
+                    if (!referenced.Contains(Path.GetFullPath(entry.DestinationPath))
+                        && StorageFileHelper.TryDeleteFile(entry.DestinationPath))
+                    {
+                        deletedAny = true;
+                    }
+
+                    if (entry.RetainedDestinationPath is not null
+                        && !referenced.Contains(Path.GetFullPath(entry.RetainedDestinationPath))
+                        && StorageFileHelper.TryDeleteFile(entry.RetainedDestinationPath))
+                    {
+                        deletedAny = true;
+                    }
+                }
+
+                if (deletedAny)
                 {
                     _storage.NotifyStorageChanged();
                 }
-
-                throw;
             }
+
+            throw;
+        }
+        finally
+        {
+            foreach (var reservation in reservations)
+            {
+                reservation.Dispose();
+            }
+        }
+    }
+
+    private void TryRollbackMovedFiles(
+        List<(CommitItem Item, string DestinationPath, string? RetainedDestinationPath)> movedEntries)
+    {
+        var referenced = _library.GetReferencedPaths();
+        var movedBackAny = false;
+        foreach (var entry in movedEntries)
+        {
+            if (referenced.Contains(Path.GetFullPath(entry.DestinationPath)))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (entry.RetainedDestinationPath is not null && entry.Item.RetainedSourcePath is not null)
+                {
+                    StorageFileHelper.MovePlaybackPair(
+                        entry.DestinationPath,
+                        entry.Item.SourcePath,
+                        entry.RetainedDestinationPath);
+                    movedBackAny = true;
+                }
+                else if (File.Exists(entry.DestinationPath) && !File.Exists(entry.Item.SourcePath))
+                {
+                    File.Move(entry.DestinationPath, entry.Item.SourcePath);
+                    movedBackAny = true;
+                }
+            }
+            catch (Exception rollbackEx) when (rollbackEx is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(
+                    "Could not roll back moved guest file ({File}): {ExceptionType}",
+                    LogRedaction.Summarize(Path.GetFileName(entry.DestinationPath)),
+                    rollbackEx.GetType().Name);
+            }
+        }
+
+        if (movedBackAny)
+        {
+            _storage.NotifyStorageChanged();
         }
     }
 
@@ -414,8 +686,6 @@ public sealed class UserWorkspace : IUserWorkspace
         {
             return;
         }
-
-        _library.Changed -= _storage.NotifyStorageChanged;
 
         if (reason != WorkspaceCloseReason.Moved)
         {
@@ -431,12 +701,41 @@ public sealed class UserWorkspace : IUserWorkspace
         var reason = (WorkspaceCloseReason)Volatile.Read(ref _closed);
         if (reason is WorkspaceCloseReason.Expired or WorkspaceCloseReason.Evicted)
         {
-            SafeEvents.Raise(Closed, reason, "UserWorkspace.Closed");
+            InvokeIsolated(Closed, reason, nameof(Closed));
         }
     }
 
     internal void NotifyMoved() =>
-        SafeEvents.Raise(Moved, "UserWorkspace.Moved");
+        InvokeIsolated(Moved, nameof(Moved));
+
+    private void RaiseChanged() =>
+        InvokeIsolated(Changed, nameof(Changed));
+
+    private void InvokeIsolated(Action? handlers, string eventName) =>
+        InvokeIsolated(handlers, eventName, static handler => ((Action)handler)());
+
+    private void InvokeIsolated<T>(Action<T>? handlers, T arg, string eventName) =>
+        InvokeIsolated(handlers, eventName, handler => ((Action<T>)handler)(arg));
+
+    private void InvokeIsolated(Delegate? handlers, string eventName, Action<Delegate> invoke)
+    {
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                invoke(handler);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("{EventName} subscriber threw: {ExceptionType}", eventName, ex.GetType().Name);
+            }
+        }
+    }
 
     /// <summary>Checks that the workspace is open (without rejecting adoption-sealed workspaces).</summary>
     internal void EnsureOpen()
@@ -479,7 +778,7 @@ public sealed class UserWorkspace : IUserWorkspace
                 SignalLaneIdle(kind);
             }
 
-            SafeEvents.Raise(JobStateChanged, "UserWorkspace.JobStateChanged");
+            RaiseChanged();
         }
     }
 

@@ -1,3 +1,5 @@
+using SoundChanger.Core.Models;
+
 namespace SoundChanger.Core.Utils;
 
 /// <summary>
@@ -9,7 +11,10 @@ public static class StorageFileHelper
     private static readonly EnumerationOptions RecursiveEnumerationOptions = new()
     {
         RecurseSubdirectories = true,
-        IgnoreInaccessible = true
+        IgnoreInaccessible = true,
+        // Default EnumerationOptions skips Hidden entries, which on Linux includes dot-prefixed
+        // staging directories (.dl/<guid>) and would exclude staged files from quota checks.
+        AttributesToSkip = FileAttributes.None
     };
 
     public static long GetDirectorySizeBytes(string rootPath)
@@ -77,6 +82,37 @@ public static class StorageFileHelper
         catch (Exception ex) when (ex is FileNotFoundException or IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+    }
+
+    public static void MoveOrCopyFile(string sourcePath, string destinationPath)
+    {
+        try
+        {
+            File.Move(sourcePath, destinationPath);
+        }
+        catch (IOException)
+        {
+            // If the source is currently open for streaming (read-shared), copy it
+            // into the destination and attempt best-effort cleanup of the source.
+            File.Copy(sourcePath, destinationPath, overwrite: false);
+            TryDeleteFile(sourcePath);
+        }
+    }
+
+    // Both workspace directories share the storage volume. Never duplicate the native file during migration.
+    public static void MovePlaybackPair(string playback, string destination, string retained)
+    {
+        var nativeDestination = Path.ChangeExtension(destination, AudioFile.RetainedSourceExtension);
+        File.Move(retained, nativeDestination);
+        try
+        {
+            File.Move(playback, destination);
+        }
+        catch
+        {
+            File.Move(nativeDestination, retained);
+            throw;
         }
     }
 

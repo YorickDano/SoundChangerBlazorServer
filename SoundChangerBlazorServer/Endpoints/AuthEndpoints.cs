@@ -49,7 +49,7 @@ public static class AuthEndpoints
                 environment.IsDevelopment());
             if (!string.IsNullOrEmpty(guestWorkspaceKey))
             {
-                properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = guestWorkspaceKey;
+                properties.Items[GoogleAuthEvents.GuestWorkspaceItemKey] = guestWorkspaceKey;
             }
 
             return Results.Challenge(properties, [scheme.Name]);

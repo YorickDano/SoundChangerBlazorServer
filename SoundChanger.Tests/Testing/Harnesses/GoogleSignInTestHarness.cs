@@ -5,8 +5,11 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
@@ -36,24 +39,29 @@ internal sealed class GoogleSignInTestHarness : IDisposable
         WorkspaceManager = Track(new TestWorkspaceManager(clock));
         SessionCutoffStore = sessionCutoffStore ?? new FakeSessionCutoffStore();
 
+        var env = Substitute.For<IHostEnvironment>();
+        env.EnvironmentName.Returns(Environments.Development);
+
         var services = new ServiceCollection()
+            .AddLogging()
             .Configure<AccessOptions>(options => configureAccess?.Invoke(options))
             .Configure<WorkspaceOptions>(options => configureWorkspace?.Invoke(options))
+            .AddSingleton(env)
+            .AddSingleton<TimeProvider>(clock ?? TimeProvider.System)
             .AddSingleton(SessionCutoffStore)
-            .AddSingleton<IUserWorkspaceManager>(workspaceManager ?? WorkspaceManager.Instance);
-        if (clock is not null)
-        {
-            services.AddSingleton<TimeProvider>(clock);
-        }
+            .AddSingleton<IUserWorkspaceManager>(workspaceManager ?? WorkspaceManager.Instance)
+            .AddSingleton<IOAuthTokenStore>(tokenStore ?? new FakeOAuthTokenStore())
+            .AddScoped<GoogleAuthEvents>()
+            .AddScoped<AuthCookieEvents>()
+            .AddScoped<YoutubeConsentEvents>();
 
         if (loggerFactory is not null)
         {
             services.AddSingleton(loggerFactory);
         }
-
-        if (tokenStore is not null)
+        else
         {
-            services.AddSingleton(tokenStore);
+            services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         }
 
         if (oauthFlow is not null)
@@ -68,6 +76,12 @@ internal sealed class GoogleSignInTestHarness : IDisposable
 
         _services = Track(services.BuildServiceProvider());
     }
+
+    public GoogleAuthEvents GoogleAuthEvents => _services.GetRequiredService<GoogleAuthEvents>();
+
+    public AuthCookieEvents AuthCookieEvents => _services.GetRequiredService<AuthCookieEvents>();
+
+    public YoutubeConsentEvents YoutubeConsentEvents => _services.GetRequiredService<YoutubeConsentEvents>();
 
     public TestWorkspaceManager WorkspaceManager { get; }
 

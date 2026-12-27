@@ -207,10 +207,7 @@
 
         _retentionText = CircuitAdmission.RetentionText(_workspace, User.IsAuthenticated, Retention.Value);
         _workspace.Closed += HandleClosed;
-        _workspace.JobStateChanged += HandleWorkspaceChanged;
-        _workspace.JobsChanged += HandleWorkspaceJobsChanged;
-        _workspace.StorageChanged += HandleWorkspaceChanged;
-        _workspace.AudioService.LibraryChanged += HandleLibraryChanged;
+        _workspace.Changed += HandleWorkspaceChanged;
         _workspace.Moved += ForceReload;
     }
 
@@ -240,65 +237,28 @@
 
         try
         {
-            _ = InvokeAsync(StateHasChanged);
+            _ = InvokeAsync(async () =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (_workspace is not null)
+                {
+                    PlayerDock.SyncWithLibrary(_workspace.AudioService);
+                    foreach (var completedMp3 in PlayerDock.SyncJobsAndTakeCompletedDownloads(_workspace))
+                    {
+                        await JSRuntime.TryTriggerDownloadAsync(completedMp3);
+                    }
+                }
+
+                StateHasChanged();
+            });
         }
         catch (ObjectDisposedException)
         {
             // The circuit shut down between the event and the dispatch.
-        }
-    }
-
-    private void HandleLibraryChanged()
-    {
-        if (_disposed || _workspace is null)
-        {
-            return;
-        }
-
-        try
-        {
-            _ = InvokeAsync(() =>
-            {
-                if (_disposed || _workspace is null)
-                {
-                    return;
-                }
-
-                PlayerDock.SyncWithLibrary(_workspace.AudioService);
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
-
-    private void HandleWorkspaceJobsChanged()
-    {
-        if (_disposed || _workspace is null)
-        {
-            return;
-        }
-
-        try
-        {
-            _ = InvokeAsync(async () =>
-            {
-                if (_disposed || _workspace is null)
-                {
-                    return;
-                }
-
-                foreach (var completedMp3 in PlayerDock.SyncJobsAndTakeCompletedDownloads(_workspace))
-                {
-                    await JSRuntime.TryTriggerDownloadAsync(completedMp3);
-                }
-
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException)
-        {
         }
     }
 
@@ -350,10 +310,7 @@
             return;
         }
         _workspace.Closed -= HandleClosed;
-        _workspace.JobStateChanged -= HandleWorkspaceChanged;
-        _workspace.JobsChanged -= HandleWorkspaceJobsChanged;
-        _workspace.StorageChanged -= HandleWorkspaceChanged;
-        _workspace.AudioService.LibraryChanged -= HandleLibraryChanged;
+        _workspace.Changed -= HandleWorkspaceChanged;
         _workspace.Moved -= ForceReload;
     }
 }

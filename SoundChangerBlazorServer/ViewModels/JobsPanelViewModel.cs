@@ -91,13 +91,13 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
 
         if (_workspace is not null)
         {
-            _workspace.JobsChanged -= HandleWorkspaceJobsChanged;
+            _workspace.Changed -= HandleWorkspaceJobsChanged;
         }
 
         _workspace = workspace;
         if (_workspace is not null)
         {
-            _workspace.JobsChanged += HandleWorkspaceJobsChanged;
+            _workspace.Changed += HandleWorkspaceJobsChanged;
             Jobs = _workspace.GetJobs();
         }
         else
@@ -169,8 +169,8 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
 
         IsOpen = false;
         var target = job.Operation == AudioJobOperation.Cut
-            ? $"/cutter?trackId={trackId}"
-            : $"/?trackId={trackId}";
+            ? Routes.CutterTrack(trackId)
+            : Routes.StudioTrack(trackId);
         _navigationManager.NavigateTo(target, forceLoad: false);
     }
 
@@ -227,7 +227,7 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         _disposed = true;
         if (_workspace is not null)
         {
-            _workspace.JobsChanged -= HandleWorkspaceJobsChanged;
+            _workspace.Changed -= HandleWorkspaceJobsChanged;
             _workspace = null;
         }
     }

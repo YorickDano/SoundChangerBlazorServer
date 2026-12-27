@@ -94,7 +94,7 @@ internal static class YoutubeApiErrors
             case (HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests, "rateLimitExceeded" or "userRateLimitExceeded"):
                 return new UserFacingException(UserFacingException.ServerBusyMessage, ex)
                 {
-                    IsServerBusy = true
+                    StatusCode = 503
                 };
 
             case (HttpStatusCode.Unauthorized, _) when userScoped:
