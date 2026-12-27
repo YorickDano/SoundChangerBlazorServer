@@ -11,7 +11,10 @@ public static class StorageFileHelper
     private static readonly EnumerationOptions RecursiveEnumerationOptions = new()
     {
         RecurseSubdirectories = true,
-        IgnoreInaccessible = true
+        IgnoreInaccessible = true,
+        // Default EnumerationOptions skips Hidden entries, which on Linux includes dot-prefixed
+        // staging directories (.dl/<guid>) and would exclude staged files from quota checks.
+        AttributesToSkip = FileAttributes.None
     };
 
     public static long GetDirectorySizeBytes(string rootPath)
