@@ -89,7 +89,13 @@ public class PlayerDockStateTests
         Assert.Equal(mp3.Id, immediate.Id);
         Assert.Null(dock.ErrorMessage);
 
-        // WAV needs conversion -> hits Process rate limit and sets ErrorMessage.
+        var version = await harness.Workspace.AudioService.ApplyEffectsAsync(wav.Id,
+            AudioEffectsSettings.Create(outputFormat: AudioOutputFormat.Wav), TestContext.Current.CancellationToken);
+        var ready = await dock.RequestDownloadAsync(harness.Workspace.UserWorkspace, version.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(version, ready);
+        Assert.Null(dock.LastSubmittedDownloadJob);
+
+        // Original WAV needs conversion -> hits Process rate limit and sets ErrorMessage.
         var queued = await dock.RequestDownloadAsync(harness.Workspace.UserWorkspace, wav.Id, TestContext.Current.CancellationToken);
         Assert.Null(queued);
         Assert.NotNull(dock.ErrorMessage);

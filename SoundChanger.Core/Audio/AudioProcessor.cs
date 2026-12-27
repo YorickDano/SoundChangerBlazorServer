@@ -67,16 +67,8 @@ public static class AudioProcessor
             };
         }
 
-        return RenderToOutputAsync(
-            inputPath,
-            outputPath,
-            mp3BitrateKbps: snapshot.Mp3BitrateKbps,
-            startOffset: null,
-            processingOptions,
-            wavStage: AudioJobStages.RenderingWav,
-            mp3Stage: AudioJobStages.EncodingMp3,
-            buildPipeline: reader => BuildEffectsPipeline(reader, snapshot),
-            cancellationToken);
+        return RenderVersionAsync(inputPath, outputPath, [new AudioEdit.Effects(snapshot)],
+            snapshot.Mp3BitrateKbps, processingOptions, cancellationToken);
     }
 
     public static async Task<AudioMediaInfo?> ConvertToMp3Async(
@@ -163,34 +155,25 @@ public static class AudioProcessor
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
 
-        // For KeepSelection, seek directly to StartSeconds instead of decoding the entire prefix.
-        TimeSpan? startOffset = snapshot.Mode == AudioCutMode.KeepSelection && snapshot.StartSeconds > 0
-            ? TimeSpan.FromSeconds(snapshot.StartSeconds)
-            : null;
-
-        return RenderToOutputAsync(
-            inputPath,
-            outputPath,
-            mp3BitrateKbps: snapshot.Mp3BitrateKbps,
-            startOffset: startOffset,
-            options ?? default,
-            wavStage: AudioJobStages.CuttingWav,
-            mp3Stage: AudioJobStages.EncodingMp3,
-            buildPipeline: reader => BuildCutPipeline(reader, snapshot),
-            cancellationToken);
+        return RenderVersionAsync(inputPath, outputPath, [new AudioEdit.Cut(snapshot, TimeSpan.Zero)],
+            snapshot.Mp3BitrateKbps, options ?? default, cancellationToken);
     }
 
-    private static async Task<AudioMediaInfo> RenderToOutputAsync(
+    /// <summary>Decode once, replay committed edits as floating point PCM, then encode only the requested file.</summary>
+    internal static async Task<AudioMediaInfo> RenderVersionAsync(
         string inputPath,
         string outputPath,
-        int mp3BitrateKbps,
-        TimeSpan? startOffset,
+        IReadOnlyList<AudioEdit> edits,
+        int bitrateKbps,
         AudioProcessingOptions options,
-        string wavStage,
-        string mp3Stage,
-        Func<AudioInput, ISampleProvider> buildPipeline,
         CancellationToken cancellationToken)
     {
+        // Only a leading trim can seek the decoder. Later trims use their own edited timeline.
+        TimeSpan? startOffset = edits[0] is AudioEdit.Cut
+            { Settings: { Mode: AudioCutMode.KeepSelection, StartSeconds: > 0 } trim }
+            ? TimeSpan.FromSeconds(trim.StartSeconds)
+            : null;
+
         var outputExtension = Path.GetExtension(outputPath).ToLowerInvariant();
         if (outputExtension is not ".wav" and not ".mp3")
         {
@@ -198,7 +181,7 @@ public static class AudioProcessor
         }
 
         var writeMp3 = outputExtension == ".mp3";
-        var normalizedBitrate = AudioRanges.ClampMp3Bitrate(mp3BitrateKbps);
+        var normalizedBitrate = AudioRanges.ClampMp3Bitrate(bitrateKbps);
         var maxOutputDuration = options.MaxOutputDuration is { } d && d > TimeSpan.Zero
             ? d
             : DefaultMaxOutputDuration;
@@ -218,11 +201,12 @@ public static class AudioProcessor
                     ? reader.TotalTime
                     : (TimeSpan?)null;
 
+            var wavStage = edits[^1] is AudioEdit.Cut ? AudioJobStages.CuttingWav : AudioJobStages.RenderingWav;
             var wavProgress = !writeMp3
                 ? CreateProgressCallback(options.Progress, expectedDuration, wavStage)
                 : null;
 
-            ISampleProvider samples = buildPipeline(reader);
+            var samples = BuildVersionPipeline(reader, edits, cancellationToken);
             var counter = new CountingSampleProvider(samples, wavProgress);
             samples = counter;
 
@@ -252,7 +236,7 @@ public static class AudioProcessor
                         options.Cover,
                         expectedDuration,
                         options.Progress,
-                        mp3Stage,
+                        AudioJobStages.EncodingMp3,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -275,6 +259,26 @@ public static class AudioProcessor
             StorageFileHelper.TryDeleteFile(outputPath);
             throw;
         }
+    }
+
+    private static ISampleProvider BuildVersionPipeline(
+        AudioInput reader, IReadOnlyList<AudioEdit> edits, CancellationToken cancellationToken)
+    {
+        // Check at the decoder too, since a single downstream read can skip a long prefix.
+        ISampleProvider samples = new CancellableSampleProvider(reader, cancellationToken);
+        for (var i = 0; i < edits.Count; i++)
+        {
+            samples = edits[i] switch
+            {
+                AudioEdit.Effects effect => BuildEffectsPipeline(samples, effect.Settings),
+                AudioEdit.Cut cut => new ClampingSampleProvider(new AudioCutSampleProvider(
+                    samples, i == 0 ? reader.TotalTime : cut.InputDuration, cut.Settings,
+                    i == 0 ? reader.ActualStartOffset : TimeSpan.Zero)),
+                _ => throw new InvalidOperationException("Unknown audio edit.")
+            };
+        }
+
+        return samples;
     }
 
     internal static ISampleProvider BuildEffectsPipeline(ISampleProvider source, AudioEffectsSettings settings)
@@ -316,17 +320,6 @@ public static class AudioProcessor
 
         // Any active stage (SoundTouch/biquad/resampler can overshoot even on cut) -> limiter.
         return ReferenceEquals(samples, source) ? source : new LimiterSampleProvider(samples);
-    }
-
-    private static ISampleProvider BuildCutPipeline(AudioInput reader, AudioCutSettings settings)
-    {
-        ISampleProvider samples = new AudioCutSampleProvider(
-            reader,
-            reader.TotalTime,
-            settings,
-            reader.ActualStartOffset);
-
-        return new ClampingSampleProvider(samples);
     }
 
     private static async Task EncodeMp3Async(

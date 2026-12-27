@@ -689,6 +689,107 @@ public class UserWorkspaceManagerTests
         Assert.Equal(0, ((UserWorkspace)user).IncomingTransfers);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Adoption_NewestEditRequiresItsOriginalWithinQuota(bool pairFits)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sourceBytes = AudioTestFiles.GetWaveBytes(2).Length;
+        var quota = pairFits ? sourceBytes + 32 * 1024 : 32 * 1024;
+        using var manager = new TestWorkspaceManager(limits: new() { UserQuotaMegabytes = quota / 1048576d });
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var user = manager.CreateUserWorkspace("google:limited", out var userKey);
+        var original = manager.AddWaveTrack(guest, "original.wav", seconds: 2);
+        var other = manager.AddTextFile(guest, "other.wav", new string('x', 64 * 1024));
+        var edit = await guest.AudioService.CutAsync(original.Id,
+            AudioCutSettings.Create(0, 0.1, outputFormat: AudioOutputFormat.Wav), ct);
+        File.SetLastWriteTimeUtc(original.FullPath, DateTime.UtcNow.AddMinutes(-2));
+        File.SetLastWriteTimeUtc(other.FullPath, DateTime.UtcNow.AddMinutes(-1));
+
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        Assert.Equal(pairFits ? 2 : 0, result.FilesMoved);
+        Assert.Equal(pairFits ? 1 : 3, result.FilesDroppedForQuota);
+        Assert.Equal(0, result.FilesFailed);
+        if (pairFits)
+        {
+            var migrated = Assert.Single(user.AudioService.GetTracks(AudioFileKind.Cut));
+            Assert.Equal(edit.SourceId, migrated.SourceId);
+            var next = await user.AudioService.CutAsync(migrated.Id,
+                AudioCutSettings.Create(0, 0.05, outputFormat: AudioOutputFormat.Wav), ct);
+            Assert.Equal(TimeSpan.FromSeconds(0.05), next.Duration);
+        }
+        else
+        {
+            Assert.Empty(user.AudioService.GetTracks());
+        }
+    }
+
+    [Fact]
+    public void MovePlaybackPair_KeepsTheSameNativeFile()
+    {
+        using var dir = new TestDirectory();
+        var playback = dir.WriteText("guest/track.mp3", "preview");
+        var retained = dir.WriteText("guest/track.source", "native");
+        var destination = Path.Combine(dir.SubDirectory("user"), "new.mp3");
+        using (var handle = File.OpenHandle(retained, FileMode.Open, FileAccess.ReadWrite,
+            FileShare.ReadWrite | FileShare.Delete))
+        {
+            UserWorkspaceManager.MovePlaybackPair(playback, destination, retained);
+
+            // Writes through a handle opened before the move must reach the destination.
+            RandomAccess.Write(handle, "N"u8, 0);
+        }
+
+        Assert.Equal("Native", File.ReadAllText(Path.ChangeExtension(destination, ".source")));
+        Assert.Equal("preview", File.ReadAllText(destination));
+        Assert.False(File.Exists(retained));
+        Assert.False(File.Exists(playback));
+    }
+
+    [Fact]
+    public async Task Adoption_FailedPlaybackMoveRestoresPrivateSourceAndDefersDependentEdits()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var manager = new TestWorkspaceManager();
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var user = manager.CreateUserWorkspace("google:retry-pair", out var userKey);
+        var blocker = Directory.CreateDirectory(Path.Combine(user.RootPath, "track.mp3"));
+        Directory.CreateDirectory(guest.RootPath);
+        var path = Path.Combine(guest.RootPath, "track.mp3");
+        await File.WriteAllTextAsync(path, "preview", ct);
+        var source = guest.AudioService.AddTrack(AudioFile.FromFilePath(path) with
+        {
+            RetainedSourceInfo = new AudioMediaInfo(TimeSpan.FromSeconds(1), 44100, 1)
+        });
+        await File.WriteAllTextAsync(source.RetainedSourcePath!, "native", ct);
+        var childPath = Path.Combine(guest.RootPath, "edited.wav");
+        await File.WriteAllTextAsync(childPath, "edit", ct);
+        guest.AudioService.AddTrack(AudioFile.FromFilePath(childPath) with
+        {
+            Kind = AudioFileKind.Effect, ParentId = source.Id, SourceId = source.SourceId,
+            Edits = [new AudioEdit.Effects(AudioEffectsSettings.Default)]
+        });
+
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        Assert.Empty(user.AudioService.GetTracks());
+        Assert.False(File.Exists(Path.Combine(user.RootPath, "track.source")));
+        Assert.Equal("native", await File.ReadAllTextAsync(source.RetainedSourcePath!, ct));
+        Assert.False(user.HasReservedPaths);
+
+        var pending = manager.Instance.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+        blocker.Delete();
+        manager.Clock.Advance(TimeSpan.FromSeconds(1));
+        await pending.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(2, user.AdoptionNotice?.FilesMoved);
+        Assert.Equal("native", await File.ReadAllTextAsync(Path.Combine(user.RootPath, "track.source"), ct));
+        Assert.False(user.HasReservedPaths);
+    }
+
     [Fact]
     public async Task Adoption_BlockedNewerFileKeepsItsPlaceInQuotaOnRetry()
     {

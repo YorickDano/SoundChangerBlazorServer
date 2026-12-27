@@ -13,6 +13,10 @@ public enum MediaUploadDisposition
 {
     KeepAsMp3,
     KeepAsWav,
+    KeepAsFlac,
+    KeepAsM4a,
+    KeepAsOgg,
+    KeepAsWebm,
     TranscodeToMp3
 }
 
@@ -225,7 +229,7 @@ public static class MediaProbe
     /// <summary>
     /// Probes an untrusted upload with <see cref="ProbeArguments"/> (ignoring filename extension),
     /// requiring a valid duration and audio stream, and classifies whether the file can be kept
-    /// directly as MP3/WAV or must be transcoded to MP3.
+    /// directly for browser playback or needs a compatible playback copy.
     /// </summary>
     public static async Task<MediaInspectionResult> InspectUploadAsync(
         string path,
@@ -263,6 +267,11 @@ public static class MediaProbe
         }
 
         var disposition = ResolveDisposition(probe.FormatName, probe.AudioCodecName);
+        if (disposition is MediaUploadDisposition.KeepAsM4a or MediaUploadDisposition.KeepAsWebm
+            && !AudioContainerHeader.Matches(path, disposition))
+        {
+            disposition = MediaUploadDisposition.TranscodeToMp3;
+        }
 
         return new MediaInspectionResult(audioInfo, disposition, probe.CoverStreamIndex);
     }
@@ -272,7 +281,15 @@ public static class MediaProbe
     /// duration within tolerance and does not exceed <paramref name="maxDuration"/>, catching
     /// forged Xing/VBRI headers (duration/decompression bombs) without re-encoding the file.
     /// </summary>
-    public static async Task<TimeSpan> VerifyMp3DurationAsync(
+    public static Task<TimeSpan> VerifyMp3DurationAsync(
+        string path,
+        TimeSpan expectedDuration,
+        TimeSpan maxDuration,
+        CancellationToken cancellationToken = default) =>
+        VerifyAudioDurationAsync(path, expectedDuration, maxDuration, cancellationToken);
+
+    /// <summary>Verify a compressed audio stream before retaining its native container.</summary>
+    public static async Task<TimeSpan> VerifyAudioDurationAsync(
         string path,
         TimeSpan expectedDuration,
         TimeSpan maxDuration,
@@ -302,7 +319,7 @@ public static class MediaProbe
         using var process = new Process { StartInfo = startInfo };
         if (!process.Start())
         {
-            throw new InvalidOperationException("Could not start FFmpeg to validate MP3 duration.");
+            throw new InvalidOperationException("Could not start FFmpeg to validate audio duration.");
         }
 
         using var ctRegistration = cancellationToken.Register(static state =>
@@ -331,7 +348,7 @@ public static class MediaProbe
             if (process.ExitCode != 0)
             {
                 CoreDiagnostics.Warn(
-                    $"MediaProbe MP3 verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, " +
+                    $"MediaProbe audio verification failed ({LogRedaction.Summarize(Path.GetFileName(path))}, " +
                     $"exit {process.ExitCode}, stderr: {LogRedaction.Summarize(stderr)})");
                 throw UserFacingException.UnreadableAudio();
             }
@@ -491,7 +508,10 @@ public static class MediaProbe
         var audioStream = parsed.Streams?.FirstOrDefault(
             static s => string.Equals(s.CodecType, "audio", StringComparison.OrdinalIgnoreCase));
 
-        if (audioStream is null)
+        // Native containers are served unchanged. Only embedded artwork may accompany
+        // the audio as a video stream.
+        if (audioStream is null || parsed.Streams!.Any(static s =>
+                s.CodecType == "subtitle" || (s.CodecType == "video" && s.Disposition?.AttachedPic != 1)))
         {
             return new ProbeResult(formatName, string.Empty, default);
         }
@@ -593,6 +613,13 @@ public static class MediaProbe
             return MediaUploadDisposition.KeepAsWav;
         }
 
-        return MediaUploadDisposition.TranscodeToMp3;
+        return audioCodecName switch
+        {
+            "flac" when formats.Contains("flac") => MediaUploadDisposition.KeepAsFlac,
+            "aac" when formats.Contains("m4a") => MediaUploadDisposition.KeepAsM4a,
+            "opus" or "vorbis" when formats.Contains("ogg") => MediaUploadDisposition.KeepAsOgg,
+            "opus" or "vorbis" when formats.Contains("webm") => MediaUploadDisposition.KeepAsWebm,
+            _ => MediaUploadDisposition.TranscodeToMp3
+        };
     }
 }

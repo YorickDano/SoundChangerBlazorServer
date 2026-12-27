@@ -48,7 +48,7 @@ internal static class YtDlpProgressParser
                 return true;
             }
 
-            progress = new AudioJobProgress(PostProcessPercent, null, AudioJobStages.ConvertingToMp3);
+            progress = new AudioJobProgress(PostProcessPercent, null, AudioJobStages.Finalizing);
             return true;
         }
 

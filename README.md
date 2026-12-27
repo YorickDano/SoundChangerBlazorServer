@@ -13,16 +13,18 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 ## Features
 
 ### Audio processing
-- Upload MP3/WAV files (other formats are converted to MP3 with FFmpeg; embedded JPEG, PNG, BMP, GIF and WebP covers appear in Studio and Cutter when readable; files with standard video or subtitle tracks are rejected)
+- Upload MP3, standard WAV, FLAC, M4A/AAC, Ogg or WebM audio. Supported files keep their original bytes. For other accepted formats, a private source file and an MP3 playback copy both count toward storage. Studio and Cutter display readable embedded covers. Video and subtitle tracks are rejected.
+- **Apply Effects** and **Cut** start background jobs immediately. Each job reads the original, replays the saved edits in order, and writes the selected MP3 or WAV once. Cuts use the timeline at that point in the edit sequence. Play and download are available as soon as the job finishes.
+- **Show versions** lets you open an earlier file and branch from it. Deleting intermediate versions keeps later edits intact. Delete all edited versions before deleting their original. Each branch supports up to 64 edits to bound the depth of the audio processing pipeline.
 - Real-time live preview in the Studio player (tempo via `playbackRate`, pitch via SoundTouch AudioWorklet, bass/volume via Web Audio API; approximates export DSP)
 - Independent tempo and pitch export with SoundTouch, musical semitone pitch mode (`±12 st`), and one-click built-in / custom presets
 - Volume, bass boost, quality (output sample rate), output format, and MP3 bitrate controls
 - Trim or remove-and-stitch cuts with fade-in, fade-out, and export splice crossfade in the built-in Cutter
-- Download tracks as MP3. New MP3s embed the local JPEG thumbnail when available. Direct uploads keep the original and WAV exports omit images. Private thumbnails may remain cached in the browser for 24 hours.
+- Download finished edits in their exported format. The player offers MP3 downloads for original tracks. New MP3s embed the local JPEG thumbnail when available. Direct uploads keep the original and WAV exports omit images. Private thumbnails may remain cached in the browser for 24 hours.
 
 ### YouTube integration
 - Search YouTube videos and playlists
-- Download audio with `yt-dlp` into the caller's isolated workspace
+- Keep native WebM or M4A audio from `yt-dlp` in the caller's isolated workspace
 - Browse public YouTube Music search and genres, or sign in and connect YouTube Music for per-user liked tracks and personalized recommendations
 
 ## Technology stack

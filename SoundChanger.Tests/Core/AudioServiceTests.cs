@@ -205,6 +205,32 @@ public class AudioServiceTests
     }
 
     [Fact]
+    public async Task ReEdit_UsesAdjustedTimelineAndProtectsOriginalUntilLastVersionIsDeleted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TestWorkspace();
+        var service = ws.AudioService;
+        var original = ws.AddWaveTrack(seconds: 1.5);
+        var slow = await service.ApplyEffectsAsync(original.Id, TestAudioData.WavEffects(tempo: 0.5), ct);
+        var splice = await service.CutAsync(slow.Id,
+            TestAudioData.WavCut(1.6, 2.0, AudioCutMode.RemoveSelection, crossfadeSeconds: 0.1), ct);
+        Assert.InRange(splice.Duration.TotalSeconds, 2.45, 2.55);
+        var trim = await service.CutAsync(splice.Id, TestAudioData.WavCut(1.7, 2.2), ct);
+        Assert.Equal(TimeSpan.FromSeconds(0.5), trim.Duration);
+        service.DeleteTrack(splice.Id);
+        service.DeleteTrack(slow.Id);
+        Assert.Throws<UserFacingException>(() => service.DeleteTrack(original.Id));
+        Assert.True(File.Exists(original.FullPath));
+
+        var next = await service.ApplyEffectsAsync(trim.Id, TestAudioData.WavEffects(), ct);
+        Assert.Equal(await File.ReadAllBytesAsync(trim.FullPath, ct), await File.ReadAllBytesAsync(next.FullPath, ct));
+        service.DeleteTrack(trim.Id);
+        service.DeleteTrack(next.Id);
+        service.DeleteTrack(original.Id);
+        Assert.Empty(ws.Files);
+    }
+
+    [Fact]
     public async Task ApplyEffectsAsync_CreatesEffectTrackInLibrary()
     {
         using var workspace = new TestWorkspace();
@@ -485,6 +511,32 @@ public class AudioServiceTests
         Assert.InRange(cut.Duration.TotalSeconds, 1.8, 2.2);
     }
 
+    [Theory]
+    [InlineData("webm")]
+    [InlineData("m4a")]
+    [RequiresFfmpeg]
+    public async Task YoutubeAudio_KeepsNativeBytesAndSupportsEditing(string format)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        using var ws = new TestWorkspace();
+        var native = await FfmpegTestHelpers.CreateContainerAudioAsync(dir.RootPath, format, 1, ct);
+        ws.Downloader.OnDownload = (videoId, staging, _) =>
+        {
+            var path = Path.Combine(staging, videoId + "." + format);
+            File.Copy(native, path);
+            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Tone" }, path));
+        };
+
+        var track = await ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
+        Assert.NotNull(track);
+        Assert.Equal("." + format, track.Extension);
+        var cut = await ws.AudioService.CutAsync(track.Id, TestAudioData.WavCut(0.1, 0.6), ct);
+        Assert.Equal(TimeSpan.FromSeconds(0.5), cut.Duration);
+        Assert.Equal(await File.ReadAllBytesAsync(native, ct), await File.ReadAllBytesAsync(track.FullPath, ct));
+    }
+
     [Fact]
     public async Task LoadYoutubeVideoAsync_CleansStagingOnFailureAndAvoidsRootFilenameCollision()
     {
@@ -524,6 +576,28 @@ public class AudioServiceTests
         Assert.Equal("dQw4w9WgXcQ_2", loaded.FileNameWithoutExtension);
         Assert.True(File.Exists(loaded.FullPath));
         Assert.Equal(1024, new FileInfo(userUpload.FullPath).Length);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ReEdit_UsesOriginalSampleRateUnlessQualityWasExplicitlyReduced()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TestWorkspace();
+        var input = AudioTestFiles.WriteWave(ws.RootPath, "odd-rate.wav", 1, 37_800);
+        var original = ws.AudioService.AddTrack(AudioFile.FromFilePath(input) with
+        {
+            Duration = TimeSpan.FromSeconds(1), Channels = 1, SampleRateHz = 37_800
+        });
+        var mp3 = await ws.AudioService.ApplyEffectsAsync(original.Id, AudioEffectsSettings.Default, ct);
+        Assert.Equal(32_000, mp3.SampleRateHz);
+        var full = await ws.AudioService.ApplyEffectsAsync(mp3.Id, TestAudioData.WavEffects(), ct);
+        Assert.Equal(37_800, full.SampleRateHz);
+        var reduced = await ws.AudioService.ApplyEffectsAsync(original.Id, AudioEffectsSettings.Create(quality: 0.5), ct);
+        var lower = await ws.AudioService.ApplyEffectsAsync(reduced.Id, TestAudioData.WavEffects(), ct);
+        Assert.Equal(reduced.SampleRateHz, lower.SampleRateHz);
+        Assert.True(lower.SampleRateHz < full.SampleRateHz);
     }
 
     [Fact]

@@ -251,9 +251,49 @@ public class AudioUploadServiceTests
         }
     }
 
+    [Theory]
+    [InlineData("mkv", "webm")]
+    [InlineData("mov", "m4a")]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_AmbiguousDemuxer_UsesPlaybackCopyForNonBrowserContainer(
+        string container, string misleadingExtension)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        using var ws = new TestWorkspace();
+        var path = await FfmpegTestHelpers.CreateContainerAudioAsync(dir.RootPath, container, 1, ct);
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        var stored = await SaveAsync(new AudioUploadService(), ws.UserWorkspace,
+            FakeBrowserFile.FromBytes("track." + misleadingExtension, bytes), ct);
+        Assert.Equal(".mp3", stored.Extension);
+        Assert.NotNull(stored.RetainedSourcePath);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(stored.RetainedSourcePath, ct));
+        Assert.Equal("mp3", (await MediaProbe.AnalyseAsync(stored.FullPath, ct)).AudioCodecName);
+    }
+
+    [Theory]
+    [InlineData("ogg")]
+    [InlineData("webm")]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_VorbisOrOpus_PreservesContainerAndAudio(string format)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        using var ws = new TestWorkspace();
+        var path = await FfmpegTestHelpers.CreateContainerAudioAsync(dir.RootPath, format, 1, ct);
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        var stored = await SaveAsync(new AudioUploadService(), ws.UserWorkspace,
+            FakeBrowserFile.FromBytes("audio.bin", bytes), ct);
+        Assert.Equal("." + format, stored.Extension);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(stored.FullPath, ct));
+        Assert.Single(ws.Files);
+    }
+
     [Fact]
     [RequiresFfmpeg]
-    public async Task SaveUploadAsync_MislabelledFlacAsMp3_TranscodesCleanlyToValidMp3()
+    public async Task SaveUploadAsync_MislabelledFlacAsMp3_KeepsOriginal()
     {
         FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
@@ -270,13 +310,14 @@ public class AudioUploadServiceTests
             FakeBrowserFile.FromBytes("track.mp3", flacBytes, "audio/mpeg"),
             ct);
 
-        Assert.Equal(".mp3", stored.Extension);
+        Assert.Equal(".flac", stored.Extension);
+        Assert.Equal(flacBytes, await File.ReadAllBytesAsync(stored.FullPath, ct));
         Assert.True(File.Exists(stored.FullPath));
         Assert.Single(testWs.Files);
         Assert.InRange(stored.Duration.TotalSeconds, 0.7, 0.95);
 
         var inspection = await MediaProbe.InspectUploadAsync(stored.FullPath, ct);
-        Assert.Equal(MediaUploadDisposition.KeepAsMp3, inspection.Disposition);
+        Assert.Equal(MediaUploadDisposition.KeepAsFlac, inspection.Disposition);
     }
 
     [Fact]
@@ -325,7 +366,34 @@ public class AudioUploadServiceTests
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task SaveUploadAsync_AlawWav_TranscodesToMp3InsteadOfKeepingWav()
+    public async Task GuestAdoption_RenamesSourcePairAndPreservesEditHistory()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var manager = new TestWorkspaceManager();
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var user = manager.CreateUserWorkspace("google:source-owner", out var userKey);
+        manager.AddTextFile(user, "track.mp3", "existing");
+        var data = AudioTestFiles.GetAiffBytes(1.0);
+        var source = await SaveAsync(new AudioUploadService(), guest,
+            FakeBrowserFile.FromBytes("track.aiff", data, "audio/aiff"), ct);
+        var cut = await guest.AudioService.CutAsync(source.Id, TestAudioData.WavCut(0.1, 0.6), ct);
+
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        var migrated = Assert.Single(user.AudioService.GetTracks(AudioFileKind.Cut));
+        var original = Assert.IsType<AudioFile>(user.AudioService.TryGetById(migrated.ParentId!.Value));
+        Assert.NotEqual(source.FileName, original.FileName);
+        Assert.Equal(cut.SourceId, original.SourceId);
+        Assert.Equal(data, await File.ReadAllBytesAsync(original.RetainedSourcePath!, ct));
+        var version = await user.AudioService.ApplyEffectsAsync(migrated.Id, TestAudioData.WavEffects(), ct);
+        Assert.Equal(TimeSpan.FromSeconds(0.5), version.Duration);
+        Assert.Equal(await File.ReadAllBytesAsync(migrated.FullPath, ct), await File.ReadAllBytesAsync(version.FullPath, ct));
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task SaveUploadAsync_AlawWav_RetainsNativeInputAlongsideBrowserCopy()
     {
         FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
@@ -349,7 +417,19 @@ public class AudioUploadServiceTests
 
         Assert.Equal(".mp3", stored.Extension);
         Assert.True(File.Exists(stored.FullPath));
-        Assert.Single(testWs.Files);
+        Assert.Equal(2, testWs.Files.Length);
+        Assert.NotNull(stored.RetainedSourcePath);
+        Assert.Equal(alawBytes, await File.ReadAllBytesAsync(stored.RetainedSourcePath, ct));
+        Assert.Equal(stored.SizeBytes + alawBytes.Length, testWs.UserWorkspace.GetUsedBytes());
+
+        // The playback copy is never used as the render input.
+        await File.WriteAllBytesAsync(stored.FullPath, [1, 2, 3], ct);
+        var version = await testWs.AudioService.ApplyEffectsAsync(stored.Id, TestAudioData.WavEffects(), ct);
+        Assert.Null(version.RetainedSourcePath);
+        Assert.InRange(version.Duration.TotalSeconds, 0.79, 0.81);
+        testWs.AudioService.DeleteTrack(version.Id);
+        testWs.AudioService.DeleteTrack(stored.Id);
+        Assert.Empty(testWs.Files);
     }
 
     [Fact]
@@ -386,7 +466,7 @@ public class AudioUploadServiceTests
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task SaveUploadAsync_FlacWithCoverArt_TranscodesToMp3()
+    public async Task SaveUploadAsync_FlacWithCoverArt_KeepsOriginal()
     {
         FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
@@ -409,7 +489,8 @@ public class AudioUploadServiceTests
             FakeBrowserFile.FromBytes("cover.flac", flacBytes, "audio/flac"),
             ct);
 
-        Assert.Equal(".mp3", stored.Extension);
+        Assert.Equal(".flac", stored.Extension);
+        Assert.Equal(flacBytes, await File.ReadAllBytesAsync(stored.FullPath, ct));
         Assert.True(File.Exists(stored.FullPath));
         Assert.InRange(stored.Duration.TotalSeconds, 0.85, 1.15);
         Assert.Single(testWs.AudioService.GetTracks());
@@ -441,7 +522,7 @@ public class AudioUploadServiceTests
         Assert.Single(ws.Files);
         if (format != "mp3")
         {
-            await FfmpegTestHelpers.AssertHasAttachedPictureStreamAsync(file.FullPath, ct, thumbnail: true);
+            Assert.Equal(await File.ReadAllBytesAsync(path, ct), await File.ReadAllBytesAsync(file.FullPath, ct));
         }
     }
 
@@ -475,7 +556,7 @@ public class AudioUploadServiceTests
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task Transcode_WhenOnlyAudioFits_KeepsTrackWithoutEmbeddingThumbnail()
+    public async Task NativeM4a_WithinQuota_PreservesEmbeddedPicture()
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
@@ -486,7 +567,8 @@ public class AudioUploadServiceTests
         var stored = await new AudioUploadService().SaveUploadAsync(ws.UserWorkspace, "track.m4a", stream.Length, stream, ct);
         Assert.NotNull(stored.Cover);
         var probe = await MediaProbe.AnalyseAsync(stored.FullPath, ct);
-        Assert.Null(probe.CoverStreamIndex);
+        Assert.NotNull(probe.CoverStreamIndex);
+        Assert.Equal(".m4a", stored.Extension);
         Assert.True(stored.SizeBytes <= ws.UserWorkspace.QuotaBytes);
     }
 

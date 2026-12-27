@@ -33,7 +33,8 @@ Features & config: `README.md`.
 - **Media serving:** Never expose `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout sends `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
 - **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`) - `StaticAssetsIntegrationTests.cs`.
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
-- **Untrusted media:** FFmpeg/ffprobe use `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s timeout, bounded stdout, `-t`/`-fs`, `<= 2` ch / `8-48 kHz` (WAV/AIFF in `AudioInput.cs`), `VerifyMp3DurationAsync` (`MediaProbe.cs`, `AudioUploadService.cs`) - `MediaProbeTests.cs`.
+- **Untrusted media:** FFmpeg/ffprobe `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
+- **Versions:** Queue Apply/Cut on submit. Replay from original and encode once.
 - **Writes & quotas:** Reserve bytes/paths before create, register in `AudioLibrary` before release (`WriteReservation.cs`, `WorkspaceStorage.cs`); `ReleaseBytes()` before `VerifyWithinQuota()` prevents finished-file double-count - `WorkspaceStorageTests.cs`.
 - **Job lanes:** Heavy work runs only via `AudioJobScheduler.cs` (`Processing`, `Download`, unscoped `Peaks`); never nest `RunJobAsync` on same lane/workspace - `AudioJobSchedulerTests.cs`.
 - **Rate limits:** `ActionRateLimiter.cs` (`AutoReplenishment = false`, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.

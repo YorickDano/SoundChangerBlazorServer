@@ -58,6 +58,16 @@ public sealed class AudioLibrary
         }
     }
 
+    internal AudioFile GetSource(AudioFile version)
+    {
+        lock (_sync)
+        {
+            return _tracks.FirstOrDefault(t => t.SourceId == version.SourceId
+                && t.Kind != AudioFileKind.Converted && t.Edits.IsEmpty)
+                ?? throw new UserFacingException("The original audio is no longer available for editing.");
+        }
+    }
+
     public AudioFile? FindConvertedFor(int parentId)
     {
         lock (_sync)
@@ -115,6 +125,10 @@ public sealed class AudioLibrary
                 if (!string.IsNullOrWhiteSpace(file.FullPath))
                 {
                     paths.Add(Path.GetFullPath(file.FullPath));
+                    if (file.RetainedSourcePath is { } retained)
+                    {
+                        paths.Add(Path.GetFullPath(retained));
+                    }
                 }
             }
 
@@ -140,6 +154,7 @@ public sealed class AudioLibrary
             result = track with
             {
                 Id = ++_nextId,
+                SourceId = track.SourceId == Guid.Empty ? Guid.NewGuid() : track.SourceId,
                 Cover = FitCoverLocked(track.Cover),
                 CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
             };
@@ -220,6 +235,7 @@ public sealed class AudioLibrary
                 var created = track with
                 {
                     Id = ++_nextId,
+                    SourceId = track.SourceId == Guid.Empty ? Guid.NewGuid() : track.SourceId,
                     ParentId = mappedParentId,
                     Cover = FitCoverLocked(track.Cover),
                     CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
@@ -297,6 +313,12 @@ public sealed class AudioLibrary
                 throw UserFacingException.TrackInUse();
             }
 
+            if (target.Edits.IsEmpty && target.Kind != AudioFileKind.Converted
+                && _tracks.Any(t => t.SourceId == target.SourceId && !t.Edits.IsEmpty && t.Kind != AudioFileKind.Converted))
+            {
+                throw new UserFacingException("Delete the edited versions first. They still need this original for further edits.");
+            }
+
             var children = _tracks
                 .Where(x => x.Kind == AudioFileKind.Converted && x.ParentId == target.Id)
                 .ToList();
@@ -316,6 +338,10 @@ public sealed class AudioLibrary
             if (!string.IsNullOrWhiteSpace(target.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(target.FullPath)))
             {
                 pathsToDelete.Add(target.FullPath);
+                if (target.RetainedSourcePath is { } retained)
+                {
+                    pathsToDelete.Add(retained);
+                }
             }
 
             foreach (var child in children)
@@ -355,6 +381,11 @@ public sealed class AudioLibrary
                 .ToList();
 
             _tracks.Remove(target);
+            if (target.RetainedSourcePath is { } retained)
+            {
+                childPaths.Add(retained);
+            }
+
             foreach (var child in children)
             {
                 _tracks.Remove(child);

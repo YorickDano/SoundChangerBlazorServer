@@ -327,6 +327,10 @@ public static class MediaEndpoints
         {
             ".mp3" => "audio/mpeg",
             ".wav" => "audio/wav",
+            ".flac" => "audio/flac",
+            ".m4a" => "audio/mp4",
+            ".ogg" or ".opus" => "audio/ogg",
+            ".webm" => "audio/webm",
             _ => null
         };
 

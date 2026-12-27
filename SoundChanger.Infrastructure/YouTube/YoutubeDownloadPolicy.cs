@@ -39,7 +39,7 @@ public static class YoutubeDownloadPolicy
             "--socket-timeout", DefaultSocketTimeoutSeconds.ToString(CultureInfo.InvariantCulture),
             "--max-filesize", $"{maxFilesizeMb}M",
             "--match-filters", $"duration <=? {maxDurationSeconds} & !is_live",
-            "-f", "bestaudio/best", "-x", "--audio-format", "mp3"
+            "-f", "bestaudio[ext=webm]/bestaudio[ext=m4a]"
         };
 
         // Pass --ffmpeg-location only for explicit filesystem paths; yt-dlp treats bare

@@ -215,6 +215,16 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         public Dictionary<string, long> QuotaDrops { get; } = new(PathComparer);
         public Dictionary<int, int> ImportedIds { get; } = [];
         public Dictionary<int, int> PendingParents { get; } = [];
+        public HashSet<Guid> DroppedSources { get; } = [];
+
+        public void DropForQuota(AudioFile track, long bytes)
+        {
+            QuotaDrops[track.FileName] = bytes;
+            if (track.Edits.IsEmpty)
+            {
+                DroppedSources.Add(track.SourceId);
+            }
+        }
     }
 
     private enum AdoptionAttemptStatus
@@ -1065,6 +1075,60 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private static int GetKeyLockIndex(string workspaceKey) =>
         (int)((uint)StringComparer.Ordinal.GetHashCode(workspaceKey) % KeyLockStripeCount);
 
+    // A version inherits the priority of its own timestamp, but its original must
+    // be admitted first. Other branches still compete by recency, one file at a time.
+    private static IEnumerable<FileInfo> OrderForAdoption(
+        string root, IReadOnlyDictionary<string, AudioFile> tracks)
+    {
+        var files = new DirectoryInfo(root).EnumerateFiles()
+            .Where(f => tracks.ContainsKey(f.Name))
+            .OrderByDescending(static f => f.LastWriteTimeUtc)
+            .ThenByDescending(f => tracks[f.Name].Id)
+            .ThenBy(static f => f.Name, StringComparer.Ordinal)
+            .ToList();
+        var originals = files.Where(f => tracks[f.Name].Edits.IsEmpty)
+            .ToDictionary(f => tracks[f.Name].SourceId);
+
+        foreach (var file in files)
+        {
+            var track = tracks[file.Name];
+            if (originals.Remove(track.SourceId, out var original))
+            {
+                yield return original;
+            }
+
+            if (!track.Edits.IsEmpty)
+            {
+                yield return file;
+            }
+        }
+    }
+
+    // A previous attempt can have moved the original but failed on a child.
+    // Pin that original until the remaining versions are registered.
+    private static HashSet<Guid> PinPreviouslyMovedSources(
+        UserWorkspace userWorkspace, IReadOnlyList<AudioFile> pending, List<WriteReservation> reservations)
+    {
+        var needed = pending.Where(t => !t.Edits.IsEmpty).Select(t => t.SourceId).ToHashSet();
+        var available = new HashSet<Guid>();
+        foreach (var source in userWorkspace.Library.GetTracks())
+        {
+            if (!source.Edits.IsEmpty || !needed.Contains(source.SourceId))
+            {
+                continue;
+            }
+
+            reservations.Add(userWorkspace.ReserveWrite(0, source.FullPath));
+            if (userWorkspace.Library.TryGetById(source.Id) is not null && File.Exists(source.FullPath)
+                && (source.RetainedSourcePath is not { } native || File.Exists(native)))
+            {
+                available.Add(source.SourceId);
+            }
+        }
+
+        return available;
+    }
+
     private GuestAdoptionResult MoveGuestContentsIntoUserWorkspace(
         IReadOnlyList<AudioFile> userTracksToImport,
         string? migrationSourceRoot,
@@ -1074,12 +1138,12 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     {
         Directory.CreateDirectory(userWorkspace.RootPath);
 
-        var trackOrderByFileName = new Dictionary<string, int>(PathComparer);
+        var tracksByFileName = new Dictionary<string, AudioFile>(PathComparer);
         foreach (var track in userTracksToImport)
         {
             if (!string.IsNullOrWhiteSpace(track.FileName))
             {
-                trackOrderByFileName[track.FileName] = track.Id;
+                tracksByFileName[track.FileName] = track;
             }
         }
 
@@ -1095,22 +1159,15 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         {
             if (migrationSourceRoot is not null && Directory.Exists(migrationSourceRoot))
             {
-                // Move newest referenced guest tracks first so quota-bounded adoption keeps the user's most recent work.
-                var guestDiskFiles = new DirectoryInfo(migrationSourceRoot)
-                    .EnumerateFiles()
-                    .OrderByDescending(static f => f.LastWriteTimeUtc)
-                    .ThenByDescending(f => trackOrderByFileName.TryGetValue(f.Name, out var id) ? id : -1)
-                    .ThenBy(static f => f.Name, StringComparer.Ordinal)
-                    .ToList();
+                var availableSources = progress.ImportedIds.Count == 0
+                    ? new HashSet<Guid>()
+                    : PinPreviouslyMovedSources(userWorkspace, userTracksToImport, destinationReservations);
 
-                foreach (var fileInfo in guestDiskFiles)
+                foreach (var fileInfo in OrderForAdoption(migrationSourceRoot, tracksByFileName))
                 {
+                    var track = tracksByFileName[fileInfo.Name];
                     var sourcePath = fileInfo.FullName;
-
-                    // Only migrate files referenced by real guest tracks; leave unreferenced leftovers,
-                    // staging artifacts (.upload/.part/.ytdl), and internal Converted MP3 cache files in
-                    // the tombstone so they are removed only when adoption succeeds.
-                    if (!trackOrderByFileName.ContainsKey(fileInfo.Name) || progress.QuotaDrops.ContainsKey(fileInfo.Name))
+                    if (progress.QuotaDrops.ContainsKey(fileInfo.Name))
                     {
                         continue;
                     }
@@ -1122,10 +1179,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
+                    var retained = track.RetainedSourceInfo is null
+                        ? null
+                        : Path.ChangeExtension(sourcePath, AudioFile.RetainedSourceExtension);
                     long fileLength;
                     try
                     {
-                        fileLength = fileInfo.Length;
+                        fileLength = fileInfo.Length + (retained is null ? 0 : new FileInfo(retained).Length);
                     }
                     catch (IOException)
                     {
@@ -1133,18 +1193,25 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         continue;
                     }
 
-                    if (fileLength > remainingQuotaBytes)
+                    if (fileLength > remainingQuotaBytes || progress.DroppedSources.Contains(track.SourceId))
                     {
                         // Leave quota-dropped files untouched in the tombstone so a mid-adoption
                         // failure never destroys source files before retry; tombstone deletion cleans
                         // them up once adoption succeeds.
-                        progress.QuotaDrops[fileInfo.Name] = fileLength;
+                        progress.DropForQuota(track, fileLength);
+                        continue;
+                    }
+
+                    if (!track.Edits.IsEmpty && !availableSources.Contains(track.SourceId))
+                    {
+                        // A failed source move must defer its descendants to the same retry.
+                        remainingQuotaBytes -= fileLength;
+                        filesFailed++;
                         continue;
                     }
 
                     var (uniqueBaseName, destReservation) = userWorkspace.ReserveUniqueFileName(
-                        baseName,
-                        extension);
+                        baseName, retained is null ? [extension] : [extension, AudioFile.RetainedSourceExtension]);
                     // Track destination reservation immediately so it can never leak; keep it alive
                     // until ImportTracks finishes (CORE-05).
                     destinationReservations.Add(destReservation);
@@ -1156,20 +1223,37 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         remainingQuotaBytes -= fileLength;
                         using var transfer = userWorkspace.ReserveTransfer(fileLength);
                         EnsureCapacityBudget(userWorkspace.WorkspaceKey, 0, _limits.MaxUserStorageBytes, CapacityScope.Users);
-                        MoveOrCopyFile(sourcePath, destinationPath);
+                        if (retained is null)
+                        {
+                            MoveOrCopyFile(sourcePath, destinationPath);
+                        }
+                        else
+                        {
+                            MovePlaybackPair(sourcePath, destinationPath, retained);
+                        }
+
+                        if (track.Edits.IsEmpty)
+                        {
+                            availableSources.Add(track.SourceId);
+                        }
+
                         movedMap[fileInfo.Name] = (uniqueBaseName, destinationPath);
                         filesMoved++;
                     }
                     catch (UserFacingException)
                     {
-                        progress.QuotaDrops[fileInfo.Name] = fileLength;
+                        progress.DropForQuota(track, fileLength);
                         remainingQuotaBytes += fileLength;
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
+                        if (retained is null)
+                        {
+                            StorageFileHelper.TryDeleteFile(destinationPath);
+                        }
+
                         destinationReservations.Remove(destReservation);
                         destReservation.Dispose();
-                        StorageFileHelper.TryDeleteFile(destinationPath);
                         filesFailed++;
                         CoreDiagnostics.Warn(
                             $"Could not move guest file ({LogRedaction.Summarize(fileInfo.Name)}) to user workspace: " +
@@ -1310,6 +1394,23 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
 
         return latest;
+    }
+
+    // Both workspace directories share the storage volume. ReserveTransfer covers
+    // ownership changes only, so never duplicate the native file during migration.
+    internal static void MovePlaybackPair(string playback, string destination, string retained)
+    {
+        var nativeDestination = Path.ChangeExtension(destination, AudioFile.RetainedSourceExtension);
+        File.Move(retained, nativeDestination);
+        try
+        {
+            File.Move(playback, destination);
+        }
+        catch
+        {
+            File.Move(nativeDestination, retained);
+            throw;
+        }
     }
 
     private static void MoveOrCopyFile(string sourcePath, string destinationPath)

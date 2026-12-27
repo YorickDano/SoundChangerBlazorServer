@@ -41,6 +41,58 @@ public class AudioJobQueueTests
     }
 
     [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyCutApply_PublishesReadyFilesAndReplaysOriginalWithoutMp3Loss()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TestWorkspace();
+        var (queue, cts, worker) = await StartQueueAsync();
+        try
+        {
+            async Task<AudioFile> Ready(AudioJobHandle handle)
+            {
+                var job = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(15), ct);
+                Assert.Equal(AudioJobStatus.Completed, job.Status);
+                var version = Assert.IsType<AudioFile>(ws.AudioService.TryGetById(job.ResultTrackId!.Value));
+                Assert.True(File.Exists(version.FullPath));
+                Assert.Equal(version.AudioUrl, job.ResultDownloadUrl);
+                return version;
+            }
+
+            var original = ws.AddWaveTrack(seconds: 2);
+            var effects = AudioEffectsSettings.Create(volume: 0.6, bassGainDb: 2, mp3BitrateKbps: 96);
+            var first = await Ready(queue.EnqueueApplyEffects(ws.UserWorkspace, original, effects));
+            var trim = TestAudioData.Mp3Cut(0.25, 1.25, fadeInSeconds: 0.1, fadeOutSeconds: 0.2);
+            var cut = await Ready(queue.EnqueueCut(ws.UserWorkspace, first, trim));
+            var cutBytes = await File.ReadAllBytesAsync(cut.FullPath, ct);
+            Assert.True(first.IsMp3 && cut.IsMp3);
+
+            // A deleted intermediate must not be required to reproduce the edit chain.
+            ws.AudioService.DeleteTrack(first.Id);
+            var final = await Ready(queue.EnqueueApplyEffects(ws.UserWorkspace, cut, TestAudioData.WavEffects()));
+            Assert.Equal(cut.Id, final.ParentId);
+            Assert.Equal(original.SourceId, final.SourceId);
+            Assert.Equal(3, final.Edits.Count);
+            Assert.Equal(TimeSpan.FromSeconds(1), final.Duration);
+            Assert.Equal(cutBytes, await File.ReadAllBytesAsync(cut.FullPath, ct));
+
+            // Branch with WAV intermediates. Both paths must emit identical PCM.
+            var branch = await Ready(queue.EnqueueApplyEffects(ws.UserWorkspace, original,
+                effects with { OutputFormat = AudioOutputFormat.Wav }));
+            var reference = await Ready(queue.EnqueueCut(ws.UserWorkspace, branch,
+                trim with { OutputFormat = AudioOutputFormat.Wav }));
+            Assert.Equal(await File.ReadAllBytesAsync(reference.FullPath, ct),
+                await File.ReadAllBytesAsync(final.FullPath, ct));
+            Assert.Equal(AudioTestFiles.GetWaveBytes(2), await File.ReadAllBytesAsync(original.FullPath, ct));
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
     public async Task EnqueueYoutubeDownload_RunsOutsideCallerAndReportsProgress()
     {
         var clock = TestClock.Create();
@@ -314,7 +366,7 @@ public class AudioJobQueueTests
     public void AudioJobSummaryFormatter_DescribesOperationsAndParametersClearly()
     {
         Assert.Equal(
-            "Audio from YouTube (dQw4w9WgXcQ) → MP3",
+            "Audio from YouTube (dQw4w9WgXcQ)",
             AudioJobSummaryFormatter.ForYoutubeDownload("dQw4w9WgXcQ"));
 
         Assert.Equal(

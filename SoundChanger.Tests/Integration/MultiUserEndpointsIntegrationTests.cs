@@ -37,6 +37,43 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
+    public async Task PrivateEditSource_IsNeverServedEvenToItsOwner()
+    {
+        var factory = defaultFixture.Factory;
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = factory.CreateNoRedirectClient();
+        var key = factory.ReadGuestWorkspaceKey(await owner.GetAsync("/", ct));
+        await factory.SeedWorkspaceFileAsync(key, "private.source", [1, 2, 3], ct);
+        using var response = await owner.GetAsync("/media/private.source", ct);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+    }
+
+    [Theory]
+    [InlineData("flac", "audio/flac")]
+    [InlineData("webm", "audio/webm")]
+    [InlineData("ogg", "audio/ogg")]
+    [InlineData("m4a", "audio/mp4")]
+    public async Task NativeSource_SupportsPrivateRangePlayback(string extension, string mime)
+    {
+        var factory = defaultFixture.Factory;
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = factory.CreateNoRedirectClient();
+        using var other = factory.CreateNoRedirectClient();
+        var key = factory.ReadGuestWorkspaceKey(await owner.GetAsync("/", ct));
+        await other.GetAsync("/", ct);
+        var name = "audio." + extension;
+        await factory.SeedWorkspaceFileAsync(key, name, [1, 2, 3, 4], ct);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/media/" + name);
+        request.Headers.Range = new RangeHeaderValue(1, 2);
+        using var response = await owner.SendAsync(request, ct);
+        Assert.Equal(HttpStatusCode.PartialContent, response.StatusCode);
+        Assert.Equal(mime, response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(new byte[] { 2, 3 }, await response.Content.ReadAsByteArrayAsync(ct));
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync("/media/" + name, ct)).StatusCode);
+    }
+
+    [Fact]
     public async Task MediaEndpoint_IsolatesWorkspaces_SupportsRangeRequests_AndBlocksTraversal()
     {
         var factory = defaultFixture.Factory;

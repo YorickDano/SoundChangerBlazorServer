@@ -207,7 +207,7 @@ public sealed class PlayerDockState
             j.IsActive && j.Operation == AudioJobOperation.ConvertToMp3 && j.SourceTrackId == trackId);
 
     /// <summary>
-    /// Prepares an MP3 download for <paramref name="trackId"/>. Returns the ready
+    /// Returns completed edits in the selected export format. For originals, returns the ready
     /// <see cref="AudioFile"/> immediately when already MP3 or cached; otherwise enqueues
     /// a background conversion job and returns <see langword="null"/>.
     /// </summary>
@@ -226,6 +226,12 @@ public sealed class PlayerDockState
 
         try
         {
+            var source = workspace.AudioService.TryGetById(trackId);
+            if (source is { Kind: AudioFileKind.Effect or AudioFileKind.Cut })
+            {
+                return source;
+            }
+
             if (!workspace.AudioService.NeedsMp3Conversion(trackId))
             {
                 SetDownloading(true);
@@ -245,7 +251,6 @@ public sealed class PlayerDockState
                 return null;
             }
 
-            var source = workspace.AudioService.TryGetById(trackId);
             if (source is null)
             {
                 SetError("Could not prepare the MP3 download.");

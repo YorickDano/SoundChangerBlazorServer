@@ -11,7 +11,7 @@ namespace SoundChanger.Core.Jobs;
 public static class AudioJobSummaryFormatter
 {
     public static string ForYoutubeDownload(string videoId) =>
-        $"Audio from YouTube ({videoId}) → MP3";
+        $"Audio from YouTube ({videoId})";
 
     public static string ForEffects(AudioEffectsSettings settings)
     {
