@@ -203,35 +203,30 @@ h3:focus {
     height: 46px;
     flex-shrink: 0;
     color: var(--ink-bright);
-    background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.12), rgba(20, 20, 24, 0.86) 72%);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 50%;
-    box-shadow: 0 0 24px var(--white-08), inset 0 1px 0 var(--white-14);
+    background: linear-gradient(135deg, var(--crimson-bright) 0%, #b21a1a 100%);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(214, 40, 40, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.22);
     transition: transform var(--transition), box-shadow var(--transition);
 }
 
-/* Crimson hanko ink drop on the circular Enso brand seal */
+/* Inner stamp frame on the crimson hanko brand seal */
 .brand-mark::after {
     content: "";
     position: absolute;
-    right: -1px;
-    bottom: -1px;
-    width: 11px;
-    height: 11px;
-    background: var(--crimson);
-    border: 2px solid var(--bg);
-    border-radius: 50%;
-    box-shadow: 0 0 12px rgba(214, 40, 40, 0.9), 0 0 22px rgba(214, 40, 40, 0.45);
+    inset: 4px;
+    border: 1.5px solid rgba(247, 245, 240, 0.34);
+    border-radius: 8.5px;
+    pointer-events: none;
 }
 
 .brand:hover .brand-mark {
     transform: scale(1.04);
-    box-shadow: 0 0 28px var(--white-14);
+    box-shadow: 0 8px 26px rgba(214, 40, 40, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .brand-mark svg {
-    width: 20px;
-    height: 20px;
+    width: 23px;
+    height: 23px;
 }
 
 .brand-copy {
