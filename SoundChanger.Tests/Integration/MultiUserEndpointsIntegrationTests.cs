@@ -11,6 +11,7 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Hosting;
 using SoundChanger.Tests.Testing.Http;
 using SoundChangerBlazorServer.Security;
@@ -164,6 +165,26 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Contains("no-store", corruptResp.Headers.CacheControl?.ToString() ?? string.Empty);
         Assert.True(corruptResp.Headers.CacheControl?.Private ?? false);
         Assert.Equal("nosniff", corruptResp.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task MediaPeaksEndpoint_ScalesMp3PeaksByDuration_AndIgnoresClientBucketCount()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var factory = defaultFixture.Factory;
+        using var client = factory.CreateNoRedirectClient();
+        using var home = await client.GetAsync("/", ct);
+        var key = factory.ReadGuestWorkspaceKey(home);
+        var mp3 = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "long.mp3", 30, ct);
+        await factory.SeedWorkspaceFileAsync(key, "long.mp3", await File.ReadAllBytesAsync(mp3, ct), ct);
+
+        var peaks = await client.GetByteArrayAsync("/media/long.mp3/peaks?buckets=64", ct);
+        // MP3 encoder padding can extend the probed duration slightly.
+        Assert.InRange(peaks.Length, 6_000, 6_020);
+        Assert.Equal(peaks, await client.GetByteArrayAsync("/media/long.mp3/peaks", ct));
     }
 
     [Fact]

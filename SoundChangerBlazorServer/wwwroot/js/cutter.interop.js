@@ -622,6 +622,18 @@ const cutterModule = (() => {
     }
   }
 
+  // Adjacent bars share a boundary. Rounding the right edge up independently
+  // would draw a single transient in both bars at high zoom.
+  function barPeak(peaks, i, bars, first = 0, count = peaks.length) {
+    const from = first + Math.floor(i * count / bars);
+    const to = first + Math.floor((i + 1) * count / bars);
+    let max = 0;
+    for (let j = from; j < to; j++) {
+      if (peaks[j] > max) max = peaks[j];
+    }
+    return max;
+  }
+
   function drawWaveformBars(w, waveTop, waveHeight, midY, startX, endX, isKeep) {
     const peaks = state.peaks;
     if (!peaks || peaks.length === 0) {
@@ -667,29 +679,16 @@ const cutterModule = (() => {
       waveInactiveCtx.clearRect(0, 0, w, waveHeight);
 
       const barWidth = 2;
-      const step = BAR_STEP_PX;
+      const bars = Math.min(peaks.length, Math.ceil(w / BAR_STEP_PX));
       const maxBarHalf = (waveHeight / 2) - 10;
       const localMidY = waveHeight / 2;
-      const visDur = getVisibleDuration();
-      const peakLen = peaks.length;
+      const count = Math.max(bars, Math.round(peaks.length / state.zoom));
+      const first = clamp(Math.round(state.viewStart / state.duration * peaks.length), 0, peaks.length - count);
       const path = new Path2D();
 
-      for (let x = 0; x < w; x += step) {
-        const t0 = state.viewStart + (x / w) * visDur;
-        const t1 = state.viewStart + ((x + step) / w) * visDur;
-        let amp = 0;
-
-        if (state.duration > 0) {
-          const idx0 = clamp(Math.floor((t0 / state.duration) * peakLen), 0, peakLen - 1);
-          const idx1 = clamp(Math.ceil((t1 / state.duration) * peakLen), idx0 + 1, peakLen);
-          let maxP = 0;
-          for (let i = idx0; i < idx1; i++) {
-            const p = peaks[i];
-            if (p > maxP) maxP = p;
-          }
-          amp = Math.max(0.04, maxP / 255);
-        }
-
+      for (let i = 0; i < bars; i++) {
+        const x = Math.round(i * w / bars);
+        const amp = Math.max(0.04, barPeak(peaks, i, bars, first, count) / 255);
         const halfH = Math.max(2, amp * maxBarHalf);
         addRoundedRectToPath(path, x, localMidY - halfH, barWidth, halfH * 2, 1);
       }
@@ -941,16 +940,10 @@ const cutterModule = (() => {
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
     c.fillStyle = 'rgba(244, 241, 235, 0.34)';
-    const bars = Math.min(w, 300);
+    const bars = Math.min(w, 300, peaks.length);
     const bw = w / bars;
-    const len = peaks.length;
     for (let i = 0; i < bars; i++) {
-      const i0 = Math.floor((i / bars) * len);
-      const i1 = Math.min(len, Math.max(i0 + 1, Math.floor(((i + 1) / bars) * len)));
-      let max = 0;
-      for (let j = i0; j < i1; j++) {
-        if (peaks[j] > max) max = peaks[j];
-      }
+      const max = barPeak(peaks, i, bars);
       const bh = Math.max(2, (max / 255) * (h - 6));
       c.fillRect(i * bw, (h - bh) / 2, Math.max(1, bw - 0.5), bh);
     }
@@ -983,13 +976,14 @@ const cutterModule = (() => {
       : 'rgba(214, 40, 40, 0.38)';
     minimapCtx.fillRect(sx, 0, Math.max(2, ex - sx), h);
 
-    const vx = (state.viewStart / state.duration) * w;
-    const vw = (getVisibleDuration() / state.duration) * w;
+    const vw = Math.max(12, w / state.zoom);
+    const center = (state.viewStart + getVisibleDuration() / 2) / state.duration * w;
+    const vx = clamp(center - vw / 2, 0, w - vw);
     minimapCtx.fillStyle = 'rgba(247, 245, 240, 0.1)';
-    minimapCtx.fillRect(vx, 1, Math.max(12, vw), h - 2);
+    minimapCtx.fillRect(vx, 1, vw, h - 2);
     minimapCtx.strokeStyle = 'rgba(247, 245, 240, 0.85)';
     minimapCtx.lineWidth = 1.5;
-    minimapCtx.strokeRect(vx + 0.75, 1, Math.max(12, vw) - 1.5, h - 2);
+    minimapCtx.strokeRect(vx + 0.75, 1, vw - 1.5, h - 2);
 
     const px = (state.playhead / state.duration) * w;
     minimapCtx.fillStyle = '#d62828';
@@ -1273,7 +1267,8 @@ const cutterModule = (() => {
     if (!(state.duration > 0)) return 1;
     const byTime = state.duration / MIN_VISIBLE_SEC;
     const peakCount = state.peaks?.length ?? 0;
-    const byPeaks = peakCount > 0 ? (peakCount * BAR_STEP_PX) / Math.max(1, state.canvasWidth) : byTime;
+    const bars = Math.max(1, Math.ceil(state.canvasWidth / BAR_STEP_PX));
+    const byPeaks = peakCount > 0 ? peakCount / bars : byTime;
     return Math.max(1, Math.min(byTime, byPeaks));
   }
 
@@ -1324,7 +1319,7 @@ const cutterModule = (() => {
 
   function updateZoomLabel() {
     if (elZoomLabel) {
-      elZoomLabel.textContent = `${state.zoom.toFixed(1)}x`;
+      elZoomLabel.firstChild.nodeValue = `${state.zoom.toFixed(1)}x`;
     }
   }
 
@@ -1906,7 +1901,7 @@ const cutterModule = (() => {
     if (!elPlayBtn) return;
     elPlayBtn.classList.toggle('is-playing', state.isPlaying);
     if (elPlayIcon) {
-      elPlayIcon.textContent = state.isPlaying ? '❚❚' : '▶';
+      elPlayIcon.firstChild.nodeValue = state.isPlaying ? '❚❚' : '▶';
     }
     elPlayBtn.title = state.isPlaying ? 'Pause (Space)' : 'Play (Space)';
     elPlayBtn.setAttribute('aria-label', state.isPlaying ? 'Pause' : 'Play');
@@ -1917,7 +1912,7 @@ const cutterModule = (() => {
       const muted = state.muted || state.baseVolume === 0;
       elMuteBtn.classList.toggle('is-muted', muted);
       elMuteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
-      elMuteBtn.textContent = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
+      elMuteBtn.firstChild.nodeValue = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
     }
     if (elVolSlider && !state.muted && document.activeElement !== elVolSlider) {
       elVolSlider.value = String(state.baseVolume);
@@ -1928,14 +1923,14 @@ const cutterModule = (() => {
     if (elCurrentTime) {
       const currentText = formatTime(state.playhead);
       if (currentText !== lastCurrentTimeText) {
-        elCurrentTime.textContent = currentText;
+        elCurrentTime.firstChild.nodeValue = currentText;
         lastCurrentTimeText = currentText;
       }
     }
     if (elTotalTime) {
       const totalText = formatTime(state.duration);
       if (totalText !== lastTotalTimeText) {
-        elTotalTime.textContent = totalText;
+        elTotalTime.firstChild.nodeValue = totalText;
         lastTotalTimeText = totalText;
       }
     }
@@ -1972,10 +1967,10 @@ const cutterModule = (() => {
       syncTimeInput(elEndInput, state.end);
     }
     if (elSelectionDur) {
-      elSelectionDur.textContent = formatTime(Math.max(0, state.end - state.start));
+      elSelectionDur.firstChild.nodeValue = formatTime(Math.max(0, state.end - state.start));
     }
     if (elOutputDur) {
-      elOutputDur.textContent = formatTime(computeOutputDuration());
+      elOutputDur.firstChild.nodeValue = formatTime(computeOutputDuration());
     }
   }
 
