@@ -114,18 +114,30 @@ public static class WaveformPeaksExtractor
     /// Extracts waveform peaks directly in-process for uncompressed WAV/AIFF files, or by streaming
     /// mono 8 kHz float PCM from FFmpeg for compressed and non-standard audio formats.
     /// </summary>
-    public static async Task<byte[]> ExtractFromFileAsync(
+    public static Task<byte[]> ExtractFromFileAsync(
         string path,
-        int? bucketCount = null,
+        TimeSpan? maxDuration = null,
+        CancellationToken cancellationToken = default) =>
+        ExtractFromFileCoreAsync(path, ResolveBucketCount, maxDuration, cancellationToken);
+
+    /// <summary>Extracts exactly the requested number of peaks, regardless of track duration.</summary>
+    public static Task<byte[]> ExtractFromFileAsync(
+        string path,
+        int bucketCount,
         TimeSpan? maxDuration = null,
         CancellationToken cancellationToken = default)
     {
-        MediaProbe.ValidateExistingFile(path);
-        if (bucketCount is { } requestedBuckets)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestedBuckets);
-        }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bucketCount);
+        return ExtractFromFileCoreAsync(path, _ => bucketCount, maxDuration, cancellationToken);
+    }
 
+    private static async Task<byte[]> ExtractFromFileCoreAsync(
+        string path,
+        Func<TimeSpan, int> getBucketCount,
+        TimeSpan? maxDuration,
+        CancellationToken cancellationToken)
+    {
+        MediaProbe.ValidateExistingFile(path);
         cancellationToken.ThrowIfCancellationRequested();
 
         var directInput = AudioInput.OpenDirectForPeaksOrNull(path, out var exactFrames, cancellationToken);
@@ -134,7 +146,7 @@ public static class WaveformPeaksExtractor
             using (directInput)
             {
                 EnsureWithinDuration(directInput.TotalTime, maxDuration);
-                var buckets = bucketCount ?? ResolveBucketCount(directInput.TotalTime);
+                var buckets = getBucketCount(directInput.TotalTime);
 
                 try
                 {
@@ -154,7 +166,7 @@ public static class WaveformPeaksExtractor
 
         var probed = await MediaProbe.ProbeOrThrowAsync(path, cancellationToken).ConfigureAwait(false);
         EnsureWithinDuration(probed.Duration, maxDuration);
-        var probedBuckets = bucketCount ?? ResolveBucketCount(probed.Duration);
+        var probedBuckets = getBucketCount(probed.Duration);
 
         using var reader = FfmpegPcmReader.Start(
             path,

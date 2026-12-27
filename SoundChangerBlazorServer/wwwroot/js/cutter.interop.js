@@ -1264,10 +1264,12 @@ const cutterModule = (() => {
 
   // Never zoom deeper than 1 bucket per bar or a 1 s window.
   function getMaxZoom() {
-    if (!(state.duration > 0)) return 1;
-    const byTime = state.duration / MIN_VISIBLE_SEC;
+    const { duration, canvasWidth } = state;
+    if (!Number.isFinite(duration) || duration <= 0 ||
+        !Number.isFinite(canvasWidth) || canvasWidth <= 0) return 1;
+    const byTime = duration / MIN_VISIBLE_SEC;
     const peakCount = state.peaks?.length ?? 0;
-    const bars = Math.max(1, Math.ceil(state.canvasWidth / BAR_STEP_PX));
+    const bars = Math.ceil(canvasWidth / BAR_STEP_PX);
     const byPeaks = peakCount > 0 ? peakCount / bars : byTime;
     return Math.max(1, Math.min(byTime, byPeaks));
   }
@@ -2258,7 +2260,8 @@ const cutterModule = (() => {
     peaksAbortController = null;
     state.isLoadingPeaks = false;
 
-    const duration = Math.max(0, Number(config.duration) || 0);
+    const seconds = Number(config.duration);
+    const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
     const defaultStart = Number.isFinite(config.start)
       ? clamp(config.start, 0, Math.max(0, duration - MIN_SELECTION_SEC))
       : 0;

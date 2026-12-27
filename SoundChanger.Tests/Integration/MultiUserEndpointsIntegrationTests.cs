@@ -234,10 +234,10 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
                 services.Replace(ServiceDescriptor.Singleton(sp => new WaveformPeaksService(
                     sp.GetRequiredService<AudioJobScheduler>(),
                     sp.GetRequiredService<AudioLimitsOptions>(),
-                    (_, buckets, _, _) =>
+                    (_, _, _, _) =>
                     {
                         Interlocked.Increment(ref extractorCalls);
-                        return Task.FromResult(Enumerable.Repeat((byte)5, buckets ?? SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray());
+                        return Task.FromResult(Enumerable.Repeat((byte)5, SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray());
                     })));
             };
         });
@@ -654,11 +654,11 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
                 services.Replace(ServiceDescriptor.Singleton(sp => new WaveformPeaksService(
                     sp.GetRequiredService<AudioJobScheduler>(),
                     sp.GetRequiredService<AudioLimitsOptions>(),
-                    async (_, buckets, _, innerCt) =>
+                    async (_, _, _, innerCt) =>
                     {
                         started.TrySetResult();
                         await release.Task.WaitAsync(innerCt);
-                        return Enumerable.Repeat((byte)7, buckets ?? SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray();
+                        return Enumerable.Repeat((byte)7, SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray();
                     })));
             };
         });

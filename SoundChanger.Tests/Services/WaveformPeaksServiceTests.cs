@@ -3,6 +3,7 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
 
@@ -26,7 +27,7 @@ public class WaveformPeaksServiceTests
             (_, buckets, _, _) =>
             {
                 var callNum = Interlocked.Increment(ref calls);
-                return Task.FromResult(Enumerable.Repeat((byte)callNum, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray());
+                return Task.FromResult(Enumerable.Repeat((byte)callNum, buckets).ToArray());
             });
 
         var ct = TestContext.Current.CancellationToken;
@@ -79,7 +80,7 @@ public class WaveformPeaksServiceTests
                 Interlocked.Increment(ref calls);
                 started.TrySetResult();
                 await release.Task;
-                return Enumerable.Repeat((byte)77, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray();
+                return Enumerable.Repeat((byte)77, buckets).ToArray();
             });
 
         var ct = TestContext.Current.CancellationToken;
@@ -118,12 +119,12 @@ public class WaveformPeaksServiceTests
                 {
                     firstStarted.TrySetResult();
                     await firstRelease.Task.WaitAsync(innerCt);
-                    return Enumerable.Repeat((byte)11, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray();
+                    return Enumerable.Repeat((byte)11, buckets).ToArray();
                 }
 
                 using var reg = innerCt.Register(() => firstTokenCancelled.TrySetResult());
                 await Task.Delay(Timeout.Infinite, innerCt);
-                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
+                return new byte[buckets];
             });
 
         var ct = TestContext.Current.CancellationToken;
@@ -168,7 +169,7 @@ public class WaveformPeaksServiceTests
             {
                 started.TrySetResult();
                 await release.Task.WaitAsync(innerCt);
-                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
+                return new byte[buckets];
             });
 
         var pending = service.GetPeaksAsync(filePath, "ws-a", 8, ct);
@@ -227,7 +228,7 @@ public class WaveformPeaksServiceTests
                 await release.Task.WaitAsync(innerCt);
                 await Task.Yield();
                 Interlocked.Decrement(ref active);
-                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
+                return new byte[buckets];
             });
 
         var tasks = files.Select(f => service.GetPeaksAsync(f, "ws-a", 8, ct)).ToArray();
@@ -272,7 +273,7 @@ public class WaveformPeaksServiceTests
                 }
 
                 await release.Task.WaitAsync(innerCt);
-                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
+                return new byte[buckets];
             });
 
         var t1 = service.GetPeaksAsync(files[0], "ws-a", 8, ct);
@@ -297,7 +298,7 @@ public class WaveformPeaksServiceTests
         using var service = new WaveformPeaksService(
             scheduler,
             limits,
-            (_, buckets, _, _) => Task.FromResult(Enumerable.Repeat((byte)99, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray()));
+            (_, buckets, _, _) => Task.FromResult(Enumerable.Repeat((byte)99, buckets).ToArray()));
 
         var first = await service.GetPeaksAsync(cachedPath, "ws-a", 8, ct);
 
@@ -342,7 +343,7 @@ public class WaveformPeaksServiceTests
             {
                 started.TrySetResult();
                 await release.Task.WaitAsync(innerCt);
-                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
+                return new byte[buckets];
             });
 
         var first = service.GetPeaksAsync(fileA, "ws-a", 8, ct);
@@ -356,37 +357,63 @@ public class WaveformPeaksServiceTests
     }
 
     [Fact]
-    public async Task GetPeaksAsync_AutoBucketCount_PassesNullAndCachesSeparatelyFromExplicit()
+    public async Task GetPeaksAsync_AutoBucketCount_CachesSeparatelyFromExplicit()
     {
         using var dir = new TestDirectory();
-        var filePath = dir.GetFilePath("auto.wav");
+        var filePath = AudioTestFiles.WriteWave(dir.RootPath, "auto.wav", seconds: 30, sampleRate: 8000);
         var ct = TestContext.Current.CancellationToken;
-        await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4], ct);
-
-        var receivedBuckets = new List<int?>();
         using var scheduler = new AudioJobScheduler();
-        using var service = new WaveformPeaksService(
-            scheduler,
-            new AudioLimitsOptions(),
-            (_, buckets, _, _) =>
-            {
-                lock (receivedBuckets)
-                {
-                    receivedBuckets.Add(buckets);
-                }
+        using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions());
 
-                return Task.FromResult(new byte[buckets ?? 6000]);
+        var firstAuto = await service.GetPeaksAsync(filePath, "ws-a", ct);
+        var explicitPeaks = await service.GetPeaksAsync(filePath, "ws-a", 3200, ct);
+        Assert.Equal(6000, firstAuto.Length);
+        Assert.Equal(3200, explicitPeaks.Length);
+        Assert.Same(firstAuto, await service.GetPeaksAsync(filePath, "ws-a", ct));
+        Assert.Same(explicitPeaks, await service.GetPeaksAsync(filePath, "ws-a", 3200, ct));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ExplicitBucketCount_MustBePositive(int bucketCount)
+    {
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.RootPath);
+        var ct = TestContext.Current.CancellationToken;
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions());
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>("bucketCount",
+            () => service.GetPeaksAsync(path, "ws-a", bucketCount, ct));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>("bucketCount",
+            () => WaveformPeaksExtractor.ExtractFromFileAsync(path, bucketCount, cancellationToken: ct));
+    }
+
+    [Fact]
+    public async Task Dispose_DuringExtraction_AllowsPendingResultAndRejectsNewRequests()
+    {
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.RootPath);
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions(),
+            (_, _, _, innerCt) =>
+            {
+                started.SetResult();
+                return release.Task.WaitAsync(innerCt);
             });
 
-        var firstAuto = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
-        var secondAuto = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
-        Assert.Equal(6000, firstAuto.Length);
-        Assert.Same(firstAuto, secondAuto);
-        Assert.Equal([null], receivedBuckets);
+        var pending = service.GetPeaksAsync(path, "ws-a", ct);
+        await started.Task.WaitAsync(ct);
+        service.Dispose();
+        byte[] peaks = [1, 2, 3];
+        release.SetResult(peaks);
 
-        var explicitPeaks = await service.GetPeaksAsync(filePath, "ws-a", 3200, ct);
-        Assert.Equal(3200, explicitPeaks.Length);
-        Assert.Equal([null, 3200], receivedBuckets);
+        Assert.Same(peaks, await pending);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => service.GetPeaksAsync(path, "ws-a", ct));
     }
 
     [Fact]
