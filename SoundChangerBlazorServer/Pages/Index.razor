@@ -106,7 +106,7 @@
                     </span>
                     <div>
                         <h3>Upload audio</h3>
-                        <p>Bring your own MP3 or WAV file.</p>
+                        <p>Upload an audio file to start editing.</p>
                     </div>
                 </div>
 
@@ -120,7 +120,7 @@
                     </span>
                     <span class="dropzone-title">@(ViewModel.IsUploading ? "Uploading audio…" : "Drop your file here")</span>
                     <span class="dropzone-hint">@(ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
-                    <span class="dropzone-meta">MP3, WAV or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
+                    <span class="dropzone-meta">MP3, WAV, FLAC or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
                     @if (ViewModel.IsUploading)
                     {
                         <span class="dropzone-progress-track" aria-hidden="true">
@@ -130,7 +130,7 @@
                     <input id="studio-file-input"
                            class="file-input"
                            type="file"
-                           accept=".mp3,.wav,audio/*"
+                           accept=".mp3,.wav,.flac,.m4a,.webm,.ogg,.opus,audio/*"
                            disabled="@ViewModel.IsBusy"
                            @onchange="ViewModel.UploadSelectedFileAsync" />
                 </label>

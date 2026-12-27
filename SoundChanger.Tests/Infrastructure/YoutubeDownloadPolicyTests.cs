@@ -60,6 +60,9 @@ public class YoutubeDownloadPolicyTests
 
         var args = YoutubeDownloadPolicy.BuildDownloadArguments(limits, "dQw4w9WgXcQ", "/usr/bin/ffmpeg");
 
+        AssertFlagValue(args, "-f", "bestaudio[ext=webm]/bestaudio[ext=m4a]");
+        Assert.DoesNotContain("-x", args);
+        Assert.DoesNotContain("--audio-format", args);
         AssertFlagValue(args, "--max-filesize", "200M");
         AssertFlagValue(args, "--match-filters", "duration <=? 1500 & !is_live");
         AssertFlagValue(args, "--socket-timeout", YoutubeDownloadPolicy.DefaultSocketTimeoutSeconds.ToString());

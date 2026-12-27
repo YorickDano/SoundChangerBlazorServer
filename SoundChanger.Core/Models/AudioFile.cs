@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using SoundChanger.Core.Audio;
 
 namespace SoundChanger.Core.Models;
@@ -16,8 +17,18 @@ public sealed record AudioFile
     public string DirectoryPath { get; init; } = string.Empty;
     public AudioFileKind Kind { get; init; } = AudioFileKind.Original;
     public int? ParentId { get; init; }
+    // Unlike workspace-local track IDs, this survives guest adoption and file renames.
+    internal Guid SourceId { get; init; }
+    internal ImmutableList<AudioEdit> Edits { get; init; } = [];
     public double Tempo { get; init; } = AudioRanges.DefaultTempo;
     public double Pitch { get; init; } = AudioRanges.DefaultPitch;
+    /// <summary>For formats requiring a browser playback copy, keep the native input private.</summary>
+    public const string RetainedSourceExtension = ".source";
+    public AudioMediaInfo? RetainedSourceInfo { get; init; }
+    public string? RetainedSourcePath => RetainedSourceInfo is null
+        ? null
+        : Path.Combine(DirectoryPath, FileNameWithoutExtension + RetainedSourceExtension);
+
     public TimeSpan Duration { get; init; }
     public int SampleRateHz { get; init; }
     public int Channels { get; init; }

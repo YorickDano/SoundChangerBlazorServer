@@ -58,6 +58,21 @@ public class MediaProbeTests
     }
 
     [Theory]
+    [InlineData("video", 0, false)]
+    [InlineData("subtitle", 0, false)]
+    [InlineData("video", 1, true)]
+    public void NativeAudio_AllowsCoverButRejectsVideoAndSubtitles(string stream, int attached, bool valid)
+    {
+        var result = MediaProbe.ParseProbeOutput($$$"""
+            {"format":{"format_name":"mov,mp4,m4a","duration":"1.0"},
+             "streams":[{"codec_type":"audio","index":0,"codec_name":"aac"},
+                        {"index":1,"codec_type":"{{{stream}}}","width":32,"height":32,
+                         "disposition":{"attached_pic":{{{attached}}}}}]}
+            """);
+        Assert.Equal(valid, MediaProbe.TryExtractMediaInfo(result, out _));
+    }
+
+    [Theory]
     [InlineData(0, null)]
     [InlineData(1, 3)]
     public void SelectCoverStream_OnlyFirstUsableAttachedPicture(int attached, int? expected)
@@ -97,6 +112,25 @@ public class MediaProbeTests
         Assert.DoesNotContain("-show_format", MediaProbe.ProbeArguments);
         Assert.DoesNotContain("-show_streams", MediaProbe.ProbeArguments);
         Assert.DoesNotContain("-show_chapters", MediaProbe.ProbeArguments);
+    }
+
+    [Theory]
+    [InlineData("1A45DFA3874282847765626D", true)]  // WebM DocType
+    [InlineData("1A45DFA340074282847765626D", true)] // Two-byte header length
+    [InlineData("1A45DFA387428284776562", false)]     // Truncated
+    [InlineData("1A45DFA387EC857765626D00", false)]   // "webm" inside Void
+    [InlineData("1A45DFA3FF4282847765626D", false)]   // Unknown header length
+    [InlineData("1A45DFA3874282FF7765626D", false)]   // Unknown field length
+    [InlineData("1A45DFA3874282007765626D", false)]   // Invalid length marker
+    public void WebmHeader_RequiresBoundedDocType(string hex, bool expected) =>
+        Assert.Equal(expected, AudioContainerHeader.IsWebm(Convert.FromHexString(hex)));
+
+    [Fact]
+    public void Mp4Header_RequiresRecognizedMajorBrandAndCompleteBox()
+    {
+        Assert.True(AudioContainerHeader.IsMp4Audio("\0\0\0\u0010ftypisom0000"u8));
+        Assert.False(AudioContainerHeader.IsMp4Audio("\0\0\0\u0014ftypqt  0000isom"u8));
+        Assert.False(AudioContainerHeader.IsMp4Audio("\0\0\0\u0014ftypM4A 0000"u8));
     }
 
     [Theory]
@@ -228,7 +262,7 @@ public class MediaProbeTests
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task InspectUploadAsync_IdentifiesMislabelledFlacAsTranscodeToMp3()
+    public async Task InspectUploadAsync_IdentifiesMislabelledFlacAsNativeFlac()
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
@@ -241,7 +275,7 @@ public class MediaProbeTests
 
         var result = await MediaProbe.InspectUploadAsync(flacAsMp3Path, ct);
 
-        Assert.Equal(MediaUploadDisposition.TranscodeToMp3, result.Disposition);
+        Assert.Equal(MediaUploadDisposition.KeepAsFlac, result.Disposition);
         Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
     }
 
@@ -370,7 +404,7 @@ public class MediaProbeTests
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task InspectUploadAsync_FlacWithCoverArt_TranscodesToMp3()
+    public async Task InspectUploadAsync_FlacWithCoverArt_KeepsOriginal()
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
@@ -385,13 +419,13 @@ public class MediaProbeTests
 
         var result = await MediaProbe.InspectUploadAsync(flacPath, ct);
 
-        Assert.Equal(MediaUploadDisposition.TranscodeToMp3, result.Disposition);
+        Assert.Equal(MediaUploadDisposition.KeepAsFlac, result.Disposition);
         Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
     }
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task InspectUploadAsync_M4aWithCoverArt_TranscodesToMp3()
+    public async Task InspectUploadAsync_M4aWithCoverArt_KeepsOriginal()
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
@@ -406,7 +440,7 @@ public class MediaProbeTests
 
         var result = await MediaProbe.InspectUploadAsync(m4aPath, ct);
 
-        Assert.Equal(MediaUploadDisposition.TranscodeToMp3, result.Disposition);
+        Assert.Equal(MediaUploadDisposition.KeepAsM4a, result.Disposition);
         Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
     }
 

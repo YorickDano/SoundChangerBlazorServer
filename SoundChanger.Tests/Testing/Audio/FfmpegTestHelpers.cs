@@ -87,8 +87,10 @@ internal static class FfmpegTestHelpers
             "wav" => AudioTestFiles.WriteWave(directory, "sample.wav", seconds: seconds),
             "mp3" => await CreateMp3FromWaveAsync(directory, "sample.mp3", seconds, cancellationToken),
             "flac" => await CreateFlacFromWaveAsync(directory, "sample.flac", seconds, cancellationToken),
+            "mov" => await EncodeFromWaveAsync(directory, "sample.mov", "aac", "mov", seconds, cancellationToken),
             "m4a" => await EncodeFromWaveAsync(directory, "sample.m4a", "aac", "ipod", seconds, cancellationToken),
             "ogg" => await EncodeFromWaveAsync(directory, "sample.ogg", "libvorbis", "ogg", seconds, cancellationToken),
+            "webm" => await EncodeFromWaveAsync(directory, "sample.webm", "libopus", "webm", seconds, cancellationToken),
             "mkv" => await EncodeFromWaveAsync(directory, "sample.mkv", "libopus", "matroska", seconds, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(container), $"Unsupported test container '{container}'.")
         };

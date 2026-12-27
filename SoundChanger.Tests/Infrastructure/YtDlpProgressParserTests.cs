@@ -38,10 +38,10 @@ public class YtDlpProgressParserTests
         Assert.True(YtDlpProgressParser.TryParse("SC_DL:100|1000|NA|999999", out var clamped));
         Assert.Equal(TimeSpan.FromHours(1), clamped.Eta);
 
-        Assert.True(YtDlpProgressParser.TryParse("SC_PP:started", out var converting));
-        Assert.Equal("Converting to MP3", converting.Stage);
-        Assert.Null(converting.Eta);
-        Assert.InRange(converting.Percent!.Value, 90, 95);
+        Assert.True(YtDlpProgressParser.TryParse("SC_PP:started", out var started));
+        Assert.Equal("Finalizing", started.Stage);
+        Assert.Null(started.Eta);
+        Assert.InRange(started.Percent!.Value, 90, 95);
 
         Assert.True(YtDlpProgressParser.TryParse("SC_PP:finished", out var finalizing));
         Assert.Equal("Finalizing", finalizing.Stage);
