@@ -8,7 +8,8 @@ const cutterModule = (() => {
   const MIN_SELECTION_SEC = 0.1;
   const RULER_HEIGHT = 26;
   const HANDLE_HIT_PX = 14;
-  const MAX_ZOOM = 24;
+  const MIN_VISIBLE_SEC = 1;
+  const BAR_STEP_PX = 3;
   const IDLE_SUSPEND_MS = 1500;
   const START_TIMEOUT_MS = 250;
   const VOLUME_RAMP_SECONDS = 0.015;
@@ -23,6 +24,8 @@ const cutterModule = (() => {
   let rafId = null;
   let transportTimer = null;
   let redrawRafId = null;
+  let overlayRedrawRafId = null;
+  let readoutsDirty = false;
   let idleSuspendTimer = 0;
   let activeAudioGraph = null;
   let peaksToken = 0;
@@ -33,11 +36,15 @@ const cutterModule = (() => {
   let audio = null;
   let canvas = null;
   let ctx = null;
+  let overlayCanvas = null;
+  let overlayCtx = null;
   let waveActiveCanvas = null;
   let waveActiveCtx = null;
   let waveInactiveCanvas = null;
   let waveInactiveCtx = null;
   let waveCacheKey = '';
+  let minimapPeaksCanvas = null;
+  let minimapPeaksCacheKey = '';
   let bgGrad = null;
   let mistGrad = null;
   let keepSelGrad = null;
@@ -158,13 +165,35 @@ const cutterModule = (() => {
 
   function invalidateWaveCache() {
     waveCacheKey = '';
+    minimapPeaksCacheKey = '';
+  }
+
+  function cancelPendingOverlayRedraw() {
+    if (overlayRedrawRafId !== null) {
+      cancelAnimationFrame(overlayRedrawRafId);
+      overlayRedrawRafId = null;
+    }
+  }
+
+  function drawOverlayLayer() {
+    drawOverlay();
+    drawMinimap();
   }
 
   function requestRedraw() {
     if (redrawRafId !== null || !ctx || !canvas) return;
+    cancelPendingOverlayRedraw();
     redrawRafId = requestAnimationFrame(() => {
       redrawRafId = null;
       draw();
+    });
+  }
+
+  function requestOverlayRedraw() {
+    if (redrawRafId !== null || overlayRedrawRafId !== null || !ctx || !canvas) return;
+    overlayRedrawRafId = requestAnimationFrame(() => {
+      overlayRedrawRafId = null;
+      drawOverlayLayer();
     });
   }
 
@@ -173,6 +202,7 @@ const cutterModule = (() => {
       cancelAnimationFrame(redrawRafId);
       redrawRafId = null;
     }
+    cancelPendingOverlayRedraw();
   }
 
   const PEAKS_RETRY_STATUSES = new Set([429, 503]);
@@ -223,6 +253,7 @@ const cutterModule = (() => {
       state.waveformFailed = false;
       invalidateWaveCache();
       setUnavailableOverlay(false);
+      clampZoom();
     } catch (err) {
       if (signal.aborted || err?.name === 'AbortError') return;
       if (myToken !== peaksToken || state.audioUrl !== expectedAudioUrl) return;
@@ -309,6 +340,11 @@ const cutterModule = (() => {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (overlayCanvas && overlayCtx) {
+        overlayCanvas.width = canvas.width;
+        overlayCanvas.height = canvas.height;
+        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
       rebuildStaticGraphics();
       invalidateWaveCache();
     }
@@ -327,6 +363,7 @@ const cutterModule = (() => {
       }
     }
 
+    clampZoom();
     draw();
   }
 
@@ -341,6 +378,16 @@ const cutterModule = (() => {
 
   function draw() {
     cancelPendingRedraw();
+    drawScene();
+    drawOverlay();
+    drawMinimap();
+  }
+
+  function drawScene() {
+    if (readoutsDirty) {
+      readoutsDirty = false;
+      updateReadouts();
+    }
     if (!ctx || !canvas) return;
     const w = state.canvasWidth;
     const h = state.canvasHeight;
@@ -380,7 +427,6 @@ const cutterModule = (() => {
     ctx.stroke();
 
     if (state.duration <= 0) {
-      drawMinimap();
       return;
     }
 
@@ -456,73 +502,82 @@ const cutterModule = (() => {
 
     // 9. Handle timestamp pills
     drawHandleBadges(w, waveTop, startX, endX, isKeep);
+  }
+
+  function drawOverlay() {
+    if (!overlayCtx || !overlayCanvas) return;
+    const w = state.canvasWidth;
+    const h = state.canvasHeight;
+    overlayCtx.clearRect(0, 0, w, h);
+
+    if (state.duration <= 0) {
+      return;
+    }
 
     // 10. Hover hairline + timestamp chip
     if (state.hoverTime !== null && !state.drag) {
       const hx = timeToX(state.hoverTime);
       if (hx >= 0 && hx <= w) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(244, 241, 235, 0.32)';
-        ctx.setLineDash([3, 3]);
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(hx + 0.5, RULER_HEIGHT);
-        ctx.lineTo(hx + 0.5, h);
-        ctx.stroke();
-        ctx.restore();
+        overlayCtx.save();
+        overlayCtx.strokeStyle = 'rgba(244, 241, 235, 0.32)';
+        overlayCtx.setLineDash([3, 3]);
+        overlayCtx.lineWidth = 1;
+        overlayCtx.beginPath();
+        overlayCtx.moveTo(hx + 0.5, RULER_HEIGHT);
+        overlayCtx.lineTo(hx + 0.5, h);
+        overlayCtx.stroke();
+        overlayCtx.restore();
 
         const label = formatTime(state.hoverTime);
-        ctx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
+        overlayCtx.font = '600 10px "Cascadia Code", "SF Mono", Consolas, monospace';
         const tw = label.length * cachedMonoCharWidth + 12;
         const bx = clamp(hx - tw / 2, 4, w - tw - 4);
-        ctx.fillStyle = 'rgba(16, 16, 20, 0.94)';
-        roundRect(ctx, bx, h - 23, tw, 18, 9);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(244, 241, 235, 0.2)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#eceae5';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, bx + tw / 2, h - 14);
+        overlayCtx.fillStyle = 'rgba(16, 16, 20, 0.94)';
+        roundRect(overlayCtx, bx, h - 23, tw, 18, 9);
+        overlayCtx.fill();
+        overlayCtx.strokeStyle = 'rgba(244, 241, 235, 0.2)';
+        overlayCtx.lineWidth = 1;
+        overlayCtx.stroke();
+        overlayCtx.fillStyle = '#eceae5';
+        overlayCtx.textAlign = 'center';
+        overlayCtx.textBaseline = 'middle';
+        overlayCtx.fillText(label, bx + tw / 2, h - 14);
       }
     }
 
     // 11. Playhead (crimson bleeding ink droplet — translucent halo instead of shadowBlur)
     const px = timeToX(state.playhead);
     if (px >= -2 && px <= w + 2) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(214, 40, 40, 0.28)';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(px, 12);
-      ctx.lineTo(px, h);
-      ctx.stroke();
+      overlayCtx.save();
+      overlayCtx.strokeStyle = 'rgba(214, 40, 40, 0.28)';
+      overlayCtx.lineWidth = 6;
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(px, 12);
+      overlayCtx.lineTo(px, h);
+      overlayCtx.stroke();
 
-      ctx.fillStyle = 'rgba(214, 40, 40, 0.28)';
-      ctx.beginPath();
-      ctx.arc(px, 11, 9, 0, Math.PI * 2);
-      ctx.fill();
+      overlayCtx.fillStyle = 'rgba(214, 40, 40, 0.28)';
+      overlayCtx.beginPath();
+      overlayCtx.arc(px, 11, 9, 0, Math.PI * 2);
+      overlayCtx.fill();
 
-      ctx.strokeStyle = '#d62828';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(px, 12);
-      ctx.lineTo(px, h);
-      ctx.stroke();
+      overlayCtx.strokeStyle = '#d62828';
+      overlayCtx.lineWidth = 2;
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(px, 12);
+      overlayCtx.lineTo(px, h);
+      overlayCtx.stroke();
 
-      ctx.fillStyle = '#d62828';
-      ctx.beginPath();
-      ctx.arc(px, 11, 5.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#f7f5f0';
-      ctx.beginPath();
-      ctx.arc(px, 11, 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      overlayCtx.fillStyle = '#d62828';
+      overlayCtx.beginPath();
+      overlayCtx.arc(px, 11, 5.5, 0, Math.PI * 2);
+      overlayCtx.fill();
+      overlayCtx.fillStyle = '#f7f5f0';
+      overlayCtx.beginPath();
+      overlayCtx.arc(px, 11, 2, 0, Math.PI * 2);
+      overlayCtx.fill();
+      overlayCtx.restore();
     }
-
-    drawMinimap();
   }
 
   function drawRuler(w, visDur, pxPerSec) {
@@ -530,10 +585,13 @@ const cutterModule = (() => {
     const minorStep = majorStep / 4;
     const firstMinor = Math.floor(state.viewStart / minorStep) * minorStep;
     const viewEnd = state.viewStart + visDur;
+    const minor = new Path2D();
+    const major = new Path2D();
 
     ctx.font = '500 10px "Cascadia Code", "SF Mono", Consolas, monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
+    ctx.fillStyle = '#9e9b94';
 
     for (let t = firstMinor; t <= viewEnd + minorStep; t += minorStep) {
       if (t < 0 || t > state.duration + 0.001) continue;
@@ -541,18 +599,20 @@ const cutterModule = (() => {
       if (x < -1 || x > w + 1) continue;
 
       const isMajor = Math.abs(t / majorStep - Math.round(t / majorStep)) < 0.01;
-      ctx.strokeStyle = isMajor ? 'rgba(244, 241, 235, 0.32)' : 'rgba(244, 241, 235, 0.12)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x, isMajor ? 14 : 20);
-      ctx.lineTo(x, RULER_HEIGHT);
-      ctx.stroke();
+      const target = isMajor ? major : minor;
+      target.moveTo(x, isMajor ? 14 : 20);
+      target.lineTo(x, RULER_HEIGHT);
 
       if (isMajor && x < w - 34) {
-        ctx.fillStyle = '#9e9b94';
         ctx.fillText(formatTime(t, majorStep < 1), x + 4, 4);
       }
     }
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(244, 241, 235, 0.12)';
+    ctx.stroke(minor);
+    ctx.strokeStyle = 'rgba(244, 241, 235, 0.32)';
+    ctx.stroke(major);
   }
 
   function resizeOffscreenCanvas(offscreen, pixelW, pixelH) {
@@ -607,8 +667,7 @@ const cutterModule = (() => {
       waveInactiveCtx.clearRect(0, 0, w, waveHeight);
 
       const barWidth = 2;
-      const barGap = 1;
-      const step = barWidth + barGap;
+      const step = BAR_STEP_PX;
       const maxBarHalf = (waveHeight / 2) - 10;
       const localMidY = waveHeight / 2;
       const visDur = getVisibleDuration();
@@ -684,12 +743,12 @@ const cutterModule = (() => {
     ctx.strokeStyle = 'rgba(214, 40, 40, 0.24)';
     ctx.lineWidth = 1.5;
     const spacing = 14;
+    ctx.beginPath();
     for (let offset = -height; offset < width + height; offset += spacing) {
-      ctx.beginPath();
       ctx.moveTo(x + offset, y + height);
       ctx.lineTo(x + offset + height, y);
-      ctx.stroke();
     }
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -870,6 +929,34 @@ const cutterModule = (() => {
     ctx.fillText(text, x + w / 2, y + h / 2 + 0.5);
   }
 
+  function ensureMinimapPeaks(w, h, dpr) {
+    const peaks = state.peaks;
+    const key = `${w}|${h}|${dpr}|${peaksToken}|${peaks?.length ?? 0}`;
+    if (key === minimapPeaksCacheKey) return minimapPeaksCanvas;
+    minimapPeaksCacheKey = key;
+    if (!peaks || peaks.length === 0) return (minimapPeaksCanvas = null);
+    minimapPeaksCanvas ??= document.createElement('canvas');
+    resizeOffscreenCanvas(minimapPeaksCanvas, Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr)));
+    const c = minimapPeaksCanvas.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    c.fillStyle = 'rgba(244, 241, 235, 0.34)';
+    const bars = Math.min(w, 300);
+    const bw = w / bars;
+    const len = peaks.length;
+    for (let i = 0; i < bars; i++) {
+      const i0 = Math.floor((i / bars) * len);
+      const i1 = Math.min(len, Math.max(i0 + 1, Math.floor(((i + 1) / bars) * len)));
+      let max = 0;
+      for (let j = i0; j < i1; j++) {
+        if (peaks[j] > max) max = peaks[j];
+      }
+      const bh = Math.max(2, (max / 255) * (h - 6));
+      c.fillRect(i * bw, (h - bh) / 2, Math.max(1, bw - 0.5), bh);
+    }
+    return minimapPeaksCanvas;
+  }
+
   function drawMinimap() {
     if (!minimapWrap || !minimapCtx) return;
     const show = state.zoom > 1.01 && state.duration > 0;
@@ -883,16 +970,10 @@ const cutterModule = (() => {
     minimapCtx.fillStyle = '#060608';
     minimapCtx.fillRect(0, 0, w, h);
 
-    const peaks = state.peaks;
-    if (peaks) {
-      const bars = Math.min(w, 300);
-      const bw = w / bars;
-      minimapCtx.fillStyle = 'rgba(244, 241, 235, 0.34)';
-      for (let i = 0; i < bars; i++) {
-        const p = peaks[Math.floor((i / bars) * peaks.length)] / 255;
-        const bh = Math.max(2, p * (h - 6));
-        minimapCtx.fillRect(i * bw, (h - bh) / 2, Math.max(1, bw - 0.5), bh);
-      }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bmp = ensureMinimapPeaks(w, h, dpr);
+    if (bmp) {
+      minimapCtx.drawImage(bmp, 0, 0, w, h);
     }
 
     const sx = (state.start / state.duration) * w;
@@ -982,11 +1063,14 @@ const cutterModule = (() => {
     }
   }
 
+  function isHandleZone(zone) {
+    return zone === 'start' || zone === 'end';
+  }
+
   function onCanvasPointerDown(e) {
     if (e.button !== 0 || state.duration <= 0) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const x = e.offsetX;
+    const y = e.offsetY;
     const t = xToTime(x);
 
     try {
@@ -1002,8 +1086,10 @@ const cutterModule = (() => {
     }
 
     const zone = hitTest(x, y);
-    if (zone === 'start' || zone === 'end') {
+    if (isHandleZone(zone)) {
       state.drag = { type: zone, startX: x, moved: true };
+      updateCursor(zone);
+      requestRedraw();
     } else if (zone === 'region') {
       state.drag = {
         type: 'region',
@@ -1013,28 +1099,34 @@ const cutterModule = (() => {
         origEnd: state.end,
         moved: false
       };
+      updateCursor(zone);
+      requestRedraw();
     } else {
       state.drag = { type: 'playhead', startX: x, moved: true };
       previewPlayhead(t);
+      updateCursor(zone);
     }
-
-    updateCursor(zone);
-    requestRedraw();
   }
 
   function onCanvasPointerMove(e) {
     if (!canvas || state.duration <= 0) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = clamp(e.clientX - rect.left, 0, state.canvasWidth);
-    const y = e.clientY - rect.top;
+    const x = clamp(e.offsetX, 0, state.canvasWidth);
+    const y = e.offsetY;
     const t = xToTime(x);
 
     state.hoverTime = t;
 
     if (!state.drag) {
+      const prevZone = state.hoverZone;
       state.hoverZone = hitTest(x, y);
       updateCursor(state.hoverZone);
-      requestRedraw();
+      const prevHandle = isHandleZone(prevZone) ? prevZone : null;
+      const nextHandle = isHandleZone(state.hoverZone) ? state.hoverZone : null;
+      if (prevHandle !== nextHandle) {
+        requestRedraw();
+      } else {
+        requestOverlayRedraw();
+      }
       return;
     }
 
@@ -1042,10 +1134,10 @@ const cutterModule = (() => {
 
     if (state.drag.type === 'start') {
       state.start = clamp(t, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
-      updateReadouts();
+      readoutsDirty = true;
     } else if (state.drag.type === 'end') {
       state.end = clamp(t, Math.min(state.duration, state.start + MIN_SELECTION_SEC), state.duration);
-      updateReadouts();
+      readoutsDirty = true;
     } else if (state.drag.type === 'region') {
       if (!state.drag.moved && Math.abs(dx) >= 4) {
         state.drag.moved = true;
@@ -1057,7 +1149,7 @@ const cutterModule = (() => {
         const newStart = clamp(state.drag.origStart + deltaSec, 0, Math.max(0, state.duration - len));
         state.start = newStart;
         state.end = newStart + len;
-        updateReadouts();
+        readoutsDirty = true;
       }
     } else if (state.drag.type === 'create') {
       state.drag.moved = true;
@@ -1066,10 +1158,11 @@ const cutterModule = (() => {
       if (b - a >= MIN_SELECTION_SEC) {
         state.start = a;
         state.end = b;
-        updateReadouts();
+        readoutsDirty = true;
       }
     } else if (state.drag.type === 'playhead') {
       previewPlayhead(t);
+      return;
     }
 
     requestRedraw();
@@ -1084,31 +1177,38 @@ const cutterModule = (() => {
       canvas.releasePointerCapture(e.pointerId);
     }
 
+    updateCursor(state.hoverZone);
     if (drag.type === 'playhead') {
       seekTo(state.playhead);
     } else if (drag.type === 'region' && !drag.moved) {
       seekTo(drag.clickTime);
     } else if (drag.type === 'start' || drag.type === 'end' || drag.type === 'region' || drag.type === 'create') {
+      readoutsDirty = false;
+      updateReadouts();
       notifyRangeChanged();
+      requestRedraw();
+    } else {
+      requestRedraw();
     }
-
-    updateCursor(state.hoverZone);
-    requestRedraw();
   }
 
   function onCanvasPointerLeave() {
     if (!state.drag) {
+      const hadHandleHover = isHandleZone(state.hoverZone);
       state.hoverTime = null;
       state.hoverZone = null;
-      requestRedraw();
+      if (hadHandleHover) {
+        requestRedraw();
+      } else {
+        requestOverlayRedraw();
+      }
     }
   }
 
   function onCanvasWheel(e) {
     if (state.duration <= 0) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const x = clamp(e.clientX - rect.left, 0, state.canvasWidth);
+    const x = clamp(e.offsetX, 0, state.canvasWidth);
 
     if (e.shiftKey && state.zoom > 1 && !(e.ctrlKey || e.altKey)) {
       e.preventDefault();
@@ -1168,8 +1268,24 @@ const cutterModule = (() => {
 
   // ---------- Zoom Helpers ----------
 
+  // Never zoom deeper than 1 bucket per bar or a 1 s window.
+  function getMaxZoom() {
+    if (!(state.duration > 0)) return 1;
+    const byTime = state.duration / MIN_VISIBLE_SEC;
+    const peakCount = state.peaks?.length ?? 0;
+    const byPeaks = peakCount > 0 ? (peakCount * BAR_STEP_PX) / Math.max(1, state.canvasWidth) : byTime;
+    return Math.max(1, Math.min(byTime, byPeaks));
+  }
+
+  function clampZoom() {
+    const maxZoom = getMaxZoom();
+    if (state.zoom > maxZoom) {
+      applyZoom(maxZoom);
+    }
+  }
+
   function applyZoom(newZoom, anchorTime = null, anchorRatio = 0.5) {
-    const clampedZoom = clamp(newZoom, 1, MAX_ZOOM);
+    const clampedZoom = clamp(newZoom, 1, getMaxZoom());
     const targetTime = anchorTime !== null
       ? anchorTime
       : state.viewStart + getVisibleDuration() * anchorRatio;
@@ -1199,7 +1315,7 @@ const cutterModule = (() => {
 
   function zoomToSelection() {
     const selDur = Math.max(MIN_SELECTION_SEC, state.end - state.start);
-    state.zoom = clamp(state.duration / (selDur * 1.25), 1, MAX_ZOOM);
+    state.zoom = clamp(state.duration / (selDur * 1.25), 1, getMaxZoom());
     state.viewStart = (state.start + state.end) / 2 - getVisibleDuration() / 2;
     clampViewStart();
     updateZoomLabel();
@@ -1503,7 +1619,7 @@ const cutterModule = (() => {
     state.playhead = clamp(sec, 0, state.duration);
     state.splicePreviewEnd = null;
     updateTimecodeOnly();
-    requestRedraw();
+    requestOverlayRedraw();
   }
 
   function seekTo(sec) {
@@ -1520,7 +1636,7 @@ const cutterModule = (() => {
       scheduleFadeEnvelope(state.playhead);
     }
     updateTimecodeOnly();
-    requestRedraw();
+    requestOverlayRedraw();
   }
 
   async function startPlayback() {
@@ -1698,6 +1814,7 @@ const cutterModule = (() => {
       }
 
       const t = state.playhead;
+      const prevViewStart = state.viewStart;
       if (state.zoom > 1) {
         const visEnd = state.viewStart + getVisibleDuration();
         if (t > visEnd - getVisibleDuration() * 0.05 || t < state.viewStart) {
@@ -1707,7 +1824,12 @@ const cutterModule = (() => {
       }
 
       updateTimecodeOnly();
-      draw();
+      if (state.viewStart !== prevViewStart || redrawRafId !== null) {
+        draw();
+      } else {
+        cancelPendingOverlayRedraw();
+        drawOverlayLayer();
+      }
       rafId = requestAnimationFrame(tick);
     };
 
@@ -1994,6 +2116,7 @@ const cutterModule = (() => {
     root = document.getElementById('cutterRoot');
     audio = document.getElementById('cutterAudio');
     canvas = document.getElementById('cutterWaveform');
+    overlayCanvas = document.getElementById('cutterOverlay');
     minimapCanvas = document.getElementById('cutterMinimap');
     minimapWrap = document.getElementById('cutterMinimapWrap');
     loadingOverlay = document.getElementById('cutterWaveLoading');
@@ -2016,6 +2139,7 @@ const cutterModule = (() => {
     if (!audio || !canvas) return;
 
     ctx = canvas.getContext('2d');
+    overlayCtx = overlayCanvas ? overlayCanvas.getContext('2d') : null;
     minimapCtx = minimapCanvas ? minimapCanvas.getContext('2d') : null;
     abortController = new AbortController();
     const { signal } = abortController;
@@ -2043,6 +2167,7 @@ const cutterModule = (() => {
           state.end = state.duration;
         }
         state.start = clamp(state.start, 0, Math.max(0, state.end - MIN_SELECTION_SEC));
+        clampZoom();
         updateReadouts();
         requestRedraw();
         if (state.start !== prevStart || state.end !== prevEnd) {
@@ -2118,6 +2243,13 @@ const cutterModule = (() => {
     resizeObserver = new ResizeObserver(() => resizeCanvases());
     resizeObserver.observe(canvas);
     if (minimapCanvas) resizeObserver.observe(minimapCanvas);
+
+    const watchDpr = () => {
+      if (signal.aborted) return;
+      matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+        .addEventListener('change', () => { resizeCanvases(); watchDpr(); }, { once: true, signal });
+    };
+    watchDpr();
 
     loadTrack(config);
     root?.setAttribute('data-ready', '');
@@ -2229,11 +2361,16 @@ const cutterModule = (() => {
     audio = null;
     canvas = null;
     ctx = null;
+    overlayCanvas = null;
+    overlayCtx = null;
     waveActiveCanvas = null;
     waveActiveCtx = null;
     waveInactiveCanvas = null;
     waveInactiveCtx = null;
     waveCacheKey = '';
+    minimapPeaksCanvas = null;
+    minimapPeaksCacheKey = '';
+    readoutsDirty = false;
     bgGrad = null;
     mistGrad = null;
     keepSelGrad = null;

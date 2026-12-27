@@ -11,9 +11,23 @@ namespace SoundChanger.Core.Audio;
 public static class WaveformPeaksExtractor
 {
     public const int DefaultBucketCount = 3200;
+    public const int BucketsPerSecond = 200;
+    public const int MaxBucketCount = 131_072;
     public const float NormalizationExponent = 0.85f;
     public const float MinGlobalPeak = 0.0001f;
     public const int PeakDecodeSampleRateHz = 8_000;
+
+    /// <summary>Bucket count for a track: ~200 per second, at least 3200, at most 131072.</summary>
+    public static int ResolveBucketCount(TimeSpan duration)
+    {
+        var seconds = duration.TotalSeconds;
+        if (!(seconds > 0))
+        {
+            return DefaultBucketCount;
+        }
+
+        return (int)Math.Clamp(Math.Ceiling(seconds * BucketsPerSecond), DefaultBucketCount, MaxBucketCount);
+    }
 
     /// <summary>
     /// Streams <paramref name="source"/> to EOF, tracking per-bucket maximum absolute amplitude
@@ -102,12 +116,16 @@ public static class WaveformPeaksExtractor
     /// </summary>
     public static async Task<byte[]> ExtractFromFileAsync(
         string path,
-        int bucketCount = DefaultBucketCount,
+        int? bucketCount = null,
         TimeSpan? maxDuration = null,
         CancellationToken cancellationToken = default)
     {
         MediaProbe.ValidateExistingFile(path);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bucketCount);
+        if (bucketCount is { } requestedBuckets)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestedBuckets);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
 
         var directInput = AudioInput.OpenDirectForPeaksOrNull(path, out var exactFrames, cancellationToken);
@@ -116,11 +134,12 @@ public static class WaveformPeaksExtractor
             using (directInput)
             {
                 EnsureWithinDuration(directInput.TotalTime, maxDuration);
+                var buckets = bucketCount ?? ResolveBucketCount(directInput.TotalTime);
 
                 try
                 {
                     return await Task.Run(
-                        () => ComputePeaks(directInput, exactFrames, bucketCount, cancellationToken),
+                        () => ComputePeaks(directInput, exactFrames, buckets, cancellationToken),
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested
@@ -135,6 +154,7 @@ public static class WaveformPeaksExtractor
 
         var probed = await MediaProbe.ProbeOrThrowAsync(path, cancellationToken).ConfigureAwait(false);
         EnsureWithinDuration(probed.Duration, maxDuration);
+        var probedBuckets = bucketCount ?? ResolveBucketCount(probed.Duration);
 
         using var reader = FfmpegPcmReader.Start(
             path,
@@ -149,7 +169,7 @@ public static class WaveformPeaksExtractor
         try
         {
             return await Task.Run(
-                () => ComputePeaks(reader, expectedFrames, bucketCount, cancellationToken),
+                () => ComputePeaks(reader, expectedFrames, probedBuckets, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (!cancellationToken.IsCancellationRequested)

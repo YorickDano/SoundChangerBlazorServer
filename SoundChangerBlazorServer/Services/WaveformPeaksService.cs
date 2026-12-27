@@ -14,13 +14,13 @@ namespace SoundChangerBlazorServer.Services;
 /// </summary>
 public sealed class WaveformPeaksService : IDisposable
 {
-    public const int DefaultCacheSizeLimit = 512;
+    public const int DefaultCacheSizeLimitKiB = 16 * 1024;
     public const int MaxPeakJobsPerWorkspace = 2;
     public static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromMinutes(30);
 
     private readonly AudioJobScheduler _jobScheduler;
     private readonly AudioLimitsOptions _limits;
-    private readonly Func<string, int, TimeSpan?, CancellationToken, Task<byte[]>> _extractor;
+    private readonly Func<string, int?, TimeSpan?, CancellationToken, Task<byte[]>> _extractor;
     private readonly MemoryCache _cache;
     private readonly TimeSpan _cacheTtl;
     private readonly ConcurrentDictionary<PeakCacheKey, CancellableFlight<byte[]>> _inFlight = new();
@@ -35,7 +35,7 @@ public sealed class WaveformPeaksService : IDisposable
             limits,
             static (path, bucketCount, maxDuration, ct) =>
                 WaveformPeaksExtractor.ExtractFromFileAsync(path, bucketCount, maxDuration, ct),
-            DefaultCacheSizeLimit,
+            DefaultCacheSizeLimitKiB,
             DefaultCacheTtl)
     {
     }
@@ -43,8 +43,8 @@ public sealed class WaveformPeaksService : IDisposable
     internal WaveformPeaksService(
         AudioJobScheduler jobScheduler,
         AudioLimitsOptions limits,
-        Func<string, int, TimeSpan?, CancellationToken, Task<byte[]>> extractor,
-        int cacheSizeLimit = DefaultCacheSizeLimit,
+        Func<string, int?, TimeSpan?, CancellationToken, Task<byte[]>> extractor,
+        int cacheSizeLimitKiB = DefaultCacheSizeLimitKiB,
         TimeSpan? cacheTtl = null)
     {
         _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
@@ -53,20 +53,24 @@ public sealed class WaveformPeaksService : IDisposable
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
         _cache = new MemoryCache(new MemoryCacheOptions
         {
-            SizeLimit = Math.Max(1, cacheSizeLimit)
+            SizeLimit = Math.Max(1, cacheSizeLimitKiB)
         });
     }
 
     public async Task<byte[]> GetPeaksAsync(
         string fullPath,
         string workspaceKey,
-        int bucketCount = WaveformPeaksExtractor.DefaultBucketCount,
+        int? bucketCount = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceKey);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bucketCount);
+        if (bucketCount is { } requestedBuckets)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestedBuckets);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
 
         var normalizedPath = Path.GetFullPath(fullPath);
@@ -108,7 +112,7 @@ public sealed class WaveformPeaksService : IDisposable
         PeakCacheKey key,
         string fullPath,
         string workspaceKey,
-        int bucketCount,
+        int? bucketCount,
         CancellationToken flightCt)
     {
         if (TryGetCached(key, out var cached))
@@ -137,7 +141,7 @@ public sealed class WaveformPeaksService : IDisposable
                 _cache.Set(key, peaks, new MemoryCacheEntryOptions
                 {
                     SlidingExpiration = _cacheTtl,
-                    Size = 1
+                    Size = Math.Max(1, (peaks.Length + 1023) / 1024)
                 });
             }
             catch (ObjectDisposedException)
@@ -166,7 +170,7 @@ public sealed class WaveformPeaksService : IDisposable
         string NormalizedPath,
         long LastWriteUtcTicks,
         long LengthBytes,
-        int BucketCount)
+        int? BucketCount)
     {
         public bool Equals(PeakCacheKey other) =>
             LastWriteUtcTicks == other.LastWriteUtcTicks

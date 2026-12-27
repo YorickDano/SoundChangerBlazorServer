@@ -216,7 +216,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
                     (_, buckets, _, _) =>
                     {
                         Interlocked.Increment(ref extractorCalls);
-                        return Task.FromResult(Enumerable.Repeat((byte)5, buckets).ToArray());
+                        return Task.FromResult(Enumerable.Repeat((byte)5, buckets ?? SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray());
                     })));
             };
         });
@@ -637,7 +637,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
                     {
                         started.TrySetResult();
                         await release.Task.WaitAsync(innerCt);
-                        return Enumerable.Repeat((byte)7, buckets).ToArray();
+                        return Enumerable.Repeat((byte)7, buckets ?? SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray();
                     })));
             };
         });

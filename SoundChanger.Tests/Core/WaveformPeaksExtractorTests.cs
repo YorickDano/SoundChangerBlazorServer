@@ -10,6 +10,34 @@ namespace SoundChanger.Tests.Core;
 public class WaveformPeaksExtractorTests
 {
     [Theory]
+    [InlineData(0, WaveformPeaksExtractor.DefaultBucketCount)]
+    [InlineData(-1, WaveformPeaksExtractor.DefaultBucketCount)]
+    [InlineData(5, WaveformPeaksExtractor.DefaultBucketCount)]
+    [InlineData(60, 12_000)]
+    [InlineData(600, 120_000)]
+    [InlineData(1800, WaveformPeaksExtractor.MaxBucketCount)]
+    [InlineData(3600, WaveformPeaksExtractor.MaxBucketCount)]
+    public void ResolveBucketCount_ScalesWithDurationWithinBounds(double seconds, int expectedBuckets)
+    {
+        var actual = WaveformPeaksExtractor.ResolveBucketCount(TimeSpan.FromSeconds(seconds));
+        Assert.Equal(expectedBuckets, actual);
+    }
+
+    [Fact]
+    public async Task ExtractFromFileAsync_AutoBucketCount_MatchesDuration()
+    {
+        using var dir = new TestDirectory();
+        var wavPath = AudioTestFiles.WriteWave(dir.RootPath, "long.wav", seconds: 30, sampleRate: 8000);
+        var ct = TestContext.Current.CancellationToken;
+
+        var autoPeaks = await WaveformPeaksExtractor.ExtractFromFileAsync(wavPath, cancellationToken: ct);
+        var explicitPeaks = await WaveformPeaksExtractor.ExtractFromFileAsync(wavPath, bucketCount: 64, cancellationToken: ct);
+
+        Assert.Equal(6000, autoPeaks.Length);
+        Assert.Equal(64, explicitPeaks.Length);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     public void ComputePeaks_MatchesReferenceNormalizationFormulaWithinOneLsb(int channels)

@@ -3357,6 +3357,14 @@ audio {
     height: 100%;
 }
 
+.cutter-waveform-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
 .cutter-wave-loading {
     position: absolute;
     inset: 26px 0 0 0;

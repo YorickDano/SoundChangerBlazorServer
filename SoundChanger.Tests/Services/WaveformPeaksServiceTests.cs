@@ -1,3 +1,4 @@
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
@@ -25,7 +26,7 @@ public class WaveformPeaksServiceTests
             (_, buckets, _, _) =>
             {
                 var callNum = Interlocked.Increment(ref calls);
-                return Task.FromResult(Enumerable.Repeat((byte)callNum, buckets).ToArray());
+                return Task.FromResult(Enumerable.Repeat((byte)callNum, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray());
             });
 
         var ct = TestContext.Current.CancellationToken;
@@ -78,7 +79,7 @@ public class WaveformPeaksServiceTests
                 Interlocked.Increment(ref calls);
                 started.TrySetResult();
                 await release.Task;
-                return Enumerable.Repeat((byte)77, buckets).ToArray();
+                return Enumerable.Repeat((byte)77, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray();
             });
 
         var ct = TestContext.Current.CancellationToken;
@@ -117,12 +118,12 @@ public class WaveformPeaksServiceTests
                 {
                     firstStarted.TrySetResult();
                     await firstRelease.Task.WaitAsync(innerCt);
-                    return Enumerable.Repeat((byte)11, buckets).ToArray();
+                    return Enumerable.Repeat((byte)11, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray();
                 }
 
                 using var reg = innerCt.Register(() => firstTokenCancelled.TrySetResult());
                 await Task.Delay(Timeout.Infinite, innerCt);
-                return new byte[buckets];
+                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
             });
 
         var ct = TestContext.Current.CancellationToken;
@@ -167,7 +168,7 @@ public class WaveformPeaksServiceTests
             {
                 started.TrySetResult();
                 await release.Task.WaitAsync(innerCt);
-                return new byte[buckets];
+                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
             });
 
         var pending = service.GetPeaksAsync(filePath, "ws-a", 8, ct);
@@ -226,7 +227,7 @@ public class WaveformPeaksServiceTests
                 await release.Task.WaitAsync(innerCt);
                 await Task.Yield();
                 Interlocked.Decrement(ref active);
-                return new byte[buckets];
+                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
             });
 
         var tasks = files.Select(f => service.GetPeaksAsync(f, "ws-a", 8, ct)).ToArray();
@@ -271,7 +272,7 @@ public class WaveformPeaksServiceTests
                 }
 
                 await release.Task.WaitAsync(innerCt);
-                return new byte[buckets];
+                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
             });
 
         var t1 = service.GetPeaksAsync(files[0], "ws-a", 8, ct);
@@ -296,7 +297,7 @@ public class WaveformPeaksServiceTests
         using var service = new WaveformPeaksService(
             scheduler,
             limits,
-            (_, buckets, _, _) => Task.FromResult(Enumerable.Repeat((byte)99, buckets).ToArray()));
+            (_, buckets, _, _) => Task.FromResult(Enumerable.Repeat((byte)99, buckets ?? WaveformPeaksExtractor.DefaultBucketCount).ToArray()));
 
         var first = await service.GetPeaksAsync(cachedPath, "ws-a", 8, ct);
 
@@ -341,7 +342,7 @@ public class WaveformPeaksServiceTests
             {
                 started.TrySetResult();
                 await release.Task.WaitAsync(innerCt);
-                return new byte[buckets];
+                return new byte[buckets ?? WaveformPeaksExtractor.DefaultBucketCount];
             });
 
         var first = service.GetPeaksAsync(fileA, "ws-a", 8, ct);
@@ -352,5 +353,67 @@ public class WaveformPeaksServiceTests
 
         release.SetResult();
         await first;
+    }
+
+    [Fact]
+    public async Task GetPeaksAsync_AutoBucketCount_PassesNullAndCachesSeparatelyFromExplicit()
+    {
+        using var dir = new TestDirectory();
+        var filePath = dir.GetFilePath("auto.wav");
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4], ct);
+
+        var receivedBuckets = new List<int?>();
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(
+            scheduler,
+            new AudioLimitsOptions(),
+            (_, buckets, _, _) =>
+            {
+                lock (receivedBuckets)
+                {
+                    receivedBuckets.Add(buckets);
+                }
+
+                return Task.FromResult(new byte[buckets ?? 6000]);
+            });
+
+        var firstAuto = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
+        var secondAuto = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
+        Assert.Equal(6000, firstAuto.Length);
+        Assert.Same(firstAuto, secondAuto);
+        Assert.Equal([null], receivedBuckets);
+
+        var explicitPeaks = await service.GetPeaksAsync(filePath, "ws-a", 3200, ct);
+        Assert.Equal(3200, explicitPeaks.Length);
+        Assert.Equal([null, 3200], receivedBuckets);
+    }
+
+    [Fact]
+    public async Task GetPeaksAsync_EntryLargerThanCacheLimit_IsNotCached()
+    {
+        using var dir = new TestDirectory();
+        var filePath = dir.GetFilePath("oversized.wav");
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4], ct);
+
+        var calls = 0;
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(
+            scheduler,
+            new AudioLimitsOptions(),
+            (_, _, _, _) =>
+            {
+                var callNum = Interlocked.Increment(ref calls);
+                return Task.FromResult(Enumerable.Repeat((byte)callNum, 4096).ToArray());
+            },
+            cacheSizeLimitKiB: 1);
+
+        var first = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
+        var second = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
+
+        Assert.Equal(2, calls);
+        Assert.Equal((byte)1, first[0]);
+        Assert.Equal((byte)2, second[0]);
     }
 }
