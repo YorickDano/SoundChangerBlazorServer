@@ -1058,23 +1058,32 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task MoveGuestWorkspace_LockedFile_LogsWarningToInjectedLogger()
+    public async Task MoveGuestWorkspace_FileMoveFails_LogsWarningToInjectedLogger()
     {
         var ct = TestContext.Current.CancellationToken;
         var loggerFactory = new CapturingLoggerFactory();
         using var workspaces = new TestWorkspaceManager(loggerFactory: loggerFactory);
         var guest = workspaces.CreateGuestWorkspace(out var guestKey);
-        var track = workspaces.AddTextFile(guest, "locked.mp3", "audio");
+        var user = workspaces.CreateUserWorkspace("google:logger-check", out var userKey);
+        workspaces.AddTextFile(guest, "locked.mp3", "audio");
 
-        // Hold an exclusive lock on the guest file so moving it to the user workspace fails and logs a warning.
-        using (new FileStream(track.FullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        // Block the target path with a non-empty directory so File.Move/File.Copy fail
+        // deterministically on both Windows and Linux (POSIX rename/open fails with EISDIR even as root).
+        var blockerDir = Path.Combine(user.RootPath, "locked.mp3");
+        Directory.CreateDirectory(blockerDir);
+        File.WriteAllText(Path.Combine(blockerDir, "keep"), "x");
+
+        try
         {
-            var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(
-                guestKey,
-                WorkspaceKey.ForUser("google:logger-check"),
-                ct);
-
+            var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
             Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        }
+        finally
+        {
+            if (Directory.Exists(blockerDir))
+            {
+                Directory.Delete(blockerDir, recursive: true);
+            }
         }
 
         Assert.Contains(
