@@ -51,7 +51,7 @@ public class YoutubeApiErrorsTests
         var mapped = YoutubeApiErrors.Map(apiException, budget, logger, userScoped: false);
 
         var userFacing = Assert.IsType<UserFacingException>(mapped);
-        Assert.True(userFacing.IsServerBusy);
+        Assert.Equal(503, userFacing.StatusCode);
         budget.ThrowIfExhausted();
     }
 

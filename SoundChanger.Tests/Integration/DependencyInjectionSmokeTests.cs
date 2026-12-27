@@ -14,6 +14,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using SoundChanger.Tests.Testing.Hosting;
 using NSubstitute;
+using SoundChanger.Core.Services;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
@@ -121,7 +122,7 @@ public class DependencyInjectionSmokeTests
 
         Assert.NotNull(sp.GetRequiredService<IUserWorkspaceManager>());
         Assert.NotNull(sp.GetRequiredService<IUserWorkspace>());
-        Assert.NotNull(sp.GetRequiredService<IAudioService>());
+        Assert.NotNull(sp.GetRequiredService<AudioService>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeDownloader>());
         Assert.NotNull(sp.GetRequiredService<IYoutubeMusicService>());
         Assert.NotNull(sp.GetRequiredService<IAuthorizationCodeFlow>());
@@ -133,7 +134,6 @@ public class DependencyInjectionSmokeTests
         Assert.NotNull(sp.GetRequiredService<ActionRateLimiter>());
         Assert.NotNull(sp.GetRequiredService<CircuitLimiter>());
         Assert.False(sp.GetRequiredService<CircuitAdmission>().IsRejected);
-        Assert.NotNull(sp.GetRequiredService<AudioUploadService>());
         Assert.NotNull(sp.GetRequiredService<WaveformPeaksService>());
 
         // IDisposable page ViewModels are instantiated via ActivatorUtilities so the circuit scope does not retain them.
@@ -163,7 +163,7 @@ public class DependencyInjectionSmokeTests
     }
 
     [Fact]
-    public void DisposingCircuitScope_DoesNotDisposeSharedUserWorkspaceOrUnsubscribeStorageChanged()
+    public void DisposingCircuitScope_DoesNotDisposeSharedUserWorkspaceOrUnsubscribeChanged()
     {
         using var dir = new TestDirectory();
         using var provider = BuildProvider(dir, dbFileName: "di-workspace.db", includeGoogleCredentials: false);
@@ -176,7 +176,7 @@ public class DependencyInjectionSmokeTests
         }
 
         var storageNotifications = 0;
-        sharedWorkspace.StorageChanged += () => Interlocked.Increment(ref storageNotifications);
+        sharedWorkspace.Changed += () => Interlocked.Increment(ref storageNotifications);
 
         var track = sharedWorkspace.AudioService.AddTrack(TestAudioData.Metadata("after-reload", sizeBytes: 1024));
         Assert.True(storageNotifications >= 1);
@@ -219,6 +219,48 @@ public class DependencyInjectionSmokeTests
         Assert.ThrowsAny<SqliteException>(() => _ = factory.Services);
     }
 
+    [Fact]
+    public void CircuitOptions_DetailedErrors_BoundFromConfiguration()
+    {
+        using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.Configuration["DetailedErrors"] = "true";
+        });
+
+        var options = factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Components.Server.CircuitOptions>>().Value;
+        Assert.True(options.DetailedErrors);
+    }
+
+    [Fact]
+    public void AddSoundChanger_DoesNotCreateDirectories()
+    {
+        using var dir = new TestDirectory();
+        var audioPath = Path.Combine(dir.RootPath, "uncreated-audio");
+        var keysPath = Path.Combine(dir.RootPath, "uncreated-keys");
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Storage:AudioPath"] = audioPath,
+                ["Storage:DatabasePath"] = dir.GetFilePath("no-mkdir.db"),
+                ["DataProtection:KeysPath"] = keysPath
+            })
+            .Build();
+
+        var env = Substitute.For<IWebHostEnvironment>();
+        env.ContentRootPath.Returns(dir.RootPath);
+        env.EnvironmentName.Returns(Environments.Development);
+        env.ContentRootFileProvider.Returns(new NullFileProvider());
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRouting();
+        services.AddSingleton<IHostEnvironment>(env);
+        services.AddSoundChanger(config, env);
+
+        Assert.False(Directory.Exists(audioPath));
+        Assert.False(Directory.Exists(keysPath));
+    }
+
     private static ServiceProvider BuildProvider(
         TestDirectory dir,
         string dbFileName,
@@ -249,6 +291,7 @@ public class DependencyInjectionSmokeTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddRouting();
+        services.AddSingleton<IHostEnvironment>(env);
         services.AddSoundChanger(config, env);
 
         var guestPrincipal = TestUsers.Guest();

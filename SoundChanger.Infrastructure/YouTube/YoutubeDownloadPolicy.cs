@@ -27,7 +27,7 @@ public static class YoutubeDownloadPolicy
         ArgumentNullException.ThrowIfNull(limits);
         ArgumentException.ThrowIfNullOrWhiteSpace(videoId);
 
-        var maxFilesizeMb = Math.Max(1, (long)Math.Ceiling(limits.MaxDownloadBytes / (1024.0 * 1024.0)));
+        var maxFilesizeMb = Math.Max(1, (long)Math.Ceiling(ByteSize.ToMegabytes(limits.MaxDownloadBytes)));
         var maxDurationSeconds = Math.Max(1, (int)Math.Floor(limits.MaxTrackDuration.TotalSeconds));
 
         var args = new List<string>(28)

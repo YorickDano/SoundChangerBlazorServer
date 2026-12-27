@@ -41,9 +41,6 @@ public sealed class RateLimitOptions : IValidatableObject
     /// <summary>Process-wide cap for file uploads across all callers.</summary>
     public RateLimitRule GlobalUpload { get; set; } = new() { PermitLimit = 60, WindowSeconds = 600 };
 
-    /// <summary>Process-wide cap for audio processing/cut exports across all callers.</summary>
-    public RateLimitRule GlobalProcess { get; set; } = new() { PermitLimit = 150, WindowSeconds = 600 };
-
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (!Enabled)
@@ -60,8 +57,7 @@ public sealed class RateLimitOptions : IValidatableObject
             (Process, nameof(Process)),
             (GlobalSearch, nameof(GlobalSearch)),
             (GlobalDownload, nameof(GlobalDownload)),
-            (GlobalUpload, nameof(GlobalUpload)),
-            (GlobalProcess, nameof(GlobalProcess))
+            (GlobalUpload, nameof(GlobalUpload))
         };
 
         foreach (var (rule, name) in rules)

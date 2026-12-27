@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Services;
@@ -39,7 +38,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     private readonly IOAuthTokenStore _tokenStore;
     private readonly NavigationManager _navigationManager;
     private readonly SignInNavigation _signIn;
-    private readonly CircuitAntiforgeryToken? _antiforgeryToken;
+    private readonly CircuitAntiforgeryToken _antiforgeryToken;
 
     private readonly List<YoutubeTrack> _likedTracks = [];
     private readonly HashSet<string> _likedTrackIds = new(StringComparer.Ordinal);
@@ -64,22 +63,30 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         NavigationManager navigationManager,
         SignInNavigation signIn,
         ActionRateLimiter rateLimiter,
-        IOptions<GoogleOAuthOptions>? googleOptions = null,
-        CircuitAntiforgeryToken? antiforgeryToken = null,
-        ILogger<YoutubeMusicViewModel>? logger = null)
-        : base(rateLimiter, userContext, logger ?? NullLogger<YoutubeMusicViewModel>.Instance)
+        IOptions<GoogleOAuthOptions> googleOptions,
+        CircuitAntiforgeryToken antiforgeryToken,
+        ILogger<YoutubeMusicViewModel> logger)
+        : base(rateLimiter, userContext, logger)
     {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        _jobQueue = jobQueue ?? throw new ArgumentNullException(nameof(jobQueue));
-        _musicService = musicService ?? throw new ArgumentNullException(nameof(musicService));
-        _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
-        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(jobQueue);
+        ArgumentNullException.ThrowIfNull(musicService);
+        ArgumentNullException.ThrowIfNull(tokenStore);
+        ArgumentNullException.ThrowIfNull(navigationManager);
+        ArgumentNullException.ThrowIfNull(signIn);
+        ArgumentNullException.ThrowIfNull(googleOptions);
+        ArgumentNullException.ThrowIfNull(antiforgeryToken);
+
+        _workspace = workspace;
+        _jobQueue = jobQueue;
+        _musicService = musicService;
+        _tokenStore = tokenStore;
+        _navigationManager = navigationManager;
         _signIn = signIn;
         _antiforgeryToken = antiforgeryToken;
 
-        IsGoogleAuthConfigured = googleOptions?.Value.IsSignInConfigured == true;
-        _workspace.JobsChanged += HandleWorkspaceChanged;
-        _workspace.AudioService.LibraryChanged += HandleWorkspaceChanged;
+        IsGoogleAuthConfigured = googleOptions.Value.IsSignInConfigured;
+        _workspace.Changed += HandleWorkspaceChanged;
         SyncWorkspaceState();
     }
 
@@ -103,7 +110,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
     public bool IsGoogleAuthConfigured { get; }
 
-    public string? AntiforgeryRequestToken => _antiforgeryToken?.RequestToken;
+    public string? AntiforgeryRequestToken => _antiforgeryToken.RequestToken;
 
     public bool IsExploreLoading { get; private set; }
 
@@ -611,8 +618,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
     protected override void OnDisposing()
     {
-        _workspace.JobsChanged -= HandleWorkspaceChanged;
-        _workspace.AudioService.LibraryChanged -= HandleWorkspaceChanged;
+        _workspace.Changed -= HandleWorkspaceChanged;
         CancelActiveSearch();
     }
 

@@ -125,15 +125,21 @@ public static class MediaEndpoints
             }
             catch (UserFacingException ex)
             {
-                if (ex.IsServerBusy)
+                if (ex.InnerException is { } cause)
+                {
+                    var logger = loggerFactory.CreateLogger(typeof(MediaEndpoints).FullName!);
+                    logger.LogWarning(
+                        "Audio could not be read ({FileSummary}, {CauseType}).",
+                        LogRedaction.Summarize(fileName),
+                        cause.GetType().Name);
+                }
+
+                if (ex.StatusCode == StatusCodes.Status503ServiceUnavailable)
                 {
                     return ServerBusyResult(httpContext, ex.Message);
                 }
 
-                var statusCode = ex.IsTimeout
-                    ? StatusCodes.Status504GatewayTimeout
-                    : StatusCodes.Status422UnprocessableEntity;
-                return Results.Json(new { error = ex.Message }, statusCode: statusCode);
+                return Results.Json(new { error = ex.Message }, statusCode: ex.StatusCode);
             }
             catch (Exception ex)
             {
@@ -151,7 +157,6 @@ public static class MediaEndpoints
             ActionRateLimiter rateLimiter,
             AudioLimitsOptions limits,
             IUserWorkspaceManager workspaceManager,
-            AudioUploadService uploadService,
             ILoggerFactory loggerFactory) =>
         {
             var user = CurrentUserClaims.TryRead(httpContext.User);
@@ -221,8 +226,7 @@ public static class MediaEndpoints
             try
             {
                 var workspace = workspaceManager.GetOrCreate(user.WorkspaceKey, user.ClientIp);
-                var stored = await uploadService.SaveUploadAsync(
-                    workspace,
+                var stored = await workspace.AudioService.ImportUploadAsync(
                     safeFileName,
                     contentLength,
                     httpContext.Request.Body,
@@ -247,21 +251,28 @@ public static class MediaEndpoints
         Exception ex,
         HttpContext httpContext,
         ILogger logger,
-        string safeFileName) => ex switch
+        string safeFileName)
     {
-        UserFacingException { IsServerBusy: true } busy => ServerBusyResult(httpContext, busy.Message),
-        UserFacingException { IsTimeout: true } timeout => Results.Json(
-            new { error = timeout.Message },
-            statusCode: StatusCodes.Status504GatewayTimeout),
-        UserFacingException userFacing => Results.Json(
-            new { error = userFacing.Message },
-            statusCode: userFacing.IsPayloadTooLarge
-                ? StatusCodes.Status413PayloadTooLarge
-                : StatusCodes.Status400BadRequest),
-        BadHttpRequestException badRequest => BadUploadRequestResult(badRequest, logger, safeFileName),
-        IOException ioEx => StorageIoFailureResult(ioEx, logger, safeFileName),
-        _ => UnexpectedUploadFailureResult(ex, logger, safeFileName)
-    };
+        if (ex is UserFacingException { InnerException: { } cause })
+        {
+            logger.LogWarning(
+                "Upload audio could not be read ({FileSummary}, {CauseType}).",
+                LogRedaction.Summarize(safeFileName),
+                cause.GetType().Name);
+        }
+
+        return ex switch
+        {
+            UserFacingException { StatusCode: StatusCodes.Status503ServiceUnavailable } busy =>
+                ServerBusyResult(httpContext, busy.Message),
+            UserFacingException userFacing => Results.Json(
+                new { error = userFacing.Message },
+                statusCode: userFacing.StatusCode),
+            BadHttpRequestException badRequest => BadUploadRequestResult(badRequest, logger, safeFileName),
+            IOException ioEx => StorageIoFailureResult(ioEx, logger, safeFileName),
+            _ => UnexpectedUploadFailureResult(ex, logger, safeFileName)
+        };
+    }
 
     private static IResult ServerBusyResult(HttpContext httpContext, string message)
     {

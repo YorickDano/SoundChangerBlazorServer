@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
 
@@ -13,17 +14,24 @@ public static class CoverArtExtractor
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(2);
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
-    public static async Task<CoverArt?> TryExtractAsync(string path, int streamIndex, CancellationToken ct)
+    public static async Task<CoverArt?> TryExtractAsync(
+        string path,
+        int streamIndex,
+        CancellationToken ct,
+        ILogger? logger = null)
     {
         try
         {
             return await MediaProbe.RunGatedAsync(Gate, QueueTimeout,
-                token => RunAsync(path, streamIndex, token), ct).ConfigureAwait(false);
+                token => RunAsync(path, streamIndex, logger, token), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             ct.ThrowIfCancellationRequested();
-            CoreDiagnostics.Warn($"Skipped cover ({LogRedaction.Summarize(Path.GetFileName(path))}, {ex.GetType().Name}).");
+            logger?.LogWarning(
+                "Skipped cover ({File}, {ExceptionType}).",
+                LogRedaction.Summarize(Path.GetFileName(path)),
+                ex.GetType().Name);
             return null;
         }
     }
@@ -50,7 +58,7 @@ public static class CoverArtExtractor
         return info;
     }
 
-    private static async Task<CoverArt?> RunAsync(string path, int index, CancellationToken ct)
+    private static async Task<CoverArt?> RunAsync(string path, int index, ILogger? logger, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(RunTimeout);
@@ -78,11 +86,15 @@ public static class CoverArtExtractor
         finally
         {
             ProcessTree.TryKill(process);
-            await WaitForCleanupAsync(process, stderr, CleanupTimeout).ConfigureAwait(false);
+            await WaitForCleanupAsync(process, stderr, CleanupTimeout, logger).ConfigureAwait(false);
         }
     }
 
-    internal static async Task WaitForCleanupAsync(Process process, Task stderr, TimeSpan timeout)
+    internal static async Task WaitForCleanupAsync(
+        Process process,
+        Task stderr,
+        TimeSpan timeout,
+        ILogger? logger = null)
     {
         // A descendant can keep the stderr pipe open even after FFmpeg exits.
         // Share one deadline across both waits, independent of caller cancellation.
@@ -94,7 +106,7 @@ public static class CoverArtExtractor
         }
         catch (OperationCanceledException) when (cleanup.IsCancellationRequested)
         {
-            CoreDiagnostics.Warn($"FFmpeg cover cleanup timed out (pid {process.Id}).");
+            logger?.LogWarning("FFmpeg cover cleanup timed out (pid {Pid}).", process.Id);
         }
     }
 }

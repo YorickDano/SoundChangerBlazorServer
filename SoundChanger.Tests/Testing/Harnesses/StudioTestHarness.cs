@@ -1,6 +1,5 @@
 using SoundChanger.Core.Options;
 using SoundChanger.Tests.Testing.Fakes;
-using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.Testing.Harnesses;
@@ -13,8 +12,6 @@ internal sealed class StudioTestHarness(
     private StudioViewModel? _viewModel;
 
     public StudioViewModel ViewModel => _viewModel ??= GetRequiredService<StudioViewModel>();
-
-    public AudioUploadService UploadService => GetRequiredService<AudioUploadService>();
 
     public StudioTestHarness WithDownloader(Action<FakeYoutubeDownloader> configure)
     {

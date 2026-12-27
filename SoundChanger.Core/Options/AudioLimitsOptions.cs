@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Options;
 
@@ -153,35 +154,34 @@ public sealed class AudioLimitsOptions
     public int MaxUserStoragePercent { get; set; } = 80;
 
     public long MaxUserStorageBytes =>
-        (long)(MaxGlobalStorageBytes * (Math.Clamp(MaxUserStoragePercent, 1, 100) / 100.0));
+        (long)(MaxGlobalStorageBytes * (MaxUserStoragePercent / 100.0));
 
-    public long GuestQuotaBytes => MegabytesToBytes(GuestQuotaMegabytes);
+    public long GuestQuotaBytes => ByteSize.FromMegabytes(GuestQuotaMegabytes, MaxSafeMegabytes);
 
-    public long UserQuotaBytes => MegabytesToBytes(UserQuotaMegabytes);
+    public long UserQuotaBytes => ByteSize.FromMegabytes(UserQuotaMegabytes, MaxSafeMegabytes);
 
-    public long MaxUploadBytes => MegabytesToBytes(MaxUploadMegabytes);
+    public long MaxUploadBytes => ByteSize.FromMegabytes(MaxUploadMegabytes, MaxSafeMegabytes);
 
-    public long MaxDownloadBytes => MegabytesToBytes(MaxDownloadMegabytes);
+    public long MaxDownloadBytes => ByteSize.FromMegabytes(MaxDownloadMegabytes, MaxSafeMegabytes);
 
-    public long MaxGlobalStorageBytes => MegabytesToBytes(MaxGlobalStorageMegabytes);
+    public long MaxGlobalStorageBytes => ByteSize.FromMegabytes(MaxGlobalStorageMegabytes, MaxSafeMegabytes);
 
     public long MaxGuestStorageBytes =>
-        (long)(MaxGlobalStorageBytes * (Math.Clamp(MaxGuestStoragePercent, 1, 100) / 100.0));
+        (long)(MaxGlobalStorageBytes * (MaxGuestStoragePercent / 100.0));
 
-    public TimeSpan GuestMaxLifetime =>
-        TimeSpan.FromMinutes(Math.Clamp(GuestMaxLifetimeMinutes, 1, MaxSafeMaintenanceMinutes));
+    public TimeSpan GuestMaxLifetime => TimeSpan.FromMinutes(GuestMaxLifetimeMinutes);
 
-    public TimeSpan MaxTrackDuration => TimeSpan.FromMinutes(Math.Clamp(MaxTrackDurationMinutes, 0.01, MaxSafeDurationMinutes));
+    public TimeSpan MaxTrackDuration => TimeSpan.FromMinutes(MaxTrackDurationMinutes);
 
-    public TimeSpan MaxOutputDuration => TimeSpan.FromMinutes(Math.Clamp(MaxOutputDurationMinutes, 0.01, MaxSafeDurationMinutes));
+    public TimeSpan MaxOutputDuration => TimeSpan.FromMinutes(MaxOutputDurationMinutes);
 
-    public TimeSpan DownloadTimeout => TimeSpan.FromSeconds(Math.Clamp(DownloadTimeoutSeconds, 1, MaxSafeTimeoutSeconds));
+    public TimeSpan DownloadTimeout => TimeSpan.FromSeconds(DownloadTimeoutSeconds);
 
-    public TimeSpan ProcessingTimeout => TimeSpan.FromSeconds(Math.Clamp(ProcessingTimeoutSeconds, 1, MaxSafeTimeoutSeconds));
+    public TimeSpan ProcessingTimeout => TimeSpan.FromSeconds(ProcessingTimeoutSeconds);
 
-    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(Math.Clamp(UnreferencedFileTtlMinutes, 1, MaxSafeMaintenanceMinutes));
+    public TimeSpan UnreferencedFileTtl => TimeSpan.FromMinutes(UnreferencedFileTtlMinutes);
 
-    public TimeSpan StorageCleanupInterval => TimeSpan.FromMinutes(Math.Clamp(StorageCleanupIntervalMinutes, 1, MaxSafeMaintenanceMinutes));
+    public TimeSpan StorageCleanupInterval => TimeSpan.FromMinutes(StorageCleanupIntervalMinutes);
 
     public int EffectiveMaxConcurrentProcessingJobs =>
         MaxConcurrentProcessingJobs > 0
@@ -194,29 +194,4 @@ public sealed class AudioLimitsOptions
             : Math.Max(1, Environment.ProcessorCount / 4);
 
     public long GetQuotaBytes(bool isGuest) => isGuest ? GuestQuotaBytes : UserQuotaBytes;
-
-    /// <summary>
-    /// Validates configuration values using DataAnnotations so typos or negative limits fail fast
-    /// instead of being silently clamped.
-    /// </summary>
-    public void Validate()
-    {
-        var results = new List<ValidationResult>();
-        if (!Validator.TryValidateObject(this, new ValidationContext(this), results, validateAllProperties: true))
-        {
-            throw new InvalidOperationException(
-                string.Join(" ", results.Select(r => $"{SectionName}: {r.ErrorMessage}")));
-        }
-    }
-
-    private static long MegabytesToBytes(double megabytes)
-    {
-        if (!double.IsFinite(megabytes) || megabytes <= 0)
-        {
-            return 0;
-        }
-
-        var clamped = Math.Min(megabytes, MaxSafeMegabytes);
-        return (long)(clamped * 1024 * 1024);
-    }
 }

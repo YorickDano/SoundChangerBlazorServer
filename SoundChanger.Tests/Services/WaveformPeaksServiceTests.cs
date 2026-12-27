@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
@@ -12,6 +13,9 @@ namespace SoundChanger.Tests.Services;
 [TestCategory(TestCategory.Unit)]
 public class WaveformPeaksServiceTests
 {
+    private static AudioJobScheduler CreateScheduler(AudioLimitsOptions? limits = null) =>
+        new(limits ?? new AudioLimitsOptions(), NullLogger<AudioJobScheduler>.Instance);
+
     [Fact]
     public async Task GetPeaksAsync_CachesHitAndInvalidatesOnMtimeOrSizeChange()
     {
@@ -19,7 +23,7 @@ public class WaveformPeaksServiceTests
         var filePath = dir.GetFilePath("track.wav");
         await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4], TestContext.Current.CancellationToken);
 
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         var calls = 0;
         using var service = new WaveformPeaksService(
             scheduler,
@@ -71,7 +75,7 @@ public class WaveformPeaksServiceTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
 
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         using var service = new WaveformPeaksService(
             scheduler,
             new AudioLimitsOptions(),
@@ -108,7 +112,7 @@ public class WaveformPeaksServiceTests
         var firstTokenCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
 
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         using var service = new WaveformPeaksService(
             scheduler,
             new AudioLimitsOptions(),
@@ -161,10 +165,17 @@ public class WaveformPeaksServiceTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var scheduler = new AudioJobScheduler();
+        var limits = new AudioLimitsOptions
+        {
+            MaxConcurrentPeakJobs = 1,
+            MaxQueuedPeakJobs = 0,
+            MaxConcurrentProcessingJobs = 1,
+            MaxQueuedJobs = 0
+        };
+        var scheduler = CreateScheduler(limits);
         using var service = new WaveformPeaksService(
             scheduler,
-            new AudioLimitsOptions(),
+            limits,
             async (_, buckets, _, innerCt) =>
             {
                 started.TrySetResult();
@@ -175,12 +186,17 @@ public class WaveformPeaksServiceTests
         var pending = service.GetPeaksAsync(filePath, "ws-a", 8, ct);
         await started.Task.WaitAsync(ct);
 
-        Assert.Equal(1, scheduler.GetActiveAndQueuedCount(AudioJobKind.Peaks));
-        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Processing));
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            scheduler.RunUnscopedAsync(AudioJobKind.Peaks, _ => Task.FromResult(true), ct));
+        Assert.True(await scheduler.RunAsync(
+            SoundChanger.Core.Tenancy.WorkspaceKey.CreateGuest(),
+            AudioJobKind.Processing,
+            _ => Task.FromResult(true),
+            cancellationToken: ct));
 
         release.SetResult();
         await pending;
-        Assert.Equal(0, scheduler.GetActiveAndQueuedCount(AudioJobKind.Peaks));
+        Assert.True(await scheduler.RunUnscopedAsync(AudioJobKind.Peaks, _ => Task.FromResult(true), ct));
     }
 
     [Fact]
@@ -200,7 +216,7 @@ public class WaveformPeaksServiceTests
         var twoRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
+        var scheduler = CreateScheduler(new AudioLimitsOptions
         {
             MaxConcurrentPeakJobs = 8,
             MaxQueuedPeakJobs = 16
@@ -257,7 +273,7 @@ public class WaveformPeaksServiceTests
         var allRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var scheduler = new AudioJobScheduler(new AudioLimitsOptions
+        var scheduler = CreateScheduler(new AudioLimitsOptions
         {
             MaxConcurrentPeakJobs = 4,
             MaxQueuedPeakJobs = 4
@@ -294,7 +310,7 @@ public class WaveformPeaksServiceTests
         await File.WriteAllBytesAsync(cachedPath, [1, 2, 3], ct);
 
         var limits = new AudioLimitsOptions { MaxConcurrentPeakJobs = 1, MaxQueuedPeakJobs = 0 };
-        using var scheduler = new AudioJobScheduler(limits);
+        var scheduler = CreateScheduler(limits);
         using var service = new WaveformPeaksService(
             scheduler,
             limits,
@@ -335,7 +351,7 @@ public class WaveformPeaksServiceTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var limits = new AudioLimitsOptions { MaxConcurrentPeakJobs = 1, MaxQueuedPeakJobs = 0 };
-        using var scheduler = new AudioJobScheduler(limits);
+        var scheduler = CreateScheduler(limits);
         using var service = new WaveformPeaksService(
             scheduler,
             limits,
@@ -350,7 +366,7 @@ public class WaveformPeaksServiceTests
         await started.Task.WaitAsync(ct);
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() => service.GetPeaksAsync(fileB, "ws-b", 8, ct));
-        Assert.True(ex.IsServerBusy);
+        Assert.Equal(503, ex.StatusCode);
 
         release.SetResult();
         await first;
@@ -362,7 +378,7 @@ public class WaveformPeaksServiceTests
         using var dir = new TestDirectory();
         var filePath = AudioTestFiles.WriteWave(dir.RootPath, "auto.wav", seconds: 30, sampleRate: 8000);
         var ct = TestContext.Current.CancellationToken;
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions());
 
         var firstAuto = await service.GetPeaksAsync(filePath, "ws-a", ct);
@@ -381,7 +397,7 @@ public class WaveformPeaksServiceTests
         using var dir = new TestDirectory();
         var path = AudioTestFiles.WriteWave(dir.RootPath);
         var ct = TestContext.Current.CancellationToken;
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions());
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>("bucketCount",
@@ -398,7 +414,7 @@ public class WaveformPeaksServiceTests
         var ct = TestContext.Current.CancellationToken;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions(),
             (_, _, _, innerCt) =>
             {
@@ -425,7 +441,7 @@ public class WaveformPeaksServiceTests
         await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4], ct);
 
         var calls = 0;
-        using var scheduler = new AudioJobScheduler();
+        var scheduler = CreateScheduler();
         using var service = new WaveformPeaksService(
             scheduler,
             new AudioLimitsOptions(),

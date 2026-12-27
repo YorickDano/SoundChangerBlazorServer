@@ -27,7 +27,7 @@ public sealed class WorkspaceTabTracker(
         var workspaceBucket = ("ws:" + user.WorkspaceKey, limits.MaxCircuitsPerWorkspace);
         (string, int)[] buckets = user.IsAuthenticated
             ? [workspaceBucket]
-            : [("ip:" + (user.ClientIp ?? UserWorkspaceManager.UnknownClientIpKey), limits.MaxGuestCircuitsPerIp), workspaceBucket];
+            : [("ip:" + ClientKey.For(user.ClientIp), limits.MaxGuestCircuitsPerIp), workspaceBucket];
         if (!limiter.TryAcquire(buckets, out var lease))
         {
             admission.Reject(user.IsAuthenticated

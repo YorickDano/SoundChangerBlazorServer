@@ -1,5 +1,4 @@
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Services;
 
@@ -9,20 +8,22 @@ namespace SoundChanger.Core.Services;
 /// </summary>
 public sealed class AudioLibrary
 {
-    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
-    private static readonly StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private readonly List<AudioFile> _tracks = [];
+    private readonly Dictionary<string, AudioFile> _byPath = new(PathComparer);
     private readonly Lock _sync = new();
     private readonly TimeProvider _timeProvider;
+    private readonly Action _onChanged;
     private int _nextId;
 
-    public AudioLibrary(TimeProvider? timeProvider = null)
+    public AudioLibrary(TimeProvider timeProvider, Action? onChanged = null)
     {
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
+        _onChanged = onChanged ?? (static () => { });
     }
-
-    public event Action? Changed;
 
     public bool HasTracks
     {
@@ -136,6 +137,11 @@ public sealed class AudioLibrary
         }
     }
 
+    /// <summary>
+    /// Adds <paramref name="track"/> to the library. Idempotent on duplicate normalized
+    /// <see cref="AudioFile.FullPath"/>: if a track with the same normalized path is already
+    /// present, returns the existing track without raising a change notification.
+    /// </summary>
     public AudioFile Add(AudioFile track)
     {
         ArgumentNullException.ThrowIfNull(track);
@@ -145,7 +151,7 @@ public sealed class AudioLibrary
 
         lock (_sync)
         {
-            var existing = FindByPathLocked(track.FullPath);
+            var existing = FindByPathLocked(track.FullPath, out var normalizedPath);
             if (existing is not null)
             {
                 return existing;
@@ -159,6 +165,10 @@ public sealed class AudioLibrary
                 CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
             };
             _tracks.Add(result);
+            if (normalizedPath is not null)
+            {
+                _byPath[normalizedPath] = result;
+            }
             added = true;
         }
 
@@ -217,7 +227,7 @@ public sealed class AudioLibrary
         {
             foreach (var track in importedList)
             {
-                var existing = FindByPathLocked(track.FullPath);
+                var existing = FindByPathLocked(track.FullPath, out var normalizedPath);
                 if (existing is not null)
                 {
                     if (track.Id > 0)
@@ -247,6 +257,10 @@ public sealed class AudioLibrary
                 }
 
                 _tracks.Add(created);
+                if (normalizedPath is not null)
+                {
+                    _byPath[normalizedPath] = created;
+                }
                 added.Add(created);
             }
         }
@@ -277,7 +291,12 @@ public sealed class AudioLibrary
                     && importedIds.TryGetValue(oldParentId, out var parentId)
                     && _tracks.Any(t => t.Id == parentId))
                 {
-                    _tracks[i] = track with { ParentId = parentId };
+                    var updated = track with { ParentId = parentId };
+                    _tracks[i] = updated;
+                    if (!string.IsNullOrWhiteSpace(updated.FullPath))
+                    {
+                        _byPath[Path.GetFullPath(updated.FullPath)] = updated;
+                    }
                     pending.Remove(track.Id);
                     changed = true;
                 }
@@ -328,29 +347,7 @@ public sealed class AudioLibrary
                 throw UserFacingException.TrackInUse();
             }
 
-            _tracks.Remove(target);
-            foreach (var child in children)
-            {
-                _tracks.Remove(child);
-            }
-
-            pathsToDelete = new List<string>(1 + children.Count);
-            if (!string.IsNullOrWhiteSpace(target.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(target.FullPath)))
-            {
-                pathsToDelete.Add(target.FullPath);
-                if (target.RetainedSourcePath is { } retained)
-                {
-                    pathsToDelete.Add(retained);
-                }
-            }
-
-            foreach (var child in children)
-            {
-                if (!string.IsNullOrWhiteSpace(child.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(child.FullPath)))
-                {
-                    pathsToDelete.Add(child.FullPath);
-                }
-            }
+            pathsToDelete = CollectRemovablePathsLocked(target, children, includeTargetPlaybackPath: true);
         }
 
         beforeNotify?.Invoke(pathsToDelete);
@@ -365,7 +362,7 @@ public sealed class AudioLibrary
     /// </summary>
     public bool RemoveStale(int id, Action<IReadOnlyList<string>>? beforeNotify = null)
     {
-        var childPaths = new List<string>();
+        List<string> childPaths;
         var removed = false;
 
         lock (_sync)
@@ -380,21 +377,7 @@ public sealed class AudioLibrary
                 .Where(x => x.Kind == AudioFileKind.Converted && x.ParentId == target.Id)
                 .ToList();
 
-            _tracks.Remove(target);
-            if (target.RetainedSourcePath is { } retained)
-            {
-                childPaths.Add(retained);
-            }
-
-            foreach (var child in children)
-            {
-                _tracks.Remove(child);
-                if (!string.IsNullOrWhiteSpace(child.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(child.FullPath)))
-                {
-                    childPaths.Add(child.FullPath);
-                }
-            }
-
+            childPaths = CollectRemovablePathsLocked(target, children, includeTargetPlaybackPath: false);
             removed = true;
         }
 
@@ -407,24 +390,73 @@ public sealed class AudioLibrary
         return true;
     }
 
-    private AudioFile? FindByPathLocked(string fullPath)
+    private List<string> CollectRemovablePathsLocked(
+        AudioFile target,
+        List<AudioFile> children,
+        bool includeTargetPlaybackPath)
+    {
+        RemoveTrackLocked(target);
+        foreach (var child in children)
+        {
+            RemoveTrackLocked(child);
+        }
+
+        var pathsToDelete = new List<string>(1 + children.Count);
+        if (!string.IsNullOrWhiteSpace(target.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(target.FullPath)))
+        {
+            if (includeTargetPlaybackPath)
+            {
+                pathsToDelete.Add(target.FullPath);
+            }
+
+            if (target.RetainedSourcePath is { } retained)
+            {
+                pathsToDelete.Add(retained);
+            }
+        }
+        else if (!includeTargetPlaybackPath && target.RetainedSourcePath is { } retained)
+        {
+            pathsToDelete.Add(retained);
+        }
+
+        foreach (var child in children)
+        {
+            if (!string.IsNullOrWhiteSpace(child.FullPath) && !IsPathReferencedLocked(Path.GetFullPath(child.FullPath)))
+            {
+                pathsToDelete.Add(child.FullPath);
+            }
+        }
+
+        return pathsToDelete;
+    }
+
+    private void RemoveTrackLocked(AudioFile track)
+    {
+        _tracks.Remove(track);
+        if (!string.IsNullOrWhiteSpace(track.FullPath))
+        {
+            var normalized = Path.GetFullPath(track.FullPath);
+            if (_byPath.TryGetValue(normalized, out var mapped) && mapped.Id == track.Id)
+            {
+                _byPath.Remove(normalized);
+            }
+        }
+    }
+
+    private AudioFile? FindByPathLocked(string fullPath, out string? normalizedPath)
     {
         if (string.IsNullOrWhiteSpace(fullPath))
         {
+            normalizedPath = null;
             return null;
         }
 
-        var normalized = Path.GetFullPath(fullPath);
-        return _tracks.FirstOrDefault(f =>
-            !string.IsNullOrWhiteSpace(f.FullPath)
-            && string.Equals(Path.GetFullPath(f.FullPath), normalized, PathComparison));
+        normalizedPath = Path.GetFullPath(fullPath);
+        return _byPath.TryGetValue(normalizedPath, out var existing) ? existing : null;
     }
 
     private bool IsPathReferencedLocked(string normalizedFullPath) =>
-        _tracks.Any(f =>
-            !string.IsNullOrWhiteSpace(f.FullPath)
-            && string.Equals(Path.GetFullPath(f.FullPath), normalizedFullPath, PathComparison));
+        _byPath.ContainsKey(normalizedFullPath);
 
-    private void RaiseChanged() =>
-        SafeEvents.Raise(Changed, "AudioLibrary.Changed");
+    private void RaiseChanged() => _onChanged();
 }

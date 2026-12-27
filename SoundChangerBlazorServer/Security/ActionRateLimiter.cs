@@ -13,7 +13,7 @@ namespace SoundChangerBlazorServer.Security;
 /// </summary>
 public sealed class ActionRateLimiter : IDisposable
 {
-    public const string UnknownIpCallerKey = "ip:unknown";
+    public const string UnknownIpCallerKey = "ip:" + ClientKey.Unknown;
 
     private readonly PartitionedRateLimiter<CallerPartitionKey>? _callerLimiter;
     private readonly PartitionedRateLimiter<RateLimitedAction>? _globalLimiter;
@@ -29,9 +29,13 @@ public sealed class ActionRateLimiter : IDisposable
         }
 
         _callerLimiter = PartitionedRateLimiter.Create<CallerPartitionKey, CallerPartitionKey>(
-            key => RateLimitPartition.GetTokenBucketLimiter(
-                key,
-                k => CreateBucketOptions(ResolveCallerRule(value, k))));
+            key =>
+            {
+                var rule = ResolveCallerRule(value, key);
+                return rule is null
+                    ? RateLimitPartition.GetNoLimiter(key)
+                    : RateLimitPartition.GetTokenBucketLimiter(key, _ => CreateBucketOptions(rule));
+            });
 
         _globalLimiter = CreateGlobalLimiter(value, 100);
         _guestGlobalLimiter = CreateGlobalLimiter(value, value.GuestGlobalSharePercent);
@@ -94,9 +98,7 @@ public sealed class ActionRateLimiter : IDisposable
 
         // Collapse missing client IPs into one shared bucket so callers on Unix sockets
         // or misconfigured proxies cannot bypass limits by dropping their guest cookie.
-        return !string.IsNullOrWhiteSpace(caller.ClientIp)
-            ? "ip:" + caller.ClientIp
-            : UnknownIpCallerKey;
+        return "ip:" + ClientKey.For(caller.ClientIp);
     }
 
     public void Dispose()
@@ -123,15 +125,13 @@ public sealed class ActionRateLimiter : IDisposable
             RateLimitedAction.Search => options.GlobalSearch,
             RateLimitedAction.Download => options.GlobalDownload,
             RateLimitedAction.Upload => options.GlobalUpload,
-            RateLimitedAction.Process => options.GlobalProcess,
             _ => null
         };
 
-    private static TokenBucketRateLimiterOptions CreateBucketOptions(RateLimitRule? rule)
+    private static TokenBucketRateLimiterOptions CreateBucketOptions(RateLimitRule rule)
     {
-        var effectiveRule = rule ?? new RateLimitRule { PermitLimit = 1, WindowSeconds = 60 };
-        var window = TimeSpan.FromSeconds(Math.Max(1, effectiveRule.WindowSeconds));
-        var tokenLimit = Math.Max(1, effectiveRule.PermitLimit);
+        var window = TimeSpan.FromSeconds(rule.WindowSeconds);
+        var tokenLimit = rule.PermitLimit;
 
         // Spread replenishment smoothly across the window (1 token per Window/PermitLimit,
         // floored at 50 ms for high-rate rules) so callers cannot double-burst at window boundaries.

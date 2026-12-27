@@ -56,6 +56,17 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
     public FakeYoutubeDownloader WithDownloadResult(YoutubeVideo video, string filePath)
     {
         DownloadResult = (video, filePath);
+        OnDownload = (_, outputDirectory, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return Task.FromResult((video, filePath));
+            }
+
+            var stagedPath = Path.Combine(outputDirectory, Path.GetFileName(filePath));
+            File.Copy(filePath, stagedPath, overwrite: true);
+            return Task.FromResult((video, stagedPath));
+        };
         return this;
     }
 

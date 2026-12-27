@@ -354,6 +354,7 @@ public class WorkspaceStorageTests
             new AudioLimitsOptions(),
             TestClock.Create(),
             static () => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            onChanged: null,
             ensureGlobalCapacity: null,
             getAvailableFreeSpace: static _ => 4096);
 

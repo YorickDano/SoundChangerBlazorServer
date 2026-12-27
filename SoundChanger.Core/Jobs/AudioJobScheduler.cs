@@ -1,6 +1,7 @@
+using System.Threading.RateLimiting;
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
-using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Jobs;
 
@@ -30,19 +31,22 @@ public enum AudioJobState
 /// Processing concurrently), so one user cannot occupy every slot. A separate
 /// unscoped Peaks lane keeps Cutter waveform extraction off the Processing lane.
 /// </summary>
-public sealed class AudioJobScheduler : IDisposable
+public sealed class AudioJobScheduler
 {
     private readonly Lane _processing;
     private readonly Lane _download;
     private readonly Lane _peaks;
+    private readonly ILogger<AudioJobScheduler> _logger;
     private readonly Lock _slotLock = new();
     private readonly HashSet<WorkspaceJobSlot> _busySlots = [];
     private readonly Dictionary<(string Client, AudioJobKind Kind), int> _clientJobs = [];
     private readonly int _maxClientJobs;
 
-    public AudioJobScheduler(AudioLimitsOptions? limits = null)
+    public AudioJobScheduler(AudioLimitsOptions limits, ILogger<AudioJobScheduler> logger)
     {
-        limits ??= new AudioLimitsOptions();
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(logger);
+        _logger = logger;
         _maxClientJobs = limits.MaxLaneJobsPerGuestIp;
         var maxQueued = Math.Max(0, limits.MaxQueuedJobs);
         _processing = new Lane(limits.EffectiveMaxConcurrentProcessingJobs, maxQueued);
@@ -50,17 +54,8 @@ public sealed class AudioJobScheduler : IDisposable
         _peaks = new Lane(limits.EffectiveMaxConcurrentPeakJobs, Math.Max(0, limits.MaxQueuedPeakJobs));
     }
 
-    internal int GetActiveAndQueuedCount(AudioJobKind kind)
-    {
-        var lane = GetLane(kind);
-        return Volatile.Read(ref lane.ActiveAndQueued);
-    }
-
-    public int GetQueuedCount(AudioJobKind kind)
-    {
-        var lane = GetLane(kind);
-        return Math.Max(0, Volatile.Read(ref lane.ActiveAndQueued) - lane.MaxConcurrent);
-    }
+    public int GetQueuedCount(AudioJobKind kind) =>
+        (int)(GetLane(kind).Limiter.GetStatistics()?.CurrentQueuedCount ?? 0);
 
     public async Task<T> RunAsync<T>(
         string workspaceKey,
@@ -135,64 +130,34 @@ public sealed class AudioJobScheduler : IDisposable
         CancellationToken cancellationToken)
     {
         var lane = GetLane(kind);
-        var capacityReserved = false;
         var stateReported = false;
 
         try
         {
-            if (!TryReserveCapacity(lane))
-            {
-                throw UserFacingException.ServerBusy();
-            }
-
-            capacityReserved = true;
-
-            var wait = lane.Slots.WaitAsync(cancellationToken);
-            if (!wait.IsCompleted)
+            var acquire = lane.Limiter.AcquireAsync(1, cancellationToken);
+            if (!acquire.IsCompleted)
             {
                 stateReported = true;
                 NotifyStateChanged(onStateChanged, AudioJobState.Queued);
             }
 
-            await wait.ConfigureAwait(false);
+            using var lease = await acquire.ConfigureAwait(false);
+            if (!lease.IsAcquired)
+            {
+                throw UserFacingException.ServerBusy();
+            }
 
-            try
-            {
-                stateReported = true;
-                NotifyStateChanged(onStateChanged, AudioJobState.Running);
-                return await job(cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                try
-                {
-                    lane.Slots.Release();
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Scheduler was disposed while an in-flight job was unwinding.
-                }
-            }
+            stateReported = true;
+            NotifyStateChanged(onStateChanged, AudioJobState.Running);
+            return await job(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            if (capacityReserved)
-            {
-                Interlocked.Decrement(ref lane.ActiveAndQueued);
-            }
-
             if (stateReported)
             {
                 NotifyStateChanged(onStateChanged, AudioJobState.Idle);
             }
         }
-    }
-
-    public void Dispose()
-    {
-        _processing.Slots.Dispose();
-        _download.Slots.Dispose();
-        _peaks.Slots.Dispose();
     }
 
     private Lane GetLane(AudioJobKind kind) => kind switch
@@ -203,33 +168,38 @@ public sealed class AudioJobScheduler : IDisposable
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 
-    private static bool TryReserveCapacity(Lane lane)
+    private void NotifyStateChanged(Action<AudioJobState>? onStateChanged, AudioJobState state)
     {
-        while (true)
+        if (onStateChanged is null)
         {
-            var current = Volatile.Read(ref lane.ActiveAndQueued);
-            if (current >= lane.Capacity)
-            {
-                return false;
-            }
+            return;
+        }
 
-            if (Interlocked.CompareExchange(ref lane.ActiveAndQueued, current + 1, current) == current)
+        foreach (var handler in onStateChanged.GetInvocationList())
+        {
+            try
             {
-                return true;
+                ((Action<AudioJobState>)handler)(state);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    "AudioJobScheduler.StateChanged({State}) subscriber threw: {ExceptionType}",
+                    state,
+                    ex.GetType().Name);
             }
         }
     }
 
-    private static void NotifyStateChanged(Action<AudioJobState>? onStateChanged, AudioJobState state) =>
-        SafeEvents.Raise(onStateChanged, state, $"AudioJobScheduler.StateChanged({state})");
-
     private readonly record struct WorkspaceJobSlot(string WorkspaceKey, AudioJobKind Kind);
 
-    private sealed class Lane(int maxConcurrent, int maxQueued)
+    private sealed class Lane(int permits, int queue)
     {
-        public readonly SemaphoreSlim Slots = new(maxConcurrent, maxConcurrent);
-        public readonly int MaxConcurrent = maxConcurrent;
-        public readonly int Capacity = (int)Math.Min(int.MaxValue, (long)maxConcurrent + maxQueued);
-        public int ActiveAndQueued;
+        public ConcurrencyLimiter Limiter { get; } = new(new ConcurrencyLimiterOptions
+        {
+            PermitLimit = Math.Max(1, permits),
+            QueueLimit = Math.Max(0, queue),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+        });
     }
 }

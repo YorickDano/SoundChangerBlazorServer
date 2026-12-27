@@ -68,6 +68,10 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+        if (!Directory.Exists(outputDirectory))
+        {
+            throw new ArgumentException("Output directory must exist.", nameof(outputDirectory));
+        }
 
         progress?.Report(new AudioJobProgress(null, null, AudioJobStages.FetchingMetadata));
 
@@ -77,55 +81,35 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             .ConfigureAwait(false);
         YoutubeDownloadPolicy.EnsureDownloadAllowed(duration, liveBroadcastContent, _limits);
 
-        Directory.CreateDirectory(outputDirectory);
-        var callerProvidedStaging = IsStagingDirectory(outputDirectory);
-        var workDir = callerProvidedStaging
-            ? outputDirectory
-            : Path.Combine(outputDirectory, ".dl", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workDir);
-
-        try
-        {
-            progress?.Report(new AudioJobProgress(0, null, AudioJobStages.Downloading));
-            Action<string>? onProgressLine = progress is null
-                ? null
-                : line =>
+        progress?.Report(new AudioJobProgress(0, null, AudioJobStages.Downloading));
+        Action<string>? onProgressLine = progress is null
+            ? null
+            : line =>
+            {
+                if (YtDlpProgressParser.TryParse(line, out var parsed))
                 {
-                    if (YtDlpProgressParser.TryParse(line, out var parsed))
-                    {
-                        progress.Report(parsed);
-                    }
-                };
+                    progress.Report(parsed);
+                }
+            };
 
-            var result = await _ytDlp.RunAsync(
-                YoutubeDownloadPolicy.BuildDownloadArguments(_limits, videoId, _ffmpegPath),
-                workDir,
-                cancellationToken,
-                onProgressLine).ConfigureAwait(false);
+        var result = await _ytDlp.RunAsync(
+            YoutubeDownloadPolicy.BuildDownloadArguments(_limits, videoId, _ffmpegPath),
+            outputDirectory,
+            cancellationToken,
+            onProgressLine).ConfigureAwait(false);
 
-            var downloadedPath = TryGetPrintedFilePath(result.StandardOutput, workDir);
-            if (result.ExitCode != 0 || downloadedPath is null)
-            {
-                _logger.LogWarning(
-                    "yt-dlp failed to download YouTube video '{VideoId}' (exit {ExitCode}, stderr: {ErrorSummary})",
-                    videoId,
-                    result.ExitCode,
-                    result.ErrorSummary);
-                throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
-            }
-
-            var finalPath = callerProvidedStaging
-                ? downloadedPath
-                : MoveToOutputDirectory(downloadedPath, outputDirectory);
-            return (video, finalPath);
-        }
-        finally
+        var downloadedPath = TryGetPrintedFilePath(result.StandardOutput, outputDirectory);
+        if (result.ExitCode != 0 || downloadedPath is null)
         {
-            if (!callerProvidedStaging)
-            {
-                StorageFileHelper.TryDeleteDirectory(workDir);
-            }
+            _logger.LogWarning(
+                "yt-dlp failed to download YouTube video '{VideoId}' (exit {ExitCode}, stderr: {ErrorSummary})",
+                videoId,
+                result.ExitCode,
+                result.ErrorSummary);
+            throw new UserFacingException("Could not download this track. It may be unavailable or blocked by YouTube.");
         }
+
+        return (video, downloadedPath);
     }
 
     public async Task<YoutubeVideo?> GetVideoAsync(
@@ -463,32 +447,4 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         string? Uploader);
 
     internal sealed record YtDlpThumbnailJson(string? Url);
-
-    private static string MoveToOutputDirectory(string sourcePath, string outputDirectory)
-    {
-        var baseName = Path.GetFileNameWithoutExtension(sourcePath);
-        var extension = Path.GetExtension(sourcePath);
-        if (string.IsNullOrWhiteSpace(baseName))
-        {
-            baseName = "download";
-        }
-
-        var candidate = Path.Combine(outputDirectory, baseName + extension);
-        var suffix = 1;
-        while (File.Exists(candidate))
-        {
-            candidate = Path.Combine(outputDirectory, $"{baseName}_{++suffix}{extension}");
-        }
-
-        File.Move(sourcePath, candidate);
-        return candidate;
-    }
-
-    private static bool IsStagingDirectory(string directory)
-    {
-        var trimmed = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var parent = Path.GetDirectoryName(trimmed);
-        return !string.IsNullOrEmpty(parent)
-            && string.Equals(Path.GetFileName(parent), ".dl", StringComparison.OrdinalIgnoreCase);
-    }
 }

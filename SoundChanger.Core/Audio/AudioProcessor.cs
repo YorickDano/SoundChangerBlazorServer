@@ -1,5 +1,6 @@
 using FFMpegCore;
 using FFMpegCore.Exceptions;
+using Microsoft.Extensions.Logging;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SoundChanger.Core.Jobs;
@@ -117,6 +118,7 @@ public static class AudioProcessor
                     expectedDuration,
                     processingOptions.Progress,
                     stage: AudioJobStages.ConvertingToMp3,
+                    processingOptions.Logger,
                     cancellationToken)
                 .ConfigureAwait(false);
 
@@ -237,6 +239,7 @@ public static class AudioProcessor
                         expectedDuration,
                         options.Progress,
                         AudioJobStages.EncodingMp3,
+                        options.Logger,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -330,9 +333,10 @@ public static class AudioProcessor
         TimeSpan? expectedDuration,
         IProgress<AudioJobProgress>? progress,
         string stage,
+        ILogger? logger,
         CancellationToken ct)
     {
-        using var coverFile = Mp3CoverFile.TryCreate(cover);
+        using var coverFile = Mp3CoverFile.TryCreate(cover, logger);
         if (coverFile is not null)
         {
             input = input.AddFileInput(coverFile.Path, verifyExists: true, o =>

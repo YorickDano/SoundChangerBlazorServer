@@ -55,7 +55,7 @@
                         <h2 class="section-title">@currentFile.Title</h2>
                         <div class="cutter-meta-pills">
                             <span class="badge">@Format.Duration(currentFile.Duration)</span>
-                            <span class="badge">@currentFile.Extension.TrimStart('.').ToUpperInvariant()</span>
+                            <span class="badge">@currentFile.FormatLabel</span>
                             @if (currentFile.SizeBytes > 0)
                             {
                                 <span class="badge">@Format.Size(currentFile.SizeBytes)</span>
@@ -409,7 +409,7 @@
                                         {
                                             <span class="badge">@Format.Duration(cut.Duration)</span>
                                         }
-                                        <span class="badge">@cut.Extension.TrimStart('.').ToUpperInvariant()</span>
+                                        <span class="badge">@cut.FormatLabel</span>
                                         @if (cut.SizeBytes > 0)
                                         {
                                             <span class="badge">@Format.Size(cut.SizeBytes)</span>

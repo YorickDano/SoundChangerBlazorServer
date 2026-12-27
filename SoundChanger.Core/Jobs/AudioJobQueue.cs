@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
@@ -20,6 +21,7 @@ public sealed class AudioJobQueue : IDisposable
 
     private readonly AudioLimitsOptions _limits;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<AudioJobQueue> _logger;
     private readonly Func<Exception, AudioJobOperation, string> _formatUnexpectedError;
     private readonly int _maxGlobalPending;
     private readonly Channel<LaneDispatch> _channel;
@@ -30,12 +32,18 @@ public sealed class AudioJobQueue : IDisposable
     private int _disposed;
 
     public AudioJobQueue(
-        AudioLimitsOptions? limits = null,
-        TimeProvider? timeProvider = null,
+        AudioLimitsOptions limits,
+        TimeProvider timeProvider,
+        ILogger<AudioJobQueue> logger,
         Func<Exception, AudioJobOperation, string>? formatUnexpectedError = null)
     {
-        _limits = limits ?? new AudioLimitsOptions();
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _limits = limits;
+        _timeProvider = timeProvider;
+        _logger = logger;
         _formatUnexpectedError = formatUnexpectedError ?? DefaultFormatUnexpectedError;
         _maxGlobalPending = Math.Max(64, Math.Min(10_000, Math.Max(1, _limits.MaxQueuedJobs) * 4));
         _channel = Channel.CreateBounded<LaneDispatch>(new BoundedChannelOptions(_maxGlobalPending)
@@ -71,15 +79,9 @@ public sealed class AudioJobQueue : IDisposable
             summary: AudioJobSummaryFormatter.ForYoutubeDownload(videoId),
             sourceVideoId: videoId,
             sourceTrackId: null,
-            execute: async (progress, ct) =>
-            {
-                var loaded = await concrete.AudioServiceInternal
-                    .LoadYoutubeVideoForQueuedJobAsync(videoId, progress, ct)
-                    .ConfigureAwait(false);
-
-                return loaded ?? throw new UserFacingException(
-                    "Could not download this track. It may be unavailable or blocked by YouTube.");
-            });
+            execute: async (progress, ct) => await concrete.AudioService
+                .LoadYoutubeVideoForQueuedJobAsync(videoId, progress, ct)
+                .ConfigureAwait(false));
     }
 
     public AudioJobHandle EnqueueApplyEffects(
@@ -113,7 +115,7 @@ public sealed class AudioJobQueue : IDisposable
                     throw UserFacingException.SourceTrackDeleted();
                 }
 
-                return await concrete.AudioServiceInternal
+                return await concrete.AudioService
                     .ApplyEffectsForQueuedJobAsync(sourceId, snapshot, progress, ct)
                     .ConfigureAwait(false);
             });
@@ -150,7 +152,7 @@ public sealed class AudioJobQueue : IDisposable
                     throw UserFacingException.SourceTrackDeleted();
                 }
 
-                return await concrete.AudioServiceInternal
+                return await concrete.AudioService
                     .CutForQueuedJobAsync(sourceId, snapshot, progress, ct)
                     .ConfigureAwait(false);
             });
@@ -184,7 +186,7 @@ public sealed class AudioJobQueue : IDisposable
                     throw UserFacingException.SourceTrackDeleted();
                 }
 
-                return await concrete.AudioServiceInternal
+                return await concrete.AudioService
                     .ConvertToMp3ForQueuedJobAsync(sourceId, progress, ct)
                     .ConfigureAwait(false);
             });
@@ -333,8 +335,10 @@ public sealed class AudioJobQueue : IDisposable
         catch (Exception ex)
         {
             store.ResetPumpScheduled(dispatch.Lane);
-            CoreDiagnostics.Warn(
-                $"AudioJobQueue lane pump ({dispatch.Lane}) failed unexpectedly: {ex.GetType().Name}");
+            _logger.LogWarning(
+                "AudioJobQueue lane pump ({Lane}) failed unexpectedly: {ExceptionType}",
+                dispatch.Lane,
+                ex.GetType().Name);
         }
         finally
         {

@@ -39,6 +39,8 @@ public sealed record AudioFile
 
     public bool IsMp3 => string.Equals(Extension, ".mp3", StringComparison.OrdinalIgnoreCase);
 
+    public string FormatLabel => Extension.TrimStart('.').ToUpperInvariant();
+
     public string FileName => FileNameWithoutExtension + Extension;
 
     public string FullPath => Path.Combine(DirectoryPath, FileName);

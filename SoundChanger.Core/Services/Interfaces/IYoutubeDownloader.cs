@@ -5,6 +5,10 @@ namespace SoundChanger.Core.Services.Interfaces;
 
 public interface IYoutubeDownloader
 {
+    /// <summary>
+    /// Downloads audio for <paramref name="videoId"/> strictly inside the existing
+    /// <paramref name="outputDirectory"/>; caller owns the directory.
+    /// </summary>
     Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,

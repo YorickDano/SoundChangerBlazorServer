@@ -1,7 +1,7 @@
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
-using SoundChanger.Core.Services.Interfaces;
+using SoundChanger.Core.Services;
 
 namespace SoundChanger.Core.Tenancy;
 
@@ -9,7 +9,7 @@ public interface IUserWorkspace
 {
     string RootPath { get; }
 
-    IAudioService AudioService { get; }
+    AudioService AudioService { get; }
 
     AudioLimitsOptions Limits { get; }
 
@@ -40,14 +40,11 @@ public interface IUserWorkspace
     /// <summary>Latest guest-to-user adoption notice for UI display, or null when none is active.</summary>
     GuestAdoptionResult? AdoptionNotice { get; }
 
-    /// <summary>Raised (on any thread) when <see cref="JobState"/> changes.</summary>
-    event Action? JobStateChanged;
-
-    /// <summary>Raised (on any thread) when the workspace's background job list or progress changes.</summary>
-    event Action? JobsChanged;
-
-    /// <summary>Raised (on any thread) when files in this workspace change on disk.</summary>
-    event Action? StorageChanged;
+    /// <summary>
+    /// Raised (on any thread) when workspace state changes (job state, background jobs,
+    /// storage usage, library tracks, or adoption notice).
+    /// </summary>
+    event Action? Changed;
 
     /// <summary>
     /// Raised (on any thread) when a guest workspace is adopted into a signed-in user
@@ -119,16 +116,18 @@ public interface IUserWorkspace
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Unified write pipeline: reserves a unique output path, fails fast on quota,
-    /// reserves bytes inside the scheduler slot, verifies quota after writing, deletes partial
-    /// outputs on failure, and registers the completed track in the workspace library using
-    /// <see cref="CancellationToken.None"/>. Callers must reserve any source input paths before
-    /// probing and across this call.
+    /// Opens an isolated staging directory under <c>.dl/&lt;guid&gt;</c> backed by a
+    /// byte and path reservation.
     /// </summary>
-    Task<AudioFile> RenderNewFileAsync(
-        AudioFile target,
-        long estimatedBytes,
-        AudioJobKind kind,
-        Func<string, CancellationToken, Task<AudioMediaInfo?>> render,
+    StagingArea OpenStaging(long reserveBytes);
+
+    /// <summary>
+    /// Unified write pipeline: pins inputs, checks quota, runs the producer inside an isolated
+    /// staging directory (and optional scheduler lane), validates staging containment, verifies
+    /// quota after releasing upfront estimates, probes metadata with <see cref="CancellationToken.None"/>,
+    /// moves the output into the workspace root, and registers it before releasing reservations.
+    /// </summary>
+    Task<AudioFile> WriteNewFileAsync(
+        WriteRequest request,
         CancellationToken cancellationToken = default);
 }

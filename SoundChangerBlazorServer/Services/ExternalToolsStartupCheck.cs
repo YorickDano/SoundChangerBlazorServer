@@ -18,31 +18,6 @@ public static class ExternalToolsStartupCheck
 
     internal static readonly TimeSpan DefaultProbeTimeout = TimeSpan.FromSeconds(5);
 
-    public static void StartBackgroundCheck(
-        ExternalToolsOptions options,
-        ILogger logger,
-        CancellationToken stoppingToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(logger);
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await CheckAsync(options, logger, DefaultProbeTimeout, ProbeExecutableAsync, stoppingToken)
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-            }
-            catch (Exception ex)
-            {
-                logger.LogDebug(ex, "External tools startup probe failed unexpectedly.");
-            }
-        }, CancellationToken.None);
-    }
-
     internal static async Task<IReadOnlyList<string>> CheckAsync(
         ExternalToolsOptions options,
         ILogger? logger = null,

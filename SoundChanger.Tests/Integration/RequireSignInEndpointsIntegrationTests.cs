@@ -151,4 +151,17 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         Assert.Equal(HttpStatusCode.Redirect, replayResponse.StatusCode);
         Assert.Contains("accounts.google.com", replayResponse.Headers.Location?.ToString() ?? string.Empty);
     }
+
+    [Fact]
+    public async Task RequireSignIn_Challenge_DoesNotSetGuestCookie()
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        using var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
+
+        Assert.True(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized);
+        var setCookies = response.Headers.TryGetValues("Set-Cookie", out var values)
+            ? string.Join("; ", values)
+            : string.Empty;
+        Assert.DoesNotContain("sc_ws", setCookies, StringComparison.OrdinalIgnoreCase);
+    }
 }

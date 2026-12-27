@@ -157,9 +157,7 @@ public static class WaveformPeaksExtractor
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested
                     && ex is InvalidDataException or FormatException or InvalidOperationException or EndOfStreamException)
                 {
-                    CoreDiagnostics.Warn(
-                        $"WaveformPeaksExtractor failed to read direct audio ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.GetType().Name}.");
-                    throw UserFacingException.UnreadableAudio();
+                    throw UserFacingException.UnreadableAudio(ex);
                 }
             }
         }
@@ -186,9 +184,7 @@ public static class WaveformPeaksExtractor
         }
         catch (InvalidOperationException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            CoreDiagnostics.Warn(
-                $"WaveformPeaksExtractor failed to decode compressed audio ({LogRedaction.Summarize(Path.GetFileName(path))}): {ex.GetType().Name}.");
-            throw UserFacingException.UnreadableAudio();
+            throw UserFacingException.UnreadableAudio(ex);
         }
     }
 

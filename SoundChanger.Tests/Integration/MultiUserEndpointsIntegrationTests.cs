@@ -32,8 +32,46 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Assert.Contains("ok", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"ok\"", body, StringComparison.OrdinalIgnoreCase);
         Assert.False(response.Headers.Contains("Set-Cookie"));
+    }
+
+    [Fact]
+    public async Task HealthEndpoint_DegradedExternalTools_ReturnsHttp200DegradedWithoutToolNames()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var toolsAvailable = false;
+        using var factory = new SoundChangerWebAppFactory(o =>
+        {
+            o.ConfigureTestServices = services =>
+            {
+                services.Replace(ServiceDescriptor.Singleton(sp =>
+                {
+                    var s = new ExternalToolsStatus(
+                        sp.GetRequiredService<SoundChanger.Infrastructure.Options.ExternalToolsOptions>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        (_, _, _, _) => Task.FromResult(toolsAvailable),
+                        sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ExternalToolsStatus>>());
+                    s.SetMissingTools(["ffmpeg", "yt-dlp"]);
+                    return s;
+                }));
+            };
+        });
+
+        using var client = factory.CreateNoRedirectClient(handleCookies: false);
+        using var response = await client.GetAsync("/health", ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        Assert.Contains("\"degraded\"", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ffmpeg", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("yt-dlp", body, StringComparison.OrdinalIgnoreCase);
+
+        toolsAvailable = true;
+        factory.Services.GetRequiredService<ExternalToolsStatus>().SetMissingTools([]);
+        using var recovered = await client.GetAsync("/health", ct);
+        Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+        Assert.Contains("\"ok\"", await recovered.Content.ReadAsStringAsync(ct), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -756,7 +794,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
             Assert.Equal(HttpStatusCode.LengthRequired, chunkedResp.StatusCode);
         }
 
-        // First valid-length request spends the single upload permit and fails validation (400).
+        // First valid-length request spends the single upload permit and fails validation (422).
         using (var badContent = new ByteArrayContent("not-valid-audio"u8.ToArray()))
         {
             badContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
@@ -765,7 +803,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
             badReq.Headers.Add("X-File-Name", "garbage.mp3");
 
             using var badResp = await client.SendAsync(badReq, ct);
-            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, badResp.StatusCode);
         }
 
         // Second valid-length request is now rate-limited (429 with Retry-After).

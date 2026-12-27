@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Audio;
@@ -737,7 +738,7 @@ public class UserWorkspaceManagerTests
         using (var handle = File.OpenHandle(retained, FileMode.Open, FileAccess.ReadWrite,
             FileShare.ReadWrite | FileShare.Delete))
         {
-            UserWorkspaceManager.MovePlaybackPair(playback, destination, retained);
+            SoundChanger.Core.Utils.StorageFileHelper.MovePlaybackPair(playback, destination, retained);
 
             // Writes through a handle opened before the move must reach the destination.
             RandomAccess.Write(handle, "N"u8, 0);
@@ -1054,5 +1055,33 @@ public class UserWorkspaceManagerTests
 
         clock.Advance(TimeSpan.FromDays(23));
         Assert.False(workspaces.Instance.IsGuestKeyRevoked(guestKey));
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspace_LockedFile_LogsWarningToInjectedLogger()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var loggerFactory = new CapturingLoggerFactory();
+        using var workspaces = new TestWorkspaceManager(loggerFactory: loggerFactory);
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var track = workspaces.AddTextFile(guest, "locked.mp3", "audio");
+
+        // Hold an exclusive lock on the guest file so moving it to the user workspace fails and logs a warning.
+        using (new FileStream(track.FullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(
+                guestKey,
+                WorkspaceKey.ForUser("google:logger-check"),
+                ct);
+
+            Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        }
+
+        Assert.Contains(
+            loggerFactory.Entries,
+            e => e.Level == LogLevel.Warning
+                 && e.Category.Contains(nameof(UserWorkspaceManager), StringComparison.Ordinal)
+                 && !e.Message.Contains(guestKey, StringComparison.Ordinal)
+                 && !e.Message.Contains("locked.mp3", StringComparison.Ordinal));
     }
 }

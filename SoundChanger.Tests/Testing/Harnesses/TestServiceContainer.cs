@@ -147,7 +147,8 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<AudioJobScheduler>();
         _services.AddSingleton(sp => new AudioJobQueue(
             sp.GetRequiredService<AudioLimitsOptions>(),
-            sp.GetRequiredService<TimeProvider>()));
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<AudioJobQueue>>()));
 
         _services.AddSingleton<ActionRateLimiter>();
 
@@ -164,7 +165,6 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         _services.AddSingleton<IJSRuntime>(JsRuntime);
 
         _services.AddSingleton<GoogleAccessTokenProvider>();
-        _services.AddSingleton<AudioUploadService>();
         _services.AddSingleton<WaveformPeaksService>();
         _services.AddSingleton<YoutubeConnectionService>();
 

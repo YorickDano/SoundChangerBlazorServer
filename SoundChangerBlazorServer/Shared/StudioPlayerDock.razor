@@ -45,13 +45,13 @@
     <div class="player-actions">
         @if (ShowStudioLink)
         {
-            <a class="btn btn-ghost btn-sm" href="@($"/?trackId={AudioFile.Id}")">
+            <a class="btn btn-ghost btn-sm" href="@Routes.StudioTrack(AudioFile.Id)">
                 Studio
             </a>
         }
         @if (ShowCutLink)
         {
-            <a class="btn btn-ghost btn-sm" href="@($"/cutter?trackId={AudioFile.Id}")">
+            <a class="btn btn-ghost btn-sm" href="@Routes.CutterTrack(AudioFile.Id)">
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                     <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.7" />
                     <circle cx="17" cy="17" r="2.5" stroke="currentColor" stroke-width="1.7" />

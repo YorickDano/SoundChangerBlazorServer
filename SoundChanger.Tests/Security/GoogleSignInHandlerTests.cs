@@ -37,7 +37,7 @@ public class GoogleSignInHandlerTests
             new Claim(ClaimTypes.Name, "Alice")
         ], "Google");
         var properties = new AuthenticationProperties();
-        properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = guestKey;
+        properties.Items[GoogleAuthEvents.GuestWorkspaceItemKey] = guestKey;
 
         var context = harness.CreateTicketContext(
             httpContext,
@@ -45,7 +45,7 @@ public class GoogleSignInHandlerTests
             """{"sub":"123456","email_verified":true,"picture":"https://img.example/alice.png"}""",
             properties);
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.Null(context.Result);
         Assert.Equal("google:123456", identity.FindFirst(ClaimTypes.NameIdentifier)?.Value);
@@ -81,7 +81,7 @@ public class GoogleSignInHandlerTests
 
         var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"999","verified_email":true}""");
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
     }
@@ -99,10 +99,10 @@ public class GoogleSignInHandlerTests
 
         var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub","email_verified":true}""");
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.NotNull(context.Result?.Failure);
-        Assert.True(httpContext.Items.ContainsKey(GoogleSignInHandler.DeniedReasonItemKey));
+        Assert.True(httpContext.Items.ContainsKey(GoogleAuthEvents.DeniedReasonItemKey));
     }
 
     [Theory]
@@ -121,10 +121,10 @@ public class GoogleSignInHandlerTests
 
         var context = harness.CreateTicketContext(httpContext, identity, userJson);
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.NotNull(context.Result?.Failure);
-        Assert.True(httpContext.Items.ContainsKey(GoogleSignInHandler.DeniedReasonItemKey));
+        Assert.True(httpContext.Items.ContainsKey(GoogleAuthEvents.DeniedReasonItemKey));
     }
 
     [Fact]
@@ -137,7 +137,7 @@ public class GoogleSignInHandlerTests
         var context = CreateValidatePrincipalContext(
             harness, "google:removed", "removed@example.com", clock.GetUtcNow());
 
-        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+        await harness.AuthCookieEvents.ValidatePrincipal(context);
 
         Assert.Null(context.Principal);
         await authService.Received(1).SignOutAsync(
@@ -160,7 +160,7 @@ public class GoogleSignInHandlerTests
 
         var context = harness.CreateTicketContext(httpContext, identity, """{"sub":"321","email_verified":true}""");
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.Null(context.Result);
         var expected = clock.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
@@ -180,7 +180,7 @@ public class GoogleSignInHandlerTests
         using var harness = new GoogleSignInTestHarness(clock: clock, authService: authService, sessionCutoffStore: cutoffs);
         var context = CreateValidatePrincipalContext(harness, "google:revoked", "revoked@example.com", issuedAt);
 
-        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+        await harness.AuthCookieEvents.ValidatePrincipal(context);
 
         Assert.Null(context.Principal);
         await authService.Received(1).SignOutAsync(
@@ -197,7 +197,7 @@ public class GoogleSignInHandlerTests
         using var harness = new GoogleSignInTestHarness(clock: clock, authService: authService);
         var context = CreateValidatePrincipalContext(harness, "google:legacy", "legacy@example.com", authTime: null);
 
-        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+        await harness.AuthCookieEvents.ValidatePrincipal(context);
 
         Assert.Null(context.Principal);
         await authService.Received(1).SignOutAsync(
@@ -218,7 +218,7 @@ public class GoogleSignInHandlerTests
             configureWorkspace: o => o.MaxSessionLifetimeDays = 30);
         var context = CreateValidatePrincipalContext(harness, "google:expired", "expired@example.com", issuedAt);
 
-        await GoogleSignInHandler.ValidateCookiePrincipalAsync(context);
+        await harness.AuthCookieEvents.ValidatePrincipal(context);
 
         Assert.Null(context.Principal);
         await authService.Received(1).SignOutAsync(
@@ -255,7 +255,7 @@ public class GoogleSignInHandlerTests
         var httpContext = harness.CreateHttpContext();
         var failureContext = harness.CreateRemoteFailureContext(httpContext);
 
-        await GoogleSignInHandler.HandleRemoteFailureAsync(failureContext);
+        await harness.GoogleAuthEvents.RemoteFailure(failureContext);
 
         Assert.True(failureContext.Result?.Handled == true);
         Assert.Equal(expectedLocation, httpContext.Response.Headers.Location.ToString());
@@ -281,10 +281,10 @@ public class GoogleSignInHandlerTests
         ], "Google");
 
         var ticketContext = harness.CreateTicketContext(httpContext, identity, """{"sub":"blocked-sub","email_verified":true}""");
-        await GoogleSignInHandler.HandleCreatingTicketAsync(ticketContext);
+        await harness.GoogleAuthEvents.CreatingTicket(ticketContext);
 
         var failureContext = harness.CreateRemoteFailureContext(httpContext);
-        await GoogleSignInHandler.HandleRemoteFailureAsync(failureContext);
+        await harness.GoogleAuthEvents.RemoteFailure(failureContext);
 
         Assert.Equal(2, messages.Count(m => m.Level == Microsoft.Extensions.Logging.LogLevel.Warning));
         Assert.All(messages, m => Assert.DoesNotContain(deniedEmail, m.Message, StringComparison.OrdinalIgnoreCase));
@@ -315,7 +315,7 @@ public class GoogleSignInHandlerTests
             new Claim(ClaimTypes.Email, "alice@example.com")
         ], "Google");
         var properties = new AuthenticationProperties();
-        properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = WorkspaceKey.CreateGuest();
+        properties.Items[GoogleAuthEvents.GuestWorkspaceItemKey] = WorkspaceKey.CreateGuest();
 
         var context = harness.CreateTicketContext(
             httpContext,
@@ -323,7 +323,7 @@ public class GoogleSignInHandlerTests
             """{"sub":"555","email_verified":true}""",
             properties);
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.Null(context.Result);
         Assert.Equal("google:555", identity.FindFirst(ClaimTypes.NameIdentifier)?.Value);
@@ -348,7 +348,7 @@ public class GoogleSignInHandlerTests
             new Claim(ClaimTypes.Email, "busy@example.com")
         ], "Google");
         var properties = new AuthenticationProperties();
-        properties.Items[GoogleSignInHandler.GuestWorkspaceItemKey] = guestKey;
+        properties.Items[GoogleAuthEvents.GuestWorkspaceItemKey] = guestKey;
 
         var context = harness.CreateTicketContext(
             httpContext,
@@ -358,7 +358,7 @@ public class GoogleSignInHandlerTests
 
         try
         {
-            await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+            await harness.GoogleAuthEvents.CreatingTicket(context);
 
             Assert.Null(context.Result);
             Assert.Contains("sc_ws=", httpContext.Response.Headers.SetCookie.ToString());
@@ -402,7 +402,7 @@ public class GoogleSignInHandlerTests
             """{"sub":"888","email_verified":true}""",
             tokenJson: """{"access_token":"signin-token","refresh_token":"signin-refresh","expires_in":3600}""");
 
-        await GoogleSignInHandler.HandleCreatingTicketAsync(context);
+        await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.Null(context.Result);
         Assert.Equal(0, tokenStore.StoreCalls);

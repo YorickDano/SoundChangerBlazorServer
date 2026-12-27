@@ -2,6 +2,7 @@ using System.Globalization;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
 
 namespace SoundChangerBlazorServer.Utils;
 
@@ -49,7 +50,7 @@ public static class Format
         return string.Create(CultureInfo.InvariantCulture, $"{minutes:00}:{secs:00}.{tenths}");
     }
 
-    public static double Megabytes(long bytes) => bytes / 1024d / 1024d;
+    public static double Megabytes(long bytes) => ByteSize.ToMegabytes(bytes);
 
     public static string Size(long bytes) =>
         Megabytes(bytes).ToString("0.#", CultureInfo.InvariantCulture) + " MB";

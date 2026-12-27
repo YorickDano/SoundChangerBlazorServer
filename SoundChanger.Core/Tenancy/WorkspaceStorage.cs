@@ -10,11 +10,13 @@ namespace SoundChanger.Core.Tenancy;
 /// </summary>
 internal sealed class WorkspaceStorage
 {
+    internal const string StagingFolderName = ".dl";
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
     private readonly TimeProvider _timeProvider;
     private readonly AudioLimitsOptions _limits;
     private readonly Func<IReadOnlySet<string>> _getReferencedPaths;
+    private readonly Action _onChanged;
     private readonly Action<long, bool>? _ensureGlobalCapacity;
     private readonly Func<string, long?> _getAvailableFreeSpace;
     private readonly Lock _reservationLock = new();
@@ -30,6 +32,7 @@ internal sealed class WorkspaceStorage
         AudioLimitsOptions limits,
         TimeProvider timeProvider,
         Func<IReadOnlySet<string>> getReferencedPaths,
+        Action? onChanged = null,
         Action<long, bool>? ensureGlobalCapacity = null,
         Func<string, long?>? getAvailableFreeSpace = null)
     {
@@ -43,6 +46,7 @@ internal sealed class WorkspaceStorage
         _limits = limits;
         _timeProvider = timeProvider;
         _getReferencedPaths = getReferencedPaths;
+        _onChanged = onChanged ?? (static () => { });
         _ensureGlobalCapacity = ensureGlobalCapacity;
         _getAvailableFreeSpace = getAvailableFreeSpace ?? TryGetDriveAvailableFreeSpace;
     }
@@ -95,8 +99,6 @@ internal sealed class WorkspaceStorage
             }
         }
     }
-
-    public event Action? StorageChanged;
 
     public (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
@@ -458,7 +460,7 @@ internal sealed class WorkspaceStorage
 
     private void PruneEmptyStagingDirectories(IReadOnlySet<string> reserved)
     {
-        var stagingRoot = Path.Combine(RootPath, ".dl");
+        var stagingRoot = Path.Combine(RootPath, StagingFolderName);
         if (!Directory.Exists(stagingRoot))
         {
             return;
@@ -555,6 +557,5 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    private void RaiseStorageChangedSafely() =>
-        SafeEvents.Raise(StorageChanged, "WorkspaceStorage.StorageChanged");
+    private void RaiseStorageChangedSafely() => _onChanged();
 }

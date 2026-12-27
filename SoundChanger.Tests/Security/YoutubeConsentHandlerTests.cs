@@ -36,7 +36,7 @@ public class YoutubeConsentHandlerTests
         var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "123")], AuthConstants.YoutubeConsentScheme);
         var ctx = harness.CreateTicketContext(httpContext, identity, """{"id":"123"}""", props, ValidTokenJson);
 
-        await YoutubeConsentHandler.HandleCreatingTicketAsync(ctx);
+        await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Null(ctx.Result);
         var saved = await store.GetTokensAsync("google:123", TestContext.Current.CancellationToken);
@@ -67,7 +67,7 @@ public class YoutubeConsentHandlerTests
         var tokenJson = $$"""{"access_token":"fresh-access","expires_in":3600,"scope":"openid {{YoutubeScopes.ReadOnly}}"}""";
         var ctx = harness.CreateTicketContext(httpContext, identity, """{"id":"123"}""", props, tokenJson);
 
-        await YoutubeConsentHandler.HandleCreatingTicketAsync(ctx);
+        await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Null(ctx.Result);
         var saved = await newStore.GetTokensAsync(userId, ct);
@@ -95,7 +95,7 @@ public class YoutubeConsentHandlerTests
         var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "bob")], AuthConstants.YoutubeConsentScheme);
         var ctx = harness.CreateTicketContext(httpContext, identity, """{"id":"bob"}""", props, ValidTokenJson);
 
-        await YoutubeConsentHandler.HandleCreatingTicketAsync(ctx);
+        await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Equal(OAuthCallbackFeedback.ReasonAccount, ctx.Result?.Failure?.Message);
         Assert.Equal(0, store.StoreCalls);
@@ -122,7 +122,7 @@ public class YoutubeConsentHandlerTests
         const string noYoutubeScopeJson = """{"access_token":"yt-access","refresh_token":"yt-refresh","expires_in":3600,"scope":"openid email"}""";
         var ctx = harness.CreateTicketContext(httpContext, identity, """{"id":"123"}""", props, noYoutubeScopeJson);
 
-        await YoutubeConsentHandler.HandleCreatingTicketAsync(ctx);
+        await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Equal(OAuthCallbackFeedback.ReasonScope, ctx.Result?.Failure?.Message);
         Assert.Equal(0, store.StoreCalls);
@@ -148,7 +148,7 @@ public class YoutubeConsentHandlerTests
         var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "alice")], AuthConstants.YoutubeConsentScheme);
         var ctx = harness.CreateTicketContext(httpContext, identity, """{"id":"alice"}""", props, ValidTokenJson);
 
-        await YoutubeConsentHandler.HandleCreatingTicketAsync(ctx);
+        await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Equal(OAuthCallbackFeedback.ReasonSignIn, ctx.Result?.Failure?.Message);
         Assert.Equal(0, store.StoreCalls);
@@ -164,7 +164,7 @@ public class YoutubeConsentHandlerTests
         var scheme = new AuthenticationScheme(AuthConstants.YoutubeConsentScheme, null, typeof(OAuthHandler<OAuthOptions>));
         var ticketContext = new TicketReceivedContext(httpContext, scheme, new OAuthOptions(), new AuthenticationTicket(new ClaimsPrincipal(), scheme.Name));
 
-        await YoutubeConsentHandler.HandleTicketReceivedAsync(ticketContext);
+        await harness.YoutubeConsentEvents.TicketReceived(ticketContext);
 
         Assert.True(ticketContext.Result?.Handled == true);
         Assert.Equal("/youtubemusic?auth=ok", httpContext.Response.Headers.Location.ToString());
@@ -205,7 +205,7 @@ public class YoutubeConsentHandlerTests
         var scheme = new AuthenticationScheme(AuthConstants.YoutubeConsentScheme, null, typeof(OAuthHandler<OAuthOptions>));
         var failureContext = new RemoteFailureContext(httpContext, scheme, new OAuthOptions(), new AuthenticationFailureException(failureMessage));
 
-        await YoutubeConsentHandler.HandleRemoteFailureAsync(failureContext);
+        await harness.YoutubeConsentEvents.RemoteFailure(failureContext);
 
         Assert.True(failureContext.Result?.Handled == true);
         Assert.Equal($"/youtubemusic?auth=failed&reason={expectedReason}", httpContext.Response.Headers.Location.ToString());

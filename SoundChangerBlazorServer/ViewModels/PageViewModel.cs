@@ -124,6 +124,11 @@ public abstract class PageViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
+            if (ex.InnerException is { } cause)
+            {
+                Logger.LogWarning("{Operation} rejected audio ({CauseType}).", operation, cause.GetType().Name);
+            }
+
             if (isCurrent is null || isCurrent())
             {
                 setError(ex.Message);
@@ -173,6 +178,11 @@ public abstract class PageViewModel : IDisposable
         }
         catch (UserFacingException ex)
         {
+            if (ex.InnerException is { } cause)
+            {
+                Logger.LogWarning("{Operation} rejected audio ({CauseType}).", operation, cause.GetType().Name);
+            }
+
             setError(ex.Message);
         }
         catch (Exception ex)

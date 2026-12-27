@@ -13,24 +13,31 @@ using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Security;
 
-public static class GoogleSignInHandler
+public sealed class GoogleAuthEvents(
+    IOptions<AccessOptions> accessOptions,
+    IUserWorkspaceManager workspaceManager,
+    IHostEnvironment hostEnvironment,
+    TimeProvider timeProvider,
+    ILogger<GoogleAuthEvents> logger) : OAuthEvents
 {
     public const string GuestWorkspaceItemKey = "guest_ws";
     public const string DeniedReasonItemKey = "sc_auth_denied";
     private const string SignInFailedItemKey = "sc_auth_failed";
 
-    public static async Task HandleCreatingTicketAsync(OAuthCreatingTicketContext context)
+    private readonly AccessOptions _accessOptions = accessOptions?.Value ?? throw new ArgumentNullException(nameof(accessOptions));
+    private readonly IUserWorkspaceManager _workspaceManager = workspaceManager ?? throw new ArgumentNullException(nameof(workspaceManager));
+    private readonly IHostEnvironment _hostEnvironment = hostEnvironment ?? throw new ArgumentNullException(nameof(hostEnvironment));
+    private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly ILogger<GoogleAuthEvents> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+
+    public override async Task CreatingTicket(OAuthCreatingTicketContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-
-        var logger = context.HttpContext.RequestServices
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger(typeof(GoogleSignInHandler));
 
         var identity = context.Identity;
         if (identity is null)
         {
-            logger?.LogWarning("Google sign-in failed: OAuth response produced no identity.");
+            _logger.LogWarning("Google sign-in failed: OAuth response produced no identity.");
             FailSignIn(context, "Google sign-in did not produce an identity.");
             return;
         }
@@ -38,7 +45,7 @@ public static class GoogleSignInHandler
         var sub = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         if (string.IsNullOrWhiteSpace(sub))
         {
-            logger?.LogWarning("Google sign-in failed: OAuth response did not include a subject identifier.");
+            _logger.LogWarning("Google sign-in failed: OAuth response did not include a subject identifier.");
             FailSignIn(context, "Google sign-in did not include a user identifier.");
             return;
         }
@@ -46,7 +53,7 @@ public static class GoogleSignInHandler
         var email = identity.FindFirst(ClaimTypes.Email)?.Value;
         if (!IsEmailVerified(context.User))
         {
-            logger?.LogWarning(
+            _logger.LogWarning(
                 "Google sign-in denied: email address is not verified (email: {EmailSummary}).",
                 LogRedaction.Summarize(email));
             context.HttpContext.Items[DeniedReasonItemKey] = true;
@@ -67,13 +74,9 @@ public static class GoogleSignInHandler
             }
         }
 
-        var accessOptions = context.HttpContext.RequestServices
-            .GetRequiredService<IOptions<AccessOptions>>()
-            .Value;
-
-        if (!accessOptions.IsEmailAllowed(email))
+        if (!_accessOptions.IsEmailAllowed(email))
         {
-            logger?.LogWarning(
+            _logger.LogWarning(
                 "Google sign-in denied: account is not on the allowed list (email: {EmailSummary}).",
                 LogRedaction.Summarize(email));
             context.HttpContext.Items[DeniedReasonItemKey] = true;
@@ -85,8 +88,7 @@ public static class GoogleSignInHandler
 
         ReplaceClaim(identity, ClaimTypes.NameIdentifier, userId);
 
-        var timeProvider = context.HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-        var authTimeMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        var authTimeMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         ReplaceClaim(identity, AuthConstants.AuthTimeClaim, authTimeMs);
 
         if (!string.IsNullOrWhiteSpace(avatarUrl))
@@ -102,14 +104,11 @@ public static class GoogleSignInHandler
             && WorkspaceKey.IsValid(guestWorkspaceKey)
             && WorkspaceKey.IsGuest(guestWorkspaceKey))
         {
-            var workspaceManager = context.HttpContext.RequestServices
-                .GetRequiredService<IUserWorkspaceManager>();
-
             GuestAdoptionResult adoption;
             var adoptionThrew = false;
             try
             {
-                adoption = await workspaceManager.MoveGuestWorkspaceToUserAsync(
+                adoption = await _workspaceManager.MoveGuestWorkspaceToUserAsync(
                     guestWorkspaceKey!,
                     userWorkspaceKey,
                     cancellationToken).ConfigureAwait(false);
@@ -117,7 +116,7 @@ public static class GoogleSignInHandler
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 adoptionThrew = true;
-                logger?.LogError("Guest workspace adoption failed ({FailureType}); continuing sign-in.", ex.GetType().Name);
+                _logger.LogError("Guest workspace adoption failed ({FailureType}); continuing sign-in.", ex.GetType().Name);
                 adoption = new GuestAdoptionResult(GuestAdoptionStatus.Failed);
             }
 
@@ -131,7 +130,7 @@ public static class GoogleSignInHandler
 
             if (!adoptionThrew && adoption.RequiresAttention)
             {
-                logger?.LogInformation(
+                _logger.LogInformation(
                     "Guest workspace adoption finished with status {Status}: moved {MovedFiles} file(s), dropped {DroppedFiles} file(s) ({DroppedMegabytes:F2} MB) for quota, failed {FailedFiles} file(s).",
                     adoption.Status,
                     adoption.FilesMoved,
@@ -143,63 +142,10 @@ public static class GoogleSignInHandler
 
         // Always delete sc_ws on sign-in: adoption is tracked server-side by guest key,
         // so the browser no longer needs sc_ws and cleanly switches to sc_auth.
-        var isDevelopment = context.HttpContext.RequestServices
-            .GetService<IHostEnvironment>()?.IsDevelopment() == true;
-        GuestWorkspaceCookie.Delete(context.HttpContext, isDevelopment);
+        GuestWorkspaceCookie.Delete(context.HttpContext, _hostEnvironment.IsDevelopment());
     }
 
-    public static async Task ValidateCookiePrincipalAsync(CookieValidatePrincipalContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-
-        var services = context.HttpContext.RequestServices;
-        var access = services.GetRequiredService<IOptions<AccessOptions>>().Value;
-        var email = context.Principal?.FindFirstValue(ClaimTypes.Email);
-        var reason = "account is no longer on the allowed list";
-        if (access.IsEmailAllowed(email))
-        {
-            var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
-            var verdict = await SessionPolicy.EvaluateAsync(
-                context.Principal,
-                services.GetRequiredService<ISessionCutoffStore>(),
-                services.GetRequiredService<IOptions<WorkspaceOptions>>().Value,
-                clock.GetUtcNow(),
-                context.HttpContext.RequestAborted).ConfigureAwait(false);
-            if (verdict == SessionVerdict.Valid)
-            {
-                return;
-            }
-
-            reason = verdict.ToString();
-        }
-
-        var logger = services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger(typeof(GoogleSignInHandler));
-        logger?.LogWarning(
-            "Revoking session cookie: {Reason} (email: {EmailSummary}).",
-            reason,
-            LogRedaction.Summarize(email));
-
-        context.RejectPrincipal();
-        await context.HttpContext
-            .SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
-            .ConfigureAwait(false);
-    }
-
-    private static bool IsEmailVerified(JsonElement user)
-    {
-        if (user.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
-
-        // OIDC/v3 userinfo returns "email_verified"; Google OAuth v2 userinfo returns "verified_email".
-        return (user.TryGetProperty("email_verified", out var oidcVerified) && oidcVerified.ValueKind == JsonValueKind.True)
-            || (user.TryGetProperty("verified_email", out var v2Verified) && v2Verified.ValueKind == JsonValueKind.True);
-    }
-
-    public static Task HandleTicketReceivedAsync(TicketReceivedContext context)
+    public override Task TicketReceived(TicketReceivedContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -215,22 +161,19 @@ public static class GoogleSignInHandler
         return Task.CompletedTask;
     }
 
-    public static Task HandleRemoteFailureAsync(RemoteFailureContext context)
+    public override Task RemoteFailure(RemoteFailureContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var logger = context.HttpContext.RequestServices
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger(typeof(GoogleSignInHandler));
         var isAllowlistDenied = context.HttpContext.Items.ContainsKey(DeniedReasonItemKey);
 
         if (isAllowlistDenied)
         {
-            logger?.LogWarning("Google sign-in remote failure handled as allowlist denial.");
+            _logger.LogWarning("Google sign-in remote failure handled as allowlist denial.");
         }
         else
         {
-            logger?.LogWarning(
+            _logger.LogWarning(
                 "Google sign-in remote failure ({FailureType}).",
                 context.Failure?.GetType().Name ?? "Unknown");
         }
@@ -240,7 +183,7 @@ public static class GoogleSignInHandler
         return Task.CompletedTask;
     }
 
-    private static void RedirectOnFailure(HttpContext httpContext, bool isAllowlistDenied)
+    private void RedirectOnFailure(HttpContext httpContext, bool isAllowlistDenied)
     {
         if (isAllowlistDenied)
         {
@@ -248,10 +191,19 @@ public static class GoogleSignInHandler
             return;
         }
 
-        var requireSignIn = httpContext.RequestServices
-            .GetService<IOptions<AccessOptions>>()
-            ?.Value.RequireSignIn == true;
-        httpContext.Response.Redirect(requireSignIn ? "/auth/error?reason=failed" : "/?auth=failed");
+        httpContext.Response.Redirect(_accessOptions.RequireSignIn ? "/auth/error?reason=failed" : "/?auth=failed");
+    }
+
+    private static bool IsEmailVerified(JsonElement user)
+    {
+        if (user.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        // OIDC/v3 userinfo returns "email_verified"; Google OAuth v2 userinfo returns "verified_email".
+        return (user.TryGetProperty("email_verified", out var oidcVerified) && oidcVerified.ValueKind == JsonValueKind.True)
+            || (user.TryGetProperty("verified_email", out var v2Verified) && v2Verified.ValueKind == JsonValueKind.True);
     }
 
     private static void FailSignIn(OAuthCreatingTicketContext context, string message)
@@ -268,5 +220,52 @@ public static class GoogleSignInHandler
         }
 
         identity.AddClaim(new Claim(claimType, value));
+    }
+}
+
+public sealed class AuthCookieEvents(
+    IOptions<AccessOptions> accessOptions,
+    ISessionCutoffStore sessionCutoffStore,
+    IOptions<WorkspaceOptions> workspaceOptions,
+    TimeProvider timeProvider,
+    ILogger<AuthCookieEvents> logger) : CookieAuthenticationEvents
+{
+    private readonly AccessOptions _accessOptions = accessOptions?.Value ?? throw new ArgumentNullException(nameof(accessOptions));
+    private readonly ISessionCutoffStore _sessionCutoffStore = sessionCutoffStore ?? throw new ArgumentNullException(nameof(sessionCutoffStore));
+    private readonly WorkspaceOptions _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
+    private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly ILogger<AuthCookieEvents> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+
+    public override async Task ValidatePrincipal(CookieValidatePrincipalContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var email = context.Principal?.FindFirstValue(ClaimTypes.Email);
+        var reason = "account is no longer on the allowed list";
+        if (_accessOptions.IsEmailAllowed(email))
+        {
+            var verdict = await SessionPolicy.EvaluateAsync(
+                context.Principal,
+                _sessionCutoffStore,
+                _workspaceOptions,
+                _timeProvider.GetUtcNow(),
+                context.HttpContext.RequestAborted).ConfigureAwait(false);
+            if (verdict == SessionVerdict.Valid)
+            {
+                return;
+            }
+
+            reason = verdict.ToString();
+        }
+
+        _logger.LogWarning(
+            "Revoking session cookie: {Reason} (email: {EmailSummary}).",
+            reason,
+            LogRedaction.Summarize(email));
+
+        context.RejectPrincipal();
+        await context.HttpContext
+            .SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
+            .ConfigureAwait(false);
     }
 }

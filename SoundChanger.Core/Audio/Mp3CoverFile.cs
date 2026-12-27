@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
 
@@ -9,7 +10,7 @@ internal sealed class Mp3CoverFile : IDisposable
 
     public string Path { get; }
 
-    public static Mp3CoverFile? TryCreate(CoverArt? cover)
+    public static Mp3CoverFile? TryCreate(CoverArt? cover, ILogger? logger = null)
     {
         if (cover is null)
         {
@@ -31,7 +32,7 @@ internal sealed class Mp3CoverFile : IDisposable
             {
                 StorageFileHelper.TryDeleteFile(path);
             }
-            CoreDiagnostics.Warn($"Skipped MP3 cover ({ex.GetType().Name}).");
+            logger?.LogWarning("Skipped MP3 cover ({ExceptionType}).", ex.GetType().Name);
             return null;
         }
     }

@@ -320,7 +320,7 @@
                         </span>
                         @if (!string.IsNullOrWhiteSpace(currentTrack.Extension))
                         {
-                            <span class="current-format-pill">@currentTrack.Extension.TrimStart('.').ToUpperInvariant()</span>
+                            <span class="current-format-pill">@currentTrack.FormatLabel</span>
                         }
                     </div>
                     <h3 class="current-title">@currentTrack.Title</h3>

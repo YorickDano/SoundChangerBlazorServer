@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
+using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
@@ -459,7 +460,7 @@ public class MediaProbeTests
             forceFormat: null,
             ct);
 
-        var info = await MediaProbe.ProbeAsync(mp3Path, ct);
+        var info = await MediaProbe.ProbeAsync(mp3Path, NullLogger.Instance, ct);
 
         Assert.NotNull(info);
         Assert.InRange(info.Value.Duration.TotalSeconds, 0.85, 1.15);
@@ -520,7 +521,7 @@ public class MediaProbeTests
                 },
                 TestContext.Current.CancellationToken));
 
-        Assert.True(ex.IsServerBusy);
+        Assert.Equal(503, ex.StatusCode);
         Assert.False(bodyCalled);
     }
 
@@ -706,37 +707,23 @@ public class MediaProbeTests
     }
 }
 
-[CollectionDefinition(DisableParallelization = true)]
-public class DiagnosticsCollection;
-
-[Collection(typeof(DiagnosticsCollection))]
 [TestCategory(TestCategory.AudioDsp)]
 public class MediaProbeDiagnosticTests
 {
     [Fact]
     [RequiresFfmpeg]
-    public async Task InspectUpload_CorruptFile_WarningHasNoDirectory()
+    public async Task InspectUpload_Corrupt_ThrowsUnreadableWithCause()
     {
         FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var path = dir.WriteText("private-recording.upload", "corrupt file");
-        var warnings = new List<(string Message, Exception? Error)>();
-        CoreDiagnostics.Configure((message, error) => warnings.Add((message, error)));
-        try
-        {
-            await Assert.ThrowsAsync<UserFacingException>(() =>
-                MediaProbe.InspectUploadAsync(path, TestContext.Current.CancellationToken));
-        }
-        finally
-        {
-            CoreDiagnostics.Configure(null);
-        }
 
-        var warning = Assert.Single(warnings);
-        Assert.Null(warning.Error);
-        Assert.Contains("rejected upload", warning.Message, StringComparison.Ordinal);
-        Assert.Matches(@"ffprobe exited with code \d+ \(stderr: len=\d+,sha256=[0-9a-f]{8}\)$", warning.Message);
-        Assert.DoesNotContain(dir.RootPath, warning.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("private-recording.upload", warning.Message, StringComparison.Ordinal);
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            MediaProbe.InspectUploadAsync(path, TestContext.Current.CancellationToken));
+
+        Assert.NotNull(ex.InnerException);
+        Assert.Matches(@"ffprobe exited with code \d+ \(stderr: len=\d+,sha256=[0-9a-f]{8}\)$", ex.InnerException.Message);
+        Assert.DoesNotContain(dir.RootPath, ex.InnerException.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-recording.upload", ex.InnerException.Message, StringComparison.Ordinal);
     }
 }
