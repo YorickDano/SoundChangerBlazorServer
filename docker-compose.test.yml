@@ -46,8 +46,8 @@ services:
 
   test-runner:
     build:
-      context: ./SoundChanger.IntegrationTests
-      dockerfile: Dockerfile.tests
+      context: .
+      dockerfile: SoundChanger.IntegrationTests/Dockerfile.tests
     depends_on:
       soundchanger-sut:
         condition: service_healthy

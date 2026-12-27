@@ -3,6 +3,7 @@ FROM --platform=${BUILDPLATFORM:-linux/amd64} mcr.microsoft.com/dotnet/sdk:11.0@
 ARG TARGETARCH
 WORKDIR /src
 
+COPY ["global.json", "Directory.Build.props", "Directory.Packages.props", "nuget.config", "./"]
 COPY ["SoundChangerBlazorServer/SoundChangerBlazorServer.csproj", "SoundChangerBlazorServer/"]
 COPY ["SoundChanger.Core/SoundChanger.Core.csproj", "SoundChanger.Core/"]
 COPY ["SoundChanger.Infrastructure/SoundChanger.Infrastructure.csproj", "SoundChanger.Infrastructure/"]

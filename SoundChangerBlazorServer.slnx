@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="SoundChanger.Core/SoundChanger.Core.csproj" />
+  <Project Path="SoundChanger.Infrastructure/SoundChanger.Infrastructure.csproj" />
+  <Project Path="SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj" />
+  <Project Path="SoundChanger.Tests/SoundChanger.Tests.csproj" />
+  <Project Path="SoundChangerBlazorServer/SoundChangerBlazorServer.csproj" />
+</Solution>

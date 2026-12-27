@@ -243,13 +243,17 @@ The v7 image preserves `UserOAuthTokens` and `UserSessionCutoffs` (leaving the u
 - `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v8 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteSessionCutoffStore`, `SqliteAudioPresetStore`).
 - `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Google OAuth middleware (`/signin-google`, `/oauthcallback`), Minimal API endpoints (`/media`, `/auth/*`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit, component, and `WebApplicationFactory` HTTP integration tests.
-- `SoundChanger.IntegrationTests` – Docker black-box integration tests (Testcontainers, WireMock, `docker-compose.test.yml`; requires Docker), plus `SoundChanger.IntegrationTests/Probe/HardenedPipelineProbe.csproj` (referenced by integration tests, not in `SoundChangerBlazorServer.sln`).
+- `SoundChanger.IntegrationTests` – Docker black-box integration tests (Testcontainers, WireMock, `docker-compose.test.yml`; requires Docker), plus `SoundChanger.IntegrationTests/Probe/HardenedPipelineProbe.csproj` (referenced by integration tests, not in `SoundChangerBlazorServer.slnx`).
 
-## Tests
+## Build and tests
+
+Open `SoundChangerBlazorServer.slnx` in your IDE. `global.json` selects the latest installed .NET 11.0 SDK feature band starting at 11.0.100. All six projects share build settings in `Directory.Build.props`. Change NuGet versions in `Directory.Packages.props` and keep package references in the individual projects. The repository uses nuget.org as its package source.
+
+Restore audits direct and transitive dependencies. Warnings fail the CI build. To check the same rules locally, append `/p:CI=true` to the build command below.
 
 ```bash
 # Build Release solution
-dotnet build SoundChangerBlazorServer.sln -c Release
+dotnet build SoundChangerBlazorServer.slnx -c Release
 
 # Run unit, component, and in-process integration tests (excludes slow Perf benchmarks; ffmpeg-dependent tests skip without ffmpeg)
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-not-trait Category=Perf
@@ -265,4 +269,4 @@ docker compose -f docker-compose.test.yml up --build --abort-on-container-exit -
 docker compose -f docker-compose.test.yml down -v --remove-orphans
 ```
 
-CI (`.github/workflows/ci-tests.yml`) runs vulnerable NuGet checks, Release build, non-Perf tests, multi-arch `docker buildx` verification, hardened container runtime assertions, Trivy `CRITICAL` image scans, Testcontainers integration tests, and the `docker-compose.test.yml` stack.
+CI (`.github/workflows/ci-tests.yml`) runs NuGet Audit, Release build, non-Perf tests, multi-arch `docker buildx` verification, hardened container runtime assertions, Trivy `CRITICAL` image scans, Testcontainers integration tests, and the `docker-compose.test.yml` stack.

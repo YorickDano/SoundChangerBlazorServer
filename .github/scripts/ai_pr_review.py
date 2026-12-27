@@ -50,7 +50,7 @@ IGNORED_PATTERNS = (
 )
 
 PRIORITY_EXTENSIONS = (
-    ".cs", ".razor", ".js", ".ts", ".csproj", ".sln",
+    ".cs", ".razor", ".js", ".ts", ".csproj", ".sln", ".slnx", ".props",
     ".yml", ".yaml", ".json", ".css", ".html", ".cshtml",
 )
 

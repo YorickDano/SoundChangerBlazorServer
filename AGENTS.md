@@ -16,7 +16,7 @@ Features & config: `README.md`.
 - `SoundChangerBlazorServer` - Blazor host, security, APIs, VMs, UI, JS/CSS.
 - `SoundChanger.Tests` - xUnit v3 unit, component, HTTP tests.
 - `SoundChanger.IntegrationTests` - Docker (Testcontainers, WireMock, `docker-compose.test.yml`).
-- `HardenedPipelineProbe.csproj` - probe (`SoundChanger.IntegrationTests/Probe/`, outside `.sln`).
+- `HardenedPipelineProbe.csproj` - probe (`SoundChanger.IntegrationTests/Probe/`, outside `.slnx`).
 
 ## 3. Layering rules
 
@@ -66,7 +66,7 @@ Features & config: `README.md`.
 
 ```powershell
 # Build & tests (ffmpeg tests skip without ffmpeg)
-dotnet build SoundChangerBlazorServer.sln -c Release
+dotnet build SoundChangerBlazorServer.slnx -c Release
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-not-trait Category=Perf
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-trait Category=Perf
 

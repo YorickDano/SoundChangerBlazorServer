@@ -60,7 +60,7 @@ internal static class DockerImageProvider
         var current = new DirectoryInfo(AppContext.BaseDirectory);
         while (current is not null)
         {
-            if (File.Exists(Path.Combine(current.FullName, "SoundChangerBlazorServer.sln")))
+            if (File.Exists(Path.Combine(current.FullName, "SoundChangerBlazorServer.slnx")))
             {
                 return current.FullName;
             }
@@ -69,6 +69,6 @@ internal static class DockerImageProvider
         }
 
         throw new DirectoryNotFoundException(
-            $"Could not locate SoundChangerBlazorServer.sln above '{AppContext.BaseDirectory}'.");
+            $"Could not locate SoundChangerBlazorServer.slnx above '{AppContext.BaseDirectory}'.");
     }
 }
