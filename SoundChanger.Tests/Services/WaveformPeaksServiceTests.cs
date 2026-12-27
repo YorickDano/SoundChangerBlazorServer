@@ -1,7 +1,9 @@
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
 
@@ -352,5 +354,93 @@ public class WaveformPeaksServiceTests
 
         release.SetResult();
         await first;
+    }
+
+    [Fact]
+    public async Task GetPeaksAsync_AutoBucketCount_CachesSeparatelyFromExplicit()
+    {
+        using var dir = new TestDirectory();
+        var filePath = AudioTestFiles.WriteWave(dir.RootPath, "auto.wav", seconds: 30, sampleRate: 8000);
+        var ct = TestContext.Current.CancellationToken;
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions());
+
+        var firstAuto = await service.GetPeaksAsync(filePath, "ws-a", ct);
+        var explicitPeaks = await service.GetPeaksAsync(filePath, "ws-a", 3200, ct);
+        Assert.Equal(6000, firstAuto.Length);
+        Assert.Equal(3200, explicitPeaks.Length);
+        Assert.Same(firstAuto, await service.GetPeaksAsync(filePath, "ws-a", ct));
+        Assert.Same(explicitPeaks, await service.GetPeaksAsync(filePath, "ws-a", 3200, ct));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ExplicitBucketCount_MustBePositive(int bucketCount)
+    {
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.RootPath);
+        var ct = TestContext.Current.CancellationToken;
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions());
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>("bucketCount",
+            () => service.GetPeaksAsync(path, "ws-a", bucketCount, ct));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>("bucketCount",
+            () => WaveformPeaksExtractor.ExtractFromFileAsync(path, bucketCount, cancellationToken: ct));
+    }
+
+    [Fact]
+    public async Task Dispose_DuringExtraction_AllowsPendingResultAndRejectsNewRequests()
+    {
+        using var dir = new TestDirectory();
+        var path = AudioTestFiles.WriteWave(dir.RootPath);
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(scheduler, new AudioLimitsOptions(),
+            (_, _, _, innerCt) =>
+            {
+                started.SetResult();
+                return release.Task.WaitAsync(innerCt);
+            });
+
+        var pending = service.GetPeaksAsync(path, "ws-a", ct);
+        await started.Task.WaitAsync(ct);
+        service.Dispose();
+        byte[] peaks = [1, 2, 3];
+        release.SetResult(peaks);
+
+        Assert.Same(peaks, await pending);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => service.GetPeaksAsync(path, "ws-a", ct));
+    }
+
+    [Fact]
+    public async Task GetPeaksAsync_EntryLargerThanCacheLimit_IsNotCached()
+    {
+        using var dir = new TestDirectory();
+        var filePath = dir.GetFilePath("oversized.wav");
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4], ct);
+
+        var calls = 0;
+        using var scheduler = new AudioJobScheduler();
+        using var service = new WaveformPeaksService(
+            scheduler,
+            new AudioLimitsOptions(),
+            (_, _, _, _) =>
+            {
+                var callNum = Interlocked.Increment(ref calls);
+                return Task.FromResult(Enumerable.Repeat((byte)callNum, 4096).ToArray());
+            },
+            cacheSizeLimitKiB: 1);
+
+        var first = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
+        var second = await service.GetPeaksAsync(filePath, "ws-a", cancellationToken: ct);
+
+        Assert.Equal(2, calls);
+        Assert.Equal((byte)1, first[0]);
+        Assert.Equal((byte)2, second[0]);
     }
 }

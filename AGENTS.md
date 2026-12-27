@@ -11,11 +11,11 @@ Features & config: `README.md`.
 
 ## 2. Solution map
 
-- `SoundChanger.Core.csproj` - audio domain, DSP, tenancy, scheduler (framework-free).
-- `SoundChanger.Infrastructure.csproj` - YouTube API, `yt-dlp`, OAuth, SQLite v8.
-- `SoundChangerBlazorServer.csproj` - Blazor host, security, APIs, VMs, UI, JS/CSS.
-- `SoundChanger.Tests.csproj` - xUnit v3 unit, component, HTTP tests.
-- `SoundChanger.IntegrationTests.csproj` - Docker suite (Testcontainers, WireMock, `docker-compose.test.yml`).
+- `SoundChanger.Core` - audio, DSP, tenancy, scheduler.
+- `SoundChanger.Infrastructure` - YouTube API, `yt-dlp`, OAuth, SQLite.
+- `SoundChangerBlazorServer` - Blazor host, security, APIs, VMs, UI, JS/CSS.
+- `SoundChanger.Tests` - xUnit v3 unit, component, HTTP tests.
+- `SoundChanger.IntegrationTests` - Docker (Testcontainers, WireMock, `docker-compose.test.yml`).
 - `HardenedPipelineProbe.csproj` - probe (`SoundChanger.IntegrationTests/Probe/`, outside `.sln`).
 
 ## 3. Layering rules
@@ -28,6 +28,7 @@ Features & config: `README.md`.
 
 ## 4. Invariants
 
+- **Cutter:** Server chooses ~200 peaks/s (3200–131072 bytes). Cache 16 MiB, entries in KiB, key includes `BucketCount` (0 = auto). Zoom stops at 1 peak/bar or 1 s.
 - **Workspace isolation:** Workspace key only from claims (`CurrentUserClaims.cs`); tracks only in own workspace (`AudioService.cs`) - `CurrentUserClaimsTests.cs`.
 - **Media serving:** Never expose `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout sends `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
 - **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`) - `StaticAssetsIntegrationTests.cs`.

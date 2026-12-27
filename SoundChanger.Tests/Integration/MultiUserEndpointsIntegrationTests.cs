@@ -11,6 +11,7 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Hosting;
 using SoundChanger.Tests.Testing.Http;
 using SoundChangerBlazorServer.Security;
@@ -167,6 +168,26 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
+    [RequiresFfmpeg]
+    public async Task MediaPeaksEndpoint_ScalesMp3PeaksByDuration_AndIgnoresClientBucketCount()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var factory = defaultFixture.Factory;
+        using var client = factory.CreateNoRedirectClient();
+        using var home = await client.GetAsync("/", ct);
+        var key = factory.ReadGuestWorkspaceKey(home);
+        var mp3 = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "long.mp3", 30, ct);
+        await factory.SeedWorkspaceFileAsync(key, "long.mp3", await File.ReadAllBytesAsync(mp3, ct), ct);
+
+        var peaks = await client.GetByteArrayAsync("/media/long.mp3/peaks?buckets=64", ct);
+        // MP3 encoder padding can extend the probed duration slightly.
+        Assert.InRange(peaks.Length, 6_000, 6_020);
+        Assert.Equal(peaks, await client.GetByteArrayAsync("/media/long.mp3/peaks", ct));
+    }
+
+    [Fact]
     public async Task MediaEndpoint_IfNoneMatch_Returns304_AndNotFoundKeepsNoStore()
     {
         var factory = defaultFixture.Factory;
@@ -213,10 +234,10 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
                 services.Replace(ServiceDescriptor.Singleton(sp => new WaveformPeaksService(
                     sp.GetRequiredService<AudioJobScheduler>(),
                     sp.GetRequiredService<AudioLimitsOptions>(),
-                    (_, buckets, _, _) =>
+                    (_, _, _, _) =>
                     {
                         Interlocked.Increment(ref extractorCalls);
-                        return Task.FromResult(Enumerable.Repeat((byte)5, buckets).ToArray());
+                        return Task.FromResult(Enumerable.Repeat((byte)5, SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray());
                     })));
             };
         });
@@ -633,11 +654,11 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
                 services.Replace(ServiceDescriptor.Singleton(sp => new WaveformPeaksService(
                     sp.GetRequiredService<AudioJobScheduler>(),
                     sp.GetRequiredService<AudioLimitsOptions>(),
-                    async (_, buckets, _, innerCt) =>
+                    async (_, _, _, innerCt) =>
                     {
                         started.TrySetResult();
                         await release.Task.WaitAsync(innerCt);
-                        return Enumerable.Repeat((byte)7, buckets).ToArray();
+                        return Enumerable.Repeat((byte)7, SoundChanger.Core.Audio.WaveformPeaksExtractor.DefaultBucketCount).ToArray();
                     })));
             };
         });
