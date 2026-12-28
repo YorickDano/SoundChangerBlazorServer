@@ -86,7 +86,7 @@ public sealed partial class UserWorkspace
             : null;
     }
 
-    public bool HasReservedPaths
+    internal bool HasReservedPaths
     {
         get
         {
@@ -97,7 +97,7 @@ public sealed partial class UserWorkspace
         }
     }
 
-    public (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
+    internal (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
         string baseName,
         params string[] extensions)
     {
@@ -146,7 +146,7 @@ public sealed partial class UserWorkspace
         return (candidate, reservation);
     }
 
-    public WriteReservation ReserveWrite(long bytes, params string[] paths)
+    internal WriteReservation ReserveWrite(long bytes, params string[] paths)
     {
         EnsureOpen();
         var reserve = Math.Max(0, bytes);
@@ -180,7 +180,7 @@ public sealed partial class UserWorkspace
         }
     }
 
-    public bool IsPathReserved(string fullPath)
+    internal bool IsPathReserved(string fullPath)
     {
         if (string.IsNullOrWhiteSpace(fullPath))
         {

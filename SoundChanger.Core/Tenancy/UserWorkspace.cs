@@ -97,9 +97,9 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
     internal bool IsSealedForAdoption => Volatile.Read(ref _sealedForAdoption) != 0;
 
-    internal bool HasWorkInFlight => JobState != AudioJobState.Idle || HasReservedPaths || HasActiveJobs;
+    public bool HasWorkInFlight => JobState != AudioJobState.Idle || HasReservedPaths || HasActiveJobs;
 
-    public bool HasActiveJobs => _jobStore.HasActiveJobs;
+    internal bool HasActiveJobs => _jobStore.HasActiveJobs;
 
     internal WorkspaceJobStore JobStore => _jobStore;
 
@@ -171,7 +171,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
     }
 
     /// <summary>Entry gate for new user operations; in-flight work is not affected.</summary>
-    public void EnsureAcceptingNewWork()
+    internal void EnsureAcceptingNewWork()
     {
         EnsureOpen();
         if (IsSealedForAdoption)
@@ -239,7 +239,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
             ? notice
             : notice with { NotifyMovedCallback = null };
 
-    public async Task<T> RunJobAsync<T>(
+    internal async Task<T> RunJobAsync<T>(
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
         CancellationToken cancellationToken = default)
@@ -269,14 +269,10 @@ public sealed partial class UserWorkspace : IUserWorkspace
         }
     }
 
-    public StagingArea OpenStaging(long reserveBytes)
+    /// <summary>Reserves capacity and the directory path before creating the staging area.</summary>
+    internal StagingArea OpenStaging(long reserveBytes)
     {
         EnsureOpen();
-        return OpenStagingCore(reserveBytes);
-    }
-
-    private StagingArea OpenStagingCore(long reserveBytes)
-    {
         var stagingDir = Path.Combine(RootPath, StagingFolderName, Guid.NewGuid().ToString("N"));
         var reservation = ReserveWrite(reserveBytes, stagingDir);
         try
@@ -291,7 +287,11 @@ public sealed partial class UserWorkspace : IUserWorkspace
         }
     }
 
-    public async Task<AudioFile> WriteNewFileAsync(
+    /// <summary>
+    /// Pins inputs, checks capacity before queueing and adjusts the reservation after production.
+    /// The staging and final paths stay protected through validation and library registration.
+    /// </summary>
+    internal async Task<AudioFile> WriteNewFileAsync(
         WriteRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -325,7 +325,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
             {
                 if (staging is null)
                 {
-                    staging = OpenStagingCore(request.EstimatedBytes);
+                    staging = OpenStaging(request.EstimatedBytes);
                 }
                 else if (request.EstimatedBytes > 0)
                 {
