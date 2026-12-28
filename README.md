@@ -81,11 +81,11 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 | `AudioLimits:DownloadTimeoutSeconds` | `300` | Timeout per YouTube download or playlist fetch (seconds) |
 | `AudioLimits:ProcessingTimeoutSeconds` | `600` | Timeout per audio processing, cut, or conversion job (seconds) |
 | `AudioLimits:MaxGlobalStorageMegabytes` | `10240` | Combined limit for registered tracks (including retained originals) and active write reservations across all workspaces (MB). Guest files count once during sign-in. |
-| `AudioLimits:MinFreeDiskMegabytes` | `512` | Free space to preserve on the audio volume after active reservations, for SQLite, keys and logs (MiB). Set to 0 to disable the margin. |
+| `AudioLimits:MinFreeDiskMegabytes` | `512` | Free space to preserve on the audio volume for SQLite, keys and logs (MiB). Only pending writes reduce the available space reported by the OS. Set to 0 to disable the margin. |
 | `AudioLimits:MaxGuestStoragePercent` | `50` | Maximum share (%) of global storage allowed for all guests combined |
 | `AudioLimits:MaxUserStoragePercent` | `80` | Maximum share (%) of global storage allowed for all signed-in accounts combined |
 | `AudioLimits:UnreferencedFileTtlMinutes` | `360` | Retention of unreferenced files inside active workspaces before cleanup (minutes) |
-| `AudioLimits:StorageCleanupIntervalMinutes` | `15` | Interval between periodic storage cleanup sweeps (minutes) |
+| `AudioLimits:StorageCleanupIntervalMinutes` | `15` | Cleanup interval (minutes). Unregistered workspace folders expire after the guest idle timeout, measured from the folder modification time. |
 | `AudioLimits:MaxLiveGuestWorkspaces` | `200` | Maximum concurrent live guest workspaces across the instance |
 | `AudioLimits:MaxGuestWorkspacesPerIp` | `10` | Maximum live guest workspaces per client IP (IPv6 `/56`); separate from `MaxGuestCircuitsPerIp` |
 | `AudioLimits:MaxGuestWorkspacesPerNetwork` | `20` | Maximum live guest workspaces across all `/56` prefixes of one IPv6 `/48` |
@@ -240,7 +240,7 @@ The v7 image preserves `UserOAuthTokens` and `UserSessionCutoffs` (leaving the u
 
 ## Project structure
 
-- `SoundChanger.Core` – framework-free audio domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `UserWorkspaceManager`), job scheduler, and per-workspace `AudioService`.
+- `SoundChanger.Core` – framework-free audio domain models, audio DSP, tenancy/workspace isolation (`WorkspaceKey`, `WorkspaceManager`), job scheduler, and per-workspace `AudioService`.
 - `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v8 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteSessionCutoffStore`, `SqliteAudioPresetStore`).
 - `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Google OAuth middleware (`/signin-google`, `/oauthcallback`), Minimal API endpoints (`/media`, `/auth/*`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit, component, and `WebApplicationFactory` HTTP integration tests.

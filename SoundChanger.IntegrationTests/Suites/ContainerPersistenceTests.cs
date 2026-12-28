@@ -46,7 +46,7 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
                     [
                         "sh",
                         "-c",
-                        "mkdir -p /app/App_Data/Audio/g_staleworkspace123456 && printf 'persisted-sentinel' > /app/App_Data/persistence-test.txt && printf 'stale-audio' > /app/App_Data/Audio/g_staleworkspace123456/stale.wav"
+                        "mkdir -p /app/App_Data/Audio/g_staleworkspace123456 && printf 'persisted-sentinel' > /app/App_Data/persistence-test.txt && printf 'keep' > /app/App_Data/Audio/other.txt && printf 'stale-audio' > /app/App_Data/Audio/g_staleworkspace123456/stale.wav"
                     ],
                     ct);
                 Assert.Equal(0, seedResult.ExitCode);
@@ -79,6 +79,10 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
                 var sentinel = await secondContainer.ExecAsync(["cat", "/app/App_Data/persistence-test.txt"], ct);
                 Assert.Equal(0, sentinel.ExitCode);
                 Assert.Equal("persisted-sentinel", sentinel.Stdout);
+
+                var other = await secondContainer.ExecAsync(["cat", "/app/App_Data/Audio/other.txt"], ct);
+                Assert.Equal(0, other.ExitCode);
+                Assert.Equal("keep", other.Stdout);
 
                 var audioCheck = await secondContainer.ExecAsync(
                     ["test", "-e", "/app/App_Data/Audio/g_staleworkspace123456/stale.wav"],

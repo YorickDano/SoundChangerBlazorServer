@@ -15,8 +15,8 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
 {
     private readonly AuthenticationStateProvider _authenticationStateProvider;
     private readonly Lock _sync = new();
-    private CurrentUser? _currentUser;
-    private bool _cookiesUnavailable;
+    private sealed record Identity(CurrentUser User, bool CookiesUnavailable);
+    private Identity? _identity;
     private bool _disposed;
     private volatile bool _sessionEnded;
 
@@ -31,55 +31,42 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
 
     public bool HasSessionEnded => _sessionEnded;
 
-    public CurrentUser Current
+    public CurrentUser Current => GetIdentity().User;
+    public bool CookiesUnavailable => GetIdentity().CookiesUnavailable;
+
+    private Identity GetIdentity()
     {
-        get
+        if (Volatile.Read(ref _identity) is { } cached)
         {
-            lock (_sync)
-            {
-                if (_currentUser is not null)
-                {
-                    return _currentUser;
-                }
-            }
-
-            // Blazor Server's ServerAuthenticationStateProvider returns an already-completed
-            // Task populated at circuit start. Read it without blocking; refuse sync-over-async
-            // if a custom provider returns an incomplete Task before EnsureInitializedAsync().
-            var authStateTask = _authenticationStateProvider.GetAuthenticationStateAsync();
-            if (!authStateTask.IsCompleted)
-            {
-                throw new InvalidOperationException(
-                    "CircuitUserContext has not been initialized yet. Await EnsureInitializedAsync() before accessing Current.");
-            }
-
-            return CacheFromPrincipal(authStateTask.GetAwaiter().GetResult().User);
+            return cached;
         }
-    }
 
-    public bool CookiesUnavailable
-    {
-        get
+        var task = _authenticationStateProvider.GetAuthenticationStateAsync();
+        if (!task.IsCompleted)
         {
-            _ = Current;
-            return _cookiesUnavailable;
+            throw new InvalidOperationException(
+                "CircuitUserContext has not been initialized yet. Await EnsureInitializedAsync() before accessing Current.");
         }
+
+        return Cache(task.GetAwaiter().GetResult().User);
     }
 
     public async Task<CurrentUser> EnsureInitializedAsync()
     {
-        lock (_sync)
+        if (Volatile.Read(ref _identity) is { } cached)
         {
-            if (_currentUser is not null)
-            {
-                return _currentUser;
-            }
+            return cached.User;
         }
 
-        var authState = await _authenticationStateProvider
-            .GetAuthenticationStateAsync()
-            .ConfigureAwait(false);
-        return CacheFromPrincipal(authState.User);
+        var authState = await _authenticationStateProvider.GetAuthenticationStateAsync().ConfigureAwait(false);
+        return Cache(authState.User).User;
+    }
+
+    private Identity Cache(ClaimsPrincipal principal)
+    {
+        var identity = new Identity(CurrentUserClaims.ReadOrCreateGuest(principal),
+            CurrentUserClaims.AreCookiesUnavailable(principal));
+        return Interlocked.CompareExchange(ref _identity, identity, null) ?? identity;
     }
 
     public void Dispose()
@@ -95,23 +82,6 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
         }
 
         _authenticationStateProvider.AuthenticationStateChanged -= HandleAuthenticationStateChanged;
-    }
-
-    private CurrentUser CacheFromPrincipal(ClaimsPrincipal? principal)
-    {
-        var resolved = CurrentUserClaims.ReadOrCreateGuest(principal);
-        var cookiesUnavailable = CurrentUserClaims.AreCookiesUnavailable(principal);
-
-        lock (_sync)
-        {
-            if (_currentUser is null)
-            {
-                _currentUser = resolved;
-                _cookiesUnavailable = cookiesUnavailable;
-            }
-
-            return _currentUser;
-        }
     }
 
     private void HandleAuthenticationStateChanged(Task<AuthenticationState> task) =>
@@ -133,7 +103,7 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
 
         lock (_sync)
         {
-            if (_disposed || _sessionEnded || _currentUser is not { IsAuthenticated: true } previous)
+            if (_disposed || _sessionEnded || Volatile.Read(ref _identity)?.User is not { IsAuthenticated: true } previous)
             {
                 return;
             }
@@ -146,7 +116,7 @@ public sealed class CircuitUserContext : IUserContext, IDisposable
 
             // The scoped workspace belongs to the previous account. Only a new circuit may resume.
             _sessionEnded = true;
-            _currentUser = CurrentUserClaims.ReadOrCreateGuest(null);
+            Volatile.Write(ref _identity, new Identity(CurrentUserClaims.ReadOrCreateGuest(null), false));
         }
 
         var handlers = SessionEnded;

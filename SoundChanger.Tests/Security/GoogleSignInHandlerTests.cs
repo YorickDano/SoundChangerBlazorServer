@@ -372,7 +372,7 @@ public class GoogleSignInHandlerTests
             reservation.Dispose();
         }
 
-        var pending = harness.WorkspaceManager.Instance.GetPendingAdoptionTask(guestKey);
+        var pending = harness.WorkspaceManager.Instance.Transfer.GetPendingAdoptionTask(guestKey);
         Assert.NotNull(pending);
         clock.Advance(TimeSpan.FromSeconds(1));
         await pending;

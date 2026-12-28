@@ -7,12 +7,13 @@ namespace SoundChangerBlazorServer.Security;
 
 public sealed class WorkspaceTabTracker(
     CircuitUserContext userContext,
-    IUserWorkspaceManager workspaceManager,
+    IServiceProvider services,
     CircuitLimiter limiter,
     CircuitAdmission admission,
     AudioLimitsOptions limits) : CircuitHandler, IDisposable
 {
     private IUserWorkspace? _workspace;
+    private IDisposable? _tab;
     private IDisposable? _circuitLease;
     private int _released;
 
@@ -38,8 +39,14 @@ public sealed class WorkspaceTabTracker(
 
         try
         {
-            var workspace = workspaceManager.GetOrCreate(user.WorkspaceKey, user.ClientIp);
-            workspace.OnTabOpened();
+            // Resolve only after admission, from the same circuit scope as the components.
+            var workspace = admission.ResolveWorkspace(services);
+            if (workspace is null)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _tab, workspace.OpenTab());
             Volatile.Write(ref _workspace, workspace);
             Volatile.Write(ref _circuitLease, lease);
             lease = null;
@@ -82,7 +89,8 @@ public sealed class WorkspaceTabTracker(
     private void ReleaseTab()
     {
         Volatile.Write(ref _released, 1);
-        Interlocked.Exchange(ref _workspace, null)?.OnTabClosed();
+        Volatile.Write(ref _workspace, null);
+        Interlocked.Exchange(ref _tab, null)?.Dispose();
         Interlocked.Exchange(ref _circuitLease, null)?.Dispose();
     }
 }

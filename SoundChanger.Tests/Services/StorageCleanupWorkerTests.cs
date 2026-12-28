@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -18,9 +17,10 @@ namespace SoundChanger.Tests.Services;
 public class StorageCleanupWorkerTests
 {
     [Fact]
-    public async Task CleanOnStartupAsync_DeletesOnlyWorkspaceSubdirectoriesAndPreservesOtherEntries()
+    public async Task WipeStorageAsync_DeletesOnlyWorkspaceSubdirectoriesAndPreservesOtherEntries()
     {
-        using var dir = new TestDirectory();
+        using var manager = new TestWorkspaceManager();
+        var dir = manager.Directory;
         var dbFile = dir.WriteText("youtube-cache.db", "sqlite-db");
         var keysDir = dir.SubDirectory("DataProtectionKeys");
         var keyFile = Path.Combine(keysDir, "key.xml");
@@ -29,12 +29,14 @@ public class StorageCleanupWorkerTests
         var workspaceDir = dir.SubDirectory("g_testworkspace12345");
         File.WriteAllText(Path.Combine(workspaceDir, "track.wav"), "nested");
 
-        var workspaceManager = Substitute.For<IUserWorkspaceManager>();
-        using var services = WorkerServices(dir, workspaceManager);
-        var worker = services.GetRequiredService<StorageCleanupWorker>();
+        var key = WorkspaceKey.CreateGuest();
+        var pending = dir.SubDirectory($"{key}.deleting-{Guid.NewGuid():N}");
+        var unrelated = dir.SubDirectory($"{key}.deleting-backup");
 
-        await worker.CleanOnStartupAsync(TestContext.Current.CancellationToken);
+        await manager.Instance.WipeStorageAsync(TestContext.Current.CancellationToken);
 
+        Assert.False(Directory.Exists(pending));
+        Assert.True(Directory.Exists(unrelated));
         Assert.True(Directory.Exists(dir.RootPath));
         Assert.False(Directory.Exists(workspaceDir));
         Assert.True(File.Exists(dbFile));
@@ -66,63 +68,27 @@ public class StorageCleanupWorkerTests
     [Fact]
     public async Task ExecuteAsync_RunsStartupCleanupAndPeriodicTicksDeterministically()
     {
-        using var rootDir = new TestDirectory();
-        var staleStartupWs = rootDir.SubDirectory("g_oldworkspace12345");
-        File.WriteAllText(Path.Combine(staleStartupWs, "stale.mp3"), "old");
-
         var clock = new ObservableFakeTimeProvider();
-        var passCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var workspaceManager = Substitute.For<IUserWorkspaceManager>();
-
-        workspaceManager
-            .RemoveInactiveWorkspacesAsync(Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        workspaceManager
-            .DeleteOrphanedDirectoriesAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(2));
-        workspaceManager
-            .DeleteUnusedFilesAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                passCompleted.TrySetResult();
-                return Task.FromResult(new FileCleanupResult(3, 1024));
-            });
-
-        var workspaceOptions = TestOptions.Workspace(o =>
-        {
-            o.GuestIdleTimeoutMinutes = 60;
-            o.UserIdleTimeoutMinutes = 360;
-        });
-        var limits = TestOptions.AudioLimits(o =>
-        {
-            o.StorageCleanupIntervalMinutes = 10;
-            o.UnreferencedFileTtlMinutes = 90;
-        });
-
-        using var services = WorkerServices(rootDir, workspaceManager, clock, limits, workspaceOptions);
+        var limits = TestOptions.AudioLimits(o => o.StorageCleanupIntervalMinutes = 10);
+        using var manager = new TestWorkspaceManager(clock, limits: limits,
+            workspaceOptions: new WorkspaceOptions { GuestIdleTimeoutMinutes = 5 });
+        var stale = manager.Directory.SubDirectory(WorkspaceKey.CreateGuest());
+        using var services = WorkerServices(manager.Directory, manager.Instance, clock, limits);
         var worker = services.GetRequiredService<StorageCleanupWorker>();
-
         var ct = TestContext.Current.CancellationToken;
-        await worker.StartAsync(ct);
-        Assert.False(Directory.Exists(staleStartupWs));
 
+        await worker.StartAsync(ct);
+        Assert.False(Directory.Exists(stale));
         await clock.WaitForTimerRegistrationAsync(ct);
+        var guest = manager.CreateGuestWorkspace(out var key);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        guest.Closed += _ => closed.TrySetResult();
 
         clock.Advance(TimeSpan.FromMinutes(10));
-        await passCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
-
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await worker.StopAsync(ct);
 
-        await workspaceManager.Received(1).RemoveInactiveWorkspacesAsync(
-            TimeSpan.FromMinutes(60),
-            TimeSpan.FromMinutes(360),
-            Arg.Any<CancellationToken>());
-        await workspaceManager.Received(1).DeleteOrphanedDirectoriesAsync(
-            TimeSpan.FromMinutes(60),
-            Arg.Any<CancellationToken>());
-        await workspaceManager.Received(1).DeleteUnusedFilesAsync(
-            TimeSpan.FromMinutes(90),
-            Arg.Any<CancellationToken>());
+        Assert.False(manager.Instance.TryGet(key, out _));
     }
 
     [Fact]
@@ -130,12 +96,8 @@ public class StorageCleanupWorkerTests
     {
         using var rootDir = new TestDirectory();
         var workspaceManager = Substitute.For<IUserWorkspaceManager>();
-        workspaceManager
-            .RemoveInactiveWorkspacesAsync(Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+        workspaceManager.RunMaintenanceAsync(Arg.Any<CancellationToken>())
             .ThrowsAsync(new IOException("disk busy"));
-        workspaceManager
-            .DeleteUnusedFilesAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(default(FileCleanupResult)));
 
         using var services = WorkerServices(rootDir, workspaceManager);
         var worker = services.GetRequiredService<StorageCleanupWorker>();
@@ -144,9 +106,7 @@ public class StorageCleanupWorkerTests
             worker.RunCleanupAsync(TestContext.Current.CancellationToken));
 
         Assert.Null(exception);
-        await workspaceManager.Received(1).DeleteUnusedFilesAsync(
-            Arg.Any<TimeSpan>(),
-            Arg.Any<CancellationToken>());
+        await workspaceManager.Received(1).RunMaintenanceAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -180,11 +140,12 @@ public class StorageCleanupWorkerTests
     [InlineData(false)]
     public async Task StartAsync_OpenFile_NeverServesAPreviousWorkspace_AndReleasesLock(bool detached)
     {
-        using var root = new TestDirectory();
+        using var manager = new TestWorkspaceManager();
+        var root = manager.Directory;
         var key = WorkspaceKey.CreateGuest();
         var directory = detached ? $"{key}.deleting-{Guid.NewGuid():N}" : key;
         var path = root.WriteText(Path.Combine(directory, "old.wav"), "old");
-        using var services = WorkerServices(root, Substitute.For<IUserWorkspaceManager>());
+        using var services = WorkerServices(root, manager.Instance);
         var ct = TestContext.Current.CancellationToken;
         var first = services.GetRequiredService<StorageCleanupWorker>();
 
@@ -214,16 +175,11 @@ public class StorageCleanupWorkerTests
         TestDirectory root,
         IUserWorkspaceManager manager,
         FakeTimeProvider? clock = null,
-        AudioLimitsOptions? limits = null,
-        WorkspaceOptions? settings = null)
+        AudioLimitsOptions? limits = null)
     {
         var services = new TestServiceContainer(clock, limits);
         services.Replace(manager);
         services.Replace(new AudioStorageOptions { RootPath = root.RootPath });
-        if (settings is not null)
-        {
-            services.Replace(Options.Create(settings));
-        }
 
         return services.ConfigureServices(collection => collection.AddTransient<StorageCleanupWorker>());
     }
