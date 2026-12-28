@@ -16,11 +16,8 @@ public interface IUserWorkspace
     /// <summary>Disk quota for this workspace in bytes.</summary>
     long QuotaBytes { get; }
 
-    /// <summary>
-    /// Cached bytes stored on disk under <see cref="RootPath"/>, suitable for
-    /// frequent UI renders without walking the filesystem on every render.
-    /// </summary>
-    long CachedUsedBytes { get; }
+    /// <summary>Storage used by registered tracks, excluding pending writes.</summary>
+    long UsedBytes { get; }
 
     /// <summary>State of this workspace's current audio job, for UI status.</summary>
     AudioJobState JobState { get; }
@@ -92,21 +89,6 @@ public interface IUserWorkspace
     bool IsPathReserved(string fullPath);
 
     /// <summary>
-    /// Throws <see cref="Services.UserFacingException"/> when writing
-    /// <paramref name="requiredBytes"/> more would exceed the quota.
-    /// </summary>
-    void EnsureSpaceAvailable(long requiredBytes);
-
-    /// <summary>
-    /// Verifies the workspace is still within its disk quota after writing a file.
-    /// Throws <see cref="Services.UserFacingException"/> if exceeded.
-    /// </summary>
-    void VerifyWithinQuota();
-
-    /// <summary>Invalidates cached disk usage and notifies UI listeners.</summary>
-    void NotifyStorageChanged();
-
-    /// <summary>
     /// Runs expensive audio work through the shared job scheduler (bounded
     /// global concurrency, one job per lane per workspace) and tracks <see cref="JobState"/>.
     /// </summary>
@@ -123,8 +105,8 @@ public interface IUserWorkspace
 
     /// <summary>
     /// Unified write pipeline: pins inputs, checks quota, runs the producer inside an isolated
-    /// staging directory (and optional scheduler lane), validates staging containment, verifies
-    /// quota after releasing upfront estimates, probes metadata with <see cref="CancellationToken.None"/>,
+    /// staging directory (and optional scheduler lane), validates staging containment, adjusts
+    /// the reservation to actual size, probes metadata with <see cref="CancellationToken.None"/>,
     /// moves the output into the workspace root, and registers it before releasing reservations.
     /// </summary>
     Task<AudioFile> WriteNewFileAsync(

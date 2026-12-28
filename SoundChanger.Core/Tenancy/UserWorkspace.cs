@@ -69,7 +69,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         {
             if (!IsClosed)
             {
-                NotifyStorageChanged();
+                RaiseChanged();
             }
         });
         _audioService = new AudioService(_library, youtubeDownloader, this, loggerFactory.CreateLogger<AudioService>());
@@ -222,7 +222,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
             if (ReferenceEquals(Interlocked.CompareExchange(ref _adoptionNotice, next, current), current))
             {
-                NotifyStorageChanged();
+                RaiseChanged();
                 return;
             }
         }
@@ -231,7 +231,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
     public void DismissAdoptionNotice()
     {
         Volatile.Write(ref _adoptionNotice, null);
-        NotifyStorageChanged();
+        RaiseChanged();
     }
 
     private static GuestAdoptionResult? SanitizeAdoptionNotice(GuestAdoptionResult? notice) =>
@@ -282,7 +282,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         try
         {
             Directory.CreateDirectory(stagingDir);
-            return new StagingArea(stagingDir, reservation, NotifyStorageChanged);
+            return new StagingArea(stagingDir, reservation);
         }
         catch
         {
@@ -315,7 +315,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         if (request.Staging is null)
         {
             // Fail fast before waiting in the job queue.
-            EnsureSpaceAvailable(request.EstimatedBytes);
+            EnsureCanFit(request.EstimatedBytes);
         }
 
         var staging = request.Staging;
@@ -323,10 +323,14 @@ public sealed partial class UserWorkspace : IUserWorkspace
         {
             async Task<ProducedFile> Body(CancellationToken ct)
             {
-                using var extra = request.Staging is not null && request.EstimatedBytes > 0
-                    ? ReserveWrite(request.EstimatedBytes)
-                    : null;
-                staging ??= OpenStagingCore(request.EstimatedBytes);
+                if (staging is null)
+                {
+                    staging = OpenStagingCore(request.EstimatedBytes);
+                }
+                else if (request.EstimatedBytes > 0)
+                {
+                    staging.Reservation.Adjust(checked(staging.Reservation.Bytes + request.EstimatedBytes));
+                }
 
                 var produced = await request.Produce(staging, ct).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(produced.Path))
@@ -349,11 +353,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
                     }
                 }
 
-                // Release upfront byte estimates before verifying actual on-disk usage
-                // so written files are not double-counted against workspace quota.
-                staging.ReleaseBytes();
-                extra?.ReleaseBytes();
-                VerifyWithinQuota();
+                staging.AdjustToActualSize();
                 return produced;
             }
 
@@ -361,12 +361,12 @@ public sealed partial class UserWorkspace : IUserWorkspace
                 ? await RunJobAsync(kind, Body, cancellationToken).ConfigureAwait(false)
                 : await Body(cancellationToken).ConfigureAwait(false);
 
-        // Post-job probe, validation, and registration use CancellationToken.None so a caller
-        // navigating away right after a finished job never loses or orphans the output (CORE-13).
-        var template = result.Template ?? request.Template;
-        var resolvedInfo = result.Info
-            ?? await MediaProbe.ProbeAsync(result.Path, _logger, CancellationToken.None)
-                .ConfigureAwait(false);
+            // Post-job probe, validation, and registration use CancellationToken.None so a caller
+            // navigating away right after a finished job never loses or orphans the output (CORE-13).
+            var template = result.Template ?? request.Template;
+            var resolvedInfo = result.Info
+                ?? await MediaProbe.ProbeAsync(result.Path, _logger, CancellationToken.None)
+                    .ConfigureAwait(false);
 
             request.ValidateAfterProbe?.Invoke(result.Path, resolvedInfo);
 
@@ -489,6 +489,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
                         FileNameWithoutExtension = uniqueBaseName,
                         Extension = ext,
                         SizeBytes = new FileInfo(destinationPath).Length,
+                        RetainedSourceSizeBytes = retainedDestination is null ? 0 : new FileInfo(retainedDestination).Length,
                         Duration = item.Info?.Duration is { Ticks: > 0 } d ? d : item.Template.Duration,
                         SampleRateHz = item.Info?.SampleRateHz is > 0 ? item.Info.Value.SampleRateHz : item.Template.SampleRateHz,
                         Channels = item.Info?.Channels is > 0 ? item.Info.Value.Channels : item.Template.Channels
@@ -539,26 +540,17 @@ public sealed partial class UserWorkspace : IUserWorkspace
             else
             {
                 var referenced = _library.GetReferencedPaths();
-                var deletedAny = false;
                 foreach (var entry in movedEntries)
                 {
-                    if (!referenced.Contains(Path.GetFullPath(entry.DestinationPath))
-                        && StorageFileHelper.TryDeleteFile(entry.DestinationPath))
+                    if (!referenced.Contains(Path.GetFullPath(entry.DestinationPath)))
                     {
-                        deletedAny = true;
+                        StorageFileHelper.TryDeleteFile(entry.DestinationPath);
                     }
 
-                    if (entry.RetainedDestinationPath is not null
-                        && !referenced.Contains(Path.GetFullPath(entry.RetainedDestinationPath))
-                        && StorageFileHelper.TryDeleteFile(entry.RetainedDestinationPath))
+                    if (entry.RetainedDestinationPath is { } retained && !referenced.Contains(Path.GetFullPath(retained)))
                     {
-                        deletedAny = true;
+                        StorageFileHelper.TryDeleteFile(retained);
                     }
-                }
-
-                if (deletedAny)
-                {
-                    NotifyStorageChanged();
                 }
             }
 
@@ -577,7 +569,6 @@ public sealed partial class UserWorkspace : IUserWorkspace
         List<(CommitItem Item, string DestinationPath, string? RetainedDestinationPath)> movedEntries)
     {
         var referenced = _library.GetReferencedPaths();
-        var movedBackAny = false;
         foreach (var entry in movedEntries)
         {
             if (referenced.Contains(Path.GetFullPath(entry.DestinationPath)))
@@ -593,12 +584,10 @@ public sealed partial class UserWorkspace : IUserWorkspace
                         entry.DestinationPath,
                         entry.Item.SourcePath,
                         entry.RetainedDestinationPath);
-                    movedBackAny = true;
                 }
                 else if (File.Exists(entry.DestinationPath) && !File.Exists(entry.Item.SourcePath))
                 {
                     File.Move(entry.DestinationPath, entry.Item.SourcePath);
-                    movedBackAny = true;
                 }
             }
             catch (Exception rollbackEx) when (rollbackEx is IOException or UnauthorizedAccessException)
@@ -608,11 +597,6 @@ public sealed partial class UserWorkspace : IUserWorkspace
                     LogRedaction.Summarize(Path.GetFileName(entry.DestinationPath)),
                     rollbackEx.GetType().Name);
             }
-        }
-
-        if (movedBackAny)
-        {
-            NotifyStorageChanged();
         }
     }
 

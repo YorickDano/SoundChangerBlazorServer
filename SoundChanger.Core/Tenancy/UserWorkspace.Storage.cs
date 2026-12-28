@@ -9,51 +9,82 @@ public sealed partial class UserWorkspace
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
     private readonly IStorageBudget? _storageBudget;
+
+    // Lock order: _globalCapacityLock -> key stripe -> _reservationLock.
+    // AudioLibrary._sync -> _reservationLock. Never acquire the library lock under a path lock.
+    // _quotaLock covers arithmetic only. Do not enter the manager while holding it.
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
-    private long _cachedUsedBytes = -1;
     private long _reservedBytes;
-    private long _incomingTransfers;
 
     public string RootPath { get; }
-
     public long QuotaBytes { get; }
-
-    public long CachedUsedBytes
-    {
-        get
-        {
-            var cached = Interlocked.Read(ref _cachedUsedBytes);
-            return cached >= 0 ? cached : GetUsedBytes();
-        }
-    }
-
+    public long UsedBytes => _library.TotalSizeBytes;
     internal long ReservedBytes => Interlocked.Read(ref _reservedBytes);
 
-    internal long IncomingTransfers => Interlocked.Read(ref _incomingTransfers);
+    // Read reservations first so a concurrent register-then-release cannot hide both values.
+    internal long CommittedBytes => ReservedBytes + UsedBytes;
 
-    // A transfer changes which group owns the bytes. The source is already counted globally.
-    internal WriteReservation ReserveTransfer(long bytes)
+    internal void EnsureCanFit(long bytes)
     {
         EnsureOpen();
+        var incoming = Math.Max(0, bytes);
+        var committed = CommittedBytes;
+        if (incoming > QuotaBytes - committed)
+        {
+            throw UserFacingException.Quota(committed, QuotaBytes);
+        }
+
+        _storageBudget?.EnsureCanFit(this, incoming);
+    }
+
+    private bool TryChangeLocalBytes(long delta, out long committed)
+    {
         lock (_quotaLock)
         {
-            var remaining = QuotaBytes - GetUsedBytes() - _reservedBytes - _incomingTransfers;
-            if (bytes > remaining)
+            committed = UsedBytes + _reservedBytes;
+            if (delta > 0 && delta > QuotaBytes - committed)
             {
-                throw UserFacingException.Quota(QuotaBytes - remaining, QuotaBytes);
+                return false;
             }
-            Interlocked.Add(ref _incomingTransfers, bytes);
-            return new WriteReservation(remaining, () =>
-            {
-                Interlocked.Exchange(ref _cachedUsedBytes, -1);
-                Interlocked.Add(ref _incomingTransfers, -bytes);
-            }, releasePaths: null);
+
+            _reservedBytes += delta;
+            System.Diagnostics.Debug.Assert(_reservedBytes >= 0);
+            return true;
         }
     }
 
-    internal long CachedCommittedBytes => CachedUsedBytes + ReservedBytes;
+    private void ChangeReservedBytes(long delta)
+    {
+        if (!TryChangeLocalBytes(delta, out var committed))
+        {
+            throw UserFacingException.Quota(committed, QuotaBytes);
+        }
+
+        if (delta > 0)
+        {
+            try
+            {
+                _storageBudget?.EnsureCapacity(this);
+            }
+            catch
+            {
+                TryChangeLocalBytes(-delta, out _);
+                throw;
+            }
+        }
+    }
+
+    // The guest already owns these bytes. Only the destination quota and user pool need admission.
+    internal WriteReservation? TryReserveForImport(long bytes)
+    {
+        EnsureOpen();
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        return TryChangeLocalBytes(bytes, out _)
+            ? new WriteReservation(bytes, ChangeReservedBytes, releasePaths: null)
+            : null;
+    }
 
     public bool HasReservedPaths
     {
@@ -111,11 +142,7 @@ public sealed partial class UserWorkspace
             }
         }
 
-        var reservation = new WriteReservation(
-            remainingBytesBeforeReservation: 0,
-            releaseBytes: null,
-            releasePaths: () => ReleaseReservedPaths(fullPaths));
-
+        var reservation = new WriteReservation(0, ChangeReservedBytes, () => ReleaseReservedPaths(fullPaths));
         return (candidate, reservation);
     }
 
@@ -136,59 +163,21 @@ public sealed partial class UserWorkspace
             }
         }
 
-        long remainingBefore = 0;
-        var deleted = false;
-        var bytesReserved = false;
-
+        Action? releasePaths = normalizedPaths.Length > 0 ? () => ReleaseReservedPaths(normalizedPaths) : null;
         try
         {
             if (reserve > 0)
             {
-                lock (_quotaLock)
-                {
-                    remainingBefore = EnsureLocalSpaceLocked(reserve, out deleted);
-                    _reservedBytes += reserve;
-                    bytesReserved = true;
-                }
-
-                if (deleted)
-                {
-                    RaiseChanged();
-                }
-
-                // Enforce global cap and physical free disk space outside _quotaLock to keep lock
-                // ordering strictly one-way, rolling back both bytes and paths on rejection.
-                _storageBudget?.EnsureCapacity(this, reserve, true);
+                ChangeReservedBytes(reserve);
             }
+
+            return new WriteReservation(reserve, ChangeReservedBytes, releasePaths);
         }
         catch
         {
-            if (bytesReserved)
-            {
-                ReleaseReservedBytes(reserve);
-            }
-
-            if (normalizedPaths.Length > 0)
-            {
-                ReleaseReservedPaths(normalizedPaths);
-            }
-
+            releasePaths?.Invoke();
             throw;
         }
-
-        Action? releaseBytes = bytesReserved
-            ? () =>
-            {
-                ReleaseReservedBytes(reserve);
-                Interlocked.Exchange(ref _cachedUsedBytes, -1);
-            }
-            : null;
-
-        Action? releasePaths = normalizedPaths.Length > 0
-            ? () => ReleaseReservedPaths(normalizedPaths)
-            : null;
-
-        return new WriteReservation(remainingBefore, releaseBytes, releasePaths);
     }
 
     public bool IsPathReserved(string fullPath)
@@ -213,61 +202,7 @@ public sealed partial class UserWorkspace
         }
     }
 
-    internal long GetUsedBytes()
-    {
-        var total = StorageFileHelper.GetDirectorySizeBytes(RootPath);
-        Interlocked.Exchange(ref _cachedUsedBytes, total);
-        return total;
-    }
-
-    internal FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null)
-    {
-        var result = DeleteUnusedFilesCore(minAge, bytesToFree);
-        if (result.FilesRemoved > 0)
-        {
-            NotifyStorageChanged();
-        }
-
-        return result;
-    }
-
-    public void EnsureSpaceAvailable(long requiredBytes)
-    {
-        EnsureOpen();
-        var incoming = Math.Max(0, requiredBytes);
-        bool deleted;
-
-        lock (_quotaLock)
-        {
-            _ = EnsureLocalSpaceLocked(incoming, out deleted);
-        }
-
-        if (deleted)
-        {
-            // EnsureLocalSpaceLocked already refreshed _cachedUsedBytes after deleting files.
-            RaiseChanged();
-        }
-
-        // Check global capacity and physical free disk space strictly outside _quotaLock so
-        // cross-workspace cleanup can never invert lock ordering with another workspace's _quotaLock.
-        if (incoming > 0)
-        {
-            _storageBudget?.EnsureCapacity(this, incoming, false);
-        }
-    }
-
-    public void VerifyWithinQuota()
-    {
-        EnsureOpen();
-        EnsureSpaceAvailable(0);
-        _storageBudget?.EnsureCapacity(this, 0, false);
-    }
-
-    public void NotifyStorageChanged()
-    {
-        Interlocked.Exchange(ref _cachedUsedBytes, -1);
-        RaiseChanged();
-    }
+    internal long MeasureDiskBytes() => StorageFileHelper.GetDirectorySizeBytes(RootPath);
 
     private void ReleaseReservedPaths(IReadOnlyList<string> normalizedPaths)
     {
@@ -287,20 +222,6 @@ public sealed partial class UserWorkspace
                     }
                 }
             }
-        }
-    }
-
-    private void ReleaseReservedBytes(long bytes)
-    {
-        if (bytes <= 0)
-        {
-            return;
-        }
-
-        lock (_quotaLock)
-        {
-            _reservedBytes -= bytes;
-            System.Diagnostics.Debug.Assert(_reservedBytes >= 0);
         }
     }
 
@@ -328,33 +249,7 @@ public sealed partial class UserWorkspace
         return normalized.Count == 0 ? [] : [.. normalized];
     }
 
-    private long EnsureLocalSpaceLocked(long incoming, out bool deleted)
-    {
-        deleted = false;
-        var used = GetUsedBytes();
-        var committed = used + _reservedBytes + _incomingTransfers;
-
-        if (committed + incoming > QuotaBytes)
-        {
-            var overflow = committed + incoming - QuotaBytes;
-            var cleaned = DeleteUnusedFilesCore(minAge: TimeSpan.Zero, bytesToFree: overflow);
-            if (cleaned.FilesRemoved > 0)
-            {
-                deleted = true;
-                used = GetUsedBytes();
-                committed = used + _reservedBytes + _incomingTransfers;
-            }
-        }
-
-        if (committed + incoming > QuotaBytes)
-        {
-            throw UserFacingException.Quota(committed, QuotaBytes);
-        }
-
-        return Math.Max(0, QuotaBytes - committed);
-    }
-
-    private FileCleanupResult DeleteUnusedFilesCore(TimeSpan minAge, long? bytesToFree = null)
+    internal FileCleanupResult DeleteUnusedFiles(TimeSpan minAge)
     {
         if (!Directory.Exists(RootPath))
         {
@@ -372,7 +267,6 @@ public sealed partial class UserWorkspace
         {
             candidates = new DirectoryInfo(RootPath)
                 .EnumerateFiles("*", SearchOption.AllDirectories)
-                .OrderBy(static f => f.LastWriteTimeUtc)
                 .ToList();
         }
         catch (Exception ex) when (ex is DirectoryNotFoundException or UnauthorizedAccessException or IOException)
@@ -388,11 +282,6 @@ public sealed partial class UserWorkspace
 
         foreach (var file in candidates)
         {
-            if (bytesToFree is > 0 && freed >= bytesToFree.Value)
-            {
-                break;
-            }
-
             var fullPath = Path.GetFullPath(file.FullName);
 
             if (referenced.Contains(fullPath) || IsPathReserved(fullPath, reserved))

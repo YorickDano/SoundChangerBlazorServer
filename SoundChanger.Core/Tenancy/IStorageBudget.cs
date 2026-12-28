@@ -2,5 +2,9 @@ namespace SoundChanger.Core.Tenancy;
 
 internal interface IStorageBudget
 {
-    void EnsureCapacity(UserWorkspace requester, long incoming, bool alreadyReservedLocally);
+    // The requester has already reserved the bytes locally.
+    void EnsureCapacity(UserWorkspace requester);
+
+    // Check an estimate before queueing without reclaiming storage.
+    void EnsureCanFit(UserWorkspace requester, long bytes);
 }

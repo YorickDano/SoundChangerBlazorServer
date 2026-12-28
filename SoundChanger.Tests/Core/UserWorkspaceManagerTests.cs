@@ -322,7 +322,7 @@ public class UserWorkspaceManagerTests
         Assert.Contains(userTracks, t => t.FileNameWithoutExtension == "existing");
         Assert.Contains(userTracks, t => t.FileNameWithoutExtension == "newer");
         Assert.DoesNotContain(userTracks, t => t.FileNameWithoutExtension == "older");
-        Assert.True(((UserWorkspace)userWs).GetUsedBytes() <= userWs.QuotaBytes);
+        Assert.True(userWs.CommittedBytes <= userWs.QuotaBytes);
     }
 
     [Fact]
@@ -368,7 +368,6 @@ public class UserWorkspaceManagerTests
         Assert.False(Directory.Exists(activeGuest.RootPath));
 
         // Open circuit still holding the evicted IUserWorkspace reference must not write or run jobs.
-        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.EnsureSpaceAvailable(1024));
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.ReserveWrite(1024));
         await Assert.ThrowsAsync<SoundChanger.Core.Services.UserFacingException>(() =>
             activeGuest.RunJobAsync(
@@ -687,7 +686,7 @@ public class UserWorkspaceManagerTests
         Assert.Equal(expectedMoved, result.FilesMoved);
         Assert.Equal(1 - expectedMoved, result.FilesDroppedForQuota);
         Assert.False(user.HasReservedPaths);
-        Assert.Equal(0, ((UserWorkspace)user).IncomingTransfers);
+        Assert.Equal(0, user.ReservedBytes);
     }
 
     [Theory]

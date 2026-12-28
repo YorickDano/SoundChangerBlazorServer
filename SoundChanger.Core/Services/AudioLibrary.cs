@@ -17,6 +17,10 @@ public sealed class AudioLibrary
     private readonly TimeProvider _timeProvider;
     private readonly Action _onChanged;
     private int _nextId;
+    private long _totalSizeBytes;
+
+    /// <summary>Registered playback files, retained sources and internal conversions.</summary>
+    public long TotalSizeBytes => Interlocked.Read(ref _totalSizeBytes);
 
     public AudioLibrary(TimeProvider timeProvider, Action? onChanged = null)
     {
@@ -165,6 +169,7 @@ public sealed class AudioLibrary
                 CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
             };
             _tracks.Add(result);
+            Interlocked.Add(ref _totalSizeBytes, result.StorageBytes);
             if (normalizedPath is not null)
             {
                 _byPath[normalizedPath] = result;
@@ -257,6 +262,7 @@ public sealed class AudioLibrary
                 }
 
                 _tracks.Add(created);
+                Interlocked.Add(ref _totalSizeBytes, created.StorageBytes);
                 if (normalizedPath is not null)
                 {
                     _byPath[normalizedPath] = created;
@@ -433,6 +439,7 @@ public sealed class AudioLibrary
     private void RemoveTrackLocked(AudioFile track)
     {
         _tracks.Remove(track);
+        Interlocked.Add(ref _totalSizeBytes, -track.StorageBytes);
         if (!string.IsNullOrWhiteSpace(track.FullPath))
         {
             var normalized = Path.GetFullPath(track.FullPath);

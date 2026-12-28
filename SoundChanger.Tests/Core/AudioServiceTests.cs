@@ -55,14 +55,14 @@ public class AudioServiceTests
         Assert.Equal(2, service.GetTracks().Count);
 
         long? bytesObservedOnChange = null;
-        testWs.UserWorkspace.Changed += () => bytesObservedOnChange = testWs.UserWorkspace.CachedUsedBytes;
+        testWs.UserWorkspace.Changed += () => bytesObservedOnChange = testWs.UserWorkspace.UsedBytes;
 
         service.DeleteTrack(second.Id);
 
         Assert.False(File.Exists(twoPath));
         Assert.False(File.Exists(convertedPath));
         Assert.Equal(new FileInfo(onePath).Length, bytesObservedOnChange);
-        Assert.Equal(new FileInfo(onePath).Length, testWs.UserWorkspace.CachedUsedBytes);
+        Assert.Equal(new FileInfo(onePath).Length, testWs.UserWorkspace.UsedBytes);
         var remaining = Assert.Single(service.GetTracks());
         Assert.Equal(first.Id, remaining.Id);
     }
@@ -442,7 +442,7 @@ public class AudioServiceTests
         Assert.Empty(testWs.Files);
         Assert.Empty(testWs.AudioService.GetTracks());
         Assert.Empty(testWs.UserWorkspace.GetReservedPaths());
-        Assert.Equal(0, testWs.UserWorkspace.CachedUsedBytes);
+        Assert.Equal(0, testWs.UserWorkspace.UsedBytes);
     }
 
     [Fact]

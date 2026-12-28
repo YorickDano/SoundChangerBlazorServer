@@ -9,25 +9,23 @@ namespace SoundChanger.Core.Tenancy;
 /// </summary>
 public sealed class StagingArea : IDisposable
 {
-    private readonly WriteReservation _reservation;
-    private readonly Action _onDeleted;
     private int _disposed;
 
-    internal StagingArea(string directoryPath, WriteReservation reservation, Action onDeleted)
+    internal StagingArea(string directoryPath, WriteReservation reservation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
         ArgumentNullException.ThrowIfNull(reservation);
-        ArgumentNullException.ThrowIfNull(onDeleted);
 
         DirectoryPath = Path.GetFullPath(directoryPath);
-        _reservation = reservation;
-        _onDeleted = onDeleted;
+        Reservation = reservation;
     }
 
     public string DirectoryPath { get; }
 
-    /// <summary>Bytes available in the workspace before this staging reservation was applied.</summary>
-    public long RemainingBytes => _reservation.RemainingBytes;
+    internal WriteReservation Reservation { get; }
+
+    internal void AdjustToActualSize() =>
+        Reservation.Adjust(StorageFileHelper.GetDirectorySizeBytes(DirectoryPath));
 
     /// <summary>
     /// Resolves <paramref name="fileName"/> inside <see cref="DirectoryPath"/>, rejecting
@@ -46,8 +44,6 @@ public sealed class StagingArea : IDisposable
         return fullPath;
     }
 
-    internal void ReleaseBytes() => _reservation.ReleaseBytes();
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -57,14 +53,11 @@ public sealed class StagingArea : IDisposable
 
         try
         {
-            if (StorageFileHelper.TryDeleteDirectory(DirectoryPath))
-            {
-                _onDeleted();
-            }
+            StorageFileHelper.TryDeleteDirectory(DirectoryPath);
         }
         finally
         {
-            _reservation.Dispose();
+            Reservation.Dispose();
         }
     }
 }

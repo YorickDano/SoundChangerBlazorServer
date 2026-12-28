@@ -50,16 +50,16 @@ internal sealed class TestWorkspaceManager : IDisposable
 
     public UserWorkspaceManager Instance { get; }
 
-    public IUserWorkspace CreateGuestWorkspace(out string workspaceKey)
+    public UserWorkspace CreateGuestWorkspace(out string workspaceKey)
     {
         workspaceKey = WorkspaceKey.CreateGuest();
-        return Instance.GetOrCreate(workspaceKey);
+        return (UserWorkspace)Instance.GetOrCreate(workspaceKey);
     }
 
-    public IUserWorkspace CreateUserWorkspace(string userId, out string workspaceKey)
+    public UserWorkspace CreateUserWorkspace(string userId, out string workspaceKey)
     {
         workspaceKey = WorkspaceKey.ForUser(userId);
-        return Instance.GetOrCreate(workspaceKey);
+        return (UserWorkspace)Instance.GetOrCreate(workspaceKey);
     }
 
     public AudioFile AddWaveTrack(IUserWorkspace workspace, string name = "song.wav", double seconds = 2.0)

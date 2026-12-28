@@ -601,6 +601,27 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
+    public async Task UploadEndpoint_RejectsBeforeWritingWhenDiskHeadroomExceedsFreeSpace()
+    {
+        await using var factory = new SoundChangerWebAppFactory(options =>
+            options.Configuration["AudioLimits:MinFreeDiskMegabytes"] = "1000000000");
+        var ct = TestContext.Current.CancellationToken;
+        using var client = factory.CreateNoRedirectClient();
+        using var home = await client.GetAsync("/", ct);
+        var token = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(factory, home);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/media/upload")
+        {
+            Content = new ByteArrayContent(AudioTestFiles.GetWaveBytes(0.5))
+        };
+        request.Headers.Add("RequestVerificationToken", token);
+        request.Headers.Add("X-File-Name", "track.wav");
+        using var response = await client.SendAsync(request, ct);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("storage is full", await response.Content.ReadAsStringAsync(ct));
+        Assert.Empty(Directory.EnumerateFiles(factory.AudioRootPath, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task UploadEndpoint_EnforcesAntiforgery_SizeLimit_AndSavesValidAudio()
     {
         var factory = defaultFixture.Factory;
