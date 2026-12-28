@@ -1,52 +1,20 @@
-using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Tenancy;
 
-/// <summary>
-/// Manages disk storage, unified <see cref="WriteReservation"/> tracking (bytes + paths),
-/// disk quotas, and unused-file cleanup for a single workspace directory.
-/// </summary>
-internal sealed class WorkspaceStorage
+public sealed partial class UserWorkspace
 {
     internal const string StagingFolderName = ".dl";
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
-    private readonly TimeProvider _timeProvider;
-    private readonly AudioLimitsOptions _limits;
-    private readonly Func<IReadOnlySet<string>> _getReferencedPaths;
-    private readonly Action _onChanged;
-    private readonly Action<long, bool>? _ensureGlobalCapacity;
+    private readonly IStorageBudget? _storageBudget;
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
     private long _cachedUsedBytes = -1;
     private long _reservedBytes;
     private long _incomingTransfers;
-
-    public WorkspaceStorage(
-        string rootPath,
-        long quotaBytes,
-        AudioLimitsOptions limits,
-        TimeProvider timeProvider,
-        Func<IReadOnlySet<string>> getReferencedPaths,
-        Action? onChanged = null,
-        Action<long, bool>? ensureGlobalCapacity = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
-        ArgumentNullException.ThrowIfNull(limits);
-        ArgumentNullException.ThrowIfNull(timeProvider);
-        ArgumentNullException.ThrowIfNull(getReferencedPaths);
-
-        RootPath = Path.GetFullPath(rootPath);
-        QuotaBytes = quotaBytes;
-        _limits = limits;
-        _timeProvider = timeProvider;
-        _getReferencedPaths = getReferencedPaths;
-        _onChanged = onChanged ?? (static () => { });
-        _ensureGlobalCapacity = ensureGlobalCapacity;
-    }
 
     public string RootPath { get; }
 
@@ -61,13 +29,14 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public long ReservedBytes => Interlocked.Read(ref _reservedBytes);
+    internal long ReservedBytes => Interlocked.Read(ref _reservedBytes);
 
-    public long IncomingTransfers => Interlocked.Read(ref _incomingTransfers);
+    internal long IncomingTransfers => Interlocked.Read(ref _incomingTransfers);
 
     // A transfer changes which group owns the bytes. The source is already counted globally.
-    public WriteReservation ReserveTransfer(long bytes)
+    internal WriteReservation ReserveTransfer(long bytes)
     {
+        EnsureOpen();
         lock (_quotaLock)
         {
             var remaining = QuotaBytes - GetUsedBytes() - _reservedBytes - _incomingTransfers;
@@ -84,7 +53,7 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public long CachedCommittedBytes => CachedUsedBytes + ReservedBytes;
+    internal long CachedCommittedBytes => CachedUsedBytes + ReservedBytes;
 
     public bool HasReservedPaths
     {
@@ -101,6 +70,7 @@ internal sealed class WorkspaceStorage
         string baseName,
         params string[] extensions)
     {
+        EnsureOpen();
         ArgumentException.ThrowIfNullOrWhiteSpace(baseName);
         if (extensions.Length == 0)
         {
@@ -108,8 +78,8 @@ internal sealed class WorkspaceStorage
         }
 
         // Snapshot referenced library paths BEFORE acquiring _reservationLock so we never
-        // invert lock ordering with AudioLibrary._sync -> WorkspaceStorage._reservationLock.
-        var referenced = _getReferencedPaths();
+        // invert lock ordering with AudioLibrary._sync -> _reservationLock.
+        var referenced = _library.GetReferencedPaths();
         string candidate;
         string[] fullPaths;
 
@@ -151,6 +121,7 @@ internal sealed class WorkspaceStorage
 
     public WriteReservation ReserveWrite(long bytes, params string[] paths)
     {
+        EnsureOpen();
         var reserve = Math.Max(0, bytes);
         var normalizedPaths = NormalizePaths(paths);
 
@@ -182,12 +153,12 @@ internal sealed class WorkspaceStorage
 
                 if (deleted)
                 {
-                    RaiseStorageChangedSafely();
+                    RaiseChanged();
                 }
 
                 // Enforce global cap and physical free disk space outside _quotaLock to keep lock
                 // ordering strictly one-way, rolling back both bytes and paths on rejection.
-                _ensureGlobalCapacity?.Invoke(reserve, true);
+                _storageBudget?.EnsureCapacity(this, reserve, true);
             }
         }
         catch
@@ -234,7 +205,7 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public IReadOnlySet<string> GetReservedPaths()
+    internal IReadOnlySet<string> GetReservedPaths()
     {
         lock (_reservationLock)
         {
@@ -242,14 +213,14 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    public long GetUsedBytes()
+    internal long GetUsedBytes()
     {
         var total = StorageFileHelper.GetDirectorySizeBytes(RootPath);
         Interlocked.Exchange(ref _cachedUsedBytes, total);
         return total;
     }
 
-    public FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null)
+    internal FileCleanupResult DeleteUnusedFiles(TimeSpan minAge, long? bytesToFree = null)
     {
         var result = DeleteUnusedFilesCore(minAge, bytesToFree);
         if (result.FilesRemoved > 0)
@@ -262,6 +233,7 @@ internal sealed class WorkspaceStorage
 
     public void EnsureSpaceAvailable(long requiredBytes)
     {
+        EnsureOpen();
         var incoming = Math.Max(0, requiredBytes);
         bool deleted;
 
@@ -273,27 +245,28 @@ internal sealed class WorkspaceStorage
         if (deleted)
         {
             // EnsureLocalSpaceLocked already refreshed _cachedUsedBytes after deleting files.
-            RaiseStorageChangedSafely();
+            RaiseChanged();
         }
 
         // Check global capacity and physical free disk space strictly outside _quotaLock so
         // cross-workspace cleanup can never invert lock ordering with another workspace's _quotaLock.
         if (incoming > 0)
         {
-            _ensureGlobalCapacity?.Invoke(incoming, false);
+            _storageBudget?.EnsureCapacity(this, incoming, false);
         }
     }
 
     public void VerifyWithinQuota()
     {
+        EnsureOpen();
         EnsureSpaceAvailable(0);
-        _ensureGlobalCapacity?.Invoke(0, false);
+        _storageBudget?.EnsureCapacity(this, 0, false);
     }
 
     public void NotifyStorageChanged()
     {
         Interlocked.Exchange(ref _cachedUsedBytes, -1);
-        RaiseStorageChangedSafely();
+        RaiseChanged();
     }
 
     private void ReleaseReservedPaths(IReadOnlyList<string> normalizedPaths)
@@ -390,7 +363,6 @@ internal sealed class WorkspaceStorage
 
         var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
         var cutoffUtc = StorageFileHelper.GetAgeCutoffUtc(nowUtc, minAge);
-        var partCutoffUtc = nowUtc - _limits.DownloadTimeout;
 
         // Snapshot in strict order: disk candidates -> reserved -> referenced.
         // Because writers reserve before creating a file and add to referenced before releasing
@@ -409,7 +381,7 @@ internal sealed class WorkspaceStorage
         }
 
         var reserved = GetReservedPaths();
-        var referenced = _getReferencedPaths();
+        var referenced = _library.GetReferencedPaths();
 
         var removed = 0;
         long freed = 0;
@@ -424,14 +396,6 @@ internal sealed class WorkspaceStorage
             var fullPath = Path.GetFullPath(file.FullName);
 
             if (referenced.Contains(fullPath) || IsPathReserved(fullPath, reserved))
-            {
-                continue;
-            }
-
-            var ext = file.Extension;
-            if ((ext.Equals(".part", StringComparison.OrdinalIgnoreCase)
-                 || ext.Equals(".ytdl", StringComparison.OrdinalIgnoreCase))
-                && file.LastWriteTimeUtc > partCutoffUtc)
             {
                 continue;
             }
@@ -500,6 +464,4 @@ internal sealed class WorkspaceStorage
 
         return false;
     }
-
-    private void RaiseStorageChangedSafely() => _onChanged();
 }

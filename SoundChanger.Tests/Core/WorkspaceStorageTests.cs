@@ -70,14 +70,14 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void DeleteUnusedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndActiveParts()
+    public void DeleteUnusedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndFreshFiles()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
         var limits = TestOptions.AudioLimits(o =>
         {
             o.GuestQuotaMegabytes = 1;
             o.UnreferencedFileTtlMinutes = 60;
-            o.DownloadTimeoutSeconds = 300;
+            o.DownloadTimeoutSeconds = 10800;
         });
         using var testWs = new TestWorkspace(limits: limits, clock: clock);
 
@@ -89,7 +89,9 @@ public class WorkspaceStorageTests
         var freshOrphanPath = testWs.Directory.WriteBytes("fresh-orphan.mp3", new byte[8192]);
         var activePartPath = testWs.Directory.WriteBytes("video.mp3.part", new byte[4096]);
 
+        var stalePart = testWs.Directory.WriteBytes("old.part", new byte[128]);
         var oldTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2);
+        File.SetLastWriteTimeUtc(stalePart, oldTime);
         var recentTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2);
         File.SetLastWriteTimeUtc(referencedPath, oldTime);
         File.SetLastWriteTimeUtc(reservedPath, oldTime);
@@ -99,8 +101,9 @@ public class WorkspaceStorageTests
 
         var cleaned = testWs.UserWorkspace.DeleteUnusedFiles(limits.UnreferencedFileTtl);
 
-        Assert.Equal(1, cleaned.FilesRemoved);
-        Assert.Equal(8192, cleaned.BytesFreed);
+        Assert.Equal(2, cleaned.FilesRemoved);
+        Assert.Equal(8192 + 128, cleaned.BytesFreed);
+        Assert.False(File.Exists(stalePart));
         Assert.False(File.Exists(staleOrphanPath));
         Assert.True(File.Exists(referencedPath));
         Assert.True(File.Exists(reservedPath));
@@ -435,7 +438,7 @@ public class WorkspaceStorageTests
     public void GetUsedBytes_IncludesHiddenDotStagingDirectory()
     {
         using var testWs = new TestWorkspace();
-        var stagingRoot = Path.Combine(testWs.RootPath, WorkspaceStorage.StagingFolderName);
+        var stagingRoot = Path.Combine(testWs.RootPath, UserWorkspace.StagingFolderName);
         var stagingDir = Path.Combine(stagingRoot, "run1");
         Directory.CreateDirectory(stagingDir);
 

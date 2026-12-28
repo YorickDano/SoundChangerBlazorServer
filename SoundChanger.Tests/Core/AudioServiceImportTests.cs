@@ -29,7 +29,7 @@ public class AudioServiceImportTests
     private static void AssertNoFilesOrStaging(TestWorkspace ws)
     {
         Assert.Empty(ws.Files);
-        var stagingDir = Path.Combine(ws.RootPath, WorkspaceStorage.StagingFolderName);
+        var stagingDir = Path.Combine(ws.RootPath, UserWorkspace.StagingFolderName);
         if (Directory.Exists(stagingDir))
         {
             Assert.Empty(Directory.EnumerateFileSystemEntries(stagingDir));

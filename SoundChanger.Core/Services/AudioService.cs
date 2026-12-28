@@ -11,7 +11,7 @@ namespace SoundChanger.Core.Services;
 
 /// <summary>
 /// Thread-safe audio operations backed by a workspace's unified <see cref="AudioLibrary"/>
-/// and <see cref="IUserWorkspace.WriteNewFileAsync"/> write pipeline.
+/// and <see cref="UserWorkspace.WriteNewFileAsync"/> write pipeline.
 /// </summary>
 public sealed class AudioService
 {
@@ -19,13 +19,13 @@ public sealed class AudioService
 
     private readonly AudioLibrary _library;
     private readonly IYoutubeDownloader _youtubeDownloader;
-    private readonly IUserWorkspace _workspace;
+    private readonly UserWorkspace _workspace;
     private readonly ILogger<AudioService> _logger;
 
     internal AudioService(
         AudioLibrary library,
         IYoutubeDownloader youtubeDownloader,
-        IUserWorkspace workspace,
+        UserWorkspace workspace,
         ILogger<AudioService> logger)
     {
         _library = library ?? throw new ArgumentNullException(nameof(library));
@@ -752,9 +752,9 @@ public sealed class AudioService
 
     private void EnsureWorkspaceCanExecute(bool allowSealedWorkspace)
     {
-        if (allowSealedWorkspace && _workspace is UserWorkspace concrete)
+        if (allowSealedWorkspace)
         {
-            concrete.EnsureOpen();
+            _workspace.EnsureOpen();
             return;
         }
 

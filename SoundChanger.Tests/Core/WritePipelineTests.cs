@@ -18,7 +18,7 @@ public class WritePipelineTests
 {
     private static void AssertStagingEmpty(string rootPath)
     {
-        var stagingRoot = Path.Combine(rootPath, WorkspaceStorage.StagingFolderName);
+        var stagingRoot = Path.Combine(rootPath, UserWorkspace.StagingFolderName);
         if (Directory.Exists(stagingRoot))
         {
             Assert.Empty(Directory.EnumerateFileSystemEntries(stagingRoot));

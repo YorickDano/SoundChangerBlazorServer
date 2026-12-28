@@ -9,7 +9,7 @@ using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Tenancy;
 
-public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
+public sealed class UserWorkspaceManager : IUserWorkspaceManager, IStorageBudget, IDisposable
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
@@ -823,7 +823,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
     private UserWorkspace CreateWorkspace(string workspaceKey, string rootPath, string? ownerClientIp)
     {
-        var isGuest = WorkspaceKey.IsGuest(workspaceKey);
         return new UserWorkspace(
             workspaceKey,
             rootPath,
@@ -832,8 +831,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             _timeProvider,
             _limits,
             _loggerFactory,
-            ensureGlobalCapacity: (additionalBytes, alreadyReserved) =>
-                EnsureGlobalCapacity(workspaceKey, additionalBytes, isGuest, alreadyReserved),
+            storageBudget: this,
             ownerClientIp: ownerClientIp);
     }
 
@@ -964,12 +962,10 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         return total;
     }
 
-    private void EnsureGlobalCapacity(
-        string requestingWorkspaceKey,
-        long additionalBytes,
-        bool isGuest,
-        bool alreadyReservedLocally)
+    void IStorageBudget.EnsureCapacity(UserWorkspace requester, long additionalBytes, bool alreadyReservedLocally)
     {
+        var requestingWorkspaceKey = requester.WorkspaceKey;
+        var isGuest = requester.IsGuest;
         var uncountedIncoming = alreadyReservedLocally ? 0 : Math.Max(0, additionalBytes);
         EnsureCapacityBudget(requestingWorkspaceKey, uncountedIncoming,
             isGuest ? _limits.MaxGuestStorageBytes : _limits.MaxUserStorageBytes,
