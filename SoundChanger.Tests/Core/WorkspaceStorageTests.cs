@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
-using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
@@ -15,15 +14,178 @@ namespace SoundChanger.Tests.Core;
 public class WorkspaceStorageTests
 {
     [Fact]
-    public void EnsureSpaceAvailable_ThrowsWhenWriteWouldExceedGuestQuota()
+    public void UsedBytes_EqualsRegisteredTrackSizes_CommittedAddsReservations()
+    {
+        using var ws = new TestWorkspace();
+        var workspace = ws.UserWorkspace;
+        var track = ws.AddMp3StubTrack("original.mp3", sizeBytes: 120);
+        workspace.Library.Add(track);
+        var conversion = track with
+        {
+            Id = 42, ParentId = track.Id, Kind = AudioFileKind.Converted,
+            FileNameWithoutExtension = "converted", SizeBytes = 70
+        };
+        workspace.Library.ImportRange([track, conversion, conversion]);
+        using var pending = workspace.ReserveWrite(10);
+        Assert.Equal(190, workspace.UsedBytes);
+        Assert.Equal(200, workspace.CommittedBytes);
+        workspace.Library.RemoveStale(track.Id);
+        Assert.Equal(0, workspace.UsedBytes);
+        Assert.Equal(10, workspace.CommittedBytes);
+    }
+
+    [Fact]
+    public void UsedBytes_IgnoresUnregisteredFiles()
+    {
+        using var ws = new TestWorkspace();
+        ws.Directory.WriteBytes("orphan.wav", new byte[4096]);
+        Assert.Equal(4096, ws.UserWorkspace.MeasureDiskBytes());
+        Assert.Equal(0, ws.UserWorkspace.UsedBytes);
+        using var full = ws.UserWorkspace.ReserveWrite(ws.UserWorkspace.QuotaBytes);
+    }
+
+    [Fact]
+    public void ReserveWrite_InFlightPartialFileIsNotDoubleCounted()
+    {
+        using var ws = new TestWorkspace(limits: new() { GuestQuotaMegabytes = 1 });
+        using var staging = ws.UserWorkspace.OpenStaging(600 * 1024);
+        File.WriteAllBytes(staging.GetPath("audio.part"), new byte[500 * 1024]);
+        using var second = ws.UserWorkspace.ReserveWrite(400 * 1024);
+        Assert.Equal(1000 * 1024, ws.UserWorkspace.CommittedBytes);
+        Assert.Equal(0, ws.UserWorkspace.UsedBytes);
+    }
+
+    [Fact]
+    public void Adjust_GrowBeyondQuota_ThrowsAndKeepsPreviousReservation()
+    {
+        using var ws = new TestWorkspace();
+        using var staging = ws.UserWorkspace.OpenStaging(1024);
+        Assert.Throws<UserFacingException>(() => staging.Reservation.Adjust(long.MaxValue));
+        Assert.Equal(1024, staging.Reservation.Bytes);
+        Assert.Equal(1024, ws.UserWorkspace.ReservedBytes);
+        Assert.True(ws.UserWorkspace.IsPathReserved(staging.DirectoryPath));
+    }
+
+    [Fact]
+    public void Adjust_Shrink_FreesBytesWithoutChecks()
+    {
+        var probes = 0;
+        using var manager = new TestWorkspaceManager(availableFreeSpace: _ => ++probes == 1 ? long.MaxValue : 0);
+        var ws = manager.CreateGuestWorkspace(out _);
+        using var reservation = ws.ReserveWrite(100);
+        reservation.Adjust(50);
+        Assert.Equal(1, probes);
+        Assert.Throws<UserFacingException>(() => reservation.Adjust(60));
+        Assert.Equal(50, ws.ReservedBytes);
+        Assert.Equal(50, reservation.Bytes);
+    }
+
+    [Fact]
+    public void Dispose_ReleasesBytesAndPathsExactlyOnce()
+    {
+        using var ws = new TestWorkspace();
+        var path = Path.Combine(ws.RootPath, "shared.mp3");
+        using var first = ws.UserWorkspace.ReserveWrite(100, path);
+        using var second = ws.UserWorkspace.ReserveWrite(200, path);
+        first.Dispose();
+        first.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => first.Adjust(1));
+        Assert.Equal(200, ws.UserWorkspace.ReservedBytes);
+        Assert.True(ws.UserWorkspace.IsPathReserved(path));
+        second.Dispose();
+        Assert.Equal(0, ws.UserWorkspace.ReservedBytes);
+        Assert.False(ws.UserWorkspace.HasReservedPaths);
+    }
+
+    [Fact]
+    public void EnsureCanFit_IsReadOnly_DoesNotDeleteOrEvict()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var idle = manager.CreateGuestWorkspace(out var key);
+        var track = manager.AddTextFile(idle, "old.mp3", new string('a', 400 * 1024));
+        var orphan = Path.Combine(idle.RootPath, "orphan");
+        File.WriteAllText(orphan, "keep");
+        var requester = manager.CreateGuestWorkspace(out _);
+        requester.EnsureCanFit(200 * 1024);
+        Assert.True(manager.Instance.TryGet(key, out _));
+        Assert.True(File.Exists(track.FullPath));
+        Assert.True(File.Exists(orphan));
+        Assert.Equal(0, requester.CommittedBytes);
+        idle.OnTabOpened();
+        Assert.Throws<UserFacingException>(() => requester.EnsureCanFit(200 * 1024));
+    }
+
+    [Fact]
+    public void GlobalCap_EvictionSubtractsAccountedBytes_WithoutDiskWalk()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var victim = manager.CreateGuestWorkspace(out var key);
+        var track = manager.AddTextFile(victim, "gone.mp3", new string('a', 400 * 1024));
+        File.Delete(track.FullPath);
+        var requester = manager.CreateUserWorkspace("google:requester", out _);
+        using var reservation = requester.ReserveWrite(700 * 1024);
+        Assert.False(manager.Instance.TryGet(key, out _));
+    }
+
+    [Fact]
+    public async Task ReserveWrite_ParallelAcrossWorkspaces_NeverExceedsGlobalCap()
+    {
+        using var manager = new TestWorkspaceManager(limits: new()
+        {
+            MaxGlobalStorageMegabytes = 1, MaxGuestStoragePercent = 100
+        });
+        var guests = Enumerable.Range(0, 8).Select(i => manager.CreateGuestWorkspace(out _)).ToArray();
+        using var seed = guests[0].ReserveWrite(256 * 1024);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = guests.Select(async ws =>
+        {
+            await start.Task;
+            try
+            {
+                return ws.ReserveWrite(256 * 1024);
+            }
+            catch (UserFacingException)
+            {
+                return null;
+            }
+        }).ToArray();
+        start.SetResult();
+        var held = await Task.WhenAll(attempts);
+        try
+        {
+            Assert.Equal(3, held.Count(r => r is not null));
+            Assert.Equal(1 << 20, guests.Sum(ws => ws.CommittedBytes));
+            Assert.Equal(seed.Bytes + held.Sum(r => r?.Bytes ?? 0), guests.Sum(ws => ws.ReservedBytes));
+        }
+        finally
+        {
+            foreach (var reservation in held)
+            {
+                reservation?.Dispose();
+            }
+        }
+        Assert.Equal(seed.Bytes, guests.Sum(ws => ws.ReservedBytes));
+    }
+
+    [Theory]
+    [InlineData(16, 0, false)]
+    [InlineData(17, 0, true)]
+    [InlineData(420, 400, false)]
+    [InlineData(421, 400, true)]
+    [InlineData(350, 400, false)]
+    public void WorkspaceAccounting_IsDrifted_Thresholds(long diskMiB, long accountedMiB, bool expected) =>
+        Assert.Equal(expected, WorkspaceAccounting.IsDrifted(diskMiB << 20, accountedMiB << 20));
+
+    [Fact]
+    public void ReserveWrite_ThrowsWhenWriteWouldExceedGuestQuota()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1));
         testWs.AddMp3StubTrack("existing.mp3", sizeBytes: 600 * 1024);
 
-        Assert.Equal(600 * 1024, testWs.UserWorkspace.GetUsedBytes());
-        testWs.UserWorkspace.EnsureSpaceAvailable(300 * 1024);
+        Assert.Equal(600 * 1024, testWs.UserWorkspace.UsedBytes);
+        testWs.UserWorkspace.ReserveWrite(300 * 1024).Dispose();
 
-        var ex = Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.EnsureSpaceAvailable(500 * 1024));
+        var ex = Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.ReserveWrite(500 * 1024));
         Assert.Contains("storage limit", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -44,40 +206,14 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void EnsureSpaceAvailable_DeletesOldestUnusedFilesAndStopsOnceSpaceFits()
-    {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
-        using var testWs = new TestWorkspace(
-            limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1),
-            clock: clock);
-
-        var oldest = testWs.Directory.WriteBytes("oldest-orphan.mp3", new byte[400 * 1024]);
-        var middle = testWs.Directory.WriteBytes("middle-orphan.mp3", new byte[400 * 1024]);
-        var newest = testWs.Directory.WriteBytes("newest-orphan.mp3", new byte[400 * 1024]);
-
-        var now = clock.GetUtcNow().UtcDateTime;
-        File.SetLastWriteTimeUtc(oldest, now - TimeSpan.FromMinutes(30));
-        File.SetLastWriteTimeUtc(middle, now - TimeSpan.FromMinutes(20));
-        File.SetLastWriteTimeUtc(newest, now - TimeSpan.FromMinutes(10));
-
-        // 1200 KB used + 350 KB incoming = 1550 KB > 1024 KB -> needs 526 KB freed.
-        // Deletes oldest (400 KB) + middle (400 KB) = 800 KB, and preserves newest (400 KB).
-        testWs.UserWorkspace.EnsureSpaceAvailable(350 * 1024);
-
-        Assert.False(File.Exists(oldest));
-        Assert.False(File.Exists(middle));
-        Assert.True(File.Exists(newest));
-    }
-
-    [Fact]
-    public void DeleteUnusedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndActiveParts()
+    public void DeleteUnusedFiles_RemovesStaleOrphansButKeepsReferencedReservedAndFreshFiles()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
         var limits = TestOptions.AudioLimits(o =>
         {
             o.GuestQuotaMegabytes = 1;
             o.UnreferencedFileTtlMinutes = 60;
-            o.DownloadTimeoutSeconds = 300;
+            o.DownloadTimeoutSeconds = 10800;
         });
         using var testWs = new TestWorkspace(limits: limits, clock: clock);
 
@@ -89,7 +225,9 @@ public class WorkspaceStorageTests
         var freshOrphanPath = testWs.Directory.WriteBytes("fresh-orphan.mp3", new byte[8192]);
         var activePartPath = testWs.Directory.WriteBytes("video.mp3.part", new byte[4096]);
 
+        var stalePart = testWs.Directory.WriteBytes("old.part", new byte[128]);
         var oldTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2);
+        File.SetLastWriteTimeUtc(stalePart, oldTime);
         var recentTime = clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2);
         File.SetLastWriteTimeUtc(referencedPath, oldTime);
         File.SetLastWriteTimeUtc(reservedPath, oldTime);
@@ -99,8 +237,9 @@ public class WorkspaceStorageTests
 
         var cleaned = testWs.UserWorkspace.DeleteUnusedFiles(limits.UnreferencedFileTtl);
 
-        Assert.Equal(1, cleaned.FilesRemoved);
-        Assert.Equal(8192, cleaned.BytesFreed);
+        Assert.Equal(2, cleaned.FilesRemoved);
+        Assert.Equal(8192 + 128, cleaned.BytesFreed);
+        Assert.False(File.Exists(stalePart));
         Assert.False(File.Exists(staleOrphanPath));
         Assert.True(File.Exists(referencedPath));
         Assert.True(File.Exists(reservedPath));
@@ -130,7 +269,7 @@ public class WorkspaceStorageTests
         File.WriteAllBytes(trackA, new byte[900 * 1024]);
         wsA.AudioService.AddTrack(AudioFile.FromFilePath(trackA, wsA.RootPath));
 
-        var ex = Assert.Throws<UserFacingException>(() => wsB.EnsureSpaceAvailable(300 * 1024));
+        var ex = Assert.Throws<UserFacingException>(() => wsB.ReserveWrite(300 * 1024));
         Assert.Contains("temporary audio storage is full", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -161,7 +300,7 @@ public class WorkspaceStorageTests
         newerIdle.AudioService.AddTrack(AudioFile.FromFilePath(trackNew, newerIdle.RootPath));
 
         var requester = manager.CreateGuestWorkspace(out _);
-        requester.EnsureSpaceAvailable(400 * 1024);
+        requester.ReserveWrite(400 * 1024).Dispose();
 
         Assert.False(manager.Instance.TryGet(oldestKey, out _));
         Assert.False(Directory.Exists(oldestIdle.RootPath));
@@ -192,7 +331,7 @@ public class WorkspaceStorageTests
         clock.Advance(TimeSpan.FromHours(7));
 
         var requester = manager.CreateGuestWorkspace(out _);
-        requester.EnsureSpaceAvailable(400 * 1024);
+        requester.ReserveWrite(400 * 1024).Dispose();
 
         Assert.False(manager.Instance.TryGet(expiredKey, out _));
         Assert.False(Directory.Exists(expiredActive.RootPath));
@@ -205,7 +344,7 @@ public class WorkspaceStorageTests
         var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
         var other = manager.CreateUserWorkspace("google:other", out _);
         var file = manager.AddTextFile(idle, "stay.mp3", "keep");
-        Assert.Throws<UserFacingException>(() => other.EnsureSpaceAvailable(900 * 1024));
+        Assert.Throws<UserFacingException>(() => other.EnsureCanFit(900 * 1024));
         Assert.Throws<UserFacingException>(() => other.ReserveWrite(900 * 1024));
         manager.AddTextFile(other, "existing.mp3", new string('a', 500 * 1024));
         Assert.Throws<UserFacingException>(() => other.ReserveWrite(400 * 1024));
@@ -221,8 +360,8 @@ public class WorkspaceStorageTests
         var other = manager.CreateUserWorkspace("google:second", out _);
         var guest = manager.CreateGuestWorkspace(out _);
         using var reserved = user.ReserveWrite(750 * 1024);
-        Assert.Throws<UserFacingException>(() => other.EnsureSpaceAvailable(150 * 1024));
-        guest.EnsureSpaceAvailable(150 * 1024);
+        Assert.Throws<UserFacingException>(() => other.ReserveWrite(150 * 1024));
+        guest.ReserveWrite(150 * 1024).Dispose();
     }
 
     [Fact]
@@ -238,10 +377,10 @@ public class WorkspaceStorageTests
         {
             manager.AddTextFile(ws, "source.wav", new string('a', 280 * 1024));
         }
-        requester.EnsureSpaceAvailable(200 * 1024);
+        requester.ReserveWrite(200 * 1024).Dispose();
         Assert.False(manager.Instance.TryGet(guestKey, out _));
         Assert.True(manager.Instance.TryGet(idleKey, out _));
-        requester.EnsureSpaceAvailable(500 * 1024);
+        requester.ReserveWrite(500 * 1024).Dispose();
         Assert.False(manager.Instance.TryGet(idleKey, out _));
         Assert.True(manager.Instance.TryGet(activeKey, out _));
         Assert.True(manager.Instance.TryGet(requesterKey, out _));
@@ -271,7 +410,7 @@ public class WorkspaceStorageTests
         clock.Advance(TimeSpan.FromHours(12));
 
         var guestWs = manager.CreateGuestWorkspace(out _);
-        Assert.Throws<UserFacingException>(() => guestWs.EnsureSpaceAvailable(300 * 1024));
+        Assert.Throws<UserFacingException>(() => guestWs.ReserveWrite(300 * 1024));
         Assert.True(manager.Instance.TryGet(userKey, out _));
         Assert.True(File.Exists(track));
     }
@@ -296,11 +435,11 @@ public class WorkspaceStorageTests
         activeGuest.AudioService.AddTrack(AudioFile.FromFilePath(guestTrack, activeGuest.RootPath));
 
         var secondGuest = manager.CreateGuestWorkspace(out _);
-        Assert.Throws<UserFacingException>(() => secondGuest.EnsureSpaceAvailable(400 * 1024));
+        Assert.Throws<UserFacingException>(() => secondGuest.ReserveWrite(400 * 1024));
 
         // Signed-in users can still use the remaining global capacity reserved beyond the guest share.
         var userWs = manager.CreateUserWorkspace("google:alice", out _);
-        userWs.EnsureSpaceAvailable(900 * 1024);
+        userWs.ReserveWrite(900 * 1024).Dispose();
     }
 
     [Fact]
@@ -322,53 +461,127 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void ReserveWrite_PreventsConcurrentWritesFromExceedingQuotaAndSupportsReleaseBytes()
+    public void ReserveWrite_PreventsConcurrentWritesFromExceedingQuotaAndSupportsAdjust()
     {
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 1));
         var protectedPath = Path.Combine(testWs.RootPath, "active.wav");
 
         using var first = testWs.UserWorkspace.ReserveWrite(700 * 1024, protectedPath);
-        Assert.Equal(1024 * 1024, first.RemainingBytes);
+        Assert.Equal(700 * 1024, first.Bytes);
         Assert.True(testWs.UserWorkspace.IsPathReserved(protectedPath));
 
         Assert.Throws<UserFacingException>(() => testWs.UserWorkspace.ReserveWrite(400 * 1024));
 
-        // ReleaseBytes frees byte quota while keeping path reservation active until Dispose.
-        first.ReleaseBytes();
+        first.Adjust(0);
         Assert.True(testWs.UserWorkspace.IsPathReserved(protectedPath));
 
         using var second = testWs.UserWorkspace.ReserveWrite(400 * 1024);
-        Assert.Equal(1024 * 1024, second.RemainingBytes);
+        Assert.Equal(400 * 1024, second.Bytes);
 
         first.Dispose();
         Assert.False(testWs.UserWorkspace.IsPathReserved(protectedPath));
     }
 
     [Fact]
-    public void EnsureSpaceAvailable_AndReserveWrite_RejectWhenHostFreeDiskSpaceIsInsufficient()
+    public void HostFreeSpace_WriterFinishingDuringProbeCannotEscapeBothCounts()
     {
-        using var dir = new TestDirectory();
-        var storage = new WorkspaceStorage(
-            dir.RootPath,
-            quotaBytes: 100 * 1024 * 1024,
-            new AudioLimitsOptions(),
-            TestClock.Create(),
-            static () => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-            onChanged: null,
-            ensureGlobalCapacity: null,
-            getAvailableFreeSpace: static _ => 4096);
+        WriteReservation? completing = null;
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MinFreeDiskMegabytes = 0.25 },
+            availableFreeSpace: _ =>
+            {
+                // Simulate a writer consuming its reserved space just after the OS sample.
+                completing?.Dispose();
+                return 1024 * 1024;
+            });
+        using var first = manager.CreateGuestWorkspace(out _).ReserveWrite(500 * 1024);
+        completing = first;
+        var second = manager.CreateGuestWorkspace(out _);
+        Assert.Throws<UserFacingException>(() => second.ReserveWrite(400 * 1024));
+        Assert.Equal(0, second.ReservedBytes);
+    }
 
-        var rejectedPath = Path.Combine(dir.RootPath, "rejected.wav");
-        Assert.Throws<UserFacingException>(() => storage.EnsureSpaceAvailable(8192));
-        Assert.Throws<UserFacingException>(() => storage.ReserveWrite(8192, rejectedPath));
+    [Fact]
+    public void ImportReservation_ChargesLocalAndUserBudgetsOnly()
+    {
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MaxGlobalStorageMegabytes = 1, MinFreeDiskMegabytes = 0, UserQuotaMegabytes = 1 },
+            availableFreeSpace: _ => 200 * 1024);
+        var guest = manager.CreateGuestWorkspace(out _);
+        guest.OnTabOpened();
+        manager.AddTextFile(guest, "source.wav", new string('s', 400 * 1024));
+        var user = manager.CreateUserWorkspace("google:import", out _);
+        var other = manager.CreateUserWorkspace("google:second", out _);
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
+        manager.AddTextFile(idle, "old.wav", new string('i', 200 * 1024));
 
-        // Both bytes and paths must have rolled back on disk-full rejection.
-        Assert.Equal(0, storage.CachedCommittedBytes);
-        Assert.False(storage.HasReservedPaths);
+        using var hold = user.TryReserveForImport(400 * 1024);
+        Assert.NotNull(hold);
+        Assert.Equal(400 * 1024, user.CommittedBytes);
+        Assert.Null(user.TryReserveForImport(700 * 1024));
+        using var write = other.ReserveWrite(100 * 1024);
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+        idle.OnTabOpened();
+        Assert.Throws<UserFacingException>(() => other.EnsureCanFit(150 * 1024));
+    }
 
-        // Smaller write that fits in available free disk space succeeds.
-        using var reservation = storage.ReserveWrite(2048);
-        Assert.Equal(2048, storage.CachedCommittedBytes);
+    [Fact]
+    public async Task Adoption_ConcurrentWriteDuringRegistrationDoesNotEvictIdleUser()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var destination = manager.CreateUserWorkspace("google:import", out var userKey);
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
+        var other = manager.CreateUserWorkspace("google:writer", out _);
+        manager.AddTextFile(idle, "old.wav", new string('i', 200 * 1024));
+        manager.AddTextFile(guest, "source.wav", new string('s', 400 * 1024));
+        Exception? failure = null;
+        var attempted = false;
+        destination.Changed += () =>
+        {
+            if (destination.UsedBytes > 0 && !attempted)
+            {
+                attempted = true;
+                failure = Record.Exception(() => other.ReserveWrite(100 * 1024).Dispose());
+            }
+        };
+
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(
+            guestKey, userKey, TestContext.Current.CancellationToken);
+        Assert.Equal(1, result.FilesMoved);
+        Assert.True(attempted);
+        Assert.Null(failure);
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+    }
+
+    [Fact]
+    public void HostFreeSpace_ProbesStorageRoot()
+    {
+        string? probed = null;
+        using var manager = new TestWorkspaceManager(availableFreeSpace: path =>
+        {
+            probed = path;
+            return null;
+        });
+        using var reservation = manager.CreateGuestWorkspace(out _).ReserveWrite(1);
+        Assert.Equal(manager.Directory.RootPath, probed);
+    }
+
+    [Fact]
+    public void HostFreeSpace_SubtractsAllReservationsAndMargin()
+    {
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MinFreeDiskMegabytes = 0.25 },
+            availableFreeSpace: _ => 1024 * 1024);
+        var guest = manager.CreateGuestWorkspace(out _);
+        var user = (UserWorkspace)manager.CreateUserWorkspace("google:one", out _);
+        using var first = guest.ReserveWrite(500 * 1024);
+        var path = Path.Combine(user.RootPath, "rejected.wav");
+        var ex = Assert.Throws<UserFacingException>(() => user.ReserveWrite(400 * 1024, path));
+        Assert.Contains("storage is full", ex.Message);
+        Assert.Equal(0, user.ReservedBytes);
+        Assert.False(user.HasReservedPaths);
+        using var exact = user.ReserveWrite(268 * 1024);
     }
 
     [Fact]
@@ -429,10 +642,10 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void GetUsedBytes_IncludesHiddenDotStagingDirectory()
+    public void MeasureDiskBytes_IncludesHiddenDotStagingDirectory()
     {
         using var testWs = new TestWorkspace();
-        var stagingRoot = Path.Combine(testWs.RootPath, WorkspaceStorage.StagingFolderName);
+        var stagingRoot = Path.Combine(testWs.RootPath, UserWorkspace.StagingFolderName);
         var stagingDir = Path.Combine(stagingRoot, "run1");
         Directory.CreateDirectory(stagingDir);
 
@@ -445,6 +658,6 @@ public class WorkspaceStorageTests
         var stagedFile = Path.Combine(stagingDir, "out.wav");
         File.WriteAllBytes(stagedFile, new byte[12 * 1024]);
 
-        Assert.Equal(12 * 1024, testWs.UserWorkspace.GetUsedBytes());
+        Assert.Equal(12 * 1024, testWs.UserWorkspace.MeasureDiskBytes());
     }
 }

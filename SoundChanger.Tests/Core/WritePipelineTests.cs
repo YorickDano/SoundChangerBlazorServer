@@ -18,7 +18,7 @@ public class WritePipelineTests
 {
     private static void AssertStagingEmpty(string rootPath)
     {
-        var stagingRoot = Path.Combine(rootPath, WorkspaceStorage.StagingFolderName);
+        var stagingRoot = Path.Combine(rootPath, UserWorkspace.StagingFolderName);
         if (Directory.Exists(stagingRoot))
         {
             Assert.Empty(Directory.EnumerateFileSystemEntries(stagingRoot));
@@ -29,6 +29,142 @@ public class WritePipelineTests
         Directory.Exists(rootPath)
             ? Directory.GetFiles(rootPath, "*", SearchOption.AllDirectories)
             : [];
+
+    [Fact]
+    public void AdjustToActualSize_MissingStagingDoesNotReleaseQuota()
+    {
+        using var ws = new TestWorkspace();
+        using var staging = ws.UserWorkspace.OpenStaging(123);
+        Directory.Delete(staging.DirectoryPath);
+        Assert.Throws<DirectoryNotFoundException>(() => staging.AdjustToActualSize());
+        Assert.Equal(123, ws.UserWorkspace.ReservedBytes);
+        Assert.True(ws.UserWorkspace.IsPathReserved(staging.DirectoryPath));
+    }
+
+    [Fact]
+    public async Task Render_HoldsReservationUntilRegistered()
+    {
+        using var ws = new TestWorkspace();
+        var workspace = ws.UserWorkspace;
+        var reservedAtRegistration = 0L;
+        workspace.Changed += () =>
+        {
+            if (workspace.UsedBytes > 0)
+            {
+                reservedAtRegistration = workspace.ReservedBytes;
+            }
+        };
+
+        var track = await workspace.WriteNewFileAsync(new WriteRequest(
+            new AudioFile { FileNameWithoutExtension = "render" }, 1024, AudioJobKind.Processing,
+            (area, _) =>
+            {
+                Assert.Equal(1024, workspace.CommittedBytes);
+                var path = AudioTestFiles.WriteWave(area.DirectoryPath, "out.wav", 0.3);
+                Assert.Equal(0, workspace.UsedBytes);
+                return Task.FromResult(new ProducedFile(path, Info: null));
+            }), TestContext.Current.CancellationToken);
+
+        Assert.True(track.SizeBytes > 1024);
+        Assert.Equal(track.SizeBytes, reservedAtRegistration);
+        Assert.Equal(track.SizeBytes, workspace.UsedBytes);
+        Assert.Equal(0, workspace.ReservedBytes);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task Upload_StagingBytesStayReservedUntilRegistration()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var manager = new TestWorkspaceManager(limits: new() { MaxConcurrentProcessingJobs = 1 });
+        var blocker = manager.CreateGuestWorkspace(out _);
+        var workspace = manager.CreateGuestWorkspace(out _);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heldAtRegistration = 0L;
+        workspace.Changed += () =>
+        {
+            if (workspace.JobState == AudioJobState.Queued)
+            {
+                queued.TrySetResult();
+            }
+
+            if (workspace.UsedBytes > 0)
+            {
+                heldAtRegistration = workspace.ReservedBytes;
+            }
+        };
+        var job = blocker.RunJobAsync(AudioJobKind.Processing, token =>
+        {
+            entered.SetResult();
+            return release.Task.WaitAsync(token);
+        }, ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var bytes = AudioTestFiles.GetAiffBytes(0.5);
+        await using var stream = new MemoryStream(bytes);
+        var upload = workspace.AudioService.ImportUploadAsync("native.aiff", bytes.Length, stream, ct);
+        try
+        {
+            await queued.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            Assert.Equal(bytes.Length, workspace.ReservedBytes);
+            Assert.Equal(0, workspace.UsedBytes);
+            Assert.True(workspace.HasReservedPaths);
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            await job;
+        }
+
+        var track = await upload;
+        Assert.Equal(track.SizeBytes + bytes.Length, heldAtRegistration);
+        Assert.Equal(heldAtRegistration, workspace.UsedBytes);
+        Assert.Equal(0, workspace.ReservedBytes);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task Download_ConcurrentUploadFitsAndUsageShowsOnlyRegisteredTracks()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        var bytes = AudioTestFiles.GetWaveBytes(0.5);
+        using var manager = new TestWorkspaceManager(limits: new()
+        {
+            GuestQuotaMegabytes = 2d * bytes.Length / (1 << 20),
+            MaxDownloadMegabytes = (double)bytes.Length / (1 << 20)
+        });
+        var workspace = manager.CreateGuestWorkspace(out _);
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.Downloader.OnDownload = async (id, dir, token) =>
+        {
+            var path = AudioTestFiles.WriteWave(dir, "download.wav", 0.5);
+            written.SetResult();
+            await release.Task.WaitAsync(token);
+            return (new YoutubeVideo { Id = id, Title = "Test" }, path);
+        };
+        var download = workspace.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
+        try
+        {
+            await written.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal(0, workspace.UsedBytes);
+            await using var stream = new MemoryStream(bytes);
+            await workspace.AudioService.ImportUploadAsync("second.wav", bytes.Length, stream, ct);
+            Assert.Equal(bytes.Length, workspace.UsedBytes);
+            Assert.Equal(workspace.QuotaBytes, workspace.CommittedBytes);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await download;
+        }
+
+        Assert.Equal(workspace.QuotaBytes, workspace.UsedBytes);
+        Assert.Equal(0, workspace.ReservedBytes);
+    }
 
     [Fact]
     public async Task Render_Success_RegistersFileAndLeavesNoStaging()
@@ -50,7 +186,7 @@ public class WritePipelineTests
     }
 
     [Fact]
-    public async Task Download_Success_RegistersFileAndLeavesNoStaging()
+    public async Task Download_ActualSmallerThanEstimate_ReleasesDifference()
     {
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
@@ -60,9 +196,21 @@ public class WritePipelineTests
             return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Downloaded" }, path));
         };
 
+        long heldAtRegistration = -1;
+        ws.UserWorkspace.Changed += () =>
+        {
+            if (ws.UserWorkspace.UsedBytes > 0)
+            {
+                heldAtRegistration = ws.UserWorkspace.ReservedBytes;
+            }
+        };
         var downloaded = await ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
 
         Assert.NotNull(downloaded);
+        Assert.True(downloaded.SizeBytes < ws.UserWorkspace.Limits.MaxDownloadBytes);
+        Assert.Equal(downloaded.SizeBytes, heldAtRegistration);
+        Assert.Equal(0, ws.UserWorkspace.ReservedBytes);
+        Assert.Equal(downloaded.SizeBytes, ws.UserWorkspace.CommittedBytes);
         Assert.True(File.Exists(downloaded.FullPath));
         Assert.Equal(Path.GetFullPath(ws.RootPath), Path.GetFullPath(Path.GetDirectoryName(downloaded.FullPath)!));
         Assert.Single(ws.AudioService.GetTracks());
@@ -112,7 +260,7 @@ public class WritePipelineTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
-        var beforeUsed = ws.UserWorkspace.GetUsedBytes();
+        var beforeUsed = ws.UserWorkspace.CommittedBytes;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             ws.UserWorkspace.WriteNewFileAsync(
@@ -130,7 +278,7 @@ public class WritePipelineTests
         Assert.Empty(AllFilesRecursively(ws.RootPath));
         AssertStagingEmpty(ws.RootPath);
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
-        Assert.Equal(beforeUsed, ws.UserWorkspace.GetUsedBytes());
+        Assert.Equal(beforeUsed, ws.UserWorkspace.CommittedBytes);
     }
 
     [Fact]
@@ -138,7 +286,7 @@ public class WritePipelineTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
-        var beforeUsed = ws.UserWorkspace.GetUsedBytes();
+        var beforeUsed = ws.UserWorkspace.CommittedBytes;
         ws.Downloader.OnDownload = (_, stagingDir, _) =>
         {
             File.WriteAllBytes(Path.Combine(stagingDir, "partial.part"), new byte[2048]);
@@ -150,7 +298,7 @@ public class WritePipelineTests
         Assert.Empty(AllFilesRecursively(ws.RootPath));
         AssertStagingEmpty(ws.RootPath);
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
-        Assert.Equal(beforeUsed, ws.UserWorkspace.GetUsedBytes());
+        Assert.Equal(beforeUsed, ws.UserWorkspace.CommittedBytes);
     }
 
     [Fact]
@@ -158,7 +306,7 @@ public class WritePipelineTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
-        var beforeUsed = ws.UserWorkspace.GetUsedBytes();
+        var beforeUsed = ws.UserWorkspace.CommittedBytes;
         await using var failingStream = new FailingStream();
 
         await Assert.ThrowsAsync<IOException>(() =>
@@ -167,7 +315,7 @@ public class WritePipelineTests
         Assert.Empty(AllFilesRecursively(ws.RootPath));
         AssertStagingEmpty(ws.RootPath);
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
-        Assert.Equal(beforeUsed, ws.UserWorkspace.GetUsedBytes());
+        Assert.Equal(beforeUsed, ws.UserWorkspace.CommittedBytes);
     }
 
     [Fact]
@@ -175,7 +323,7 @@ public class WritePipelineTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.01));
-        var beforeUsed = ws.UserWorkspace.GetUsedBytes();
+        var beforeUsed = ws.UserWorkspace.CommittedBytes;
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
             ws.UserWorkspace.WriteNewFileAsync(
@@ -194,7 +342,7 @@ public class WritePipelineTests
         Assert.Empty(AllFilesRecursively(ws.RootPath));
         AssertStagingEmpty(ws.RootPath);
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
-        Assert.Equal(beforeUsed, ws.UserWorkspace.GetUsedBytes());
+        Assert.Equal(beforeUsed, ws.UserWorkspace.CommittedBytes);
     }
 
     [Fact]
@@ -206,7 +354,7 @@ public class WritePipelineTests
             o.GuestQuotaMegabytes = 0.01;
             o.MaxDownloadMegabytes = 0.002;
         }));
-        var beforeUsed = ws.UserWorkspace.GetUsedBytes();
+        var beforeUsed = ws.UserWorkspace.CommittedBytes;
         ws.Downloader.OnDownload = (videoId, stagingDir, _) =>
         {
             var path = Path.Combine(stagingDir, $"{videoId}.mp3");
@@ -219,24 +367,25 @@ public class WritePipelineTests
         Assert.Empty(AllFilesRecursively(ws.RootPath));
         AssertStagingEmpty(ws.RootPath);
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
-        Assert.Equal(beforeUsed, ws.UserWorkspace.GetUsedBytes());
+        Assert.Equal(beforeUsed, ws.UserWorkspace.CommittedBytes);
     }
 
     [Fact]
-    public async Task Upload_QuotaExceededAfterWrite_DeletesOutput()
+    public async Task Upload_ExceedsDeclaredSize_RejectsAndDeletesOutput()
     {
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.005));
-        var beforeUsed = ws.UserWorkspace.GetUsedBytes();
+        var beforeUsed = ws.UserWorkspace.CommittedBytes;
         await using var stream = new MemoryStream(new byte[16 * 1024]);
 
-        await Assert.ThrowsAsync<UserFacingException>(() =>
+        var error = await Assert.ThrowsAsync<UserFacingException>(() =>
             ws.AudioService.ImportUploadAsync("spoofed.wav", declaredSizeBytes: 512, stream, ct));
+        Assert.Equal(UserFacingException.UnreadableAudio().Message, error.Message);
 
         Assert.Empty(AllFilesRecursively(ws.RootPath));
         AssertStagingEmpty(ws.RootPath);
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
-        Assert.Equal(beforeUsed, ws.UserWorkspace.GetUsedBytes());
+        Assert.Equal(beforeUsed, ws.UserWorkspace.CommittedBytes);
     }
 
     [Fact]
@@ -533,7 +682,7 @@ public class WritePipelineTests
                         throw new InvalidOperationException("Simulated mid-migration failure.");
                     }
 
-                    return (true, null);
+                    return true;
                 }));
 
         // First file was already moved and must be preserved in the destination library, not deleted.

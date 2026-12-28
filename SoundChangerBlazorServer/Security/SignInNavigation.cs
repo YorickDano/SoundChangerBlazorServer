@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
-using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Utils;
 
@@ -9,7 +8,7 @@ namespace SoundChangerBlazorServer.Security;
 public sealed class SignInNavigation(IUserWorkspace workspace, NavigationManager navigation, IJSRuntime js)
 {
     internal static bool RequiresConfirmation(IUserWorkspace workspace) =>
-        workspace.JobState != AudioJobState.Idle || workspace.HasReservedPaths || workspace.HasActiveJobs;
+        workspace.HasWorkInFlight;
 
     public async Task SignInAsync(string? returnUrl = null)
     {

@@ -14,12 +14,55 @@ using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChanger.Tests.Integration;
 
 [TestCategory(TestCategory.Integration)]
 public class StudioNavigationTests
 {
+    [Fact]
+    public async Task StorageChip_ExcludesDownloadUntilRegistration()
+    {
+        await using var harness = AppServices("/");
+        var ct = TestContext.Current.CancellationToken;
+        var workspace = harness.Workspace.UserWorkspace;
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Downloader.OnDownload = async (id, dir, token) =>
+        {
+            var path = AudioTestFiles.WriteWave(dir, "pending.wav", seconds: 2);
+            written.SetResult();
+            await release.Task.WaitAsync(token);
+            return (new YoutubeVideo { Id = id, Title = "Pending" }, path);
+        };
+
+        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var download = workspace.AudioService.LoadYoutubeVideoAsync("abcdefghijk", ct);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                await written.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                var app = await renderer.RenderComponentAsync<App>();
+                var empty = Format.WorkspaceStorage(0, workspace.QuotaBytes);
+                Assert.Contains(empty, app.ToHtmlString());
+
+                release.SetResult();
+                var track = await download;
+                Assert.NotNull(track);
+                var updated = Format.WorkspaceStorage(track.SizeBytes, workspace.QuotaBytes);
+                Assert.NotEqual(empty, updated);
+                Assert.Contains(updated, app.ToHtmlString());
+            }
+            finally
+            {
+                release.TrySetResult();
+                await download;
+            }
+        });
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

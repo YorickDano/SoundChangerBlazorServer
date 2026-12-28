@@ -29,7 +29,7 @@ public class AudioServiceImportTests
     private static void AssertNoFilesOrStaging(TestWorkspace ws)
     {
         Assert.Empty(ws.Files);
-        var stagingDir = Path.Combine(ws.RootPath, WorkspaceStorage.StagingFolderName);
+        var stagingDir = Path.Combine(ws.RootPath, UserWorkspace.StagingFolderName);
         if (Directory.Exists(stagingDir))
         {
             Assert.Empty(Directory.EnumerateFileSystemEntries(stagingDir));
@@ -409,7 +409,7 @@ public class AudioServiceImportTests
         Assert.Equal(2, testWs.Files.Length);
         Assert.NotNull(stored.RetainedSourcePath);
         Assert.Equal(alawBytes, await File.ReadAllBytesAsync(stored.RetainedSourcePath, ct));
-        Assert.Equal(stored.SizeBytes + alawBytes.Length, testWs.UserWorkspace.GetUsedBytes());
+        Assert.Equal(stored.SizeBytes + alawBytes.Length, testWs.UserWorkspace.UsedBytes);
 
         // The playback copy is never used as the render input.
         await File.WriteAllBytesAsync(stored.FullPath, [1, 2, 3], ct);

@@ -1,7 +1,7 @@
 using NSubstitute;
-using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 
@@ -10,18 +10,25 @@ namespace SoundChanger.Tests.Security;
 [TestCategory(TestCategory.Unit)]
 public class SignInNavigationTests
 {
+    [Fact]
+    public void PendingUploadRequiresConfirmationUntilDisposed()
+    {
+        using var ws = new TestWorkspace();
+        using (ws.UserWorkspace.OpenStaging(1024))
+        {
+            Assert.True(SignInNavigation.RequiresConfirmation(ws.UserWorkspace));
+        }
+
+        Assert.False(SignInNavigation.RequiresConfirmation(ws.UserWorkspace));
+    }
+
     [Theory]
-    [InlineData(AudioJobState.Idle, false, false, false)]
-    [InlineData(AudioJobState.Idle, true, false, true)]
-    [InlineData(AudioJobState.Idle, false, true, true)]
-    [InlineData(AudioJobState.Running, false, false, true)]
-    [InlineData(AudioJobState.Queued, false, false, true)]
-    public async Task SignInAsync_OnlyPromptsForActiveWork(AudioJobState state, bool reserved, bool activeJobs, bool prompt)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SignInAsync_OnlyPromptsForActiveWork(bool prompt)
     {
         var workspace = Substitute.For<IUserWorkspace>();
-        workspace.JobState.Returns(state);
-        workspace.HasReservedPaths.Returns(reserved);
-        workspace.HasActiveJobs.Returns(activeJobs);
+        workspace.HasWorkInFlight.Returns(prompt);
         using var services = new TestServiceContainer();
         services.Replace(workspace);
         var navigation = services.Navigation;

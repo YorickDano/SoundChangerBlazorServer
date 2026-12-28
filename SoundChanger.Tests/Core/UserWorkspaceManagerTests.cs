@@ -322,7 +322,7 @@ public class UserWorkspaceManagerTests
         Assert.Contains(userTracks, t => t.FileNameWithoutExtension == "existing");
         Assert.Contains(userTracks, t => t.FileNameWithoutExtension == "newer");
         Assert.DoesNotContain(userTracks, t => t.FileNameWithoutExtension == "older");
-        Assert.True(((UserWorkspace)userWs).GetUsedBytes() <= userWs.QuotaBytes);
+        Assert.True(userWs.CommittedBytes <= userWs.QuotaBytes);
     }
 
     [Fact]
@@ -368,7 +368,6 @@ public class UserWorkspaceManagerTests
         Assert.False(Directory.Exists(activeGuest.RootPath));
 
         // Open circuit still holding the evicted IUserWorkspace reference must not write or run jobs.
-        Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.EnsureSpaceAvailable(1024));
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() => activeGuest.ReserveWrite(1024));
         await Assert.ThrowsAsync<SoundChanger.Core.Services.UserFacingException>(() =>
             activeGuest.RunJobAsync(
@@ -687,7 +686,7 @@ public class UserWorkspaceManagerTests
         Assert.Equal(expectedMoved, result.FilesMoved);
         Assert.Equal(1 - expectedMoved, result.FilesDroppedForQuota);
         Assert.False(user.HasReservedPaths);
-        Assert.Equal(0, ((UserWorkspace)user).IncomingTransfers);
+        Assert.Equal(0, user.ReservedBytes);
     }
 
     [Theory]
@@ -754,9 +753,12 @@ public class UserWorkspaceManagerTests
     public async Task Adoption_FailedPlaybackMoveRestoresPrivateSourceAndDefersDependentEdits()
     {
         var ct = TestContext.Current.CancellationToken;
-        using var manager = new TestWorkspaceManager();
-        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        // The source fits the user pool. Charging its edit before the source can move would evict this user.
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
         var user = manager.CreateUserWorkspace("google:retry-pair", out var userKey);
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var idleTrack = manager.AddTextFile(idle, "old.wav", new string('a', (int)idle.Limits.MaxUserStorageBytes - 13));
         var blocker = Directory.CreateDirectory(Path.Combine(user.RootPath, "track.mp3"));
         Directory.CreateDirectory(guest.RootPath);
         var path = Path.Combine(guest.RootPath, "track.mp3");
@@ -779,6 +781,8 @@ public class UserWorkspaceManagerTests
         Assert.Empty(user.AudioService.GetTracks());
         Assert.False(File.Exists(Path.Combine(user.RootPath, "track.source")));
         Assert.Equal("native", await File.ReadAllTextAsync(source.RetainedSourcePath!, ct));
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+        idle.AudioService.DeleteTrack(idleTrack.Id);
         Assert.False(user.HasReservedPaths);
 
         var pending = manager.Instance.GetPendingAdoptionTask(guestKey);

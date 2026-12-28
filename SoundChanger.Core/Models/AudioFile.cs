@@ -32,7 +32,10 @@ public sealed record AudioFile
     public TimeSpan Duration { get; init; }
     public int SampleRateHz { get; init; }
     public int Channels { get; init; }
+    /// <summary>Size of the playback file shown in Studio and Cutter.</summary>
     public long SizeBytes { get; init; }
+    internal long RetainedSourceSizeBytes { get; init; }
+    internal long StorageBytes => Math.Max(0, SizeBytes) + Math.Max(0, RetainedSourceSizeBytes);
     public DateTimeOffset CreatedAt { get; init; }
 
     public bool IsProcessed => Kind != AudioFileKind.Original;

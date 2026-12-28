@@ -18,7 +18,8 @@ internal sealed class TestWorkspaceManager : IDisposable
         AudioLimitsOptions? limits = null,
         AudioJobScheduler? jobScheduler = null,
         WorkspaceOptions? workspaceOptions = null,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        Func<string, long?>? availableFreeSpace = null)
     {
         Directory = new TestDirectory();
         Clock = clock ?? TestClock.Create();
@@ -33,7 +34,10 @@ internal sealed class TestWorkspaceManager : IDisposable
             Clock,
             effectiveLimits,
             effectiveLoggerFactory,
-            workspaceOptions);
+            workspaceOptions)
+        {
+            AvailableFreeSpace = availableFreeSpace ?? (static _ => null)
+        };
     }
 
     public TestDirectory Directory { get; }
@@ -46,16 +50,16 @@ internal sealed class TestWorkspaceManager : IDisposable
 
     public UserWorkspaceManager Instance { get; }
 
-    public IUserWorkspace CreateGuestWorkspace(out string workspaceKey)
+    public UserWorkspace CreateGuestWorkspace(out string workspaceKey)
     {
         workspaceKey = WorkspaceKey.CreateGuest();
-        return Instance.GetOrCreate(workspaceKey);
+        return (UserWorkspace)Instance.GetOrCreate(workspaceKey);
     }
 
-    public IUserWorkspace CreateUserWorkspace(string userId, out string workspaceKey)
+    public UserWorkspace CreateUserWorkspace(string userId, out string workspaceKey)
     {
         workspaceKey = WorkspaceKey.ForUser(userId);
-        return Instance.GetOrCreate(workspaceKey);
+        return (UserWorkspace)Instance.GetOrCreate(workspaceKey);
     }
 
     public AudioFile AddWaveTrack(IUserWorkspace workspace, string name = "song.wav", double seconds = 2.0)

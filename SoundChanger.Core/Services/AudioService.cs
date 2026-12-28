@@ -11,7 +11,7 @@ namespace SoundChanger.Core.Services;
 
 /// <summary>
 /// Thread-safe audio operations backed by a workspace's unified <see cref="AudioLibrary"/>
-/// and <see cref="IUserWorkspace.WriteNewFileAsync"/> write pipeline.
+/// and <see cref="UserWorkspace.WriteNewFileAsync"/> write pipeline.
 /// </summary>
 public sealed class AudioService
 {
@@ -19,13 +19,13 @@ public sealed class AudioService
 
     private readonly AudioLibrary _library;
     private readonly IYoutubeDownloader _youtubeDownloader;
-    private readonly IUserWorkspace _workspace;
+    private readonly UserWorkspace _workspace;
     private readonly ILogger<AudioService> _logger;
 
     internal AudioService(
         AudioLibrary library,
         IYoutubeDownloader youtubeDownloader,
-        IUserWorkspace workspace,
+        UserWorkspace workspace,
         ILogger<AudioService> logger)
     {
         _library = library ?? throw new ArgumentNullException(nameof(library));
@@ -432,16 +432,14 @@ public sealed class AudioService
         using var staging = _workspace.OpenStaging(declaredSizeBytes);
         var stagingPath = staging.GetPath("upload.bin");
 
-        await WriteUploadedFileAsync(
-            staging,
+        var written = await WriteUploadedFileAsync(
+            declaredSizeBytes,
             contentStream,
             stagingPath,
             maxUploadBytes,
             cancellationToken).ConfigureAwait(false);
 
-        // Upload bytes are now on disk under .dl/<guid>/ and counted by GetUsedBytes();
-        // release the upfront byte estimate while keeping the staging path reservation active.
-        staging.ReleaseBytes();
+        staging.Reservation.Adjust(written);
 
         var inspection = await MediaProbe.InspectUploadAsync(stagingPath, cancellationToken, _logger)
             .ConfigureAwait(false);
@@ -508,12 +506,11 @@ public sealed class AudioService
                     async (area, ct) =>
                     {
                         var options = baseOptions;
-                        WriteReservation? coverReservation = null;
                         if (cover is { } picture)
                         {
                             try
                             {
-                                coverReservation = _workspace.ReserveWrite(picture.Jpeg.Length);
+                                area.ReserveAdditionalBytes(picture.Jpeg.Length);
                             }
                             catch (UserFacingException)
                             {
@@ -523,16 +520,13 @@ public sealed class AudioService
                         }
 
                         var outputPath = area.GetPath("out.mp3");
-                        using (coverReservation)
-                        {
-                            await AudioProcessor.ConvertToMp3Async(
-                                stagingPath,
-                                outputPath,
-                                AudioRanges.DefaultMp3BitrateKbps,
-                                channels: null,
-                                options,
-                                cancellationToken: ct).ConfigureAwait(false);
-                        }
+                        await AudioProcessor.ConvertToMp3Async(
+                            stagingPath,
+                            outputPath,
+                            AudioRanges.DefaultMp3BitrateKbps,
+                            channels: null,
+                            options,
+                            cancellationToken: ct).ConfigureAwait(false);
 
                         return new ProducedFile(
                             outputPath,
@@ -605,15 +599,13 @@ public sealed class AudioService
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task WriteUploadedFileAsync(
-        StagingArea staging,
+    private static async Task<long> WriteUploadedFileAsync(
+        long declaredSizeBytes,
         Stream contentStream,
         string destinationPath,
         long maxUploadBytes,
         CancellationToken cancellationToken)
     {
-        var maxAllowedBytes = Math.Min(maxUploadBytes, staging.RemainingBytes);
-
         await using var fileStream = new FileStream(
             destinationPath,
             FileMode.Create,
@@ -635,16 +627,11 @@ public sealed class AudioService
                 }
 
                 totalRead += read;
-                if (totalRead > maxAllowedBytes)
+                if (totalRead > declaredSizeBytes)
                 {
-                    if (maxAllowedBytes < maxUploadBytes)
-                    {
-                        throw UserFacingException.Quota(
-                            _workspace.CachedUsedBytes + totalRead,
-                            _workspace.QuotaBytes);
-                    }
-
-                    throw UserFacingException.UploadTooLarge(maxUploadBytes);
+                    throw totalRead > maxUploadBytes
+                        ? UserFacingException.UploadTooLarge(maxUploadBytes)
+                        : UserFacingException.UnreadableAudio();
                 }
 
                 await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
@@ -659,6 +646,8 @@ public sealed class AudioService
         {
             throw UserFacingException.UnreadableAudio();
         }
+
+        return totalRead;
     }
 
     private AudioFile GetRequiredSource(int sourceId)
@@ -752,9 +741,9 @@ public sealed class AudioService
 
     private void EnsureWorkspaceCanExecute(bool allowSealedWorkspace)
     {
-        if (allowSealedWorkspace && _workspace is UserWorkspace concrete)
+        if (allowSealedWorkspace)
         {
-            concrete.EnsureOpen();
+            _workspace.EnsureOpen();
             return;
         }
 
@@ -854,11 +843,14 @@ public sealed class AudioService
         }
 
         var normalized = file with { DirectoryPath = _workspace.RootPath };
-        if (normalized.SizeBytes <= 0
-            && !string.IsNullOrEmpty(normalized.FullPath)
-            && File.Exists(normalized.FullPath))
+        if (File.Exists(normalized.FullPath))
         {
             normalized = normalized with { SizeBytes = new FileInfo(normalized.FullPath).Length };
+        }
+
+        if (normalized.RetainedSourcePath is { } source && File.Exists(source))
+        {
+            normalized = normalized with { RetainedSourceSizeBytes = new FileInfo(source).Length };
         }
 
         return normalized;

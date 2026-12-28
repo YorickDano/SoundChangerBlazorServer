@@ -9,7 +9,7 @@ using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Tenancy;
 
-public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
+public sealed class UserWorkspaceManager : IUserWorkspaceManager, IStorageBudget, IDisposable
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
@@ -36,6 +36,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly Lock[] _keyLocks = Enumerable.Range(0, KeyLockStripeCount).Select(static _ => new Lock()).ToArray();
     private readonly Lock _globalCapacityLock = new();
     private readonly Lock _guestCreationLock = new();
+
+    internal Func<string, long?> AvailableFreeSpace { get; init; } = DiskSpace.TryGetAvailableFreeSpace;
 
     public UserWorkspaceManager(
         AudioStorageOptions storageOptions,
@@ -381,12 +383,11 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 .Where(static t => t.Kind != AudioFileKind.Converted)
                 .ToList();
 
-            var movedTrackIds = new List<int>();
             GuestAdoptionResult migrationResult;
 
             try
             {
-                if (userTracksToImport.Count > 0)
+                if (guestWorkspace is not null && userTracksToImport.Count > 0)
                 {
                     var userWorkspace = (UserWorkspace)GetOrCreate(userKey);
                     userWorkspace.MarkActive();
@@ -395,9 +396,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         userTracksToImport,
                         tombstone,
                         userWorkspace,
-                        movedTrackIds,
+                        guestWorkspace,
                         progress);
-                    userWorkspace.NotifyStorageChanged();
                 }
                 else
                 {
@@ -413,13 +413,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                     LogRedaction.Summarize(guestKey),
                     LogRedaction.Summarize(userKey),
                     ex.GetType().Name);
-                RestoreFailedAdoption(guestKey, guestRootPath, guestWorkspace, tombstone, movedTrackIds);
+                RestoreFailedAdoption(guestKey, guestRootPath, tombstone);
                 return (AdoptionAttemptStatus.RetryLater, null);
             }
 
             if (migrationResult.FilesFailed > 0 && !acceptFailures)
             {
-                RestoreFailedAdoption(guestKey, guestRootPath, guestWorkspace, tombstone, movedTrackIds);
+                RestoreFailedAdoption(guestKey, guestRootPath, tombstone);
                 return (AdoptionAttemptStatus.PartialFailure, null);
             }
 
@@ -516,12 +516,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
     }
 
-    private void RestoreFailedAdoption(
-        string guestKey,
-        string guestRootPath,
-        UserWorkspace? guestWorkspace,
-        string? tombstone,
-        List<int> movedTrackIds)
+    private void RestoreFailedAdoption(string guestKey, string guestRootPath, string? tombstone)
     {
         if (tombstone is not null)
         {
@@ -542,14 +537,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 {
                     _preservedFailedTombstones[guestKey] = fullTombstone;
                 }
-            }
-        }
-
-        if (guestWorkspace is not null && movedTrackIds.Count > 0)
-        {
-            foreach (var trackId in movedTrackIds)
-            {
-                guestWorkspace.Library.RemoveStale(trackId);
             }
         }
     }
@@ -793,6 +780,13 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                 }
 
                 var cleaned = workspace.DeleteUnusedFiles(minAge);
+                if (!workspace.HasReservedPaths
+                    && WorkspaceAccounting.IsDrifted(workspace.MeasureDiskBytes(), workspace.CommittedBytes))
+                {
+                    _logger.LogWarning("Workspace {Workspace} holds more on disk than accounted.",
+                        LogRedaction.Summarize(workspace.WorkspaceKey));
+                }
+
                 totalRemoved += cleaned.FilesRemoved;
                 totalFreed += cleaned.BytesFreed;
             }
@@ -821,7 +815,6 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
     private UserWorkspace CreateWorkspace(string workspaceKey, string rootPath, string? ownerClientIp)
     {
-        var isGuest = WorkspaceKey.IsGuest(workspaceKey);
         return new UserWorkspace(
             workspaceKey,
             rootPath,
@@ -830,8 +823,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             _timeProvider,
             _limits,
             _loggerFactory,
-            ensureGlobalCapacity: (additionalBytes, alreadyReserved) =>
-                EnsureGlobalCapacity(workspaceKey, additionalBytes, isGuest, alreadyReserved),
+            storageBudget: this,
             ownerClientIp: ownerClientIp);
     }
 
@@ -855,7 +847,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
 
             foreach (var candidate in EvictionCandidates(incomingWorkspaceKey, CapacityScope.Guests, inBucket))
             {
-                if (TryEvictWorkspace(candidate, allowUsers: false, out _) && --needed == 0)
+                if (TryEvictWorkspace(candidate, allowUsers: false) && --needed == 0)
                 {
                     break;
                 }
@@ -909,9 +901,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             .Select(c => c.Workspace);
     }
 
-    private bool TryEvictWorkspace(UserWorkspace candidate, bool allowUsers, out long freedBytes)
+    private bool TryEvictWorkspace(UserWorkspace candidate, bool allowUsers)
     {
-        freedBytes = 0;
         var key = candidate.WorkspaceKey;
         string? tombstone;
         lock (GetKeyLock(key))
@@ -930,167 +921,138 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         candidate.NotifyClosed();
         if (tombstone is not null)
         {
-            freedBytes = StorageFileHelper.GetDirectorySizeBytes(tombstone);
             TryDeleteDirectory(tombstone);
         }
         return true;
     }
 
-    private long GetDiskUsageBytes(Func<string, bool> keyFilter)
+    void IStorageBudget.EnsureCanFit(UserWorkspace requester, long bytes)
     {
-        if (!Directory.Exists(_baseRootPath))
+        lock (_globalCapacityLock)
         {
-            return 0;
+            Check(requester.IsGuest ? _limits.MaxGuestStorageBytes : _limits.MaxUserStorageBytes,
+                requester.IsGuest ? CapacityScope.Guests : CapacityScope.Users);
+            Check(_limits.MaxGlobalStorageBytes, CapacityScope.All);
         }
 
-        long total = 0;
-        try
+        void Check(long limit, CapacityScope scope)
         {
-            foreach (var directory in new DirectoryInfo(_baseRootPath).EnumerateDirectories())
+            if (ChargedBytes(requester, scope) > limit - bytes ||
+                (SumCommitted(scope) > limit - bytes && !EvictionCandidates(requester.WorkspaceKey, scope).Any()))
             {
-                if (WorkspaceKey.IsValid(directory.Name) && keyFilter(directory.Name))
-                {
-                    total += StorageFileHelper.GetDirectorySizeBytes(directory.FullName);
-                }
+                throw UserFacingException.GlobalStorageFull();
             }
         }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or UnauthorizedAccessException or IOException)
+    }
+
+    void IStorageBudget.ReserveBytes(UserWorkspace requester, long bytes)
+    {
+        lock (_globalCapacityLock)
         {
-            return total;
+            requester.EnsureOpen();
+            requester.ChangeLocalWriteBytes(bytes);
+            try
+            {
+                EnsureBudget(requester, requester.IsGuest ? _limits.MaxGuestStorageBytes : _limits.MaxUserStorageBytes,
+                    requester.IsGuest ? CapacityScope.Guests : CapacityScope.Users);
+                EnsureBudget(requester, _limits.MaxGlobalStorageBytes, CapacityScope.All);
+                EnsureHostFreeDiskSpace();
+            }
+            catch
+            {
+                requester.ChangeLocalWriteBytes(-bytes);
+                throw;
+            }
+        }
+    }
+
+    private static long ChargedBytes(UserWorkspace workspace, CapacityScope scope) =>
+        scope == CapacityScope.All ? workspace.WriteBytes + workspace.UsedBytes : workspace.CommittedBytes;
+
+    private long SumCommitted(CapacityScope scope)
+    {
+        long total = 0;
+        foreach (var workspace in _workspaces.Values)
+        {
+            if (InScope(workspace, scope))
+            {
+                total += ChargedBytes(workspace, scope);
+            }
         }
 
         return total;
     }
 
-    private void EnsureGlobalCapacity(
-        string requestingWorkspaceKey,
-        long additionalBytes,
-        bool isGuest,
-        bool alreadyReservedLocally)
+    private void EnsureBudget(UserWorkspace requester, long limit, CapacityScope scope)
     {
-        var uncountedIncoming = alreadyReservedLocally ? 0 : Math.Max(0, additionalBytes);
-        EnsureCapacityBudget(requestingWorkspaceKey, uncountedIncoming,
-            isGuest ? _limits.MaxGuestStorageBytes : _limits.MaxUserStorageBytes,
-            isGuest ? CapacityScope.Guests : CapacityScope.Users);
-        EnsureCapacityBudget(requestingWorkspaceKey, uncountedIncoming, _limits.MaxGlobalStorageBytes, CapacityScope.All);
-    }
-
-    private void EnsureCapacityBudget(
-        string requestingWorkspaceKey,
-        long uncountedIncoming,
-        long maxBytes,
-        CapacityScope scope)
-    {
-        // Reclamation cannot make room for a request larger than the entire budget.
-        if (uncountedIncoming > maxBytes || (_workspaces.TryGetValue(requestingWorkspaceKey, out var requester)
-            && requester.ReservedBytes + (scope == CapacityScope.Users ? requester.IncomingTransfers : 0)
-                > maxBytes - uncountedIncoming))
-        {
-            throw UserFacingException.GlobalStorageFull();
-        }
-
-        // Fast O(workspaces) in-memory check avoids walking the filesystem on the hot path
-        // while accounting for in-flight space reservations across concurrent uploads.
-        long cachedTotal = 0;
-        foreach (var workspace in _workspaces.Values)
-        {
-            if (!InScope(workspace, scope))
-            {
-                continue;
-            }
-
-            cachedTotal += Math.Max(0, workspace.CachedCommittedBytes) + (scope == CapacityScope.Users ? workspace.IncomingTransfers : 0);
-        }
-
-        if (cachedTotal + uncountedIncoming <= maxBytes)
+        var total = SumCommitted(scope);
+        if (total <= limit)
         {
             return;
         }
 
-        // Only verify from disk and reclaim unreferenced files / evict eligible workspaces when approaching the cap.
-        // Called strictly outside any workspace _quotaLock, so _globalCapacityLock cannot deadlock.
-        lock (_globalCapacityLock)
+        // Preserve idle libraries if even evicting every eligible workspace cannot help.
+        var candidates = EvictionCandidates(requester.WorkspaceKey, scope)
+            .Where(static w => w.CommittedBytes > 0)
+            .ToArray();
+        if (candidates.Sum(static w => w.CommittedBytes) < total - limit)
         {
-            var committed = GetAuthoritativeCommittedBytes(scope);
-            if (committed + uncountedIncoming <= maxBytes)
+            throw UserFacingException.GlobalStorageFull();
+        }
+
+        foreach (var victim in candidates)
+        {
+            var freed = victim.CommittedBytes;
+            if (TryEvictWorkspace(victim, scope != CapacityScope.Guests))
             {
-                return;
-            }
-
-            var needed = committed + uncountedIncoming - maxBytes;
-            long reclaimed = 0;
-
-            var cleanupTargets = _workspaces.Values.Where(w => InScope(w, scope)).OrderByDescending(w => w.IsGuest);
-
-            foreach (var workspace in cleanupTargets)
-            {
-                if (reclaimed >= needed)
+                total -= freed;
+                if (total <= limit)
                 {
-                    break;
-                }
-
-                var cleaned = workspace.DeleteUnusedFiles(minAge: TimeSpan.Zero, bytesToFree: needed - reclaimed);
-                reclaimed += cleaned.BytesFreed;
-            }
-
-            committed = GetAuthoritativeCommittedBytes(scope);
-            if (committed + uncountedIncoming <= maxBytes)
-            {
-                return;
-            }
-
-            // Only evict workspaces whose removal can relieve this particular budget.
-            needed = committed + uncountedIncoming - maxBytes;
-            var candidates = EvictionCandidates(requestingWorkspaceKey, scope)
-                .Where(w => w.GetUsedBytes() > 0)
-                .ToArray();
-            // Preserve idle libraries when even evicting every eligible workspace cannot free enough.
-            if (candidates.Sum(w => w.CachedUsedBytes) < needed)
-            {
-                throw UserFacingException.GlobalStorageFull();
-            }
-
-            foreach (var candidate in candidates)
-            {
-                if (TryEvictWorkspace(candidate, scope != CapacityScope.Guests, out var freed))
-                {
-                    needed -= freed;
-                    if (needed <= 0)
-                    {
-                        break;
-                    }
+                    return;
                 }
             }
+        }
 
-            committed = GetAuthoritativeCommittedBytes(scope);
-            if (committed + uncountedIncoming > maxBytes)
-            {
-                throw UserFacingException.GlobalStorageFull();
-            }
+        throw UserFacingException.GlobalStorageFull();
+    }
+
+    private void EnsureHostFreeDiskSpace()
+    {
+        // Sample outstanding writes first. A writer can finish and release during the OS probe.
+        var reserved = _workspaces.Values.Sum(static ws => ws.WriteBytes);
+        if (AvailableFreeSpace(_baseRootPath) is { } free && free - reserved < _limits.MinFreeDiskBytes)
+        {
+            throw UserFacingException.GlobalStorageFull();
         }
     }
 
-    private long GetAuthoritativeCommittedBytes(CapacityScope scope)
+    private WriteReservation? TryReserveImport(UserWorkspace destination, long bytes)
     {
-        var diskBytes = scope switch
+        // Ownership changes pools. The source is still registered, so skip global and disk checks.
+        lock (_globalCapacityLock)
         {
-            CapacityScope.Guests => GetDiskUsageBytes(WorkspaceKey.IsGuest),
-            CapacityScope.Users => GetDiskUsageBytes(WorkspaceKey.IsUser),
-            _ => StorageFileHelper.GetDirectorySizeBytes(_baseRootPath)
-        };
-
-        long reservedBytes = 0;
-        foreach (var workspace in _workspaces.Values)
-        {
-            if (!InScope(workspace, scope))
+            var reservation = destination.TryReserveForImport(bytes);
+            if (reservation is null)
             {
-                continue;
+                return null;
             }
 
-            reservedBytes += Math.Max(0, workspace.ReservedBytes) + (scope == CapacityScope.Users ? workspace.IncomingTransfers : 0);
+            try
+            {
+                EnsureBudget(destination, _limits.MaxUserStorageBytes, CapacityScope.Users);
+                return reservation;
+            }
+            catch (UserFacingException)
+            {
+                reservation.Dispose();
+                return null;
+            }
+            catch
+            {
+                reservation.Dispose();
+                throw;
+            }
         }
-
-        return diskBytes + reservedBytes;
     }
 
     private Lock GetKeyLock(string workspaceKey) =>
@@ -1157,7 +1119,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         IReadOnlyList<AudioFile> userTracksToImport,
         string? migrationSourceRoot,
         UserWorkspace userWorkspace,
-        List<int> movedTrackIds,
+        UserWorkspace guestWorkspace,
         AdoptionProgress progress)
     {
         var tracksByFileName = new Dictionary<string, AudioFile>(PathComparer);
@@ -1172,10 +1134,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             }
         }
 
-        var remainingQuotaBytes = Math.Max(
-            0,
-            userWorkspace.QuotaBytes - userWorkspace.GetUsedBytes() - userWorkspace.ReservedBytes);
-        var pinReservations = new List<WriteReservation>();
+        var importReservations = new List<WriteReservation>();
         var filesFailed = 0;
 
         try
@@ -1184,7 +1143,7 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             {
                 var availableSources = progress.ImportedIds.Count == 0
                     ? new HashSet<Guid>()
-                    : PinPreviouslyMovedSources(userWorkspace, userTracksToImport, pinReservations);
+                    : PinPreviouslyMovedSources(userWorkspace, userTracksToImport, importReservations);
 
                 var candidateItems = new List<CommitItem>();
                 var itemLengths = new Dictionary<string, long>(PathComparer);
@@ -1228,10 +1187,21 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         var ordered = moved
                             .OrderBy(t => originalOrder.GetValueOrDefault(t.Id, int.MaxValue))
                             .ToList();
-                        var added = userWorkspace.AudioService.ImportTracks(ordered);
+                        // CommitFiles has already normalized paths and measured both files. Switch
+                        // ownership in memory before admitting another writer or notifying the UI.
+                        IReadOnlyList<AudioFile> added;
+                        var movedIds = ordered.Select(t => t.Id).ToHashSet();
+                        lock (_globalCapacityLock)
+                        {
+                            added = userWorkspace.Library.ImportWithoutNotification(ordered);
+                            guestWorkspace.Library.DetachTransferredTracks(movedIds);
+                            ReleaseImports();
+                        }
+
+                        userWorkspace.Library.RaiseChanged();
+                        guestWorkspace.Library.RaiseChanged();
                         foreach (var (original, current) in ordered.Zip(added))
                         {
-                            movedTrackIds.Add(original.Id);
                             progress.ImportedIds[original.Id] = current.Id;
                             if (original.ParentId is { } parent && current.ParentId is null)
                             {
@@ -1248,39 +1218,24 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
                         var track = item.Template;
                         var fileLength = itemLengths[item.SourcePath];
 
-                        if (fileLength > remainingQuotaBytes || progress.DroppedSources.Contains(track.SourceId))
+                        var dropped = progress.DroppedSources.Contains(track.SourceId);
+                        if (!track.Edits.IsEmpty && !dropped && !availableSources.Contains(track.SourceId))
                         {
-                            // Leave quota-dropped files untouched in the tombstone so a mid-adoption
-                            // failure never destroys source files before retry; tombstone deletion cleans
-                            // them up once adoption succeeds.
-                            progress.DropForQuota(track, fileLength);
-                            return (false, null);
-                        }
-
-                        if (!track.Edits.IsEmpty && !availableSources.Contains(track.SourceId))
-                        {
-                            // A failed source move must defer its descendants to the same retry.
-                            remainingQuotaBytes -= fileLength;
+                            // A retryable source failure must not evict users or permanently drop this edit.
                             filesFailed++;
-                            return (false, null);
+                            return false;
                         }
 
-                        // Keep the newest file's place in the quota even if its move needs a retry.
-                        remainingQuotaBytes -= fileLength;
-                        WriteReservation? transfer = null;
-                        try
+                        var reservation = dropped ? null : TryReserveImport(userWorkspace, fileLength);
+                        if (reservation is null)
                         {
-                            transfer = userWorkspace.ReserveTransfer(fileLength);
-                            EnsureCapacityBudget(userWorkspace.WorkspaceKey, 0, _limits.MaxUserStorageBytes, CapacityScope.Users);
-                            return (true, transfer);
-                        }
-                        catch (UserFacingException)
-                        {
-                            transfer?.Dispose();
                             progress.DropForQuota(track, fileLength);
-                            remainingQuotaBytes += fileLength;
-                            return (false, null);
+                            return false;
                         }
+
+                        // Keep the newest file's place through registration, even if its move needs a retry.
+                        importReservations.Add(reservation);
+                        return true;
                     },
                     onItemFailed: (item, ex) =>
                     {
@@ -1308,10 +1263,17 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
         }
         finally
         {
-            foreach (var reservation in pinReservations)
+            ReleaseImports();
+        }
+
+        void ReleaseImports()
+        {
+            foreach (var reservation in importReservations)
             {
                 reservation.Dispose();
             }
+
+            importReservations.Clear();
         }
     }
 

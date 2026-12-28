@@ -17,8 +17,16 @@ public static class StorageFileHelper
         AttributesToSkip = FileAttributes.None
     };
 
-    public static long GetDirectorySizeBytes(string rootPath)
+    public static long GetDirectorySizeBytes(string rootPath, bool requireComplete = false)
     {
+        if (requireComplete)
+        {
+            // SearchOption includes hidden files and propagates enumeration errors. A partial
+            // measurement must never release the reservation protecting a produced file.
+            return new DirectoryInfo(rootPath).EnumerateFiles("*", SearchOption.AllDirectories)
+                .Sum(static file => file.Length);
+        }
+
         if (string.IsNullOrWhiteSpace(rootPath) || !Directory.Exists(rootPath))
         {
             return 0;

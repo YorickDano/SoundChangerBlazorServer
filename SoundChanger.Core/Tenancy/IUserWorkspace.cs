@@ -1,5 +1,4 @@
 using SoundChanger.Core.Jobs;
-using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 
@@ -16,11 +15,8 @@ public interface IUserWorkspace
     /// <summary>Disk quota for this workspace in bytes.</summary>
     long QuotaBytes { get; }
 
-    /// <summary>
-    /// Cached bytes stored on disk under <see cref="RootPath"/>, suitable for
-    /// frequent UI renders without walking the filesystem on every render.
-    /// </summary>
-    long CachedUsedBytes { get; }
+    /// <summary>Storage used by registered tracks, excluding pending writes.</summary>
+    long UsedBytes { get; }
 
     /// <summary>State of this workspace's current audio job, for UI status.</summary>
     AudioJobState JobState { get; }
@@ -31,11 +27,8 @@ public interface IUserWorkspace
     /// </summary>
     int QueuedJobCount { get; }
 
-    /// <summary>True while any background job is queued or running in this workspace.</summary>
-    bool HasActiveJobs { get; }
-
-    /// <summary>True while any file or staging directory path is reserved in this workspace.</summary>
-    bool HasReservedPaths { get; }
+    /// <summary>True while queued jobs, running jobs or pending files require sign-in confirmation.</summary>
+    bool HasWorkInFlight { get; }
 
     /// <summary>Latest guest-to-user adoption notice for UI display, or null when none is active.</summary>
     GuestAdoptionResult? AdoptionNotice { get; }
@@ -61,9 +54,6 @@ public interface IUserWorkspace
 
     void OnTabClosed();
 
-    /// <summary>Entry gate for new user operations; in-flight work is not affected.</summary>
-    void EnsureAcceptingNewWork();
-
     /// <summary>Returns a snapshot of active and recent background jobs for this workspace.</summary>
     IReadOnlyList<AudioJobSnapshot> GetJobs();
 
@@ -78,56 +68,4 @@ public interface IUserWorkspace
 
     /// <summary>Clears the current <see cref="AdoptionNotice"/> and notifies storage listeners.</summary>
     void DismissAdoptionNotice();
-
-    (string BaseName, WriteReservation Reservation) ReserveUniqueFileName(
-        string baseName,
-        params string[] extensions);
-
-    /// <summary>
-    /// Atomically reserves <paramref name="bytes"/> (enforcing local, global, and host disk quotas)
-    /// and protects <paramref name="paths"/> from deletion or collision until disposed.
-    /// </summary>
-    WriteReservation ReserveWrite(long bytes, params string[] paths);
-
-    bool IsPathReserved(string fullPath);
-
-    /// <summary>
-    /// Throws <see cref="Services.UserFacingException"/> when writing
-    /// <paramref name="requiredBytes"/> more would exceed the quota.
-    /// </summary>
-    void EnsureSpaceAvailable(long requiredBytes);
-
-    /// <summary>
-    /// Verifies the workspace is still within its disk quota after writing a file.
-    /// Throws <see cref="Services.UserFacingException"/> if exceeded.
-    /// </summary>
-    void VerifyWithinQuota();
-
-    /// <summary>Invalidates cached disk usage and notifies UI listeners.</summary>
-    void NotifyStorageChanged();
-
-    /// <summary>
-    /// Runs expensive audio work through the shared job scheduler (bounded
-    /// global concurrency, one job per lane per workspace) and tracks <see cref="JobState"/>.
-    /// </summary>
-    Task<T> RunJobAsync<T>(
-        AudioJobKind kind,
-        Func<CancellationToken, Task<T>> job,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Opens an isolated staging directory under <c>.dl/&lt;guid&gt;</c> backed by a
-    /// byte and path reservation.
-    /// </summary>
-    StagingArea OpenStaging(long reserveBytes);
-
-    /// <summary>
-    /// Unified write pipeline: pins inputs, checks quota, runs the producer inside an isolated
-    /// staging directory (and optional scheduler lane), validates staging containment, verifies
-    /// quota after releasing upfront estimates, probes metadata with <see cref="CancellationToken.None"/>,
-    /// moves the output into the workspace root, and registers it before releasing reservations.
-    /// </summary>
-    Task<AudioFile> WriteNewFileAsync(
-        WriteRequest request,
-        CancellationToken cancellationToken = default);
 }

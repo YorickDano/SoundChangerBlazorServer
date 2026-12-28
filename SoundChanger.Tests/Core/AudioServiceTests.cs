@@ -33,6 +33,24 @@ public class AudioServiceTests
     }
 
     [Fact]
+    public void AddTrack_UsesActualPlaybackAndRetainedFileSizes()
+    {
+        using var ws = new TestWorkspace();
+        var path = ws.Directory.WriteBytes("recording.mp3", new byte[123]);
+        ws.Directory.WriteBytes("recording.source", new byte[456]);
+        var track = ws.AudioService.AddTrack(AudioFile.FromFilePath(path) with
+        {
+            RetainedSourceInfo = new AudioMediaInfo(TimeSpan.FromSeconds(1), 44100, 1),
+            SizeBytes = 1
+        });
+
+        Assert.Equal(123, track.SizeBytes);
+        Assert.Equal(579, ws.UserWorkspace.UsedBytes);
+        ws.AudioService.DeleteTrack(track.Id);
+        Assert.Equal(0, ws.UserWorkspace.UsedBytes);
+    }
+
+    [Fact]
     public void DeleteTrack_RemovesFileAndConvertedChildren()
     {
         using var testWs = new TestWorkspace();
@@ -55,14 +73,14 @@ public class AudioServiceTests
         Assert.Equal(2, service.GetTracks().Count);
 
         long? bytesObservedOnChange = null;
-        testWs.UserWorkspace.Changed += () => bytesObservedOnChange = testWs.UserWorkspace.CachedUsedBytes;
+        testWs.UserWorkspace.Changed += () => bytesObservedOnChange = testWs.UserWorkspace.UsedBytes;
 
         service.DeleteTrack(second.Id);
 
         Assert.False(File.Exists(twoPath));
         Assert.False(File.Exists(convertedPath));
         Assert.Equal(new FileInfo(onePath).Length, bytesObservedOnChange);
-        Assert.Equal(new FileInfo(onePath).Length, testWs.UserWorkspace.CachedUsedBytes);
+        Assert.Equal(new FileInfo(onePath).Length, testWs.UserWorkspace.UsedBytes);
         var remaining = Assert.Single(service.GetTracks());
         Assert.Equal(first.Id, remaining.Id);
     }
@@ -442,7 +460,7 @@ public class AudioServiceTests
         Assert.Empty(testWs.Files);
         Assert.Empty(testWs.AudioService.GetTracks());
         Assert.Empty(testWs.UserWorkspace.GetReservedPaths());
-        Assert.Equal(0, testWs.UserWorkspace.CachedUsedBytes);
+        Assert.Equal(0, testWs.UserWorkspace.UsedBytes);
     }
 
     [Fact]

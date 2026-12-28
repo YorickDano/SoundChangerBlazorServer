@@ -43,7 +43,7 @@ public class UserWorkspaceTests
 
         // 2. Storage change
         var afterLibrary = notifications;
-        testWs.UserWorkspace.NotifyStorageChanged();
+        testWs.AddMp3StubTrack("new.mp3", sizeBytes: 32);
         Assert.True(notifications > afterLibrary);
 
         // 3. Job state change
@@ -63,7 +63,7 @@ public class UserWorkspaceTests
         testWs.UserWorkspace.Changed += () => throw new InvalidOperationException("boom");
         testWs.UserWorkspace.Changed += () => Interlocked.Increment(ref healthyCalls);
 
-        testWs.UserWorkspace.NotifyStorageChanged();
+        testWs.AddMp3StubTrack("new.mp3", sizeBytes: 32);
 
         Assert.Equal(1, healthyCalls);
     }
