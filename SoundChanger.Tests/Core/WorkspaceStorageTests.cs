@@ -345,30 +345,33 @@ public class WorkspaceStorageTests
     }
 
     [Fact]
-    public void EnsureSpaceAvailable_AndReserveWrite_RejectWhenHostFreeDiskSpaceIsInsufficient()
+    public void HostFreeSpace_ProbesStorageRoot()
     {
-        using var dir = new TestDirectory();
-        var storage = new WorkspaceStorage(
-            dir.RootPath,
-            quotaBytes: 100 * 1024 * 1024,
-            new AudioLimitsOptions(),
-            TestClock.Create(),
-            static () => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-            onChanged: null,
-            ensureGlobalCapacity: null,
-            getAvailableFreeSpace: static _ => 4096);
+        string? probed = null;
+        using var manager = new TestWorkspaceManager(availableFreeSpace: path =>
+        {
+            probed = path;
+            return null;
+        });
+        using var reservation = manager.CreateGuestWorkspace(out _).ReserveWrite(1);
+        Assert.Equal(manager.Directory.RootPath, probed);
+    }
 
-        var rejectedPath = Path.Combine(dir.RootPath, "rejected.wav");
-        Assert.Throws<UserFacingException>(() => storage.EnsureSpaceAvailable(8192));
-        Assert.Throws<UserFacingException>(() => storage.ReserveWrite(8192, rejectedPath));
-
-        // Both bytes and paths must have rolled back on disk-full rejection.
-        Assert.Equal(0, storage.CachedCommittedBytes);
-        Assert.False(storage.HasReservedPaths);
-
-        // Smaller write that fits in available free disk space succeeds.
-        using var reservation = storage.ReserveWrite(2048);
-        Assert.Equal(2048, storage.CachedCommittedBytes);
+    [Fact]
+    public void HostFreeSpace_SubtractsAllReservationsAndMargin()
+    {
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MinFreeDiskMegabytes = 0.25 },
+            availableFreeSpace: _ => 1024 * 1024);
+        var guest = manager.CreateGuestWorkspace(out _);
+        var user = (UserWorkspace)manager.CreateUserWorkspace("google:one", out _);
+        using var first = guest.ReserveWrite(500 * 1024);
+        var path = Path.Combine(user.RootPath, "rejected.wav");
+        var ex = Assert.Throws<UserFacingException>(() => user.ReserveWrite(400 * 1024, path));
+        Assert.Contains("storage is full", ex.Message);
+        Assert.Equal(0, user.ReservedBytes);
+        Assert.False(user.HasReservedPaths);
+        using var exact = user.ReserveWrite(268 * 1024);
     }
 
     [Fact]

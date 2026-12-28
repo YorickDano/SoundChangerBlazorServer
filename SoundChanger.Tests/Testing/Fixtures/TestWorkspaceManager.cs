@@ -18,7 +18,8 @@ internal sealed class TestWorkspaceManager : IDisposable
         AudioLimitsOptions? limits = null,
         AudioJobScheduler? jobScheduler = null,
         WorkspaceOptions? workspaceOptions = null,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        Func<string, long?>? availableFreeSpace = null)
     {
         Directory = new TestDirectory();
         Clock = clock ?? TestClock.Create();
@@ -33,7 +34,10 @@ internal sealed class TestWorkspaceManager : IDisposable
             Clock,
             effectiveLimits,
             effectiveLoggerFactory,
-            workspaceOptions);
+            workspaceOptions)
+        {
+            AvailableFreeSpace = availableFreeSpace ?? (static _ => null)
+        };
     }
 
     public TestDirectory Directory { get; }

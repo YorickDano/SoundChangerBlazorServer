@@ -37,6 +37,8 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
     private readonly Lock _globalCapacityLock = new();
     private readonly Lock _guestCreationLock = new();
 
+    internal Func<string, long?> AvailableFreeSpace { get; init; } = DiskSpace.TryGetAvailableFreeSpace;
+
     public UserWorkspaceManager(
         AudioStorageOptions storageOptions,
         IYoutubeDownloader youtubeDownloader,
@@ -973,6 +975,21 @@ public sealed class UserWorkspaceManager : IUserWorkspaceManager, IDisposable
             isGuest ? _limits.MaxGuestStorageBytes : _limits.MaxUserStorageBytes,
             isGuest ? CapacityScope.Guests : CapacityScope.Users);
         EnsureCapacityBudget(requestingWorkspaceKey, uncountedIncoming, _limits.MaxGlobalStorageBytes, CapacityScope.All);
+        EnsureHostFreeDiskSpace(uncountedIncoming);
+    }
+
+    private void EnsureHostFreeDiskSpace(long incoming)
+    {
+        if (AvailableFreeSpace(_baseRootPath) is not { } free)
+        {
+            return;
+        }
+
+        var reserved = _workspaces.Values.Sum(static ws => ws.ReservedBytes);
+        if (free - reserved - incoming < _limits.MinFreeDiskBytes)
+        {
+            throw UserFacingException.GlobalStorageFull();
+        }
     }
 
     private void EnsureCapacityBudget(

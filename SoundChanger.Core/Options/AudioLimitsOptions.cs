@@ -98,6 +98,10 @@ public sealed class AudioLimitsOptions
     [Range(0.0001, MaxSafeMegabytes)]
     public double MaxGlobalStorageMegabytes { get; set; } = 10_240;
 
+    /// <summary>Free space to preserve on the audio volume for SQLite, keys and logs, in MiB. Zero disables the margin.</summary>
+    [Range(0, MaxSafeMegabytes)]
+    public double MinFreeDiskMegabytes { get; set; } = 512;
+
     /// <summary>How long an unreferenced file inside an active workspace may stay before cleanup, in minutes.</summary>
     [Range(1, MaxSafeMaintenanceMinutes)]
     public int UnreferencedFileTtlMinutes { get; set; } = 360;
@@ -163,6 +167,8 @@ public sealed class AudioLimitsOptions
     public long MaxUploadBytes => ByteSize.FromMegabytes(MaxUploadMegabytes, MaxSafeMegabytes);
 
     public long MaxDownloadBytes => ByteSize.FromMegabytes(MaxDownloadMegabytes, MaxSafeMegabytes);
+
+    public long MinFreeDiskBytes => ByteSize.FromMegabytes(MinFreeDiskMegabytes, MaxSafeMegabytes);
 
     public long MaxGlobalStorageBytes => ByteSize.FromMegabytes(MaxGlobalStorageMegabytes, MaxSafeMegabytes);
 

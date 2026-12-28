@@ -18,7 +18,6 @@ internal sealed class WorkspaceStorage
     private readonly Func<IReadOnlySet<string>> _getReferencedPaths;
     private readonly Action _onChanged;
     private readonly Action<long, bool>? _ensureGlobalCapacity;
-    private readonly Func<string, long?> _getAvailableFreeSpace;
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
@@ -33,8 +32,7 @@ internal sealed class WorkspaceStorage
         TimeProvider timeProvider,
         Func<IReadOnlySet<string>> getReferencedPaths,
         Action? onChanged = null,
-        Action<long, bool>? ensureGlobalCapacity = null,
-        Func<string, long?>? getAvailableFreeSpace = null)
+        Action<long, bool>? ensureGlobalCapacity = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         ArgumentNullException.ThrowIfNull(limits);
@@ -48,7 +46,6 @@ internal sealed class WorkspaceStorage
         _getReferencedPaths = getReferencedPaths;
         _onChanged = onChanged ?? (static () => { });
         _ensureGlobalCapacity = ensureGlobalCapacity;
-        _getAvailableFreeSpace = getAvailableFreeSpace ?? TryGetDriveAvailableFreeSpace;
     }
 
     public string RootPath { get; }
@@ -179,7 +176,7 @@ internal sealed class WorkspaceStorage
                 lock (_quotaLock)
                 {
                     remainingBefore = EnsureLocalSpaceLocked(reserve, out deleted);
-                    Interlocked.Add(ref _reservedBytes, reserve);
+                    _reservedBytes += reserve;
                     bytesReserved = true;
                 }
 
@@ -191,7 +188,6 @@ internal sealed class WorkspaceStorage
                 // Enforce global cap and physical free disk space outside _quotaLock to keep lock
                 // ordering strictly one-way, rolling back both bytes and paths on rejection.
                 _ensureGlobalCapacity?.Invoke(reserve, true);
-                EnsureHostFreeDiskSpace(reserve);
             }
         }
         catch
@@ -234,7 +230,7 @@ internal sealed class WorkspaceStorage
         var normalized = Path.GetFullPath(fullPath);
         lock (_reservationLock)
         {
-            return IsPathReservedLocked(normalized);
+            return IsPathReserved(normalized, _reservedPaths.Keys);
         }
     }
 
@@ -285,7 +281,6 @@ internal sealed class WorkspaceStorage
         if (incoming > 0)
         {
             _ensureGlobalCapacity?.Invoke(incoming, false);
-            EnsureHostFreeDiskSpace(incoming);
         }
     }
 
@@ -331,8 +326,8 @@ internal sealed class WorkspaceStorage
 
         lock (_quotaLock)
         {
-            var remaining = Math.Max(0, Interlocked.Read(ref _reservedBytes) - bytes);
-            Interlocked.Exchange(ref _reservedBytes, remaining);
+            _reservedBytes -= bytes;
+            System.Diagnostics.Debug.Assert(_reservedBytes >= 0);
         }
     }
 
@@ -493,68 +488,17 @@ internal sealed class WorkspaceStorage
         }
     }
 
-    private bool IsPathReservedLocked(string fullPath)
+    internal static bool IsPathReserved(string fullPath, IEnumerable<string> reserved)
     {
-        if (_reservedPaths.ContainsKey(fullPath))
-        {
-            return true;
-        }
-
-        foreach (var entry in _reservedPaths.Keys)
-        {
-            if (WorkspacePathGuard.IsWithinRoot(entry, fullPath))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    internal static bool IsPathReserved(string fullPath, IReadOnlySet<string> reserved)
-    {
-        if (reserved.Contains(fullPath))
-        {
-            return true;
-        }
-
         foreach (var entry in reserved)
         {
-            if (WorkspacePathGuard.IsWithinRoot(entry, fullPath))
+            if (PathComparer.Equals(entry, fullPath) || WorkspacePathGuard.IsWithinRoot(entry, fullPath))
             {
                 return true;
             }
         }
 
         return false;
-    }
-
-    private void EnsureHostFreeDiskSpace(long requiredBytes)
-    {
-        var freeBytes = _getAvailableFreeSpace(RootPath);
-        if (freeBytes.HasValue && freeBytes.Value < requiredBytes)
-        {
-            throw UserFacingException.GlobalStorageFull();
-        }
-    }
-
-    private static long? TryGetDriveAvailableFreeSpace(string path)
-    {
-        try
-        {
-            var root = Path.GetPathRoot(path);
-            if (string.IsNullOrWhiteSpace(root))
-            {
-                return null;
-            }
-
-            var drive = new DriveInfo(root);
-            return drive.IsReady ? drive.AvailableFreeSpace : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or DriveNotFoundException)
-        {
-            return null;
-        }
     }
 
     private void RaiseStorageChangedSafely() => _onChanged();
