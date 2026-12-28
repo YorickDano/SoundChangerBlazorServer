@@ -895,7 +895,7 @@ public class UserWorkspaceManagerTests
         var original = manager.AddWaveTrack(guest, "original.wav", seconds: 2);
         var other = manager.AddTextFile(guest, "other.wav", new string('x', 64 * 1024));
         var edit = await guest.AudioService.CutAsync(original.Id,
-            AudioCutSettings.Create(0, 0.1, outputFormat: AudioOutputFormat.Wav), ct);
+            new AudioCutSettings { StartSeconds = 0, EndSeconds = 0.1, OutputFormat = AudioOutputFormat.Wav }, ct);
         File.SetLastWriteTimeUtc(original.FullPath, DateTime.UtcNow.AddMinutes(-2));
         File.SetLastWriteTimeUtc(other.FullPath, DateTime.UtcNow.AddMinutes(-1));
 
@@ -910,7 +910,7 @@ public class UserWorkspaceManagerTests
             var migrated = Assert.Single(user.AudioService.GetTracks(AudioFileKind.Cut));
             Assert.Equal(edit.SourceId, migrated.SourceId);
             var next = await user.AudioService.CutAsync(migrated.Id,
-                AudioCutSettings.Create(0, 0.05, outputFormat: AudioOutputFormat.Wav), ct);
+                new AudioCutSettings { StartSeconds = 0, EndSeconds = 0.05, OutputFormat = AudioOutputFormat.Wav }, ct);
             Assert.Equal(TimeSpan.FromSeconds(0.05), next.Duration);
         }
         else

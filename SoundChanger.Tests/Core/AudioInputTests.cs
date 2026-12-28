@@ -15,7 +15,7 @@ public class AudioInputTests
         using var dir = new TestDirectory();
         var path = WriteStereoPcm16Wave(dir.GetFilePath("pcm16.wav"), new WaveFormat(44100, 16, 2));
 
-        using var input = await AudioInput.OpenAsync(path, TestContext.Current.CancellationToken);
+        using var input = await AudioInput.OpenAsync(path, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
         Assert.Equal(32, input.WaveFormat.BitsPerSample);
@@ -35,7 +35,7 @@ public class AudioInputTests
         using var dir = new TestDirectory();
         var path = AudioTestFiles.WriteWave(dir.RootPath, "float32.wav", seconds: 0.5);
 
-        using var input = await AudioInput.OpenAsync(path, TestContext.Current.CancellationToken);
+        using var input = await AudioInput.OpenAsync(path, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
         Assert.Equal(44100, input.WaveFormat.SampleRate);
@@ -49,7 +49,7 @@ public class AudioInputTests
         using var dir = new TestDirectory();
         var path = WriteStereoPcm16Wave(dir.GetFilePath("extensible-pcm16.wav"), new WaveFormatExtensible(44100, 16, 2));
 
-        using var input = await AudioInput.OpenAsync(path, TestContext.Current.CancellationToken);
+        using var input = await AudioInput.OpenAsync(path, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
         Assert.Equal(44100, input.WaveFormat.SampleRate);
@@ -63,7 +63,7 @@ public class AudioInputTests
         using var dir = new TestDirectory();
         var path = AudioTestFiles.WriteAiff(dir.RootPath, "sample.aiff", seconds: 0.75);
 
-        using var input = await AudioInput.OpenAsync(path, TestContext.Current.CancellationToken);
+        using var input = await AudioInput.OpenAsync(path, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
         Assert.Equal(44100, input.WaveFormat.SampleRate);
@@ -104,7 +104,7 @@ public class AudioInputTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => AudioInput.OpenAsync(path, cts.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => AudioInput.OpenAsync(path, cancellationToken: cts.Token));
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public class AudioInputTests
         using var dir = new TestDirectory();
 
         var error = await Assert.ThrowsAsync<FileNotFoundException>(() =>
-            AudioInput.OpenAsync(dir.GetFilePath("does-not-exist.wav"), TestContext.Current.CancellationToken));
+            AudioInput.OpenAsync(dir.GetFilePath("does-not-exist.wav"), cancellationToken: TestContext.Current.CancellationToken));
         Assert.Null(error.FileName);
         Assert.DoesNotContain(dir.RootPath, error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("does-not-exist.wav", error.ToString(), StringComparison.Ordinal);
@@ -138,7 +138,7 @@ public class AudioInputTests
         {
             var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
 
-            using (var input = await AudioInput.OpenAsync(path, ct))
+            using (var input = await AudioInput.OpenAsync(path, cancellationToken: ct))
             {
                 Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
                 Assert.Equal(44100, input.WaveFormat.SampleRate);
@@ -181,7 +181,7 @@ public class AudioInputTests
         var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "cancel.mp3", seconds: 3.0, ct);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var input = await AudioInput.OpenAsync(mp3Path, cts.Token);
+        using var input = await AudioInput.OpenAsync(mp3Path, cancellationToken: cts.Token);
 
         var buffer = new float[1024];
         Assert.True(input.Read(buffer) > 0);
@@ -258,7 +258,7 @@ public class AudioInputTests
             sampleRate: 48_000,
             channels: 6);
 
-        using var input = await AudioInput.OpenAsync(path, ct);
+        using var input = await AudioInput.OpenAsync(path, cancellationToken: ct);
 
         Assert.Equal(2, input.WaveFormat.Channels);
         Assert.Equal(48_000, input.WaveFormat.SampleRate);

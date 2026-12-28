@@ -50,14 +50,16 @@ public class AudioPresetTests
     {
         Assert.Equal(4, BuiltInAudioPresets.All.Count);
 
-        var current = AudioEffectsSettings.Create(
-            tempo: 1.5,
-            pitch: 0.7,
-            volume: 2.0,
-            bassGainDb: -4.0,
-            quality: 0.5,
-            outputFormat: AudioOutputFormat.Wav,
-            mp3BitrateKbps: 320);
+        var current = new AudioEffectsSettings
+        {
+            Tempo = 1.5,
+            Pitch = 0.7,
+            Volume = 2.0,
+            BassGainDb = -4.0,
+            Quality = 0.5,
+            OutputFormat = AudioOutputFormat.Wav,
+            Mp3BitrateKbps = 320
+        };
 
         var nightcore = BuiltInAudioPresets.Nightcore.ApplyTo(current);
         Assert.Equal(1.25, nightcore.Tempo);
@@ -121,9 +123,9 @@ public class AudioPresetTests
         var plusFourSt = AudioPreset.Create("st4", "+4 st", pitch: AudioRanges.SemitonesToPitchRatio(4));
         var plusOneSt = AudioPreset.Create("st1", "+1 st", pitch: AudioRanges.SemitonesToPitchRatio(1));
 
-        Assert.True(plusFourSt.Matches(AudioEffectsSettings.Create(pitch: 1.2599)));
-        Assert.False(plusFourSt.Matches(AudioEffectsSettings.Create(pitch: 1.26)));
-        Assert.True(plusOneSt.Matches(AudioEffectsSettings.Create(pitch: 1.0595)));
-        Assert.False(plusOneSt.Matches(AudioEffectsSettings.Create(pitch: 1.06)));
+        Assert.True(plusFourSt.Matches(new AudioEffectsSettings { Pitch = 1.2599 }));
+        Assert.False(plusFourSt.Matches(new AudioEffectsSettings { Pitch = 1.26 }));
+        Assert.True(plusOneSt.Matches(new AudioEffectsSettings { Pitch = 1.0595 }));
+        Assert.False(plusOneSt.Matches(new AudioEffectsSettings { Pitch = 1.06 }));
     }
 }

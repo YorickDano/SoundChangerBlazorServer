@@ -30,7 +30,6 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
     private readonly CancellationTokenRegistration _cancellationRegistration;
     private readonly TimeSpan? _expectedDecodedDuration;
     private readonly TimeSpan? _maxDuration;
-    private readonly long? _maxAllowedFrames;
     private readonly int _frameBytes;
     private readonly byte[] _byteBuffer;
     private int _leftoverBytes;
@@ -59,12 +58,6 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         _cancellationToken = cancellationToken;
         _frameBytes = waveFormat.Channels * BytesPerFloat;
         _byteBuffer = new byte[Math.Max(ReadChunkBytes, _frameBytes * 256)];
-
-        if (maxDuration is { } limit && limit > TimeSpan.Zero)
-        {
-            var limitSeconds = limit.TotalSeconds + MediaProbe.MinDurationToleranceSeconds;
-            _maxAllowedFrames = (long)Math.Ceiling(limitSeconds * waveFormat.SampleRate);
-        }
 
         _cancellationRegistration = cancellationToken.Register(static state =>
         {
@@ -209,30 +202,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
             _leftoverBytes = remainder;
             _decodedFrames += completeFrames;
 
-            EnforceStreamingBounds();
             return sampleCount;
-        }
-    }
-
-    private void EnforceStreamingBounds()
-    {
-        if (_maxAllowedFrames is { } limitFrames && _decodedFrames > limitFrames)
-        {
-            ProcessTree.TryKill(_process);
-            var actual = TimeSpan.FromSeconds((double)_decodedFrames / WaveFormat.SampleRate);
-            throw UserFacingException.TrackTooLong(actual, _maxDuration!.Value);
-        }
-
-        if (_expectedDecodedDuration is { } expected)
-        {
-            var upperBoundSeconds = expected.TotalSeconds * (1.0 + MediaProbe.MaxDurationDeviationRatio)
-                + MediaProbe.MinDurationToleranceSeconds;
-            var actualSeconds = (double)_decodedFrames / WaveFormat.SampleRate;
-            if (actualSeconds > upperBoundSeconds)
-            {
-                ProcessTree.TryKill(_process);
-                throw UserFacingException.UnreadableAudio();
-            }
         }
     }
 

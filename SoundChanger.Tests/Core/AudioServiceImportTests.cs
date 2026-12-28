@@ -570,13 +570,13 @@ public class AudioServiceImportTests
         await using var input = File.OpenRead(path);
         var source = await service.ImportUploadAsync("in.mp3", input.Length, input, ct);
         Assert.NotNull(source.Cover);
-        var wav = await service.ApplyEffectsAsync(source.Id, AudioEffectsSettings.Create(outputFormat: AudioOutputFormat.Wav), ct);
+        var wav = await service.ApplyEffectsAsync(source.Id, new AudioEffectsSettings { OutputFormat = AudioOutputFormat.Wav }, ct);
         Assert.Same(source.Cover, wav.Cover);
         var outputs = new[]
         {
             await service.ConvertToMp3Async(wav.Id, ct),
             await service.ApplyEffectsAsync(source.Id, AudioEffectsSettings.Default, ct),
-            await service.CutAsync(source.Id, AudioCutSettings.Create(0, 0.75), ct)
+            await service.CutAsync(source.Id, new AudioCutSettings { StartSeconds = 0, EndSeconds = 0.75 }, ct)
         };
         foreach (var output in outputs)
         {

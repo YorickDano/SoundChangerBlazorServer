@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using FFMpegCore;
-using Microsoft.Extensions.Logging;
-using SoundChanger.Core.Jobs;
-using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Audio;
 
@@ -81,17 +79,16 @@ internal static class FfmpegProcessHelper
 
         if (expectedDuration is { } expected && expected > TimeSpan.Zero)
         {
-            cap = expected.TotalSeconds * (1.0 + MediaProbe.MaxDurationDeviationRatio)
-                + MediaProbe.MinDurationToleranceSeconds + 0.5;
+            cap = MediaProbe.MaxAllowedDurationSeconds(expected) + MediaProbe.FfmpegCapMarginSeconds;
         }
 
         var effectiveMax = maxDuration is { } max && max > TimeSpan.Zero
             ? max
             : fallbackMaxDuration;
-        var hardCap = effectiveMax.TotalSeconds + MediaProbe.MinDurationToleranceSeconds + 0.5;
+        var hardCap = effectiveMax.TotalSeconds + MediaProbe.MinDurationToleranceSeconds + MediaProbe.FfmpegCapMarginSeconds;
 
         cap = cap.HasValue ? Math.Min(cap.Value, hardCap) : hardCap;
-        return Math.Max(0.5, cap.Value);
+        return Math.Max(MediaProbe.FfmpegCapMarginSeconds, cap.Value);
     }
 
     public static ProcessStartInfo CreateInputStartInfo(
@@ -141,19 +138,39 @@ internal static class FfmpegProcessHelper
 
         return startInfo;
     }
-}
 
-/// <summary>
-/// Optional resource limits and cached metadata passed to <see cref="AudioProcessor"/>
-/// rendering methods so input/output duration, byte ceilings, and pre-probed metadata
-/// travel together without parameter clumps.
-/// </summary>
-public readonly record struct AudioProcessingOptions(
-    TimeSpan? MaxInputDuration = null,
-    TimeSpan? MaxOutputDuration = null,
-    long? MaxOutputBytes = null,
-    AudioMediaInfo? KnownSourceInfo = null,
-    CoverArt? Cover = null,
-    TimeSpan? ExpectedOutputDuration = null,
-    IProgress<AudioJobProgress>? Progress = null,
-    ILogger? Logger = null);
+    public static async Task<(T Output, int ExitCode, string Stderr)> RunToCompletionAsync<T>(
+        ProcessStartInfo startInfo,
+        Func<StreamReader, CancellationToken, Task<T>> readStdout,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(startInfo);
+        ArgumentNullException.ThrowIfNull(readStdout);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start())
+        {
+            throw new InvalidOperationException("Could not start FFmpeg process.");
+        }
+
+        using var ctRegistration = cancellationToken.Register(static state =>
+        {
+            ProcessTree.TryKill((Process)state!);
+        }, process);
+
+        var stderrTask = ProcessTree.DrainBoundedAsync(process.StandardError);
+        try
+        {
+            var output = await readStdout(process.StandardOutput, cancellationToken).ConfigureAwait(false);
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            return (output, process.ExitCode, stderr);
+        }
+        catch
+        {
+            ProcessTree.TryKill(process);
+            throw;
+        }
+    }
+}

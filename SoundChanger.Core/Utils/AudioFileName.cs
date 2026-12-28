@@ -24,12 +24,13 @@ public static class AudioFileName
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
     };
 
-    public static string ForEffects(string? title, AudioEffectsSettings settings)
+    public static string ForEffects(string? title, AudioEffectsSettings settings, int? effectiveMp3BitrateKbps = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
+        var bitrate = effectiveMp3BitrateKbps ?? settings.Mp3BitrateKbps;
         var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
-            ? $"mp3-{AudioRanges.ClampMp3Bitrate(settings.Mp3BitrateKbps)}k"
+            ? $"mp3-{bitrate}k"
             : "wav";
 
         var bassPart = Math.Abs(settings.BassGainDb) > 0.05
@@ -42,13 +43,14 @@ public static class AudioFileName
         return Build(title, suffix);
     }
 
-    public static string ForCut(string? title, AudioCutSettings settings)
+    public static string ForCut(string? title, AudioCutSettings settings, int? effectiveMp3BitrateKbps = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
         var modeTag = settings.Mode == AudioCutMode.RemoveSelection ? "Remove" : "Keep";
+        var bitrate = effectiveMp3BitrateKbps ?? settings.Mp3BitrateKbps;
         var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
-            ? $"mp3-{AudioRanges.ClampMp3Bitrate(settings.Mp3BitrateKbps)}k"
+            ? $"mp3-{bitrate}k"
             : "wav";
 
         var suffix = FormattableString.Invariant(

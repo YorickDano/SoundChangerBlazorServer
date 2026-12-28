@@ -16,18 +16,21 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 {
     private readonly ISampleProvider _samples;
     private readonly IDisposable _owner;
+    private readonly CancellationToken _cancellationToken;
     private bool _disposed;
 
     private AudioInput(
         ISampleProvider samples,
         IDisposable owner,
         TimeSpan totalTime,
-        TimeSpan actualStartOffset)
+        TimeSpan actualStartOffset,
+        CancellationToken cancellationToken)
     {
         _samples = samples;
         _owner = owner;
         TotalTime = totalTime;
         ActualStartOffset = actualStartOffset;
+        _cancellationToken = cancellationToken;
     }
 
     public WaveFormat WaveFormat => _samples.WaveFormat;
@@ -45,17 +48,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
 
     public static async Task<AudioInput> OpenAsync(
         string path,
-        CancellationToken cancellationToken = default) =>
-        await OpenAsync(
-            path,
-            startOffset: null,
-            maxDuration: null,
-            knownMediaInfo: null,
-            cancellationToken).ConfigureAwait(false);
-
-    public static async Task<AudioInput> OpenAsync(
-        string path,
-        TimeSpan? startOffset,
+        TimeSpan? startOffset = null,
         TimeSpan? maxDuration = null,
         AudioMediaInfo? knownMediaInfo = null,
         CancellationToken cancellationToken = default)
@@ -87,7 +80,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             maxDuration,
             cancellationToken);
 
-        return new AudioInput(reader, reader, reader.TotalTime, reader.ActualStartOffset);
+        return new AudioInput(reader, reader, reader.TotalTime, reader.ActualStartOffset, cancellationToken);
     }
 
     /// <summary>
@@ -97,18 +90,15 @@ public sealed class AudioInput : ISampleProvider, IDisposable
     internal static bool TryProbeDirect(string path, out AudioMediaInfo info)
     {
         info = default;
-        var extension = Path.GetExtension(path).ToLowerInvariant();
+        if (!IsDirectFormat(path))
+        {
+            return false;
+        }
 
-        WaveStream? stream = null;
         try
         {
-            stream = extension switch
-            {
-                ".wav" => new WaveFileReader(path),
-                ".aiff" or ".aif" => new AiffFileReader(path),
-                _ => null
-            };
-
+            using var fileStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = CreateDirectReader(path, fileStream);
             if (stream is null || !TryGetDirectStandardFormat(stream.WaveFormat, out var standardFormat))
             {
                 return false;
@@ -123,10 +113,6 @@ public sealed class AudioInput : ISampleProvider, IDisposable
         catch (Exception ex) when (ex is FormatException or NotSupportedException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
             return false;
-        }
-        finally
-        {
-            stream?.Dispose();
         }
     }
 
@@ -149,6 +135,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
     public int Read(Span<float> buffer)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        _cancellationToken.ThrowIfCancellationRequested();
         return _samples.Read(buffer);
     }
 
@@ -184,8 +171,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         exactTotalFrames = 0;
 
-        var extension = Path.GetExtension(path).ToLowerInvariant();
-        if (extension is not (".wav" or ".aiff" or ".aif"))
+        if (!IsDirectFormat(path))
         {
             return null;
         }
@@ -200,13 +186,10 @@ public sealed class AudioInput : ISampleProvider, IDisposable
                 FileAccess.Read,
                 fileShare);
 
-            stream = extension == ".wav"
-                ? new WaveFileReader(fileStream)
-                : new AiffFileReader(fileStream);
-
-            if (!TryCreateSampleChannel(stream, out var samples))
+            stream = CreateDirectReader(path, fileStream);
+            if (stream is null || !TryCreateSampleChannel(stream, out var samples))
             {
-                stream.Dispose();
+                stream?.Dispose();
                 fileStream.Dispose();
                 return null;
             }
@@ -227,7 +210,7 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             }
 
             var owner = new CompositeDisposable(stream, fileStream);
-            return new AudioInput(samples!, owner, stream.TotalTime, actualOffset);
+            return new AudioInput(samples!, owner, stream.TotalTime, actualOffset, cancellationToken);
         }
         catch (Exception ex) when (ex is FormatException or NotSupportedException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
@@ -244,6 +227,14 @@ public sealed class AudioInput : ISampleProvider, IDisposable
             throw;
         }
     }
+
+    private static WaveStream? CreateDirectReader(string path, Stream stream) =>
+        Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".wav" => new WaveFileReader(stream),
+            ".aiff" or ".aif" => new AiffFileReader(stream),
+            _ => null
+        };
 
     private static bool TryCreateSampleChannel(WaveStream stream, out SampleChannel? samples)
     {

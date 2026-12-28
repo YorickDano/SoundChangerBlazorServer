@@ -299,7 +299,12 @@ public class AudioServiceTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             testWs.AudioService.CutAsync(
                 source.Id,
-                AudioCutSettings.Create(start, end, outputFormat: AudioOutputFormat.Wav),
+                new AudioCutSettings
+                {
+                    StartSeconds = start,
+                    EndSeconds = end,
+                    OutputFormat = AudioOutputFormat.Wav
+                },
                 TestContext.Current.CancellationToken));
     }
 
@@ -615,7 +620,7 @@ public class AudioServiceTests
         Assert.Equal(32_000, mp3.SampleRateHz);
         var full = await ws.AudioService.ApplyEffectsAsync(mp3.Id, TestAudioData.WavEffects(), ct);
         Assert.Equal(37_800, full.SampleRateHz);
-        var reduced = await ws.AudioService.ApplyEffectsAsync(original.Id, AudioEffectsSettings.Create(quality: 0.5), ct);
+        var reduced = await ws.AudioService.ApplyEffectsAsync(original.Id, new AudioEffectsSettings { Quality = 0.5 }, ct);
         var lower = await ws.AudioService.ApplyEffectsAsync(reduced.Id, TestAudioData.WavEffects(), ct);
         Assert.Equal(reduced.SampleRateHz, lower.SampleRateHz);
         Assert.True(lower.SampleRateHz < full.SampleRateHz);
@@ -659,5 +664,118 @@ public class AudioServiceTests
                 TestContext.Current.CancellationToken));
 
         Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task Render_CallerCancelsMidEncode_LeavesNoFiles()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var source = testWs.AddWaveTrack("long.wav", seconds: 15.0, populateDuration: true);
+        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var encodeTask = testWs.AudioService.ApplyEffectsAsync(
+            source.Id,
+            new AudioEffectsSettings
+            {
+                Tempo = 0.25,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 192
+            },
+            cts.Token);
+
+        // Wait until FFmpeg creates a partial output file in StagingArea (.dl/<guid>), then cancel mid-encode.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!encodeTask.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            var stagingFiles = Directory.GetFiles(testWs.RootPath, "*.mp3", SearchOption.AllDirectories);
+            if (stagingFiles.Any(f => new FileInfo(f).Length > 0))
+            {
+                cts.Cancel();
+                break;
+            }
+
+            await Task.Delay(15, ct);
+        }
+
+        Assert.True(cts.IsCancellationRequested, "Expected FFmpeg to create partial output in staging before finishing so cancellation runs mid-encode.");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => encodeTask);
+        Assert.Single(testWs.Files);
+        Assert.Empty(Directory.GetFiles(testWs.RootPath, "*.mp3", SearchOption.AllDirectories));
+        Assert.Single(testWs.AudioService.GetTracks());
+        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_ReducedQualityMp3_UsesHonestBitrateInFileName()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var source = testWs.AddWaveTrack("song.wav", seconds: 1.0, title: "Song", populateDuration: true);
+
+        var rendered = await testWs.AudioService.ApplyEffectsAsync(
+            source.Id,
+            new AudioEffectsSettings
+            {
+                Quality = 0.5,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 320
+            },
+            ct);
+
+        Assert.Contains("mp3-160k", rendered.FileNameWithoutExtension, StringComparison.Ordinal);
+        Assert.DoesNotContain("mp3-320k", rendered.FileNameWithoutExtension, StringComparison.Ordinal);
+        Assert.Equal(22_050, rendered.SampleRateHz);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task WriteNewFileAsync_Mp3HitsFsLimit_ThrowsAndLeavesNoFiles()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var source = testWs.AddWaveTrack("long180.wav", seconds: 180.0, populateDuration: true);
+        var target = source with
+        {
+            Id = 0,
+            DirectoryPath = testWs.RootPath,
+            Extension = ".mp3",
+            FileNameWithoutExtension = "truncated",
+            Kind = AudioFileKind.Effect
+        };
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            testWs.UserWorkspace.WriteNewFileAsync(
+                new WriteRequest(
+                    target,
+                    EstimatedBytes: 1024,
+                    AudioJobKind.Processing,
+                    async (staging, token) =>
+                    {
+                        var outputPath = staging.GetPath("out.mp3");
+                        var info = await AudioProcessor.ApplyEffectsAsync(
+                            source.FullPath,
+                            outputPath,
+                            new AudioEffectsSettings
+                            {
+                                OutputFormat = AudioOutputFormat.Mp3,
+                                Mp3BitrateKbps = 320
+                            },
+                            new AudioProcessingOptions(MaxOutputBytes: 1),
+                            token);
+                        return new ProducedFile(outputPath, info);
+                    }),
+                ct));
+
+        Assert.Contains("size limit", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(testWs.Files);
+        Assert.Empty(Directory.GetFiles(testWs.RootPath, "*.mp3", SearchOption.AllDirectories));
+        Assert.Single(testWs.AudioService.GetTracks());
     }
 }

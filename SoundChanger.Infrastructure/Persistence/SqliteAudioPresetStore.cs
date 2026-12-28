@@ -76,7 +76,6 @@ public sealed class SqliteAudioPresetStore : IAudioPresetStore
             throw new UserFacingException(error);
         }
 
-        var normalizedSettings = settings.Normalized();
         var updatedAtUtc = _timeProvider.GetUtcNow().ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -123,7 +122,7 @@ public sealed class SqliteAudioPresetStore : IAudioPresetStore
                     UpdatedAtUtc = $updatedAtUtc
                 WHERE UserId = $userId AND Id = $id;
                 """;
-            BindPresetParameters(update, userId, id, normalizedName, normalizedSettings, updatedAtUtc);
+            BindPresetParameters(update, userId, id, normalizedName, settings, updatedAtUtc);
             await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         else
@@ -142,12 +141,12 @@ public sealed class SqliteAudioPresetStore : IAudioPresetStore
                 VALUES
                     ($userId, $id, $name, $tempo, $pitch, $volume, $bassGainDb, $quality, $updatedAtUtc);
                 """;
-            BindPresetParameters(insert, userId, id, normalizedName, normalizedSettings, updatedAtUtc);
+            BindPresetParameters(insert, userId, id, normalizedName, settings, updatedAtUtc);
             await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return AudioPreset.FromSettings(id, normalizedName, normalizedSettings);
+        return AudioPreset.FromSettings(id, normalizedName, settings);
     }
 
     public async Task<bool> DeleteAsync(

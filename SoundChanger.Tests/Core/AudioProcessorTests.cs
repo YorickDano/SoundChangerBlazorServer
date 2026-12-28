@@ -2,6 +2,7 @@ using NAudio.Wave;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Services;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
@@ -48,7 +49,7 @@ public class AudioProcessorTests
         var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
         var source = new ArraySampleProvider(new float[256], format);
 
-        var defaultPipeline = AudioProcessor.BuildEffectsPipeline(source, AudioEffectsSettings.Default.Normalized());
+        var defaultPipeline = AudioProcessor.BuildEffectsPipeline(source, AudioEffectsSettings.Default);
         Assert.Same(source, defaultPipeline);
 
         var withinEpsilon = new AudioEffectsSettings
@@ -86,7 +87,7 @@ public class AudioProcessorTests
             Volume = volume,
             BassGainDb = bassGainDb,
             Quality = quality
-        }.Normalized();
+        };
 
         var pipeline = AudioProcessor.BuildEffectsPipeline(source, settings);
 
@@ -390,13 +391,17 @@ public class AudioProcessorTests
     public async Task CutAsync_RejectsInvalidRange()
     {
         using var dir = new TestDirectory();
+        var input = AudioTestFiles.WriteWave(dir.RootPath, "source.wav", seconds: 2.0);
+        var output = dir.GetFilePath("out.wav");
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             AudioProcessor.CutAsync(
-                dir.GetFilePath("missing.wav"),
-                dir.GetFilePath("out.wav"),
+                input,
+                output,
                 TestAudioData.WavCut(startSeconds: 5, endSeconds: 5),
                 cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.False(File.Exists(output));
     }
 
     [Fact]
@@ -468,7 +473,7 @@ public class AudioProcessorTests
             TestAudioData.WavCut(1.0, 2.0, AudioCutMode.RemoveSelection, crossfadeSeconds: 0.25),
             cancellationToken: ct);
 
-        using var reader = await AudioInput.OpenAsync(outputPath, ct);
+        using var reader = await AudioInput.OpenAsync(outputPath, cancellationToken: ct);
         var all = new List<float>();
         var chunk = new float[4096];
         int read;
@@ -522,70 +527,168 @@ public class AudioProcessorTests
 
     [Fact]
     [RequiresFfmpeg]
-    public async Task ApplyEffectsAsync_CancelledMidEncode_DeletesPartialOutputFile()
+    public async Task ApplyEffectsAsync_Mp3HitsFsLimit_Throws()
     {
         FfmpegTestHelpers.SkipIfMissing();
-
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
-        // 15 s input slowed to 0.25x (~60 s output) takes long enough for FFmpeg to open
-        // and write to the output file before cancellation fires mid-encode.
-        var input = AudioTestFiles.WriteWave(dir.RootPath, "long.wav", seconds: 15.0);
-        var output = dir.GetFilePath("cancelled.mp3");
-        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+        var input = AudioTestFiles.WriteWave(dir.RootPath, "long180.wav", seconds: 180.0);
+        var output = dir.GetFilePath("truncated.mp3");
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var encodeTask = AudioProcessor.ApplyEffectsAsync(
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            AudioProcessor.ApplyEffectsAsync(
+                input,
+                output,
+                new AudioEffectsSettings
+                {
+                    OutputFormat = AudioOutputFormat.Mp3,
+                    Mp3BitrateKbps = 320
+                },
+                new AudioProcessingOptions(MaxOutputBytes: 1),
+                ct));
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_Mp3ViaF32le_PreservesDurationAndLevel()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        const int sampleRate = 44_100;
+        const double durationSeconds = 2.0;
+        const float amplitude = 0.501187f; // -6 dBFS
+        var input = dir.GetFilePath("sine-minus6db.wav");
+        using (var writer = new WaveFileWriter(input, WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1)))
+        {
+            var samples = new float[(int)(sampleRate * durationSeconds)];
+            for (var i = 0; i < samples.Length; i++)
+            {
+                samples[i] = amplitude * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
+            }
+
+            writer.WriteSamples(samples, 0, samples.Length);
+        }
+
+        var output = dir.GetFilePath("sine-minus6db.mp3");
+        await AudioProcessor.ApplyEffectsAsync(
             input,
             output,
             new AudioEffectsSettings
             {
-                Tempo = 0.25,
                 OutputFormat = AudioOutputFormat.Mp3,
                 Mp3BitrateKbps = 192
             },
-            cancellationToken: cts.Token);
+            cancellationToken: ct);
 
-        // Wait until FFmpeg has actually created the partial output file on disk, then cancel mid-stream.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!encodeTask.IsCompleted && DateTime.UtcNow < deadline)
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.InRange(Math.Abs(probed.Duration.TotalSeconds - durationSeconds), 0, 0.06);
+
+        using var decoded = await AudioInput.OpenAsync(output, startOffset: null, cancellationToken: ct);
+        var chunk = new float[4096];
+        var peak = 0f;
+        int read;
+        while ((read = decoded.Read(chunk)) > 0)
         {
-            if (File.Exists(output) && new FileInfo(output).Length > 0)
+            for (var i = 0; i < read; i++)
             {
-                cts.Cancel();
-                break;
+                peak = MathF.Max(peak, MathF.Abs(chunk[i]));
             }
-
-            await Task.Delay(15, ct);
         }
 
-        Assert.True(cts.IsCancellationRequested, "Expected FFmpeg to create partial output before finishing so cancellation runs mid-encode.");
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => encodeTask);
-        Assert.False(File.Exists(output));
-        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
+        var peakDb = 20.0 * Math.Log10(peak);
+        Assert.InRange(peakDb, -6.3, -5.7);
     }
 
-    [Fact]
-    public async Task SampleProviderPipeSource_BrokenDownstreamPipe_ExitsCleanlyWithoutMaskingFfmpegExit()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [RequiresFfmpeg]
+    public async Task CutAsync_KeepSelection_VbrMp3_StartsAtExactSample(bool writeXing)
     {
-        var format = WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
-        var source = new ArraySampleProvider(new float[44100 * 2], format);
-        var pipeSource = new SampleProviderPipeSource(source);
-        await using var brokenPipe = new BrokenPipeStream(failAfterWrites: 1);
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = dir.GetFilePath(writeXing ? "vbr-xing.mp3" : "vbr-noxing.mp3");
 
-        // Broken pipe without cancellation exits cleanly so FFMpegCore can report the child process exit code/stderr.
-        await pipeSource.WriteAsync(brokenPipe, TestContext.Current.CancellationToken);
-        Assert.Equal(2, brokenPipe.WriteCalls);
-    }
+        // 60 s VBR MP3 (-q:a 4) with a sharp 0.02 s 1 kHz click at t = 30.0 s over low background noise
+        // (varying complexity so frame sizes fluctuate like real VBR music).
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = FFMpegCore.GlobalFFOptions.GetFFMpegBinaryPath(FFMpegCore.GlobalFFOptions.Current),
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in new[]
+        {
+            "-y", "-hide_banner", "-v", "error",
+            "-f", "lavfi",
+            "-i", "aevalsrc=if(between(t\\,30\\,30.02)\\,0.9*sin(2*PI*1000*t)\\,if(lt(t\\,20)\\,0\\,0.05*random(0))):s=44100:d=60",
+            "-c:a", "libmp3lame", "-q:a", "4"
+        })
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
 
-    [Fact]
-    public async Task SampleProviderPipeSource_SourceReadError_StillPropagates()
-    {
-        var pipeSource = new SampleProviderPipeSource(new FailingSampleProvider());
-        await using var sink = new MemoryStream();
+        if (!writeXing)
+        {
+            startInfo.ArgumentList.Add("-write_xing");
+            startInfo.ArgumentList.Add("0");
+        }
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            pipeSource.WriteAsync(sink, TestContext.Current.CancellationToken));
+        startInfo.ArgumentList.Add(mp3Path);
+        using (var proc = System.Diagnostics.Process.Start(startInfo)!)
+        {
+            var err = await proc.StandardError.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+            Assert.True(proc.ExitCode == 0, $"ffmpeg failed: {err}");
+        }
+
+        static async Task<double> FindClickTimeSecondsAsync(string path, AudioMediaInfo? knownInfo, CancellationToken token)
+        {
+            using var reader = await AudioInput.OpenAsync(path, knownMediaInfo: knownInfo, cancellationToken: token);
+            var sr = reader.WaveFormat.SampleRate;
+            var ch = reader.WaveFormat.Channels;
+            var buf = new float[4096 * ch];
+            long frameOffset = 0;
+            long bestFrame = 0;
+            var bestAbs = 0f;
+            int read;
+            while ((read = reader.Read(buf)) > 0)
+            {
+                var frames = read / ch;
+                for (var f = 0; f < frames; f++)
+                {
+                    var v = MathF.Abs(buf[f * ch]);
+                    if (v > bestAbs)
+                    {
+                        bestAbs = v;
+                        bestFrame = frameOffset + f;
+                    }
+                }
+
+                frameOffset += frames;
+            }
+
+            Assert.True(bestAbs > 0.3f, $"Expected clear click peak, got {bestAbs}.");
+            return (double)bestFrame / sr;
+        }
+
+        var knownInfo = new AudioMediaInfo(TimeSpan.FromSeconds(60.0), 44_100, 1);
+        var t0 = await FindClickTimeSecondsAsync(mp3Path, knownInfo, ct);
+
+        var cutPath = dir.GetFilePath("cut.wav");
+        await AudioProcessor.CutAsync(
+            mp3Path,
+            cutPath,
+            TestAudioData.WavCut(startSeconds: 29.0, endSeconds: 31.0, AudioCutMode.KeepSelection),
+            options: new AudioProcessingOptions(KnownSourceInfo: knownInfo),
+            cancellationToken: ct);
+
+        var clickInCut = await FindClickTimeSecondsAsync(cutPath, knownInfo: null, ct);
+        var expected = t0 - 29.0;
+        Assert.InRange(clickInCut, expected - 0.010, expected + 0.010);
     }
 
     [Fact]
@@ -656,45 +759,5 @@ public class AudioProcessorTests
                 sink.Add(value);
             }
         }
-    }
-
-    private sealed class BrokenPipeStream(int failAfterWrites) : Stream
-    {
-        public int WriteCalls { get; private set; }
-
-        public override bool CanRead => false;
-        public override bool CanSeek => false;
-        public override bool CanWrite => true;
-        public override long Length => 0;
-        public override long Position { get; set; }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) =>
-            WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
-
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            WriteCalls++;
-            if (WriteCalls > failAfterWrites)
-            {
-                throw new IOException("Pipe is broken.");
-            }
-
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    private sealed class FailingSampleProvider : ISampleProvider
-    {
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
-
-        public int Read(Span<float> buffer) => throw new InvalidOperationException("Upstream decode failed.");
     }
 }

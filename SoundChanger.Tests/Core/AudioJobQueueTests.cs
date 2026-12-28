@@ -66,7 +66,7 @@ public class AudioJobQueueTests
             }
 
             var original = ws.AddWaveTrack(seconds: 2);
-            var effects = AudioEffectsSettings.Create(volume: 0.6, bassGainDb: 2, mp3BitrateKbps: 96);
+            var effects = new AudioEffectsSettings { Volume = 0.6, BassGainDb = 2, Mp3BitrateKbps = 96 };
             var first = await Ready(queue.EnqueueApplyEffects(ws.UserWorkspace, original, effects));
             var trim = TestAudioData.Mp3Cut(0.25, 1.25, fadeInSeconds: 0.1, fadeOutSeconds: 0.2);
             var cut = await Ready(queue.EnqueueCut(ws.UserWorkspace, first, trim));
@@ -394,23 +394,27 @@ public class AudioJobQueueTests
 
         Assert.Equal(
             "Keep 0:15–1:30 · Fade 0.5s/0.5s → MP3 320k",
-            AudioJobSummaryFormatter.ForCut(AudioCutSettings.Create(
-                startSeconds: 15,
-                endSeconds: 90,
-                mode: AudioCutMode.KeepSelection,
-                fadeInSeconds: 0.5,
-                fadeOutSeconds: 0.5,
-                outputFormat: AudioOutputFormat.Mp3,
-                mp3BitrateKbps: 320)));
+            AudioJobSummaryFormatter.ForCut(new AudioCutSettings
+            {
+                StartSeconds = 15,
+                EndSeconds = 90,
+                Mode = AudioCutMode.KeepSelection,
+                FadeInSeconds = 0.5,
+                FadeOutSeconds = 0.5,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 320
+            }));
 
         Assert.Equal(
             "Remove 0:30–0:45 · Splice 0.15s → WAV",
-            AudioJobSummaryFormatter.ForCut(AudioCutSettings.Create(
-                startSeconds: 30,
-                endSeconds: 45,
-                mode: AudioCutMode.RemoveSelection,
-                crossfadeSeconds: 0.15,
-                outputFormat: AudioOutputFormat.Wav)));
+            AudioJobSummaryFormatter.ForCut(new AudioCutSettings
+            {
+                StartSeconds = 30,
+                EndSeconds = 45,
+                Mode = AudioCutMode.RemoveSelection,
+                CrossfadeSeconds = 0.15,
+                OutputFormat = AudioOutputFormat.Wav
+            }));
 
         Assert.Equal(
             "WAV → MP3 192k",

@@ -58,4 +58,29 @@ public class AudioSizeEstimatorTests
 
         Assert.Equal(10L * 32_000 * 2 * 2 + 44, estimated);
     }
+
+    [Fact]
+    public void EstimateBytes_Mp3WithReducedSampleRate_UsesEffectiveBitrate()
+    {
+        var duration = TimeSpan.FromSeconds(10);
+
+        // 44100 Hz at Quality 0.5 -> 22050 Hz -> MPEG-2 cap of 160 kbps (not 320 kbps).
+        var halfQuality = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Mp3,
+            mp3BitrateKbps: 320,
+            quality: 0.5,
+            sampleRateHz: 44_100);
+
+        // 44100 Hz at Quality 0.25 -> 11025 Hz -> MPEG-2.5 cap of 64 kbps.
+        var quarterQuality = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Mp3,
+            mp3BitrateKbps: 320,
+            quality: 0.25,
+            sampleRateHz: 44_100);
+
+        Assert.Equal(10L * 160 * 1000 / 8, halfQuality);
+        Assert.Equal(10L * 64 * 1000 / 8, quarterQuality);
+    }
 }

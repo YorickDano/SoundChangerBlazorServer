@@ -25,7 +25,7 @@ internal readonly record struct Mp3Encoding(
             ? string.Create(CultureInfo.InvariantCulture, $"-ar {SampleRateHz.Value} ")
             : string.Empty;
         // Allow for LAME frame rounding and padding without truncating valid clips.
-        var durationCapSeconds = Math.Max(1.0, MaxDuration.TotalSeconds + 0.5);
+        var durationCapSeconds = Math.Max(1.0, MaxDuration.TotalSeconds + MediaProbe.FfmpegCapMarginSeconds);
 
         return string.Create(
             CultureInfo.InvariantCulture,

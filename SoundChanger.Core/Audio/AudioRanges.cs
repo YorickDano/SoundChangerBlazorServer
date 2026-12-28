@@ -77,6 +77,84 @@ public static class AudioRanges
 
     public static readonly int[] SupportedMp3BitratesKbps = [128, 192, 256, 320];
 
+    public static double Normalize(double value, double min, double max, double fallback, int digits) =>
+        double.IsFinite(value)
+            ? Math.Round(Math.Clamp(value, min, max), digits)
+            : fallback;
+
     public static int ClampMp3Bitrate(int bitrateKbps) =>
         Math.Clamp(bitrateKbps, MinMp3BitrateKbps, MaxMp3BitrateKbps);
+
+    /// <summary>
+    /// Resolves the output sample rate after applying Studio <c>Quality</c> scaling,
+    /// snapped to a valid MPEG Layer III sample rate (never upsampling above the source).
+    /// </summary>
+    public static int ResolveOutputSampleRate(int sourceSampleRateHz, double quality)
+    {
+        if (sourceSampleRateHz <= 0)
+        {
+            return 0;
+        }
+
+        var clampedQuality = double.IsFinite(quality)
+            ? Math.Clamp(quality, MinQuality, MaxQuality)
+            : DefaultQuality;
+        if (IsNeutralQuality(clampedQuality))
+        {
+            return sourceSampleRateHz;
+        }
+
+        var rawTargetRate = (int)Math.Round(sourceSampleRateHz * clampedQuality);
+        var snapped = FfmpegProcessHelper.SnapToMpegSampleRate(rawTargetRate, sourceSampleRateHz);
+        return snapped >= MediaProbe.MinInternalSampleRateHz && snapped < sourceSampleRateHz
+            ? snapped
+            : sourceSampleRateHz;
+    }
+
+    /// <summary>
+    /// Returns the actual MP3 bitrate libmp3lame can encode at <paramref name="outputSampleRateHz"/>:
+    /// MPEG-2.5 (&lt;= 12 kHz) caps at 64 kbps, MPEG-2 (&lt;= 24 kHz) caps at 160 kbps,
+    /// and MPEG-1 (&gt; 24 kHz, or unknown rate 0) allows the full clamped bitrate.
+    /// </summary>
+    public static int EffectiveMp3BitrateKbps(int requestedBitrateKbps, int outputSampleRateHz)
+    {
+        var clamped = ClampMp3Bitrate(requestedBitrateKbps);
+        if (outputSampleRateHz <= 0)
+        {
+            return clamped;
+        }
+
+        if (outputSampleRateHz <= 12_000)
+        {
+            return Math.Min(clamped, 64);
+        }
+
+        if (outputSampleRateHz <= 24_000)
+        {
+            return Math.Min(clamped, 160);
+        }
+
+        return clamped;
+    }
+
+    /// <summary>
+    /// Resolves the actual MP3 bitrate libmp3lame will encode for a source at
+    /// <paramref name="sourceSampleRateHz"/> with optional <paramref name="quality"/> scaling,
+    /// clamping to the internal 8–48 kHz range and snapping to a valid MPEG Layer III rate
+    /// identically to <see cref="AudioProcessor"/>.
+    /// </summary>
+    public static int ResolveEffectiveMp3BitrateKbps(
+        int requestedBitrateKbps,
+        int? sourceSampleRateHz,
+        double quality = DefaultQuality)
+    {
+        if (FfmpegProcessHelper.ClampInternalSampleRate(sourceSampleRateHz) is not { } clampedRate)
+        {
+            return ClampMp3Bitrate(requestedBitrateKbps);
+        }
+
+        var resampledRate = ResolveOutputSampleRate(clampedRate, quality);
+        var mp3SampleRate = FfmpegProcessHelper.ResolveMp3SampleRate(resampledRate) ?? resampledRate;
+        return EffectiveMp3BitrateKbps(requestedBitrateKbps, mp3SampleRate);
+    }
 }

@@ -7,6 +7,10 @@ namespace SoundChanger.Core.Audio;
 /// Sample-accurate streaming audio cutter that supports both keeping a selected
 /// segment (trim) and removing a selected segment (cut-out + stitch), with smooth
 /// raised-cosine fade-in/fade-out and equal-power splice crossfading.
+/// When <see cref="AudioCutMode.RemoveSelection"/> has fade-out enabled, output is capped at
+/// the planned duration derived from <c>sourceDuration</c> so an over-length decode never
+/// produces trailing silence; if actual decode is shorter than probed duration, fade-out
+/// ends at EOF.
 /// </summary>
 public sealed class AudioCutSampleProvider : ISampleProvider
 {
@@ -53,10 +57,7 @@ public sealed class AudioCutSampleProvider : ISampleProvider
             throw new ArgumentOutOfRangeException(nameof(sourceDuration), "Audio duration must be positive.");
         }
 
-        if (!double.IsFinite(settings.StartSeconds)
-            || !double.IsFinite(settings.EndSeconds)
-            || settings.StartSeconds < 0
-            || settings.EndSeconds <= settings.StartSeconds)
+        if (!settings.HasValidRange)
         {
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
@@ -79,10 +80,6 @@ public sealed class AudioCutSampleProvider : ISampleProvider
         _startFrame = startFrame;
         _endFrame = endFrame;
 
-        var requestedFadeIn = ClampFiniteDuration(settings.FadeInSeconds, AudioRanges.MaxFadeSeconds);
-        var requestedFadeOut = ClampFiniteDuration(settings.FadeOutSeconds, AudioRanges.MaxFadeSeconds);
-        var requestedCrossfade = ClampFiniteDuration(settings.CrossfadeSeconds, AudioRanges.MaxCrossfadeSeconds);
-
         if (_mode == AudioCutMode.KeepSelection)
         {
             _partBFrames = 0;
@@ -102,12 +99,12 @@ public sealed class AudioCutSampleProvider : ISampleProvider
                     "Cannot remove the entire audio track.");
             }
 
-            if (partAFrames > 0 && partBFrames > 0 && requestedCrossfade > 0)
+            if (partAFrames > 0 && partBFrames > 0 && settings.CrossfadeSeconds > 0)
             {
                 var maxPossibleCrossfade = Math.Min(partAFrames, partBFrames);
                 _crossfadeFrames = (int)Math.Min(
-                    (long)Math.Round(requestedCrossfade * sampleRate),
-                    Math.Min(maxPossibleCrossfade, int.MaxValue / Math.Max(1, _channels)));
+                    (long)Math.Round(settings.CrossfadeSeconds * sampleRate),
+                    maxPossibleCrossfade);
             }
             else
             {
@@ -117,8 +114,8 @@ public sealed class AudioCutSampleProvider : ISampleProvider
             _totalOutputFrames = partAFrames + partBFrames - _crossfadeFrames;
         }
 
-        var fadeInFrames = (long)Math.Round(requestedFadeIn * sampleRate);
-        var fadeOutFrames = (long)Math.Round(requestedFadeOut * sampleRate);
+        var fadeInFrames = (long)Math.Round(settings.FadeInSeconds * sampleRate);
+        var fadeOutFrames = (long)Math.Round(settings.FadeOutSeconds * sampleRate);
 
         // If fades would overlap, scale them proportionally so the transition remains smooth.
         var combinedFades = fadeInFrames + fadeOutFrames;
@@ -289,8 +286,21 @@ public sealed class AudioCutSampleProvider : ISampleProvider
                 continue;
             }
 
-            // Phase 4: Stream the rest of Part B until EOF.
-            var readB = ReadSourceFramesExact(writeSlice, remainingRequest);
+            // Phase 4: Stream the rest of Part B. Cap to planned length when fade-out is enabled
+            // so an over-length decode never emits trailing silence past zero gain.
+            var framesToRead = remainingRequest;
+            if (_fadeOutFrames > 0)
+            {
+                var plannedRemaining = _totalOutputFrames - (_outputFramesEmitted + totalFramesWritten);
+                if (plannedRemaining <= 0)
+                {
+                    break;
+                }
+
+                framesToRead = (int)Math.Min(remainingRequest, plannedRemaining);
+            }
+
+            var readB = ReadSourceFramesExact(writeSlice, framesToRead);
             totalFramesWritten += readB;
             if (readB == 0)
             {
@@ -379,7 +389,4 @@ public sealed class AudioCutSampleProvider : ISampleProvider
         _sourceSamplesConsumed += samplesRead;
         return samplesRead / _channels;
     }
-
-    private static double ClampFiniteDuration(double value, double maxSeconds) =>
-        double.IsFinite(value) ? Math.Clamp(value, 0, maxSeconds) : 0;
 }

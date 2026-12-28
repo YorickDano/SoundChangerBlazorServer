@@ -291,15 +291,17 @@ public sealed class CutterViewModel : PageViewModel
 
         try
         {
-            var settings = AudioCutSettings.Create(
-                startSeconds: startSeconds,
-                endSeconds: endSeconds,
-                mode: Mode,
-                fadeInSeconds: FadeInSeconds,
-                fadeOutSeconds: FadeOutSeconds,
-                crossfadeSeconds: Mode == AudioCutMode.RemoveSelection ? CrossfadeSeconds : 0,
-                outputFormat: OutputFormat,
-                mp3BitrateKbps: Mp3BitrateKbps);
+            var settings = new AudioCutSettings
+            {
+                StartSeconds = startSeconds,
+                EndSeconds = endSeconds,
+                Mode = Mode,
+                FadeInSeconds = FadeInSeconds,
+                FadeOutSeconds = FadeOutSeconds,
+                CrossfadeSeconds = Mode == AudioCutMode.RemoveSelection ? CrossfadeSeconds : 0,
+                OutputFormat = OutputFormat,
+                Mp3BitrateKbps = Mp3BitrateKbps
+            };
 
             EnsureAllowed(RateLimitedAction.Process);
 

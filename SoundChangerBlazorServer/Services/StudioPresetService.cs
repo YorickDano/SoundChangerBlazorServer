@@ -59,15 +59,13 @@ public sealed class StudioPresetService(
             throw new UserFacingException(validationError);
         }
 
-        var snapshot = settings.Normalized();
-
         if (TryGetSignedInUserId() is { } userId)
         {
-            var saved = await presetStore!.SaveAsync(userId, normalizedName, snapshot, cancellationToken);
+            var saved = await presetStore!.SaveAsync(userId, normalizedName, settings, cancellationToken);
             return (saved, null);
         }
 
-        var candidate = AudioPreset.FromSettings(Guid.NewGuid().ToString("N"), normalizedName, snapshot);
+        var candidate = AudioPreset.FromSettings(Guid.NewGuid().ToString("N"), normalizedName, settings);
         if (jsRuntime is null)
         {
             return (candidate, null);
