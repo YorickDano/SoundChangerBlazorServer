@@ -146,14 +146,15 @@ public sealed class AudioService
             throw UserFacingException.OutputTooLong(outputDuration, limits.MaxOutputDuration);
         }
 
-        var clampedRate = FfmpegProcessHelper.ClampInternalSampleRate(info.SampleRateHz) ?? 0;
-        var outputSampleRate = AudioRanges.ResolveOutputSampleRate(clampedRate, settings.Quality);
-        var effectiveBitrate = AudioRanges.EffectiveMp3BitrateKbps(settings.Mp3BitrateKbps, outputSampleRate);
+        var effectiveBitrate = AudioRanges.ResolveEffectiveMp3BitrateKbps(
+            settings.Mp3BitrateKbps,
+            info.SampleRateHz,
+            settings.Quality);
 
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(
             outputDuration,
             settings.OutputFormat,
-            effectiveBitrate,
+            settings.Mp3BitrateKbps,
             settings.Quality,
             info.SampleRateHz,
             info.Channels,
@@ -222,14 +223,15 @@ public sealed class AudioService
         var info = await GetEditInputInfoAsync(source, original, settings.OutputFormat, cancellationToken)
             .ConfigureAwait(false);
 
-        var clampedRate = FfmpegProcessHelper.ClampInternalSampleRate(info.SampleRateHz) ?? 0;
-        var effectiveBitrate = AudioRanges.EffectiveMp3BitrateKbps(settings.Mp3BitrateKbps, clampedRate);
+        var effectiveBitrate = AudioRanges.ResolveEffectiveMp3BitrateKbps(
+            settings.Mp3BitrateKbps,
+            info.SampleRateHz);
 
         var expectedDuration = EstimateCutDuration(info.Duration, settings);
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(
             expectedDuration,
             settings.OutputFormat,
-            effectiveBitrate,
+            settings.Mp3BitrateKbps,
             sampleRateHz: info.SampleRateHz,
             channels: info.Channels,
             cover: source.Cover);
@@ -340,7 +342,11 @@ public sealed class AudioService
                 .ConfigureAwait(false);
         }
 
-        var estimatedBytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3, cover: source.Cover);
+        var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+            sourceInfo.Duration,
+            AudioOutputFormat.Mp3,
+            sampleRateHz: sourceInfo.SampleRateHz,
+            cover: source.Cover);
 
         var conversionOptions = new AudioProcessingOptions(
             MaxOutputDuration: _workspace.Limits.MaxOutputDuration,
@@ -488,7 +494,10 @@ public sealed class AudioService
         if (inspection.Disposition == MediaUploadDisposition.TranscodeToMp3)
         {
             var sourceInfo = inspection.MediaInfo;
-            var estimatedMp3Bytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
+            var estimatedMp3Bytes = AudioSizeEstimator.EstimateBytes(
+                sourceInfo.Duration,
+                AudioOutputFormat.Mp3,
+                sampleRateHz: sourceInfo.SampleRateHz);
             var deviationCapSeconds = Math.Min(
                 _workspace.Limits.MaxTrackDuration.TotalSeconds + 1.0,
                 MediaProbe.MaxAllowedDurationSeconds(sourceInfo.Duration));

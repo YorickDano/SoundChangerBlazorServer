@@ -732,4 +732,50 @@ public class AudioServiceTests
         Assert.DoesNotContain("mp3-320k", rendered.FileNameWithoutExtension, StringComparison.Ordinal);
         Assert.Equal(22_050, rendered.SampleRateHz);
     }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task WriteNewFileAsync_Mp3HitsFsLimit_ThrowsAndLeavesNoFiles()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var source = testWs.AddWaveTrack("long180.wav", seconds: 180.0, populateDuration: true);
+        var target = source with
+        {
+            Id = 0,
+            DirectoryPath = testWs.RootPath,
+            Extension = ".mp3",
+            FileNameWithoutExtension = "truncated",
+            Kind = AudioFileKind.Effect
+        };
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
+            testWs.UserWorkspace.WriteNewFileAsync(
+                new WriteRequest(
+                    target,
+                    EstimatedBytes: 1024,
+                    AudioJobKind.Processing,
+                    async (staging, token) =>
+                    {
+                        var outputPath = staging.GetPath("out.mp3");
+                        var info = await AudioProcessor.ApplyEffectsAsync(
+                            source.FullPath,
+                            outputPath,
+                            new AudioEffectsSettings
+                            {
+                                OutputFormat = AudioOutputFormat.Mp3,
+                                Mp3BitrateKbps = 320
+                            },
+                            new AudioProcessingOptions(MaxOutputBytes: 1),
+                            token);
+                        return new ProducedFile(outputPath, info);
+                    }),
+                ct));
+
+        Assert.Contains("size limit", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(testWs.Files);
+        Assert.Empty(Directory.GetFiles(testWs.RootPath, "*.mp3", SearchOption.AllDirectories));
+        Assert.Single(testWs.AudioService.GetTracks());
+    }
 }

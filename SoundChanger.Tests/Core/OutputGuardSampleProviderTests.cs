@@ -18,12 +18,14 @@ public class OutputGuardSampleProviderTests
         var guard = new OutputGuardSampleProvider(source, maxDuration: TimeSpan.FromSeconds(1.0));
         var buffer = new float[500 * 2];
 
-        Assert.Throws<UserFacingException>(() =>
+        var ex = Assert.Throws<UserFacingException>(() =>
         {
             while (guard.Read(buffer) > 0)
             {
             }
         });
+
+        Assert.Contains("outputs up to", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -38,12 +40,14 @@ public class OutputGuardSampleProviderTests
             maxWavBytes: 444);
         var buffer = new float[60 * 2];
 
-        Assert.Throws<UserFacingException>(() =>
+        var ex = Assert.Throws<UserFacingException>(() =>
         {
             while (guard.Read(buffer) > 0)
             {
             }
         });
+
+        Assert.Contains("WAV format limit", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

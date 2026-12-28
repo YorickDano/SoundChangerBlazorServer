@@ -72,7 +72,7 @@ public class MediaProbeTests
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "five-seconds.mp3", seconds: 5.0, ct);
 
-        await Assert.ThrowsAsync<UserFacingException>(async () =>
+        var ex = await Assert.ThrowsAsync<UserFacingException>(async () =>
         {
             using var reader = await AudioInput.OpenAsync(
                 mp3Path,
@@ -85,6 +85,8 @@ public class MediaProbeTests
             {
             }
         });
+
+        Assert.Contains("tracks up to", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

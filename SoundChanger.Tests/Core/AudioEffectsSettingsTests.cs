@@ -125,6 +125,7 @@ public class AudioEffectsSettingsTests
 
     [Theory]
     [InlineData(44_100, 1.0, 44_100)]
+    [InlineData(44_100, double.NaN, 44_100)]
     [InlineData(44_100, 0.7, 32_000)]
     [InlineData(44_100, 0.5, 22_050)]
     [InlineData(44_100, 0.25, 11_025)]
@@ -134,5 +135,21 @@ public class AudioEffectsSettingsTests
     public void ResolveOutputSampleRate_MatchesMpegSnapping(int sourceRate, double quality, int expected)
     {
         Assert.Equal(expected, AudioRanges.ResolveOutputSampleRate(sourceRate, quality));
+    }
+
+    [Theory]
+    [InlineData(320, 28_000, 1.0, 160)]
+    [InlineData(320, 14_000, 1.0, 64)]
+    [InlineData(320, 44_100, 0.5, 160)]
+    [InlineData(320, 44_100, 0.25, 64)]
+    [InlineData(320, 44_100, 1.0, 320)]
+    [InlineData(320, null, 1.0, 320)]
+    public void ResolveEffectiveMp3BitrateKbps_SnapsNonMpegSourceRatesConsistently(
+        int requested,
+        int? sourceRate,
+        double quality,
+        int expected)
+    {
+        Assert.Equal(expected, AudioRanges.ResolveEffectiveMp3BitrateKbps(requested, sourceRate, quality));
     }
 }

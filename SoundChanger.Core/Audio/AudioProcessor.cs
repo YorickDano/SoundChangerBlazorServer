@@ -100,24 +100,22 @@ public static class AudioProcessor
             : DefaultMaxOutputDuration;
         var effectiveMaxBytes = ResolveMaxMp3Bytes(
             effectiveMaxDuration,
-            effectiveBitrate,
+            normalizedBitrate,
+            mp3SampleRate,
             processingOptions.MaxOutputBytes);
 
         var expectedDuration = processingOptions.ExpectedOutputDuration
             ?? (processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } knownDuration ? knownDuration.Duration : (TimeSpan?)null);
 
-        var input = FFMpegArguments.FromFileInput(inputPath, o => o.WithCustomArgument(MediaProbe.SafeInputArgs));
         var encoding = new Mp3Encoding(effectiveBitrate, normalizedChannels, mp3SampleRate,
             effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
-        await EncodeMp3Async(
-                input,
-                outputPath,
-                encoding,
-                processingOptions.Cover,
+        using var coverFile = Mp3CoverFile.TryCreate(processingOptions.Cover, processingOptions.Logger);
+        var processor = BuildConvertToMp3Arguments(inputPath, outputPath, encoding, coverFile?.Path);
+        await RunMp3EncoderAsync(
+                processor,
                 expectedDuration,
                 processingOptions.Progress,
                 stage: AudioJobStages.ConvertingToMp3,
-                processingOptions.Logger,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -203,26 +201,26 @@ public static class AudioProcessor
         if (writeMp3)
         {
             var effectiveBitrate = AudioRanges.EffectiveMp3BitrateKbps(normalizedBitrate, mp3SampleRate ?? 0);
-            var effectiveMaxBytes = ResolveMaxMp3Bytes(maxOutputDuration, effectiveBitrate, options.MaxOutputBytes);
+            var effectiveMaxBytes = ResolveMaxMp3Bytes(maxOutputDuration, normalizedBitrate, mp3SampleRate, options.MaxOutputBytes);
             var pipeSource = new SampleProviderPipeSource(guard);
             var input = FFMpegArguments.FromPipeInput(pipeSource);
             var encoding = new Mp3Encoding(effectiveBitrate, channels, mp3SampleRate,
                 maxOutputDuration, effectiveMaxBytes, MapFirstAudio: false);
-            await EncodeMp3Async(
-                    input,
-                    outputPath,
-                    encoding,
-                    options.Cover,
+            using var coverFile = Mp3CoverFile.TryCreate(options.Cover, options.Logger);
+            var processor = BuildMp3EncoderProcessor(input, outputPath, encoding, coverFile?.Path);
+            await RunMp3EncoderAsync(
+                    processor,
                     expectedDuration,
                     options.Progress,
                     AudioJobStages.EncodingMp3,
-                    options.Logger,
                     cancellationToken)
                 .ConfigureAwait(false);
 
             if (pipeSource.DownstreamClosedEarly)
             {
-                throw UserFacingException.OutputTooLong(guard.Duration, maxOutputDuration);
+                throw guard.Duration > maxOutputDuration
+                    ? UserFacingException.OutputTooLong(guard.Duration, maxOutputDuration)
+                    : new UserFacingException("The encoded MP3 output exceeded the allowed size limit.");
             }
         }
         else
@@ -265,7 +263,7 @@ public static class AudioProcessor
         var samples = source;
 
         // SoundTouch requires 32-bit IEEE float input. AudioInput always supplies it.
-        // Callers pass a normalized snapshot from ApplyEffectsAsync, so values are already in range.
+        // AudioEffectsSettings normalizes values on construction, so values are already in range.
         if (!AudioRanges.IsNeutralFactor(settings.Tempo) || !AudioRanges.IsNeutralFactor(settings.Pitch))
         {
             samples = new SoundTouchSampleProvider(samples)
@@ -303,19 +301,18 @@ public static class AudioProcessor
         string? coverPath = null)
     {
         var input = FFMpegArguments.FromFileInput(inputPath, o => o.WithCustomArgument(MediaProbe.SafeInputArgs));
-        return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath, verifyCoverExists: false);
+        return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath);
     }
 
     private static FFMpegArgumentProcessor BuildMp3EncoderProcessor(
         FFMpegArguments input,
         string outputPath,
         Mp3Encoding encoding,
-        string? coverPath,
-        bool verifyCoverExists)
+        string? coverPath)
     {
         if (coverPath is not null)
         {
-            input = input.AddFileInput(coverPath, verifyExists: verifyCoverExists, o =>
+            input = input.AddFileInput(coverPath, verifyExists: true, o =>
                 o.WithCustomArgument(Mp3Encoding.CoverInputArgs));
         }
 
@@ -325,20 +322,14 @@ public static class AudioProcessor
             .WithCustomArgument(outputArgs));
     }
 
-    private static async Task EncodeMp3Async(
-        FFMpegArguments input,
-        string outputPath,
-        Mp3Encoding encoding,
-        CoverArt? cover,
+    private static async Task RunMp3EncoderAsync(
+        FFMpegArgumentProcessor processor,
         TimeSpan? expectedDuration,
         IProgress<AudioJobProgress>? progress,
         string stage,
-        ILogger? logger,
         CancellationToken ct)
     {
-        using var coverFile = Mp3CoverFile.TryCreate(cover, logger);
-        var processor = BuildMp3EncoderProcessor(input, outputPath, encoding, coverFile?.Path, verifyCoverExists: true)
-            .CancellableThrough(ct);
+        processor = processor.CancellableThrough(ct);
 
         var onProgress = CreateProgressCallback(progress, expectedDuration, stage);
         if (onProgress is not null)
@@ -397,11 +388,19 @@ public static class AudioProcessor
         };
     }
 
-    private static long ResolveMaxMp3Bytes(TimeSpan maxOutputDuration, int bitrateKbps, long? explicitLimitBytes)
+    private static long ResolveMaxMp3Bytes(
+        TimeSpan maxOutputDuration,
+        int bitrateKbps,
+        int? sampleRateHz,
+        long? explicitLimitBytes)
     {
         // Always include generous headroom for ID3/Xing headers and VBR/CBR frame padding so
         // legitimate exports never hit -fs prematurely, while still capping runaway outputs.
-        var estimatedCeiling = AudioSizeEstimator.EstimateBytes(maxOutputDuration, AudioOutputFormat.Mp3, bitrateKbps);
+        var estimatedCeiling = AudioSizeEstimator.EstimateBytes(
+            maxOutputDuration,
+            AudioOutputFormat.Mp3,
+            bitrateKbps,
+            sampleRateHz: sampleRateHz);
         var durationBasedCap = (long)(estimatedCeiling * 1.25) + 2L * 1024 * 1024;
 
         if (explicitLimitBytes is > 0)
