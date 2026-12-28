@@ -20,14 +20,14 @@ public class SqliteAudioPresetStoreTests
         var first = await store.SaveAsync(
             "google:u1",
             "Warm Bass",
-            AudioEffectsSettings.Create(tempo: 0.95, pitch: 1.0, bassGainDb: 4.5),
+            new AudioEffectsSettings { Tempo = 0.95, Pitch = 1.0, BassGainDb = 4.5 },
             ct);
 
         clock.Advance(TimeSpan.FromSeconds(10));
         var second = await store.SaveAsync(
             "google:u1",
             "Night Run",
-            AudioEffectsSettings.Create(tempo: 1.3, pitch: 1.1892),
+            new AudioEffectsSettings { Tempo = 1.3, Pitch = 1.1892 },
             ct);
 
         var list = await store.ListAsync("google:u1", ct);
@@ -40,7 +40,7 @@ public class SqliteAudioPresetStoreTests
         var updated = await store.SaveAsync(
             "google:u1",
             "  warm   bass ",
-            AudioEffectsSettings.Create(tempo: 0.9, pitch: 0.9439, bassGainDb: 7.0),
+            new AudioEffectsSettings { Tempo = 0.9, Pitch = 0.9439, BassGainDb = 7.0 },
             ct);
 
         Assert.Equal(first.Id, updated.Id);
@@ -60,8 +60,8 @@ public class SqliteAudioPresetStoreTests
         var store = db.CreateAudioPresetStore();
         var ct = TestContext.Current.CancellationToken;
 
-        var alicePreset = await store.SaveAsync("google:alice", "Alice Mix", AudioEffectsSettings.Create(tempo: 1.1), ct);
-        await store.SaveAsync("google:bob", "Bob Mix", AudioEffectsSettings.Create(tempo: 0.9), ct);
+        var alicePreset = await store.SaveAsync("google:alice", "Alice Mix", new AudioEffectsSettings { Tempo = 1.1 }, ct);
+        await store.SaveAsync("google:bob", "Bob Mix", new AudioEffectsSettings { Tempo = 0.9 }, ct);
 
         Assert.Single(await store.ListAsync("google:alice", ct));
         Assert.Single(await store.ListAsync("google:bob", ct));
@@ -83,7 +83,7 @@ public class SqliteAudioPresetStoreTests
 
         for (var i = 0; i < AudioPreset.MaxUserPresets; i++)
         {
-            await store.SaveAsync("google:u1", $"Preset {i + 1}", AudioEffectsSettings.Create(tempo: 1.0 + i * 0.01), ct);
+            await store.SaveAsync("google:u1", $"Preset {i + 1}", new AudioEffectsSettings { Tempo = 1.0 + i * 0.01 }, ct);
         }
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
@@ -91,7 +91,7 @@ public class SqliteAudioPresetStoreTests
         Assert.Contains(AudioPreset.MaxUserPresets.ToString(), ex.Message, StringComparison.Ordinal);
 
         // Overwriting an existing preset by name still succeeds at the cap.
-        var overwritten = await store.SaveAsync("google:u1", "preset 1", AudioEffectsSettings.Create(bassGainDb: 5.0), ct);
+        var overwritten = await store.SaveAsync("google:u1", "preset 1", new AudioEffectsSettings { BassGainDb = 5.0 }, ct);
         Assert.Equal(5.0, overwritten.BassGainDb);
         Assert.Equal(AudioPreset.MaxUserPresets, (await store.ListAsync("google:u1", ct)).Count);
     }

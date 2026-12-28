@@ -8,15 +8,17 @@ namespace SoundChanger.Tests.Core;
 public class AudioEffectsSettingsTests
 {
     [Fact]
-    public void Create_ClampsAndRoundsValues()
+    public void Init_ClampsAndRoundsValues()
     {
-        var settings = AudioEffectsSettings.Create(
-            tempo: 5.123,
-            pitch: 0.001,
-            volume: -2,
-            bassGainDb: 25.5,
-            quality: 1.5,
-            mp3BitrateKbps: 999);
+        var settings = new AudioEffectsSettings
+        {
+            Tempo = 5.123,
+            Pitch = 0.001,
+            Volume = -2,
+            BassGainDb = 25.5,
+            Quality = 1.5,
+            Mp3BitrateKbps = 999
+        };
 
         Assert.Equal(AudioRanges.MaxTempo, settings.Tempo);
         Assert.Equal(AudioRanges.MinPitch, settings.Pitch);
@@ -27,13 +29,15 @@ public class AudioEffectsSettingsTests
     }
 
     [Fact]
-    public void Create_ClampsLowTempoHighPitchNegativeBassAndMinimumBitrate()
+    public void Init_ClampsLowTempoHighPitchNegativeBassAndMinimumBitrate()
     {
-        var settings = AudioEffectsSettings.Create(
-            tempo: 0.05,
-            pitch: 4.0,
-            bassGainDb: -25.0,
-            mp3BitrateKbps: 64);
+        var settings = new AudioEffectsSettings
+        {
+            Tempo = 0.05,
+            Pitch = 4.0,
+            BassGainDb = -25.0,
+            Mp3BitrateKbps = 64
+        };
 
         Assert.Equal(AudioRanges.MinTempo, settings.Tempo);
         Assert.Equal(AudioRanges.MaxPitch, settings.Pitch);
@@ -42,6 +46,32 @@ public class AudioEffectsSettingsTests
         Assert.Equal(128, AudioRanges.MinMp3BitrateKbps);
         Assert.Equal(192, AudioEffectsSettings.Default.Mp3BitrateKbps);
         Assert.Equal(192, new AudioCutSettings().Mp3BitrateKbps);
+    }
+
+    [Fact]
+    public void With_OutOfRangeTempo_Clamps()
+    {
+        var updated = AudioEffectsSettings.Default with { Tempo = 99.0 };
+        Assert.Equal(AudioRanges.MaxTempo, updated.Tempo);
+    }
+
+    [Fact]
+    public void Init_NaN_FallsBackToDefault()
+    {
+        var settings = new AudioEffectsSettings
+        {
+            Tempo = double.NaN,
+            Pitch = double.PositiveInfinity,
+            Volume = double.NegativeInfinity,
+            BassGainDb = double.NaN,
+            Quality = double.NaN
+        };
+
+        Assert.Equal(AudioRanges.DefaultTempo, settings.Tempo);
+        Assert.Equal(AudioRanges.DefaultPitch, settings.Pitch);
+        Assert.Equal(AudioRanges.DefaultVolume, settings.Volume);
+        Assert.Equal(AudioRanges.DefaultBassGainDb, settings.BassGainDb);
+        Assert.Equal(AudioRanges.DefaultQuality, settings.Quality);
     }
 
     [Fact]
@@ -78,5 +108,31 @@ public class AudioEffectsSettingsTests
     public void SnapToMpegSampleRate_ReturnsNearestValidMpegRate(int target, int source, int expected)
     {
         Assert.Equal(expected, AudioProcessor.SnapToMpegSampleRate(target, source));
+    }
+
+    [Theory]
+    [InlineData(320, 11_025, 64)]
+    [InlineData(320, 12_000, 64)]
+    [InlineData(320, 22_050, 160)]
+    [InlineData(320, 24_000, 160)]
+    [InlineData(128, 22_050, 128)]
+    [InlineData(320, 44_100, 320)]
+    [InlineData(320, 0, 320)]
+    public void EffectiveMp3BitrateKbps_CapsForMpeg2AndMpeg25Rates(int requested, int outputRate, int expected)
+    {
+        Assert.Equal(expected, AudioRanges.EffectiveMp3BitrateKbps(requested, outputRate));
+    }
+
+    [Theory]
+    [InlineData(44_100, 1.0, 44_100)]
+    [InlineData(44_100, 0.7, 32_000)]
+    [InlineData(44_100, 0.5, 22_050)]
+    [InlineData(44_100, 0.25, 11_025)]
+    [InlineData(48_000, 0.75, 32_000)]
+    [InlineData(8_000, 0.25, 8_000)]
+    [InlineData(0, 0.5, 0)]
+    public void ResolveOutputSampleRate_MatchesMpegSnapping(int sourceRate, double quality, int expected)
+    {
+        Assert.Equal(expected, AudioRanges.ResolveOutputSampleRate(sourceRate, quality));
     }
 }

@@ -130,53 +130,56 @@ public sealed class AudioService
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var snapshot = settings.Normalized();
         EnsureWorkspaceCanExecute(allowSealedWorkspace);
         var source = GetRequiredSource(sourceId);
 
         var original = _library.GetSource(source);
         using var inputGuard = ReserveInputs(source, original);
 
-        var info = await GetEditInputInfoAsync(source, original, snapshot.OutputFormat, cancellationToken)
+        var info = await GetEditInputInfoAsync(source, original, settings.OutputFormat, cancellationToken)
             .ConfigureAwait(false);
 
         var limits = _workspace.Limits;
-        var outputDuration = info.Duration / snapshot.Tempo;
+        var outputDuration = info.Duration / settings.Tempo;
         if (outputDuration > limits.MaxOutputDuration)
         {
             throw UserFacingException.OutputTooLong(outputDuration, limits.MaxOutputDuration);
         }
 
+        var clampedRate = FfmpegProcessHelper.ClampInternalSampleRate(info.SampleRateHz) ?? 0;
+        var outputSampleRate = AudioRanges.ResolveOutputSampleRate(clampedRate, settings.Quality);
+        var effectiveBitrate = AudioRanges.EffectiveMp3BitrateKbps(settings.Mp3BitrateKbps, outputSampleRate);
+
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(
             outputDuration,
-            snapshot.OutputFormat,
-            snapshot.Mp3BitrateKbps,
-            snapshot.Quality,
+            settings.OutputFormat,
+            effectiveBitrate,
+            settings.Quality,
             info.SampleRateHz,
             info.Channels,
             source.Cover);
 
-        AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
+        AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, settings.OutputFormat);
 
         var processingOptions = BuildProcessingOptions(original, outputDuration, progress);
         var target = source with
         {
             Id = 0,
             DirectoryPath = _workspace.RootPath,
-            Extension = snapshot.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
-            FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, snapshot),
+            Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
+            FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, settings, effectiveBitrate),
             Kind = AudioFileKind.Effect,
-            Edits = source.Edits.Add(new AudioEdit.Effects(snapshot)),
+            Edits = source.Edits.Add(new AudioEdit.Effects(settings)),
             RetainedSourceInfo = null,
             ParentId = source.Id,
-            Tempo = snapshot.Tempo,
-            Pitch = snapshot.Pitch
+            Tempo = settings.Tempo,
+            Pitch = settings.Pitch
         };
 
         return await RenderVersionToWorkspaceAsync(
             original,
             target,
-            snapshot.Mp3BitrateKbps,
+            effectiveBitrate,
             estimatedBytes,
             processingOptions,
             allowSealedWorkspace,
@@ -205,11 +208,7 @@ public sealed class AudioService
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var snapshot = settings.Normalized();
-        if (!double.IsFinite(snapshot.StartSeconds)
-            || !double.IsFinite(snapshot.EndSeconds)
-            || snapshot.StartSeconds < 0
-            || snapshot.EndSeconds <= snapshot.StartSeconds)
+        if (!settings.HasValidRange)
         {
             throw new ArgumentOutOfRangeException(nameof(settings), "The cut range is invalid.");
         }
@@ -220,31 +219,34 @@ public sealed class AudioService
         var original = _library.GetSource(source);
         using var inputGuard = ReserveInputs(source, original);
 
-        var info = await GetEditInputInfoAsync(source, original, snapshot.OutputFormat, cancellationToken)
+        var info = await GetEditInputInfoAsync(source, original, settings.OutputFormat, cancellationToken)
             .ConfigureAwait(false);
 
-        var expectedDuration = EstimateCutDuration(info.Duration, snapshot);
+        var clampedRate = FfmpegProcessHelper.ClampInternalSampleRate(info.SampleRateHz) ?? 0;
+        var effectiveBitrate = AudioRanges.EffectiveMp3BitrateKbps(settings.Mp3BitrateKbps, clampedRate);
+
+        var expectedDuration = EstimateCutDuration(info.Duration, settings);
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(
             expectedDuration,
-            snapshot.OutputFormat,
-            snapshot.Mp3BitrateKbps,
+            settings.OutputFormat,
+            effectiveBitrate,
             sampleRateHz: info.SampleRateHz,
             channels: info.Channels,
             cover: source.Cover);
 
-        AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, snapshot.OutputFormat);
+        AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, settings.OutputFormat);
 
-        var modeLabel = snapshot.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
+        var modeLabel = settings.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
         var cutOptions = BuildProcessingOptions(original, expectedDuration, progress);
         var target = source with
         {
             Id = 0,
             Title = $"{source.Title} ({modeLabel})",
             DirectoryPath = _workspace.RootPath,
-            Extension = snapshot.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
-            FileNameWithoutExtension = AudioFileName.ForCut(source.Title, snapshot),
+            Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
+            FileNameWithoutExtension = AudioFileName.ForCut(source.Title, settings, effectiveBitrate),
             Kind = AudioFileKind.Cut,
-            Edits = source.Edits.Add(new AudioEdit.Cut(snapshot, info.Duration)),
+            Edits = source.Edits.Add(new AudioEdit.Cut(settings, info.Duration)),
             RetainedSourceInfo = null,
             ParentId = source.Id
         };
@@ -252,7 +254,7 @@ public sealed class AudioService
         return await RenderVersionToWorkspaceAsync(
             original,
             target,
-            snapshot.Mp3BitrateKbps,
+            effectiveBitrate,
             estimatedBytes,
             cutOptions,
             allowSealedWorkspace,
@@ -489,8 +491,7 @@ public sealed class AudioService
             var estimatedMp3Bytes = AudioSizeEstimator.EstimateBytes(sourceInfo.Duration, AudioOutputFormat.Mp3);
             var deviationCapSeconds = Math.Min(
                 _workspace.Limits.MaxTrackDuration.TotalSeconds + 1.0,
-                sourceInfo.Duration.TotalSeconds * (1.0 + MediaProbe.MaxDurationDeviationRatio)
-                + MediaProbe.MinDurationToleranceSeconds + 0.5);
+                MediaProbe.MaxAllowedDurationSeconds(sourceInfo.Duration));
             var baseOptions = new AudioProcessingOptions(
                 MaxOutputDuration: TimeSpan.FromSeconds(Math.Max(0.5, deviationCapSeconds)),
                 MaxOutputBytes: _workspace.QuotaBytes,
@@ -583,7 +584,7 @@ public sealed class AudioService
                 AudioJobKind.Processing,
                 async (area, ct) =>
                 {
-                    await MediaProbe.VerifyAudioDurationAsync(
+                    var verified = await MediaProbe.VerifyAudioDurationAsync(
                         stagingPath,
                         inspection.MediaInfo.Duration,
                         _workspace.Limits.MaxTrackDuration,
@@ -591,7 +592,7 @@ public sealed class AudioService
 
                     var outputPath = area.GetPath("out" + extension);
                     File.Move(stagingPath, outputPath);
-                    return new ProducedFile(outputPath, inspection.MediaInfo);
+                    return new ProducedFile(outputPath, inspection.MediaInfo with { Duration = verified });
                 })
             {
                 Staging = staging
@@ -650,16 +651,9 @@ public sealed class AudioService
         return totalRead;
     }
 
-    private AudioFile GetRequiredSource(int sourceId)
-    {
-        if (!_library.HasTracks)
-        {
-            throw new InvalidOperationException("No audio file is loaded.");
-        }
-
-        return _library.TryGetById(sourceId)
-               ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
-    }
+    private AudioFile GetRequiredSource(int sourceId) =>
+        _library.TryGetById(sourceId)
+        ?? throw new KeyNotFoundException($"Audio track with id {sourceId} was not found.");
 
     private async Task<AudioMediaInfo> GetEditInputInfoAsync(
         AudioFile source, AudioFile original, AudioOutputFormat format, CancellationToken cancellationToken)

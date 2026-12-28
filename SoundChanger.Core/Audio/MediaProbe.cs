@@ -94,6 +94,13 @@ public static class MediaProbe
     /// </summary>
     public const double MinDurationToleranceSeconds = 0.15;
 
+    /// <summary>
+    /// Headroom added above managed duration limits for FFmpeg <c>-t</c> caps and output guards
+    /// so forged/oversized streams emit enough frames to trip explicit rejection rather than
+    /// truncating silently, while still bounding runaway decodes and encodes.
+    /// </summary>
+    internal const double FfmpegCapMarginSeconds = 0.5;
+
     /// <summary>Upper bound for one ffprobe run; header-only probing of a valid file takes well under a second.</summary>
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(30);
 
@@ -102,12 +109,7 @@ public static class MediaProbe
 
     private static readonly SemaphoreSlim UploadProbeGate = new(MaxConcurrentUploadProbes, MaxConcurrentUploadProbes);
 
-    private static readonly string[] SafeInputArgumentList =
-    [
-        "-protocol_whitelist", "file",
-        "-format_whitelist", AllowedFormatWhitelist,
-        "-codec_whitelist", AllowedCodecWhitelist
-    ];
+    private static readonly string[] SafeInputArgumentList = SafeInputArgs.Split(' ');
 
     /// <summary>
     /// Hardened ffprobe arguments: requests only needed format/stream entries (excluding tags),
@@ -137,11 +139,13 @@ public static class MediaProbe
 
     internal static IReadOnlyList<string> ProbeArguments => ProbeArgumentList;
 
-    public static void ApplySafeInputArguments(FFMpegInputOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        options.WithCustomArgument(SafeInputArgs);
-    }
+    /// <summary>
+    /// Computes the upper bound in seconds for an audio stream whose probed duration is
+    /// <paramref name="expected"/>, allowing <see cref="MaxDurationDeviationRatio"/> plus
+    /// <see cref="MinDurationToleranceSeconds"/>.
+    /// </summary>
+    public static double MaxAllowedDurationSeconds(TimeSpan expected) =>
+        expected.TotalSeconds * (1.0 + MaxDurationDeviationRatio) + MinDurationToleranceSeconds;
 
     public static bool IsDurationDeviationExceeded(TimeSpan actualDuration, TimeSpan expectedDuration)
     {
@@ -229,8 +233,8 @@ public static class MediaProbe
     }
 
     /// <summary>
-    /// Returns cached metadata when sufficient for size/duration checks, or probes the file via
-    /// <see cref="ProbeOrThrowAsync"/> when duration or WAV format details are missing.
+    /// Returns cached metadata when sufficient for size/duration/bitrate checks, or probes the file via
+    /// <see cref="ProbeOrThrowAsync"/> when duration, sample rate, or WAV channel details are missing.
     /// </summary>
     public static Task<AudioMediaInfo> GetOrProbeAsync(
         string path,
@@ -240,7 +244,8 @@ public static class MediaProbe
         ILogger? logger = null)
     {
         var needsProbe = cached.Duration <= TimeSpan.Zero
-            || (outputFormat == AudioOutputFormat.Wav && (cached.SampleRateHz <= 0 || cached.Channels <= 0));
+            || cached.SampleRateHz <= 0
+            || (outputFormat == AudioOutputFormat.Wav && cached.Channels <= 0);
 
         return needsProbe
             ? ProbeOrThrowAsync(path, cancellationToken, logger)
@@ -337,50 +342,29 @@ public static class MediaProbe
         startInfo.ArgumentList.Add("-progress");
         startInfo.ArgumentList.Add("pipe:1");
 
-        using var process = new Process { StartInfo = startInfo };
-        if (!process.Start())
-        {
-            throw new InvalidOperationException("Could not start FFmpeg to validate audio duration.");
-        }
-
-        using var ctRegistration = cancellationToken.Register(static state =>
-        {
-            ProcessTree.TryKill((Process)state!);
-        }, process);
-
-        var stderrTask = ProcessTree.DrainBoundedAsync(process.StandardError);
-        long? lastOutTimeUs = null;
-
-        try
-        {
-            while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        var (lastOutTimeUs, exitCode, stderr) = await FfmpegProcessHelper.RunToCompletionAsync(
+            startInfo,
+            static async (stdout, ct) =>
             {
-                if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
-                    && long.TryParse(line.AsSpan("out_time_us=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var us)
-                    && us >= 0)
+                long? last = null;
+                while (await stdout.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
                 {
-                    lastOutTimeUs = us;
+                    if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
+                        && long.TryParse(line.AsSpan("out_time_us=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var us)
+                        && us >= 0)
+                    {
+                        last = us;
+                    }
                 }
-            }
 
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            var stderr = await stderrTask.ConfigureAwait(false);
+                return last;
+            },
+            cancellationToken).ConfigureAwait(false);
 
-            if (process.ExitCode != 0)
-            {
-                throw UserFacingException.UnreadableAudio(
-                    new InvalidDataException($"ffmpeg exit {process.ExitCode} (stderr: {LogRedaction.Summarize(stderr)})"));
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        if (exitCode != 0)
         {
-            ProcessTree.TryKill(process);
-            throw;
-        }
-        catch
-        {
-            ProcessTree.TryKill(process);
-            throw;
+            throw UserFacingException.UnreadableAudio(
+                new InvalidDataException($"ffmpeg exit {exitCode} (stderr: {LogRedaction.Summarize(stderr)})"));
         }
 
         if (lastOutTimeUs is null || lastOutTimeUs.Value <= 0)

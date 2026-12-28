@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Numerics;
 using FFMpegCore.Pipes;
 using NAudio.Wave;
 
@@ -7,12 +8,16 @@ namespace SoundChanger.Core.Audio;
 
 /// <summary>
 /// Streams samples from an <see cref="ISampleProvider"/> directly into an FFmpeg stdin pipe
-/// as 16-bit signed little-endian PCM (<c>-f s16le</c>) using reusable buffers, eliminating
-/// intermediate temporary WAV files when encoding to MP3.
+/// as clamped 32-bit IEEE float little-endian PCM (<c>-f f32le</c>) using reusable buffers,
+/// eliminating intermediate temporary WAV files and avoiding redundant 16-bit quantization
+/// before LAME encoding.
 /// </summary>
 internal sealed class SampleProviderPipeSource : IPipeSource
 {
     private const int DefaultSampleBufferLength = 8192;
+
+    private static readonly Vector<float> MinVector = new(-1f);
+    private static readonly Vector<float> MaxVector = new(1f);
 
     private readonly ISampleProvider _source;
     private readonly int _channels;
@@ -35,13 +40,15 @@ internal sealed class SampleProviderPipeSource : IPipeSource
         // (such as LimiterSampleProvider) never receive misaligned spans.
         var alignedSamples = Math.Max(_channels, (DefaultSampleBufferLength / _channels) * _channels);
         _floatBuffer = new float[alignedSamples];
-        _pcmBuffer = new byte[alignedSamples * sizeof(short)];
+        _pcmBuffer = new byte[alignedSamples * sizeof(float)];
     }
+
+    internal bool DownstreamClosedEarly { get; private set; }
 
     public string GetStreamArguments() =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"-f s16le -ar {_sampleRate} -ac {_channels}");
+            $"-f f32le -ar {_sampleRate} -ac {_channels}");
 
     public async Task WriteAsync(Stream outputStream, CancellationToken cancellationToken)
     {
@@ -57,7 +64,7 @@ internal sealed class SampleProviderPipeSource : IPipeSource
                 break;
             }
 
-            var pcmBytes = ConvertFloatToPcm16(_floatBuffer.AsSpan(0, read), _pcmBuffer.AsSpan());
+            var pcmBytes = ClampAndWriteLittleEndianFloats(_floatBuffer, read, _pcmBuffer);
             try
             {
                 await outputStream.WriteAsync(_pcmBuffer.AsMemory(0, pcmBytes), cancellationToken)
@@ -70,7 +77,9 @@ internal sealed class SampleProviderPipeSource : IPipeSource
             catch (IOException)
             {
                 // Downstream FFmpeg closed the pipe early (e.g. hit -t/-fs or exited with an error).
-                // Stop writing cleanly so FFMpegCore can collect and surface the real exit code / stderr.
+                // Record early close so callers can reject silent exit-0 truncations, while still
+                // allowing FFMpegCore to collect and surface any non-zero exit code / stderr.
+                DownstreamClosedEarly = true;
                 return;
             }
         }
@@ -89,15 +98,43 @@ internal sealed class SampleProviderPipeSource : IPipeSource
         }
     }
 
-    private static int ConvertFloatToPcm16(ReadOnlySpan<float> samples, Span<byte> destination)
+    private static int ClampAndWriteLittleEndianFloats(float[] samples, int count, byte[] destination)
     {
-        for (var i = 0; i < samples.Length; i++)
+        var span = samples.AsSpan(0, count);
+        var i = 0;
+
+        if (Vector.IsHardwareAccelerated && count >= Vector<float>.Count)
         {
-            var clamped = Math.Clamp(samples[i], -1f, 1f);
-            var quantized = (short)Math.Clamp((int)MathF.Round(clamped * 32767f), short.MinValue, short.MaxValue);
-            BinaryPrimitives.WriteInt16LittleEndian(destination.Slice(i * sizeof(short), sizeof(short)), quantized);
+            var simdLength = count - (count % Vector<float>.Count);
+            for (; i < simdLength; i += Vector<float>.Count)
+            {
+                var slice = span.Slice(i, Vector<float>.Count);
+                var vec = new Vector<float>(slice);
+                var clamped = Vector.Min(Vector.Max(vec, MinVector), MaxVector);
+                // Replace NaN lanes with 0 so invalid float samples never reach LAME.
+                var sanitized = Vector.ConditionalSelect(Vector.Equals(vec, vec), clamped, Vector<float>.Zero);
+                sanitized.CopyTo(slice);
+            }
         }
 
-        return samples.Length * sizeof(short);
+        for (; i < count; i++)
+        {
+            var v = span[i];
+            span[i] = float.IsNaN(v) ? 0f : Math.Clamp(v, -1f, 1f);
+        }
+
+        var byteCount = count * sizeof(float);
+        if (BitConverter.IsLittleEndian)
+        {
+            Buffer.BlockCopy(samples, 0, destination, 0, byteCount);
+            return byteCount;
+        }
+
+        for (var j = 0; j < count; j++)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(destination.AsSpan(j * sizeof(float), sizeof(float)), span[j]);
+        }
+
+        return byteCount;
     }
 }

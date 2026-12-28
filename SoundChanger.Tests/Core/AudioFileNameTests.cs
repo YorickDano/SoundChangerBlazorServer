@@ -60,6 +60,21 @@ public class AudioFileNameTests
     }
 
     [Fact]
+    public void ForEffects_UsesEffectiveBitrate()
+    {
+        var settings = new AudioEffectsSettings
+        {
+            Quality = 0.5,
+            Mp3BitrateKbps = 320,
+            OutputFormat = AudioOutputFormat.Mp3
+        };
+
+        var result = AudioFileName.ForEffects("Song", settings, effectiveMp3BitrateKbps: 160);
+
+        Assert.StartsWith("Song T-1_P-1_V-1_Q-0.5_mp3-160k ", result);
+    }
+
+    [Fact]
     public void ForEffects_IncludesBassDecibelsWhenNonDefault()
     {
         var settings = new AudioEffectsSettings

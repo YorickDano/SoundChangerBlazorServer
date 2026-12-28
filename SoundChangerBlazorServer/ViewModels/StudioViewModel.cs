@@ -183,7 +183,7 @@ public sealed class StudioViewModel : PageViewModel
     public int Mp3BitrateKbps
     {
         get => Settings.Mp3BitrateKbps;
-        set => Settings = Settings with { Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(value) };
+        set => Settings = Settings with { Mp3BitrateKbps = value };
     }
 
     public StudioOperation ActiveOperation { get; private set; } = StudioOperation.None;
@@ -631,7 +631,7 @@ public sealed class StudioViewModel : PageViewModel
         try
         {
             EnsureAllowed(RateLimitedAction.Process);
-            var snapshot = Settings.Normalized();
+            var snapshot = Settings;
             var handle = _jobQueue.EnqueueApplyEffects(_workspace, source, snapshot);
             LastSubmittedJob = handle;
             _submittedJobs[handle.Id] = new SubmittedStudioJob(
@@ -764,7 +764,7 @@ public sealed class StudioViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
-        var snapshot = Settings.Normalized();
+        var snapshot = Settings;
         return RunGuardedAsync(
             isBlocked: () => IsBusy || IsPresetBusy,
             setBusy: busy => IsPresetBusy = busy,

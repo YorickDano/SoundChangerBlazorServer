@@ -337,6 +337,54 @@ public class AudioCutSampleProviderTests
         AudioAssertions.AssertNoFlatTopRuns(output.AsSpan(spliceStart, spliceLength));
     }
 
+    [Fact]
+    public void Remove_SourceLonger_WithFadeOut_StopsAtPlannedLength()
+    {
+        // Probed duration claims 10.0 s, actual decoded stream is 1.04x longer (10.4 s).
+        var actualSamples = Enumerable.Repeat(0.8f, 10_400).ToArray();
+        var provider = new AudioCutSampleProvider(
+            new ArraySampleProvider(actualSamples, Mono1000Hz),
+            TimeSpan.FromSeconds(10.0),
+            new AudioCutSettings
+            {
+                StartSeconds = 2.0,
+                EndSeconds = 4.0,
+                FadeOutSeconds = 1.0,
+                Mode = AudioCutMode.RemoveSelection
+            });
+
+        var output = ReadAll(provider, chunkSize: 137);
+
+        // Planned output: 10.0 - 2.0 = 8.0 s = 8000 frames (no 400-frame silence tail).
+        Assert.Equal(8_000, output.Length);
+        Assert.InRange(output[^1], 0.0f, 0.001f);
+        // No run of trailing zeros past the final faded sample (only the final sample reaches 0).
+        Assert.True(output[^2] > 0f, $"Expected non-zero fade sample immediately before final frame, got {output[^2]}.");
+    }
+
+    [Fact]
+    public void Remove_SourceLonger_NoFadeOut_StreamsToEof()
+    {
+        // Probed duration claims 10.0 s, actual decoded stream is 1.04x longer (10.4 s).
+        var actualSamples = Enumerable.Repeat(0.8f, 10_400).ToArray();
+        var provider = new AudioCutSampleProvider(
+            new ArraySampleProvider(actualSamples, Mono1000Hz),
+            TimeSpan.FromSeconds(10.0),
+            new AudioCutSettings
+            {
+                StartSeconds = 2.0,
+                EndSeconds = 4.0,
+                FadeOutSeconds = 0.0,
+                Mode = AudioCutMode.RemoveSelection
+            });
+
+        var output = ReadAll(provider, chunkSize: 137);
+
+        // Without fade-out, streams the full actual tail: 10.4 - 2.0 = 8.4 s = 8400 frames.
+        Assert.Equal(8_400, output.Length);
+        Assert.Equal(0.8f, output[^1], precision: 5);
+    }
+
     private static float[] ReadAll(ISampleProvider provider, int chunkSize = 256)
     {
         var result = new List<float>();

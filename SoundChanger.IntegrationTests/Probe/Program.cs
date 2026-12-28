@@ -5,7 +5,7 @@ using System.Reflection;
 //               --runtimeconfig /app/SoundChangerBlazorServer.runtimeconfig.json \
 //               HardenedPipelineProbe.dll <input.mp3> <output.mp3> [coreAssemblyPath]
 // Exercises the real SoundChanger.Core.Audio.AudioProcessor streaming pipeline
-// (AudioInput -> FfmpegPcmReader -> SoundTouch -> Limiter -> Counting -> SampleProviderPipeSource -> libmp3lame)
+// (AudioInput -> FfmpegPcmReader -> SoundTouch -> Limiter -> OutputGuard -> SampleProviderPipeSource (f32le) -> libmp3lame)
 // under read_only rootfs, tight /tmp tmpfs, and cap_drop ALL.
 if (args.Length < 2)
 {

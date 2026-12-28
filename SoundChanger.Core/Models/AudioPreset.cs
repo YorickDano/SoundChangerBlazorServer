@@ -48,7 +48,14 @@ public sealed record AudioPreset
         return FromNormalized(
             id.Trim(),
             normalizedName,
-            AudioEffectsSettings.Create(tempo, pitch, volume, bassGainDb, quality),
+            new AudioEffectsSettings
+            {
+                Tempo = tempo,
+                Pitch = pitch,
+                Volume = volume,
+                BassGainDb = bassGainDb,
+                Quality = quality
+            },
             isBuiltIn);
     }
 
@@ -65,7 +72,7 @@ public sealed record AudioPreset
             throw new ArgumentException(error, nameof(name));
         }
 
-        return FromNormalized(id.Trim(), normalizedName, settings.Normalized(), isBuiltIn);
+        return FromNormalized(id.Trim(), normalizedName, settings, isBuiltIn);
     }
 
     /// <summary>
@@ -89,7 +96,14 @@ public sealed record AudioPreset
         return FromNormalized(
             NormalizeUntrustedId(id),
             normalizedName,
-            AudioEffectsSettings.Create(tempo, pitch, volume, bassGainDb, quality),
+            new AudioEffectsSettings
+            {
+                Tempo = tempo,
+                Pitch = pitch,
+                Volume = volume,
+                BassGainDb = bassGainDb,
+                Quality = quality
+            },
             isBuiltIn: false);
     }
 

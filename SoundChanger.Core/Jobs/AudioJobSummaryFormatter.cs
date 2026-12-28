@@ -16,64 +16,62 @@ public static class AudioJobSummaryFormatter
     public static string ForEffects(AudioEffectsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var s = settings.Normalized();
 
         var changes = new List<string>(5);
-        if (!AudioRanges.IsNeutralFactor(s.Tempo))
+        if (!AudioRanges.IsNeutralFactor(settings.Tempo))
         {
-            changes.Add($"Tempo {FormatNumber(s.Tempo)}x");
+            changes.Add($"Tempo {FormatNumber(settings.Tempo)}x");
         }
 
-        if (!AudioRanges.IsNeutralFactor(s.Pitch))
+        if (!AudioRanges.IsNeutralFactor(settings.Pitch))
         {
-            changes.Add($"Pitch {FormatNumber(s.Pitch)}x");
+            changes.Add($"Pitch {FormatNumber(settings.Pitch)}x");
         }
 
-        if (!AudioRanges.IsNeutralBass(s.BassGainDb))
+        if (!AudioRanges.IsNeutralBass(settings.BassGainDb))
         {
-            changes.Add($"Bass {FormatSignedDb(s.BassGainDb)}");
+            changes.Add($"Bass {FormatSignedDb(settings.BassGainDb)}");
         }
 
-        if (!AudioRanges.IsNeutralFactor(s.Volume))
+        if (!AudioRanges.IsNeutralFactor(settings.Volume))
         {
-            changes.Add($"Vol {FormatNumber(s.Volume)}x");
+            changes.Add($"Vol {FormatNumber(settings.Volume)}x");
         }
 
-        if (!AudioRanges.IsNeutralQuality(s.Quality))
+        if (!AudioRanges.IsNeutralQuality(settings.Quality))
         {
-            changes.Add($"Quality {FormatNumber(s.Quality)}x");
+            changes.Add($"Quality {FormatNumber(settings.Quality)}x");
         }
 
         var left = changes.Count > 0 ? string.Join(" · ", changes) : "No effect changes";
-        return $"{left} → {FormatOutput(s.OutputFormat, s.Mp3BitrateKbps)}";
+        return $"{left} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps)}";
     }
 
     public static string ForCut(AudioCutSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var s = settings.Normalized();
 
-        var action = s.Mode == AudioCutMode.RemoveSelection ? "Remove" : "Keep";
+        var action = settings.Mode == AudioCutMode.RemoveSelection ? "Remove" : "Keep";
         var parts = new List<string>(3)
         {
-            $"{action} {FormatClock(s.StartSeconds)}–{FormatClock(s.EndSeconds)}"
+            $"{action} {FormatClock(settings.StartSeconds)}–{FormatClock(settings.EndSeconds)}"
         };
 
-        if (s.FadeInSeconds > 0 || s.FadeOutSeconds > 0)
+        if (settings.FadeInSeconds > 0 || settings.FadeOutSeconds > 0)
         {
             parts.Add(string.Create(
                 CultureInfo.InvariantCulture,
-                $"Fade {s.FadeInSeconds:0.#}s/{s.FadeOutSeconds:0.#}s"));
+                $"Fade {settings.FadeInSeconds:0.#}s/{settings.FadeOutSeconds:0.#}s"));
         }
 
-        if (s.Mode == AudioCutMode.RemoveSelection && s.CrossfadeSeconds > 0)
+        if (settings.Mode == AudioCutMode.RemoveSelection && settings.CrossfadeSeconds > 0)
         {
             parts.Add(string.Create(
                 CultureInfo.InvariantCulture,
-                $"Splice {s.CrossfadeSeconds:0.##}s"));
+                $"Splice {settings.CrossfadeSeconds:0.##}s"));
         }
 
-        return $"{string.Join(" · ", parts)} → {FormatOutput(s.OutputFormat, s.Mp3BitrateKbps)}";
+        return $"{string.Join(" · ", parts)} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps)}";
     }
 
     public static string ForConvertToMp3(AudioFile source)

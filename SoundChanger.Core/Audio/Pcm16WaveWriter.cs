@@ -4,7 +4,7 @@ using NAudio.Wave;
 namespace SoundChanger.Core.Audio;
 
 /// <summary>
-/// Writes 16-bit PCM WAV files using symmetric 32768 scaling with rounding so
+/// Writes 16-bit PCM WAV files without dithering, using symmetric 32768 scaling with rounding so
 /// WAV16 -&gt; WAV16 round-trips through NAudio's <c>Pcm16BitToSampleProvider</c> are bit-exact.
 /// </summary>
 internal static class Pcm16WaveWriter

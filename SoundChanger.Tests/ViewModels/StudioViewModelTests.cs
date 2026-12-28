@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components.Forms;
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
@@ -852,5 +853,18 @@ public class StudioViewModelTests
         Assert.Equal(first.Id, returnedVm.CurrentTrack?.Id);
         Assert.Equal(1.25, returnedVm.Settings.Tempo);
         Assert.True(returnedVm.IsLivePreviewEnabled);
+    }
+
+    [Fact]
+    public void SetTempo_OutOfRange_StoresClamped()
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+
+        vm.SetTempo(99.0);
+        Assert.Equal(AudioRanges.MaxTempo, vm.Settings.Tempo);
+
+        vm.SetTempo(0.01);
+        Assert.Equal(AudioRanges.MinTempo, vm.Settings.Tempo);
     }
 }

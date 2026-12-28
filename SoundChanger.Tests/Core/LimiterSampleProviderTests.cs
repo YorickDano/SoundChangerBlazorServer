@@ -22,7 +22,7 @@ public class LimiterSampleProviderTests
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
         var limited = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
-        var hardClipped = ReadAll(new ClampingSampleProvider(new ArraySampleProvider(input, format)));
+        var hardClipped = HardClip(input);
 
         Assert.Equal(input.Length, limited.Length);
         Assert.All(limited, sample => Assert.InRange(sample, -1.0001f, 1.0001f));
@@ -351,5 +351,16 @@ public class LimiterSampleProviderTests
         }
 
         return [.. result];
+    }
+
+    private static float[] HardClip(float[] input)
+    {
+        var output = new float[input.Length];
+        for (var i = 0; i < input.Length; i++)
+        {
+            output[i] = Math.Clamp(input[i], -1f, 1f);
+        }
+
+        return output;
     }
 }

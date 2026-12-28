@@ -33,24 +33,17 @@ public static class AudioSizeEstimator
 
         if (format == AudioOutputFormat.Mp3)
         {
-            var bitrate = AudioRanges.ClampMp3Bitrate(mp3BitrateKbps);
+            var mp3OutputRate = FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) is { } clampedRate
+                ? AudioRanges.ResolveOutputSampleRate(clampedRate, quality)
+                : 0;
+            var bitrate = AudioRanges.EffectiveMp3BitrateKbps(mp3BitrateKbps, mp3OutputRate);
             // Reserve the thumbnail plus ID3/APIC framing and encoder padding.
             var pictureBytes = cover is null ? 0 : cover.Jpeg.Length + 4096;
             return (long)(seconds * bitrate * 1000 / 8) + pictureBytes;
         }
 
         var sourceRate = FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) ?? AssumedSampleRateHz;
-        var clampedQuality = Math.Clamp(quality, AudioRanges.MinQuality, AudioRanges.MaxQuality);
-        var effectiveSampleRate = sourceRate;
-        if (clampedQuality < 0.999)
-        {
-            var rawTargetRate = (int)Math.Round(sourceRate * clampedQuality);
-            var snapped = AudioProcessor.SnapToMpegSampleRate(rawTargetRate, sourceRate);
-            if (snapped >= 8000 && snapped < sourceRate)
-            {
-                effectiveSampleRate = snapped;
-            }
-        }
+        var effectiveSampleRate = AudioRanges.ResolveOutputSampleRate(sourceRate, quality);
 
         var effectiveChannels = FfmpegProcessHelper.ClampInternalChannels(channels);
         return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + WavHeaderBytes;

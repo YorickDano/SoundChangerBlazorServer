@@ -1,6 +1,6 @@
 # AGENTS.md — SoundChangerBlazorServer
 
-> **Update rule:** Update only when invariants, commands, project structure, or CI change. Keep implementation details in code and XML docs.
+> Update only when invariants, commands, structure, or CI change; keep details in code/XML docs.
 
 ## 1. Product
 
@@ -51,7 +51,7 @@ Features & config: `README.md`.
 
 - **Docker:** Read-only rootfs, `HOME=/tmp`, `/tmp` `64m,noexec,nosuid,nodev` (onedir `yt-dlp` in `/opt/yt-dlp`, `/usr/bin/tini`, no `curl`/`python3`). Keep `RequiresAspNetWebAssets=true`.
 - **Cookies & proxy:** Dev omits `__Host-` (`SameAsRequest`). Non-Dev guest `X-Forwarded-For` without `ReverseProxy:Enabled` returns 403 unless `RejectUnconfiguredForwardedHeaders=false`.
-- **Preview vs export:** Server is DSP ref (neutral passthrough, `Pcm16WaveWriter`, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality, export-only crossfade.
+- **Preview vs export:** Server is DSP ref (neutral passthrough, undithered 16-bit `Pcm16WaveWriter`, clamped `f32le` MP3 pipe, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality (honest MP3 bitrate), export-only crossfade.
 - **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play/gesture, closes only in `dispose()`, never routes into suspended ctx (`realtime-audio`/`cutter.interop.js`).
 - **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `CreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `TicketReceived` (`GoogleAuthEvents.cs`, `YoutubeConsentEvents.cs`).
 - **Removed:** Canvas Visualizer and AudioExtractor/Waveform; do not re-add. Config: `README.md`.
@@ -101,4 +101,4 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 - Issue tracker (`[SC]` on Plane `DEV`; `.scratch/` lazy): `docs/agents/issue-tracker.md`
 - Triage labels: `docs/agents/triage-labels.md`
-- Domain docs (glossary/ADRs lazy; keep ADRs in tracker): `docs/agents/domain.md`
+- Domain docs (lazy; keep ADRs in tracker): `docs/agents/domain.md`

@@ -96,7 +96,6 @@ public sealed class AudioJobQueue : IDisposable
         var concrete = RequireUserWorkspace(workspace);
         concrete.EnsureAcceptingNewWork();
 
-        var snapshot = settings.Normalized();
         var sourceId = source.Id;
         var displayTitle = string.IsNullOrWhiteSpace(source.Title) ? "Audio track" : source.Title;
 
@@ -105,7 +104,7 @@ public sealed class AudioJobQueue : IDisposable
             AudioJobKind.Processing,
             AudioJobOperation.ApplyEffects,
             displayTitle,
-            summary: AudioJobSummaryFormatter.ForEffects(snapshot),
+            summary: AudioJobSummaryFormatter.ForEffects(settings),
             sourceVideoId: null,
             sourceTrackId: sourceId,
             execute: async (progress, ct) =>
@@ -116,7 +115,7 @@ public sealed class AudioJobQueue : IDisposable
                 }
 
                 return await concrete.AudioService
-                    .ApplyEffectsForQueuedJobAsync(sourceId, snapshot, progress, ct)
+                    .ApplyEffectsForQueuedJobAsync(sourceId, settings, progress, ct)
                     .ConfigureAwait(false);
             });
     }
@@ -133,7 +132,6 @@ public sealed class AudioJobQueue : IDisposable
         var concrete = RequireUserWorkspace(workspace);
         concrete.EnsureAcceptingNewWork();
 
-        var snapshot = settings.Normalized();
         var sourceId = source.Id;
         var displayTitle = string.IsNullOrWhiteSpace(source.Title) ? "Audio track" : source.Title;
 
@@ -142,7 +140,7 @@ public sealed class AudioJobQueue : IDisposable
             AudioJobKind.Processing,
             AudioJobOperation.Cut,
             displayTitle,
-            summary: AudioJobSummaryFormatter.ForCut(snapshot),
+            summary: AudioJobSummaryFormatter.ForCut(settings),
             sourceVideoId: null,
             sourceTrackId: sourceId,
             execute: async (progress, ct) =>
@@ -153,7 +151,7 @@ public sealed class AudioJobQueue : IDisposable
                 }
 
                 return await concrete.AudioService
-                    .CutForQueuedJobAsync(sourceId, snapshot, progress, ct)
+                    .CutForQueuedJobAsync(sourceId, settings, progress, ct)
                     .ConfigureAwait(false);
             });
     }

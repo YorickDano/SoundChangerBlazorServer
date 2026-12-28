@@ -15,6 +15,115 @@ namespace SoundChanger.Tests.Core;
 public class MediaProbeTests
 {
     [Fact]
+    public void SafeInputArguments_EqualSplitOfString()
+    {
+        Assert.Equal(MediaProbe.SafeInputArgs.Split(' '), MediaProbe.SafeInputArguments);
+    }
+
+    [Fact]
+    public void CreateHardenedInputStartInfo_HasWhitelistAndAudioMap()
+    {
+        var startInfo = FfmpegProcessHelper.CreateHardenedInputStartInfo("sample.mp3");
+        var joined = string.Join(' ', startInfo.ArgumentList);
+
+        Assert.Contains(MediaProbe.SafeInputArgs, joined, StringComparison.Ordinal);
+        Assert.Contains("-vn -sn -dn -map 0:a:0", joined, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BuildConvertToMp3Arguments_HasSafeInputArgsAndTFs()
+    {
+        var encoding = new Mp3Encoding(
+            BitrateKbps: 192,
+            Channels: 2,
+            SampleRateHz: 44_100,
+            MaxDuration: TimeSpan.FromSeconds(30),
+            MaxBytes: 5_000_000,
+            MapFirstAudio: true);
+
+        var processor = AudioProcessor.BuildConvertToMp3Arguments("in.flac", "out.mp3", encoding);
+        var args = processor.Arguments;
+
+        Assert.Contains(MediaProbe.SafeInputArgs, args, StringComparison.Ordinal);
+        Assert.Contains("-vn -sn -dn -map 0:a:0", args, StringComparison.Ordinal);
+        Assert.Contains("-t 30.5", args, StringComparison.Ordinal);
+        Assert.Contains("-fs 5000000", args, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComputeBoundedDurationCapSeconds_UsesSharedTolerance()
+    {
+        var expected = TimeSpan.FromSeconds(10.0);
+        var cap = FfmpegProcessHelper.ComputeBoundedDurationCapSeconds(
+            expectedDuration: expected,
+            maxDuration: TimeSpan.FromMinutes(30),
+            fallbackMaxDuration: AudioProcessor.DefaultMaxOutputDuration);
+
+        var expectedCap = MediaProbe.MaxAllowedDurationSeconds(expected) + MediaProbe.FfmpegCapMarginSeconds;
+        Assert.Equal(expectedCap, cap, precision: 6);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task Decode_LongerThanMax_ThrowsTrackTooLongAtEof()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "five-seconds.mp3", seconds: 5.0, ct);
+
+        await Assert.ThrowsAsync<UserFacingException>(async () =>
+        {
+            using var reader = await AudioInput.OpenAsync(
+                mp3Path,
+                startOffset: null,
+                maxDuration: TimeSpan.FromSeconds(2.0),
+                knownMediaInfo: null,
+                cancellationToken: ct);
+            var buffer = new float[4096];
+            while (reader.Read(buffer) > 0)
+            {
+            }
+        });
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task RunToCompletionAsync_Cancelled_KillsProcess()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = FFMpegCore.GlobalFFOptions.GetFFMpegBinaryPath(FFMpegCore.GlobalFFOptions.Current),
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        startInfo.ArgumentList.Add("-hide_banner");
+        startInfo.ArgumentList.Add("-nostdin");
+        startInfo.ArgumentList.Add("-v");
+        startInfo.ArgumentList.Add("error");
+        startInfo.ArgumentList.Add("-f");
+        startInfo.ArgumentList.Add("lavfi");
+        startInfo.ArgumentList.Add("-i");
+        startInfo.ArgumentList.Add("anullsrc");
+        startInfo.ArgumentList.Add("-f");
+        startInfo.ArgumentList.Add("null");
+        startInfo.ArgumentList.Add("-");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            FfmpegProcessHelper.RunToCompletionAsync(
+                startInfo,
+                static (stdout, token) => stdout.ReadToEndAsync(token),
+                cts.Token));
+    }
+
+    [Fact]
     public void SafeInputArgs_IncludesProtocolFormatAndCodecWhitelistsWithoutObscureDemuxers()
     {
         Assert.Contains("-protocol_whitelist file", MediaProbe.SafeInputArgs, StringComparison.Ordinal);
@@ -307,7 +416,7 @@ public class MediaProbeTests
         // Even if bypassed into streaming decode, FfmpegPcmReader detects >5% duration deviation and fails closed.
         await Assert.ThrowsAsync<UserFacingException>(async () =>
         {
-            using var reader = await AudioInput.OpenAsync(forgedPath, ct);
+            using var reader = await AudioInput.OpenAsync(forgedPath, cancellationToken: ct);
             var buf = new float[4096];
             while (reader.Read(buf) > 0)
             {
@@ -492,7 +601,7 @@ public class MediaProbeTests
 
         Assert.InRange(actualDuration.TotalSeconds, 0.85, 1.15);
 
-        using var reader = await AudioInput.OpenAsync(mp3Path, ct);
+        using var reader = await AudioInput.OpenAsync(mp3Path, cancellationToken: ct);
         var buffer = new float[4096];
         var totalRead = 0;
         int read;
