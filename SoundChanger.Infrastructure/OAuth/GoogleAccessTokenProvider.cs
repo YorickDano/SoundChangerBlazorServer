@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Google.Apis.Auth.OAuth2.Flows;
 using Google.Apis.Auth.OAuth2.Responses;
-using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Caching;
 
 namespace SoundChanger.Infrastructure.OAuth;
 
@@ -37,7 +37,7 @@ public sealed class GoogleAccessTokenProvider
         }
 
         return await CancellableFlight<string>
-            .RunAsync(_refreshes, userId, ct => RefreshAsync(userId, ct), cancellationToken)
+            .RunAsync(_refreshes, userId, ct => RefreshAsync(userId, ct), cancelWhenAbandoned: true, cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -126,11 +126,12 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var key = YoutubeSearchCache.BuildVideoByIdCacheKey(videoId);
         var lookup = await _searchCache.GetOrCreateAsync(
             key,
-            () => FetchVideoSummaryByIdAsync(videoId, CancellationToken.None),
-            cancellationToken,
-            getCacheDuration: result => result.Video is not null
+            ct => FetchVideoSummaryByIdAsync(videoId, ct),
+            result => result.Video is not null
                 ? _searchCache.DefaultCacheDuration
-                : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
+                : _searchCache.EmptyCacheDuration,
+            cancelWhenAbandoned: false,
+            cancellationToken).ConfigureAwait(false);
 
         return lookup.Video;
     }
@@ -156,11 +157,12 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         var key = YoutubeSearchCache.BuildVideoSearchCacheKey(trimmedQuery);
         return await _searchCache.GetOrCreateAsync(
             key,
-            () => ExecuteVideoSearchAsync(trimmedQuery, CancellationToken.None),
-            cancellationToken,
-            getCacheDuration: videos => videos.Count > 0
+            ct => ExecuteVideoSearchAsync(trimmedQuery, ct),
+            videos => videos.Count > 0
                 ? _searchCache.DefaultCacheDuration
-                : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
+                : _searchCache.EmptyCacheDuration,
+            cancelWhenAbandoned: false,
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<YoutubePlaylist> GetPlaylistAsync(
@@ -176,11 +178,12 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             // repeated empty playlist searches do not repeatedly burn 100 search.list quota units.
             var resolved = await _searchCache.GetOrCreateAsync(
                 key,
-                () => ResolvePlaylistIdAsync(playlistUrlOrQuery, CancellationToken.None),
-                cancellationToken,
-                getCacheDuration: lookup => !string.IsNullOrEmpty(lookup.PlaylistId)
+                ct => ResolvePlaylistIdAsync(playlistUrlOrQuery, ct),
+                lookup => !string.IsNullOrEmpty(lookup.PlaylistId)
                     ? _searchCache.DefaultCacheDuration
-                    : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
+                    : _searchCache.EmptyCacheDuration,
+                cancelWhenAbandoned: false,
+                cancellationToken).ConfigureAwait(false);
 
             playlistId = resolved.PlaylistId;
             if (string.IsNullOrEmpty(playlistId))
@@ -189,13 +192,14 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
             }
         }
 
-        return await _searchCache.GetOrCreateCancellableAsync(
+        return await _searchCache.GetOrCreateAsync(
             YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId),
             ct => FetchPlaylistByIdAsync(playlistId, ct),
-            cancellationToken,
-            getCacheDuration: playlist => playlist.Videos.Count > 0
+            playlist => playlist.Videos.Count > 0
                 ? _searchCache.DefaultCacheDuration
-                : _searchCache.EmptyCacheDuration).ConfigureAwait(false);
+                : _searchCache.EmptyCacheDuration,
+            cancelWhenAbandoned: true,
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<CachedVideoLookup> FetchVideoSummaryByIdAsync(

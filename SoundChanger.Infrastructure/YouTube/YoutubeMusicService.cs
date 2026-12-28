@@ -64,11 +64,12 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
         return await _publicCache.GetOrCreateAsync(
             key,
-            () => FetchChannelTracksAsync(trimmedChannelId, clampedMaxResults, CancellationToken.None),
-            cancellationToken,
-            getCacheDuration: tracks => tracks.Count > 0
+            ct => FetchChannelTracksAsync(trimmedChannelId, clampedMaxResults, ct),
+            tracks => tracks.Count > 0
                 ? _publicCache.DefaultCacheDuration
-                : _publicCache.EmptyCacheDuration).ConfigureAwait(false);
+                : _publicCache.EmptyCacheDuration,
+            cancelWhenAbandoned: false,
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<(IReadOnlyList<YoutubeTrack> Tracks, string? NextPageToken)> SearchTracksAsync(
@@ -88,11 +89,12 @@ public sealed class YoutubeMusicService : IYoutubeMusicService
 
         var page = await _publicCache.GetOrCreateAsync(
             key,
-            () => ExecuteSearchTracksAsync(trimmedQuery, clampedMaxResults, pageToken, CancellationToken.None),
-            cancellationToken,
-            getCacheDuration: result => result.Tracks.Count > 0 && !result.Degraded
+            ct => ExecuteSearchTracksAsync(trimmedQuery, clampedMaxResults, pageToken, ct),
+            result => result.Tracks.Count > 0 && !result.Degraded
                 ? _publicCache.DefaultCacheDuration
-                : _publicCache.EmptyCacheDuration).ConfigureAwait(false);
+                : _publicCache.EmptyCacheDuration,
+            cancelWhenAbandoned: false,
+            cancellationToken).ConfigureAwait(false);
 
         return (page.Tracks, page.NextPageToken);
     }

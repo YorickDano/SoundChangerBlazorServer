@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Caching;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
@@ -17,28 +17,21 @@ public sealed class YoutubeSearchCache : IDisposable
     public static readonly TimeSpan DefaultDuration = TimeSpan.FromMinutes(30);
     public static readonly TimeSpan DefaultEmptyDuration = TimeSpan.FromMinutes(5);
 
-    private readonly MemoryCache _cache;
-    private readonly TimeSpan _duration;
-    private readonly TimeSpan _emptyDuration;
-    private readonly ConcurrentDictionary<string, Lazy<Task<object>>> _inFlight = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, CancellableFlight<object>> _cancellableInFlight = new(StringComparer.Ordinal);
+    private readonly SingleFlightCache<string> _cache;
 
     public YoutubeSearchCache(
         int sizeLimit = DefaultSizeLimit,
         TimeSpan? duration = null,
         TimeSpan? emptyDuration = null)
     {
-        _cache = new MemoryCache(new MemoryCacheOptions
-        {
-            SizeLimit = Math.Max(1, sizeLimit)
-        });
-        _duration = duration ?? DefaultDuration;
-        _emptyDuration = emptyDuration ?? DefaultEmptyDuration;
+        _cache = new SingleFlightCache<string>(sizeLimit);
+        DefaultCacheDuration = duration ?? DefaultDuration;
+        EmptyCacheDuration = emptyDuration ?? DefaultEmptyDuration;
     }
 
-    public TimeSpan DefaultCacheDuration => _duration;
+    public TimeSpan DefaultCacheDuration { get; }
 
-    public TimeSpan EmptyCacheDuration => _emptyDuration;
+    public TimeSpan EmptyCacheDuration { get; }
 
     /// <summary>
     /// Normalizes a free-text search query by trimming, collapsing repeated
@@ -111,142 +104,36 @@ public sealed class YoutubeSearchCache : IDisposable
 
     public async Task<T> GetOrCreateAsync<T>(
         string key,
-        Func<Task<T>> factory,
-        CancellationToken cancellationToken = default,
-        Func<T, bool>? shouldCache = null,
-        Func<T, TimeSpan?>? getCacheDuration = null)
-        where T : class
+        Func<CancellationToken, Task<T>> factory,
+        Func<T, TimeSpan?> ttl,
+        bool cancelWhenAbandoned,
+        CancellationToken cancellationToken) where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(factory);
+        ArgumentNullException.ThrowIfNull(ttl);
 
         if (key.Length > MaxCacheableKeyLength)
         {
-            var uncached = factory();
-            CancellableFlight<object>.ObserveFault(uncached);
+            if (cancelWhenAbandoned)
+            {
+                return await factory(cancellationToken).ConfigureAwait(false);
+            }
+
+            var uncached = factory(CancellationToken.None);
+            CancellableFlight.ObserveFault(uncached);
             return await uncached.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
-        {
-            return cached;
-        }
-
-        Lazy<Task<object>>? created = null;
-        created = new Lazy<Task<object>>(() =>
-        {
-            var task = LoadAndCacheAsync(key, created!, factory, shouldCache, getCacheDuration);
-            CancellableFlight<object>.ObserveFault(task);
-            return task;
-        });
-
-        var load = _inFlight.GetOrAdd(key, created);
-        var result = await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return (T)result;
-    }
-
-    /// <summary>
-    /// Coalesces concurrent requests like <see cref="GetOrCreateAsync{T}"/> while tracking
-    /// active waiters: if every caller cancels before the load completes, the shared
-    /// <see cref="CancellationToken"/> passed to <paramref name="factory"/> is cancelled immediately.
-    /// </summary>
-    public async Task<T> GetOrCreateCancellableAsync<T>(
-        string key,
-        Func<CancellationToken, Task<T>> factory,
-        CancellationToken cancellationToken = default,
-        Func<T, bool>? shouldCache = null,
-        Func<T, TimeSpan?>? getCacheDuration = null)
-        where T : class
-    {
-        ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(factory);
-
-        if (key.Length > MaxCacheableKeyLength)
-        {
-            return await factory(cancellationToken).ConfigureAwait(false);
-        }
-
-        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
-        {
-            return cached;
-        }
-
-        var result = await CancellableFlight<object>.RunAsync(
-            _cancellableInFlight,
+        return await _cache.GetOrCreateAsync(
             key,
-            ct => LoadAndCacheCancellableAsync(key, factory, shouldCache, getCacheDuration, ct),
+            factory,
+            value => ttl(value) is { Ticks: > 0 } duration
+                ? new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = duration }
+                : null,
+            cancelWhenAbandoned,
             cancellationToken).ConfigureAwait(false);
-        return (T)result;
     }
 
     public void Dispose() => _cache.Dispose();
-
-    private async Task<object> LoadAndCacheCancellableAsync<T>(
-        string key,
-        Func<CancellationToken, Task<T>> factory,
-        Func<T, bool>? shouldCache,
-        Func<T, TimeSpan?>? getCacheDuration,
-        CancellationToken cancellationToken)
-        where T : class
-    {
-        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
-        {
-            return cached;
-        }
-
-        var value = await factory(cancellationToken).ConfigureAwait(false);
-        if (!cancellationToken.IsCancellationRequested)
-        {
-            StoreIfCacheable(key, value, shouldCache, getCacheDuration);
-        }
-
-        return value;
-    }
-
-    private async Task<object> LoadAndCacheAsync<T>(
-        string key,
-        Lazy<Task<object>> entry,
-        Func<Task<T>> factory,
-        Func<T, bool>? shouldCache,
-        Func<T, TimeSpan?>? getCacheDuration)
-        where T : class
-    {
-        try
-        {
-            // Re-check once inside the single-flight load in case a preceding flight just populated the cache.
-            if (_cache.TryGetValue(key, out T? cached) && cached is not null)
-            {
-                return cached;
-            }
-
-            var value = await factory().ConfigureAwait(false);
-            StoreIfCacheable(key, value, shouldCache, getCacheDuration);
-            return value;
-        }
-        finally
-        {
-            _inFlight.TryRemove(KeyValuePair.Create(key, entry));
-        }
-    }
-
-    private void StoreIfCacheable<T>(
-        string key,
-        T value,
-        Func<T, bool>? shouldCache,
-        Func<T, TimeSpan?>? getCacheDuration)
-        where T : class
-    {
-        TimeSpan? ttl = getCacheDuration is not null
-            ? getCacheDuration(value)
-            : (shouldCache is null || shouldCache(value) ? _duration : null);
-
-        if (ttl is { Ticks: > 0 } effectiveTtl)
-        {
-            _cache.Set(key, value, new MemoryCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = effectiveTtl,
-                Size = 1
-            });
-        }
-    }
 }

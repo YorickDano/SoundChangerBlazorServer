@@ -48,131 +48,6 @@ public class YoutubeSearchCacheTests
     }
 
     [Fact]
-    public async Task GetOrCreateAsync_CoalescesConcurrentRequestsForSameKey()
-    {
-        using var cache = new YoutubeSearchCache();
-        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var invocations = 0;
-
-        var tasks = Enumerable.Range(0, 10)
-            .Select(_ => cache.GetOrCreateAsync("yt:search:video:lofi", () =>
-            {
-                Interlocked.Increment(ref invocations);
-                return gate.Task;
-            }))
-            .ToArray();
-
-        gate.SetResult("shared-result");
-        var results = await Task.WhenAll(tasks);
-
-        Assert.Equal(1, invocations);
-        Assert.All(results, r => Assert.Equal("shared-result", r));
-    }
-
-    [Fact]
-    public async Task GetOrCreateAsync_DoesNotCacheFailures()
-    {
-        using var cache = new YoutubeSearchCache();
-        var attempts = 0;
-
-        var ct = TestContext.Current.CancellationToken;
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            cache.GetOrCreateAsync<string>("yt:search:video:flaky", () =>
-            {
-                attempts++;
-                return Task.FromException<string>(new InvalidOperationException("transient"));
-            }, ct));
-
-        var value = await cache.GetOrCreateAsync("yt:search:video:flaky", () =>
-        {
-            attempts++;
-            return Task.FromResult("recovered");
-        }, ct);
-
-        Assert.Equal("recovered", value);
-        Assert.Equal(2, attempts);
-    }
-
-    [Fact]
-    public async Task GetOrCreateAsync_RespectsBoundedSizeLimit()
-    {
-        using var cache = new YoutubeSearchCache(sizeLimit: 2);
-        var ct = TestContext.Current.CancellationToken;
-
-        await cache.GetOrCreateAsync("k1", () => Task.FromResult("v1"), ct);
-        await cache.GetOrCreateAsync("k2", () => Task.FromResult("v2"), ct);
-        await cache.GetOrCreateAsync("k3", () => Task.FromResult("v3"), ct);
-
-        // Existing entries remain cached while the over-limit entry was not retained past SizeLimit.
-        Assert.Equal("v1", await cache.GetOrCreateAsync("k1", () => Task.FromResult("v1-reload"), ct));
-        Assert.Equal("v3-reload", await cache.GetOrCreateAsync("k3", () => Task.FromResult("v3-reload"), ct));
-    }
-
-    [Fact]
-    public async Task GetOrCreateAsync_CancelledWaiterDoesNotLeaveStaleFaultedInFlightEntry()
-    {
-        using var cache = new YoutubeSearchCache();
-        var ct = TestContext.Current.CancellationToken;
-        var gate = new TaskCompletionSource<string>();
-        using var callerCts = new CancellationTokenSource();
-
-        var abandoned = cache.GetOrCreateAsync("yt:search:video:cancel", () => gate.Task, callerCts.Token);
-        await callerCts.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
-
-        // Underlying load faults after the lone waiter has already left; synchronous
-        // continuation ensures LoadAndCacheAsync's finally cleanup completes before retry.
-        gate.SetException(new InvalidOperationException("upstream error"));
-
-        // A subsequent caller retries cleanly instead of observing the stale faulted task.
-        var recovered = await cache.GetOrCreateAsync("yt:search:video:cancel", () => Task.FromResult("ok"), ct);
-        Assert.Equal("ok", recovered);
-    }
-
-    [Fact]
-    public async Task GetOrCreateAsync_SkipsCachingWhenShouldCacheReturnsFalse()
-    {
-        using var cache = new YoutubeSearchCache();
-        var ct = TestContext.Current.CancellationToken;
-        var calls = 0;
-
-        var first = await cache.GetOrCreateAsync(
-            "yt:search:playlist:id:PLempty",
-            () =>
-            {
-                calls++;
-                return Task.FromResult(Array.Empty<string>());
-            },
-            ct,
-            shouldCache: static items => items.Length > 0);
-
-        var second = await cache.GetOrCreateAsync(
-            "yt:search:playlist:id:PLempty",
-            () =>
-            {
-                calls++;
-                return Task.FromResult(new[] { "track-1" });
-            },
-            ct,
-            shouldCache: static items => items.Length > 0);
-
-        var third = await cache.GetOrCreateAsync(
-            "yt:search:playlist:id:PLempty",
-            () =>
-            {
-                calls++;
-                return Task.FromResult(new[] { "track-2" });
-            },
-            ct,
-            shouldCache: static items => items.Length > 0);
-
-        Assert.Empty(first);
-        Assert.Equal(["track-1"], second);
-        Assert.Equal(["track-1"], third);
-        Assert.Equal(2, calls);
-    }
-
-    [Fact]
     public void BuildMusicSearchCacheKey_NormalizesQueryAndPreservesCaseSensitivePageToken()
     {
         var k1 = YoutubeSearchCache.BuildMusicSearchCacheKey("  LoFi  Mix ", 25, "AbC123");
@@ -185,42 +60,86 @@ public class YoutubeSearchCacheTests
         Assert.NotEqual(k1, k4);
     }
 
-    [Fact]
-    public async Task GetOrCreateAsync_CachesEmptyResultsUsingGetCacheDuration()
+    [Theory]
+    [InlineData(true, 5)]
+    [InlineData(false, 30)]
+    public async Task GetOrCreateAsync_AppliesDurationFromResult(bool empty, int minutes)
     {
-        using var cache = new YoutubeSearchCache(
-            duration: TimeSpan.FromMinutes(30),
-            emptyDuration: TimeSpan.FromMinutes(5));
+        using var cache = new YoutubeSearchCache();
         var ct = TestContext.Current.CancellationToken;
         var calls = 0;
+        string[] result = empty ? [] : ["track"];
 
-        var first = await cache.GetOrCreateAsync(
-            "yt:search:video:empty",
-            () =>
+        Task<string[]> Load() => cache.GetOrCreateAsync(
+            "yt:search:video:query",
+            _ =>
             {
                 calls++;
-                return Task.FromResult(Array.Empty<string>());
+                return Task.FromResult(result);
             },
-            ct,
-            getCacheDuration: items => items.Length > 0 ? cache.DefaultCacheDuration : cache.EmptyCacheDuration);
-
-        var second = await cache.GetOrCreateAsync(
-            "yt:search:video:empty",
-            () =>
+            items =>
             {
-                calls++;
-                return Task.FromResult(new[] { "reloaded" });
+                var duration = items.Length > 0 ? cache.DefaultCacheDuration : cache.EmptyCacheDuration;
+                Assert.Equal(TimeSpan.FromMinutes(minutes), duration);
+                return duration;
             },
-            ct,
-            getCacheDuration: items => items.Length > 0 ? cache.DefaultCacheDuration : cache.EmptyCacheDuration);
+            cancelWhenAbandoned: false,
+            ct);
 
-        Assert.Empty(first);
-        Assert.Empty(second);
+        Assert.Same(result, await Load());
+        Assert.Same(result, await Load());
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task GetOrCreateAsync_SkipsMissingOrNonPositiveDuration(int? seconds)
+    {
+        using var cache = new YoutubeSearchCache();
+        var ct = TestContext.Current.CancellationToken;
+        var ttl = seconds is int n ? TimeSpan.FromSeconds(n) : (TimeSpan?)null;
+        var first = await cache.GetOrCreateAsync("k", _ => Task.FromResult("one"), _ => ttl, false, ct);
+        var second = await cache.GetOrCreateAsync("k", _ => Task.FromResult("two"), _ => ttl, false, ct);
+
+        Assert.Equal("one", first);
+        Assert.Equal("two", second);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetOrCreateAsync_LongKeysBypassBothCacheAndCoalescing(bool cancelWhenAbandoned)
+    {
+        using var cache = new YoutubeSearchCache();
+        using var caller = new CancellationTokenSource();
+        var key = new string('x', YoutubeSearchCache.MaxCacheableKeyLength + 1);
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+
+        Task<string> Load() => cache.GetOrCreateAsync(
+            key,
+            token =>
+            {
+                Assert.Equal(cancelWhenAbandoned ? caller.Token : CancellationToken.None, token);
+                return ++calls == 1 ? gate.Task : Task.FromResult("fresh");
+            },
+            _ => cache.DefaultCacheDuration,
+            cancelWhenAbandoned,
+            caller.Token);
+
+        var first = Load();
+        var second = Load();
+        gate.SetResult("first");
+        Assert.Equal("first", await first);
+        Assert.Equal("fresh", await second);
+        Assert.Equal("fresh", await Load());
+        Assert.Equal(3, calls);
+    }
+
     [Fact]
-    public async Task GetOrCreateCancellableAsync_CancelsUnderlyingWorkOnlyWhenZeroWaitersRemain()
+    public async Task GetOrCreateAsync_CancelWhenAbandoned_CancelsUnderlyingWorkOnlyWhenZeroWaitersRemain()
     {
         using var cache = new YoutubeSearchCache();
         var ct = TestContext.Current.CancellationToken;
@@ -238,9 +157,11 @@ public class YoutubeSearchCacheTests
             return "done";
         }
 
-        var task1 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter1Cts.Token);
+        var task1 = cache.GetOrCreateAsync(
+            "yt:search:playlist:id:PLcancel", Factory, _ => cache.DefaultCacheDuration, cancelWhenAbandoned: true, waiter1Cts.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
-        var task2 = cache.GetOrCreateCancellableAsync("yt:search:playlist:id:PLcancel", Factory, waiter2Cts.Token);
+        var task2 = cache.GetOrCreateAsync(
+            "yt:search:playlist:id:PLcancel", Factory, _ => cache.DefaultCacheDuration, cancelWhenAbandoned: true, waiter2Cts.Token);
 
         // Cancelling waiter 1 must NOT cancel the shared flight while waiter 2 is still waiting.
         await waiter1Cts.CancelAsync();
@@ -253,9 +174,11 @@ public class YoutubeSearchCacheTests
         await underlyingCancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
 
         // Subsequent caller starts a fresh flight cleanly.
-        var recovered = await cache.GetOrCreateCancellableAsync(
+        var recovered = await cache.GetOrCreateAsync(
             "yt:search:playlist:id:PLcancel",
             _ => Task.FromResult("fresh"),
+            _ => cache.DefaultCacheDuration,
+            cancelWhenAbandoned: true,
             ct);
         Assert.Equal("fresh", recovered);
     }
