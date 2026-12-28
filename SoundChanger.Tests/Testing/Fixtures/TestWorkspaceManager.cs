@@ -27,17 +27,15 @@ internal sealed class TestWorkspaceManager : IDisposable
         var effectiveLimits = limits ?? new AudioLimitsOptions();
         var effectiveLoggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         JobScheduler = jobScheduler ?? new AudioJobScheduler(effectiveLimits, effectiveLoggerFactory.CreateLogger<AudioJobScheduler>());
-        Instance = new UserWorkspaceManager(
+        Instance = new WorkspaceManager(
             new AudioStorageOptions { RootPath = Directory.RootPath },
             Downloader,
             JobScheduler,
             Clock,
             effectiveLimits,
             effectiveLoggerFactory,
-            workspaceOptions)
-        {
-            AvailableFreeSpace = availableFreeSpace ?? (static _ => null)
-        };
+            workspaceOptions);
+        Instance.Storage.AvailableFreeSpace = availableFreeSpace ?? (static _ => null);
     }
 
     public TestDirectory Directory { get; }
@@ -48,7 +46,7 @@ internal sealed class TestWorkspaceManager : IDisposable
 
     public AudioJobScheduler JobScheduler { get; }
 
-    public UserWorkspaceManager Instance { get; }
+    public WorkspaceManager Instance { get; }
 
     public UserWorkspace CreateGuestWorkspace(out string workspaceKey)
     {
@@ -80,7 +78,6 @@ internal sealed class TestWorkspaceManager : IDisposable
 
     public void Dispose()
     {
-        Instance.Dispose();
         Directory.Dispose();
     }
 }

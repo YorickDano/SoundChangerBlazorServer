@@ -33,24 +33,214 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task RemoveInactiveWorkspacesAsync_SkipsActiveTabsAndDeletesIdleDirectories()
+    public void OpenTab_DisposeTwice_ReleasesOnlyItsOwnTab()
+    {
+        using var manager = new TestWorkspaceManager();
+        var ws = manager.CreateGuestWorkspace(out _);
+        using var first = ws.OpenTab();
+        using var second = ws.OpenTab();
+
+        first.Dispose();
+        first.Dispose();
+
+        Assert.Equal(1, ws.ActiveTabs);
+    }
+
+    [Fact]
+    public async Task GetOrCreate_ParallelCallsForOneGuest_ShareOneWorkspace()
+    {
+        using var manager = new TestWorkspaceManager();
+        var key = WorkspaceKey.CreateGuest();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = Enumerable.Range(0, 32).Select(async _ =>
+        {
+            await start.Task;
+            return manager.Instance.GetOrCreate(key);
+        }).ToArray();
+
+        start.SetResult();
+        var results = await Task.WhenAll(calls);
+
+        Assert.All(results, ws => Assert.Same(results[0], ws));
+    }
+
+    [Fact]
+    public async Task GetOrCreate_ParallelGuestsOnSameIp_StayWithinLimit()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGuestWorkspacesPerIp = 3 });
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = Enumerable.Range(0, 32).Select(async _ =>
+        {
+            await start.Task;
+            manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "192.0.2.1");
+            Assert.InRange(manager.Instance.All.Count, 1, 3);
+        }).ToArray();
+
+        start.SetResult();
+        await Task.WhenAll(calls);
+        Assert.Equal(3, manager.Instance.All.Count);
+    }
+
+    [Fact]
+    public async Task FullBudget_ConcurrentGuestCreationAndWrite_CompleteWithoutDeadlock()
+    {
+        using var manager = new TestWorkspaceManager(limits: new()
+        {
+            MaxLiveGuestWorkspaces = 3, MaxGlobalStorageMegabytes = 1, MaxGuestStoragePercent = 100
+        });
+        var writer = manager.CreateGuestWorkspace(out _);
+        using var tab = writer.OpenTab();
+        for (var i = 0; i < 2; i++)
+        {
+            manager.AddTextFile(manager.CreateGuestWorkspace(out _), "old.wav", new string('x', 512 * 1024));
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var create = Task.Run(async () =>
+        {
+            await start.Task;
+            manager.CreateGuestWorkspace(out _);
+        }, ct);
+        var write = Task.Run(async () =>
+        {
+            await start.Task;
+            writer.ReserveWrite(256 * 1024).Dispose();
+        }, ct);
+
+        start.SetResult();
+        await Task.WhenAll(create, write).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(writer.IsClosed);
+        Assert.Equal(0, writer.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task Maintenance_BusyGuestSurvivesExpiryUntilJobFinishes()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { GuestMaxLifetimeMinutes = 1 });
+        var guest = manager.CreateGuestWorkspace(out var key);
+        var ct = TestContext.Current.CancellationToken;
+        await guest.RunJobAsync(SoundChanger.Core.Jobs.AudioJobKind.Processing, async token =>
+        {
+            manager.Clock.Advance(TimeSpan.FromMinutes(2));
+            var busy = await manager.Instance.RunMaintenanceAsync(token);
+            Assert.Equal(0, busy.InactiveWorkspaces);
+            Assert.True(manager.Instance.TryGet(key, out _));
+            return true;
+        }, ct);
+
+        var idle = await manager.Instance.RunMaintenanceAsync(ct);
+        Assert.Equal(1, idle.InactiveWorkspaces);
+    }
+
+    [Fact]
+    public async Task Maintenance_HonorsUserTimeoutAndCancellation()
+    {
+        using var manager = new TestWorkspaceManager(workspaceOptions: new() { UserIdleTimeoutMinutes = 30 });
+        var user = manager.CreateUserWorkspace("google:idle", out _);
+        var ct = TestContext.Current.CancellationToken;
+        manager.Clock.Advance(TimeSpan.FromMinutes(29));
+        Assert.Equal(0, (await manager.Instance.RunMaintenanceAsync(ct)).InactiveWorkspaces);
+
+        manager.Clock.Advance(TimeSpan.FromMinutes(1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            manager.Instance.RunMaintenanceAsync(new CancellationToken(canceled: true)));
+        Assert.False(user.IsClosed);
+        Assert.Equal(1, (await manager.Instance.RunMaintenanceAsync(ct)).InactiveWorkspaces);
+    }
+
+    [Fact]
+    public async Task Maintenance_UsesFolderTimeAndKeepsRecentOrphans()
+    {
+        using var manager = new TestWorkspaceManager();
+        var now = manager.Clock.GetUtcNow().UtcDateTime;
+        var old = manager.Directory.SubDirectory(WorkspaceKey.CreateGuest());
+        var recent = manager.Directory.SubDirectory(WorkspaceKey.CreateGuest());
+        var nested = Path.Combine(old, "recent.wav");
+        File.WriteAllText(nested, "audio");
+        File.SetLastWriteTimeUtc(nested, now);
+        Directory.SetLastWriteTimeUtc(old, now.AddHours(-3));
+        Directory.SetLastWriteTimeUtc(recent, now.AddMinutes(-10));
+
+        var result = await manager.Instance.RunMaintenanceAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.OrphanedDirectories);
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(recent));
+    }
+
+    [Fact]
+    public async Task Maintenance_FolderFailure_DoesNotSkipUnusedFiles()
+    {
+        using var manager = new TestWorkspaceManager();
+        var folder = manager.Directory.SubDirectory($"{WorkspaceKey.CreateGuest()}.deleting-{Guid.NewGuid():N}");
+        var ws = manager.CreateGuestWorkspace(out var key);
+        var file = manager.Directory.WriteText(Path.Combine(key, "unused.wav"), "stale");
+        File.SetLastWriteTimeUtc(file, manager.Clock.GetUtcNow().UtcDateTime.AddDays(-1));
+        manager.Instance.Folders.DeleteDirectory = _ => throw new InvalidOperationException("test failure");
+
+        var result = await manager.Instance.RunMaintenanceAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(Directory.Exists(folder));
+        Assert.False(ws.IsClosed);
+        Assert.False(File.Exists(file));
+        Assert.Equal(1, result.UnusedFiles.FilesRemoved);
+    }
+
+    [Fact]
+    public async Task Maintenance_ConcurrentWrite_KeepsReservedFile()
+    {
+        using var manager = new TestWorkspaceManager();
+        var ws = manager.CreateGuestWorkspace(out _);
+        var ct = TestContext.Current.CancellationToken;
+        var pending = manager.Directory.SubDirectory($"{WorkspaceKey.CreateGuest()}.deleting-{Guid.NewGuid():N}");
+        var scanning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        manager.Instance.Folders.DeleteDirectory = path =>
+        {
+            scanning.SetResult();
+            resume.Wait(ct);
+            return SoundChanger.Core.Utils.StorageFileHelper.TryDeleteDirectory(path);
+        };
+
+        var cleanup = manager.Instance.RunMaintenanceAsync(ct);
+        try
+        {
+            await scanning.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var file = Path.Combine(ws.RootPath, "writing.wav");
+            using var write = ws.ReserveWrite(100, file);
+            Directory.CreateDirectory(ws.RootPath);
+            File.WriteAllText(file, "audio");
+            File.SetLastWriteTimeUtc(file, manager.Clock.GetUtcNow().UtcDateTime.AddDays(-1));
+
+            resume.Set();
+            await cleanup;
+            Assert.True(File.Exists(file));
+            Assert.False(Directory.Exists(pending));
+        }
+        finally
+        {
+            resume.Set();
+            await cleanup;
+        }
+    }
+
+    [Fact]
+    public async Task Maintenance_SkipsActiveTabsAndDeletesIdleDirectories()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         using var workspaces = new TestWorkspaceManager(clock);
 
         var idleWs = workspaces.CreateGuestWorkspace(out var idleGuestKey);
         var activeWs = workspaces.CreateGuestWorkspace(out var activeGuestKey);
-        activeWs.OnTabOpened();
+        using var activeWsTab = activeWs.OpenTab();
 
         workspaces.AddTextFile(idleWs, "track.wav", "idle");
         workspaces.AddTextFile(activeWs, "active.wav", "active");
 
         clock.Advance(TimeSpan.FromHours(3));
 
-        var removed = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
-            TimeSpan.FromHours(2),
-            TimeSpan.FromHours(12),
-            TestContext.Current.CancellationToken);
+        var removed = (await workspaces.Instance.RunMaintenanceAsync(TestContext.Current.CancellationToken)).InactiveWorkspaces;
 
         Assert.Equal(1, removed);
         Assert.False(workspaces.Instance.TryGet(idleGuestKey, out _));
@@ -123,7 +313,7 @@ public class UserWorkspaceManagerTests
         // defers cleanly and completes once the handle closes instead of reading an unprotected live dir.
         if (result.Status == GuestAdoptionStatus.Deferred)
         {
-            var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+            var pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(guestKey);
             Assert.NotNull(pending);
             clock.Advance(TimeSpan.FromSeconds(1));
             await pending;
@@ -140,7 +330,7 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task DeleteOrphanedDirectoriesAsync_DeletesOnlyValidWorkspaceDirectoriesAndPreservesOthers()
+    public async Task Maintenance_DeletesOnlyValidWorkspaceDirectoriesAndPreservesOthers()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         using var workspaces = new TestWorkspaceManager(clock);
@@ -159,9 +349,7 @@ public class UserWorkspaceManagerTests
         File.SetLastWriteTimeUtc(keyFile, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
         Directory.SetLastWriteTimeUtc(keysDir, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(5));
 
-        var deleted = await workspaces.Instance.DeleteOrphanedDirectoriesAsync(
-            TimeSpan.FromHours(2),
-            TestContext.Current.CancellationToken);
+        var deleted = (await workspaces.Instance.RunMaintenanceAsync(TestContext.Current.CancellationToken)).OrphanedDirectories;
 
         Assert.Equal(1, deleted);
         Assert.False(Directory.Exists(orphanWsDir));
@@ -170,29 +358,44 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task RemoveInactiveWorkspacesAsync_EvictsGuestExceedingMaxLifetimeEvenWithActiveTabs()
+    public async Task Cleanup_KeepsTransferFolderUntilReleased()
+    {
+        using var manager = new TestWorkspaceManager();
+        var source = manager.Directory.SubDirectory(WorkspaceKey.CreateGuest());
+        var folders = manager.Instance.Folders;
+        var folder = folders.TryRenameForDeletion(source, forTransfer: true);
+        Assert.NotNull(folder);
+
+        var ct = TestContext.Current.CancellationToken;
+        await manager.Instance.RunMaintenanceAsync(ct);
+        Assert.True(Directory.Exists(folder));
+
+        folders.EndTransfer(folder);
+        await manager.Instance.RunMaintenanceAsync(ct);
+        Assert.False(Directory.Exists(folder));
+    }
+
+    [Fact]
+    public async Task Maintenance_EvictsGuestExceedingMaxLifetimeEvenWithActiveTabs()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o => o.GuestMaxLifetimeMinutes = 360);
         using var workspaces = new TestWorkspaceManager(clock, limits: limits);
 
         var activeGuest = workspaces.CreateGuestWorkspace(out var guestKey);
-        activeGuest.OnTabOpened();
+        using var activeGuestTab = activeGuest.OpenTab();
         WorkspaceCloseReason? reason = null;
         activeGuest.Closed += r => reason = r;
         workspaces.AddTextFile(activeGuest, "held.wav", "data");
 
         var activeUser = workspaces.CreateUserWorkspace("google:stay", out var userKey);
-        activeUser.OnTabOpened();
+        using var activeUserTab = activeUser.OpenTab();
         workspaces.AddTextFile(activeUser, "keep.wav", "data");
 
         clock.Advance(TimeSpan.FromHours(6));
         activeGuest.MarkActive();
 
-        var removed = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
-            TimeSpan.FromHours(2),
-            TimeSpan.FromHours(12),
-            TestContext.Current.CancellationToken);
+        var removed = (await workspaces.Instance.RunMaintenanceAsync(TestContext.Current.CancellationToken)).InactiveWorkspaces;
 
         Assert.Equal(1, removed);
         Assert.False(workspaces.Instance.TryGet(guestKey, out _));
@@ -206,7 +409,7 @@ public class UserWorkspaceManagerTests
     {
         using var manager = new TestWorkspaceManager(limits: new() { MaxLiveGuestWorkspaces = 1 });
         var guest = manager.CreateGuestWorkspace(out var key);
-        guest.OnTabOpened();
+        using var guestTab = guest.OpenTab();
         WorkspaceCloseReason? reason = null;
         guest.Closed += r => reason = r;
         manager.Clock.Advance(guest.Limits.GuestTabIdle);
@@ -223,9 +426,10 @@ public class UserWorkspaceManagerTests
     public void GetOrCreate_EnforcesPerNetworkCapAcrossDistinct56Prefixes()
     {
         using var manager = new TestWorkspaceManager();
+        using var tabs = new DisposableBag();
         for (var i = 1; i <= 20; i++)
         {
-            manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), $"2001:db8:1:{i:x}00::/56").OnTabOpened();
+            tabs.Track(manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), $"2001:db8:1:{i:x}00::/56").OpenTab());
         }
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "2001:db8:1:ff00::/56"));
@@ -254,25 +458,25 @@ public class UserWorkspaceManagerTests
         var key1 = WorkspaceKey.CreateGuest();
         var key2 = WorkspaceKey.CreateGuest();
         var ws1 = workspaces.Instance.GetOrCreate(key1, "198.51.100.1");
-        ws1.OnTabOpened();
+        using var ws1Tab = ws1.OpenTab();
         clock.Advance(TimeSpan.FromMinutes(1));
         var ws2 = workspaces.Instance.GetOrCreate(key2, "198.51.100.1");
-        ws2.OnTabOpened();
+        using var ws2Tab = ws2.OpenTab();
 
         // Both workspaces for this IP have active tabs -> third workspace is rejected.
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.1"));
 
         // Closing one tab allows eviction of the idle guest so a new one from the same IP succeeds.
-        ws1.OnTabClosed();
+        ws1Tab.Dispose();
         var key3 = WorkspaceKey.CreateGuest();
         var ws3 = workspaces.Instance.GetOrCreate(key3, "198.51.100.1");
-        ws3.OnTabOpened();
+        using var ws3Tab = ws3.OpenTab();
         Assert.False(workspaces.Instance.TryGet(key1, out _));
 
         // A different IP can occupy the 3rd global slot, then a 4th active guest hits MaxLiveGuestWorkspaces.
         var wsOther = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.2");
-        wsOther.OnTabOpened();
+        using var wsOtherTab = wsOther.OpenTab();
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.3"));
     }
@@ -336,9 +540,9 @@ public class UserWorkspaceManagerTests
         using var workspaces = new TestWorkspaceManager(limits: limits);
 
         var ws1 = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: null);
-        ws1.OnTabOpened();
+        using var ws1Tab = ws1.OpenTab();
         var ws2 = workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: "  ");
-        ws2.OnTabOpened();
+        using var ws2Tab = ws2.OpenTab();
 
         Assert.Throws<SoundChanger.Core.Services.UserFacingException>(() =>
             workspaces.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), clientIp: null));
@@ -352,16 +556,13 @@ public class UserWorkspaceManagerTests
         using var workspaces = new TestWorkspaceManager(clock, limits: limits);
 
         var activeGuest = workspaces.CreateGuestWorkspace(out _);
-        activeGuest.OnTabOpened();
+        using var activeGuestTab = activeGuest.OpenTab();
         WorkspaceCloseReason? reason = null;
         activeGuest.Closed += r => reason = r;
         workspaces.AddTextFile(activeGuest, "held.wav", "data");
 
         clock.Advance(TimeSpan.FromHours(2));
-        var removed = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
-            TimeSpan.FromHours(1),
-            TimeSpan.FromHours(12),
-            TestContext.Current.CancellationToken);
+        var removed = (await workspaces.Instance.RunMaintenanceAsync(TestContext.Current.CancellationToken)).InactiveWorkspaces;
 
         Assert.Equal(1, removed);
         Assert.Equal(WorkspaceCloseReason.Expired, reason);
@@ -392,7 +593,7 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task RemoveInactiveWorkspacesAsync_SkipsWorkspaceWithActiveJobOrReservation()
+    public async Task Maintenance_SkipsWorkspaceWithReservedPath()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
         var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o => o.GuestMaxLifetimeMinutes = 60);
@@ -404,19 +605,13 @@ public class UserWorkspaceManagerTests
         using var reservation = reservedGuest.ReserveWrite(0, Path.Combine(reservedGuest.RootPath, "inflight.wav"));
 
         clock.Advance(TimeSpan.FromHours(3));
-        var removedWhileReserved = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
-            TimeSpan.FromHours(1),
-            TimeSpan.FromHours(12),
-            ct);
+        var removedWhileReserved = (await workspaces.Instance.RunMaintenanceAsync(ct)).InactiveWorkspaces;
 
         Assert.Equal(0, removedWhileReserved);
         Assert.True(workspaces.Instance.TryGet(reservedKey, out _));
 
         reservation.Dispose();
-        var removedAfterRelease = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
-            TimeSpan.FromHours(1),
-            TimeSpan.FromHours(12),
-            ct);
+        var removedAfterRelease = (await workspaces.Instance.RunMaintenanceAsync(ct)).InactiveWorkspaces;
 
         Assert.Equal(1, removedAfterRelease);
         Assert.False(workspaces.Instance.TryGet(reservedKey, out _));
@@ -498,7 +693,7 @@ public class UserWorkspaceManagerTests
             reservation.Dispose();
         }
 
-        var pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+        var pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(busyKey);
         Assert.NotNull(pending);
         clock.Advance(TimeSpan.FromSeconds(1));
         await pending;
@@ -529,9 +724,9 @@ public class UserWorkspaceManagerTests
         var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(busyKey, userKey, ct);
         Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
 
-        var pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+        var pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(busyKey);
         Assert.NotNull(pending);
-        clock.Advance(workspaces.Instance.AdoptionMaxWait + TimeSpan.FromSeconds(1));
+        clock.Advance(workspaces.Instance.Transfer.AdoptionMaxWait + TimeSpan.FromSeconds(1));
         await pending;
 
         var userWs = workspaces.Instance.GetOrCreate(userKey);
@@ -545,7 +740,7 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public async Task RemoveInactiveWorkspacesAsync_SkipsGuestSealedForAdoption()
+    public async Task Maintenance_SkipsGuestSealedForAdoption()
     {
         var clock = TestClock.Create();
         var limits = SoundChanger.Tests.Testing.Builders.TestOptions.AudioLimits(o => o.GuestMaxLifetimeMinutes = 60);
@@ -557,10 +752,7 @@ public class UserWorkspaceManagerTests
         ((UserWorkspace)guest).SealForAdoption();
 
         clock.Advance(TimeSpan.FromHours(3));
-        var removed = await workspaces.Instance.RemoveInactiveWorkspacesAsync(
-            TimeSpan.Zero,
-            TimeSpan.FromHours(12),
-            ct);
+        var removed = (await workspaces.Instance.RunMaintenanceAsync(ct)).InactiveWorkspaces;
 
         Assert.Equal(0, removed);
         Assert.True(workspaces.Instance.TryGet(guestKey, out _));
@@ -590,7 +782,7 @@ public class UserWorkspaceManagerTests
         Assert.False(workspaces.Instance.IsGuestKeyRevoked(guestKey));
 
         File.Delete(obstructingPath);
-        var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+        var pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(guestKey);
         Assert.NotNull(pending);
         clock.Advance(TimeSpan.FromSeconds(1));
         await pending;
@@ -626,7 +818,7 @@ public class UserWorkspaceManagerTests
         Assert.False(user.HasReservedPaths);
         Assert.Equal("good.wav", Assert.Single(user.AudioService.GetTracks()).FileName);
 
-        var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+        var pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(guestKey);
         Assert.NotNull(pending);
         if (recover)
         {
@@ -677,7 +869,7 @@ public class UserWorkspaceManagerTests
     {
         using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
         var active = manager.CreateUserWorkspace("google:active", out _);
-        active.OnTabOpened();
+        using var activeTab = active.OpenTab();
         manager.AddTextFile(active, "existing.mp3", new string('a', occupiedKiB * 1024));
         var user = manager.CreateUserWorkspace("google:incoming", out var userKey);
         var guest = manager.CreateGuestWorkspace(out var guestKey);
@@ -785,7 +977,7 @@ public class UserWorkspaceManagerTests
         idle.AudioService.DeleteTrack(idleTrack.Id);
         Assert.False(user.HasReservedPaths);
 
-        var pending = manager.Instance.GetPendingAdoptionTask(guestKey);
+        var pending = manager.Instance.Transfer.GetPendingAdoptionTask(guestKey);
         Assert.NotNull(pending);
         blocker.Delete();
         manager.Clock.Advance(TimeSpan.FromSeconds(1));
@@ -793,6 +985,41 @@ public class UserWorkspaceManagerTests
         Assert.Equal(2, user.AdoptionNotice?.FilesMoved);
         Assert.Equal("native", await File.ReadAllTextAsync(Path.Combine(user.RootPath, "track.source"), ct));
         Assert.False(user.HasReservedPaths);
+    }
+
+    [Fact]
+    public async Task Adoption_BlockedOriginalPreservesNewestEditBeforeOlderTrack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var manager = new TestWorkspaceManager(limits: new() { UserQuotaMegabytes = 100d / 1024 });
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var user = manager.CreateUserWorkspace("google:limited", out var userKey);
+        var original = manager.AddTextFile(guest, "original.wav", new string('o', 40 * 1024));
+        var older = manager.AddTextFile(guest, "older.wav", new string('a', 30 * 1024));
+        var edit = Path.Combine(guest.RootPath, "edit.wav");
+        File.WriteAllBytes(edit, new byte[40 * 1024]);
+        guest.AudioService.AddTrack(AudioFile.FromFilePath(edit) with
+        {
+            Kind = AudioFileKind.Effect, ParentId = original.Id, SourceId = original.SourceId,
+            Edits = [new AudioEdit.Effects(AudioEffectsSettings.Default)]
+        });
+        File.SetLastWriteTimeUtc(original.FullPath, DateTime.UtcNow.AddMinutes(-2));
+        File.SetLastWriteTimeUtc(older.FullPath, DateTime.UtcNow.AddMinutes(-1));
+        var blocker = Directory.CreateDirectory(Path.Combine(user.RootPath, "original.wav"));
+
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+        Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
+        var pending = manager.Instance.Transfer.GetPendingAdoptionTask(guestKey);
+        Assert.NotNull(pending);
+        blocker.Delete();
+        manager.Clock.Advance(TimeSpan.FromSeconds(1));
+        await pending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        var tracks = user.AudioService.GetTracks();
+        Assert.Equal(["edit.wav", "original.wav"], tracks.Select(t => t.FileName).Order());
+        Assert.Equal(tracks.Single(t => t.FileName == "original.wav").Id, tracks.Single(t => t.FileName == "edit.wav").ParentId);
+        Assert.Equal(1, user.AdoptionNotice?.FilesDroppedForQuota);
+        Assert.Equal(0, user.ReservedBytes);
     }
 
     [Fact]
@@ -810,7 +1037,7 @@ public class UserWorkspaceManagerTests
         var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
         Assert.Equal(GuestAdoptionStatus.Deferred, result.Status);
         Assert.Empty(user.AudioService.GetTracks());
-        var pending = manager.Instance.GetPendingAdoptionTask(guestKey);
+        var pending = manager.Instance.Transfer.GetPendingAdoptionTask(guestKey);
         Assert.NotNull(pending);
         blocker.Delete();
         manager.Clock.Advance(TimeSpan.FromSeconds(1));
@@ -886,11 +1113,11 @@ public class UserWorkspaceManagerTests
         var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
         Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
 
-        var pending = workspaces.Instance.GetPendingAdoptionTask(guestKey);
+        var pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(guestKey);
         Assert.NotNull(pending);
 
         // Jump past AdoptionMaxWait and drive the 30 bounded forced attempts until completion.
-        clock.Advance(workspaces.Instance.AdoptionMaxWait + TimeSpan.FromSeconds(1));
+        clock.Advance(workspaces.Instance.Transfer.AdoptionMaxWait + TimeSpan.FromSeconds(1));
         var deadline = System.Diagnostics.Stopwatch.StartNew();
         while (!pending.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(10))
         {
@@ -936,7 +1163,7 @@ public class UserWorkspaceManagerTests
             Assert.Equal(GuestAdoptionStatus.Deferred, workspaces.Instance.GetOrCreate(userAKey).AdoptionNotice?.Status);
             Assert.Null(workspaces.Instance.GetOrCreate(userBKey).AdoptionNotice);
 
-            pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+            pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(busyKey);
             Assert.NotNull(pending);
         }
         finally
@@ -978,7 +1205,7 @@ public class UserWorkspaceManagerTests
             Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
             Assert.Equal(GuestAdoptionStatus.Deferred, workspaces.Instance.GetOrCreate(userKey).AdoptionNotice?.Status);
 
-            pending = workspaces.Instance.GetPendingAdoptionTask(busyKey);
+            pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(busyKey);
             Assert.NotNull(pending);
         }
         finally
@@ -996,7 +1223,7 @@ public class UserWorkspaceManagerTests
     }
 
     [Fact]
-    public void ResolveFilePath_ValidatesContainmentAndMarksWorkspaceActive()
+    public void ResolveFilePath_ValidatesContainment()
     {
         var clock = TestClock.Create(new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero));
         using var workspaces = new TestWorkspaceManager(clock);
@@ -1007,7 +1234,6 @@ public class UserWorkspaceManagerTests
 
         var resolved = workspaces.Instance.ResolveFilePath(key, "song.mp3");
         Assert.Equal(Path.GetFullPath(track.FullPath), resolved);
-        Assert.Equal(clock.GetUtcNow(), ((UserWorkspace)ws).LastAccessedUtc);
 
         Assert.Null(workspaces.Instance.ResolveFilePath(key, "../song.mp3"));
         Assert.Null(workspaces.Instance.ResolveFilePath("invalid-key", "song.mp3"));
@@ -1093,7 +1319,7 @@ public class UserWorkspaceManagerTests
         Assert.Contains(
             loggerFactory.Entries,
             e => e.Level == LogLevel.Warning
-                 && e.Category.Contains(nameof(UserWorkspaceManager), StringComparison.Ordinal)
+                 && e.Category.Contains(nameof(GuestTransfer), StringComparison.Ordinal)
                  && !e.Message.Contains(guestKey, StringComparison.Ordinal)
                  && !e.Message.Contains("locked.mp3", StringComparison.Ordinal));
     }

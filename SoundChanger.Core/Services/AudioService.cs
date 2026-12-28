@@ -439,7 +439,7 @@ public sealed class AudioService
             maxUploadBytes,
             cancellationToken).ConfigureAwait(false);
 
-        staging.Reservation.Adjust(written);
+        staging.Reservation.MarkWritten(written);
 
         var inspection = await MediaProbe.InspectUploadAsync(stagingPath, cancellationToken, _logger)
             .ConfigureAwait(false);

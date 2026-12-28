@@ -50,9 +50,8 @@ public interface IUserWorkspace
 
     void MarkActive();
 
-    void OnTabOpened();
-
-    void OnTabClosed();
+    /// <summary>Counts one tab until the returned handle is disposed.</summary>
+    IDisposable OpenTab();
 
     /// <summary>Returns a snapshot of active and recent background jobs for this workspace.</summary>
     IReadOnlyList<AudioJobSnapshot> GetJobs();

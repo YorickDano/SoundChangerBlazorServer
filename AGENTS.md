@@ -24,7 +24,7 @@ Features & config: `README.md`.
 2. Program to interfaces at I/O boundaries; inject single-implementation helpers directly.
 3. No `IHttpContextAccessor` in components/VMs; identity flows `ClaimsPrincipal` -> `SessionRevalidatingAuthStateProvider` -> `CircuitUserContext` (HTTP uses `CurrentUserClaims`).
 4. Components own markup and JS interop; state, validation, and logic live in `ViewModels/` and `Services/`.
-5. Register DI, auth, options, and middleware only in `DependencyInjection/` (`ServiceCollectionExtensions.cs`, `WebApplicationExtensions.cs`); keep `Program.cs` minimal.
+5. Register DI, auth, options and middleware only in `DependencyInjection/`. Keep `Program.cs` minimal.
 
 ## 4. Invariants
 
@@ -35,7 +35,7 @@ Features & config: `README.md`.
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
 - **Untrusted media:** `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
 - **Versions:** Queue Apply/Cut on submit. Replay from original and encode once.
-- **Quotas:** Registered sizes incl. originals + reservations. Read-only preflight. `WriteNewFileAsync` reserves bytes/paths in slot (uploads before streaming), adjusts to `.dl/<guid>` size, registers before release. `CommitFiles` transfers count once globally. No workspace scans. Audio volume free space minus writes and `MinFreeDiskMegabytes` - `WorkspaceStorageTests.cs`.
+- **Quotas:** Registered bytes incl. originals + reservations. Read-only preflight. `WriteNewFileAsync` reserves bytes/paths in slot (uploads before streaming), adjusts to `.dl/<guid>` size, registers and releases bytes atomically before notifying. Pin paths. Count transfers once globally. No scans. Disk free minus pending writes and `MinFreeDiskMegabytes` - `WorkspaceStorageTests.cs`.
 - **Job lanes:** Heavy work runs only via `AudioJobScheduler.cs` (`Processing`, `Download`, unscoped `Peaks`); never nest `RunJobAsync` on same lane/workspace - `AudioJobSchedulerTests.cs`.
 - **Rate limits:** `ActionRateLimiter.cs` (`AutoReplenishment = false`, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.
 - **Requests:** Security headers first (CSP blocks inline styles). Safe GETs, antiforgery on POSTs, CIDR filter. Validate `WebSockets:AllowedOrigins` at startup. Run `WebSocketOriginMiddleware` after `UseWebSockets`.
@@ -44,8 +44,8 @@ Features & config: `README.md`.
 - **Healthcheck:** `GET /health` (`ExternalToolsHealthCheck`) is anonymous, short-circuited, HTTP 200 (`ok`/`degraded`), loopback-allowed, host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`) - `ContainerHealthAndStaticAssetsTests.cs`.
 - **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID. Warning+ must omit raw keys, user IDs, paths and stderr (incl. exceptions). Use `LogRedaction`.
 - **OAuth & YouTube:** Never pass user Bearer tokens to public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentEvents.cs` - `SqliteOAuthTokenStoreTests.cs`.
-- **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8); DP keys encrypt via `DataProtection:CertificatePath` (req non-Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` - `SqliteDatabaseTests.cs`, `DataProtectionConfigurationTests.cs`.
-- **Lifecycle & locks:** `IUserWorkspace` is not `IDisposable` (closed via `UserWorkspaceManager.cs`; O(1) key locks, global locks for eviction/scans); create `IDisposable` VMs via `ActivatorUtilities.CreateInstance` - `UserWorkspaceManagerTests.cs`.
+- **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8); DP keys encrypt via `DataProtection:CertificatePath` (req non-Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` for `WipeStorageAsync` and `RunMaintenanceAsync`.
+- **Lifecycle & locks:** `WorkspaceManager` closes non-disposable `IUserWorkspace`. `OpenTab()` uses the circuit instance. Capacity lock before registry lock. Rename under registry lock, notify and delete outside both. Create disposable VMs via `ActivatorUtilities.CreateInstance`.
 
 ## 5. Gotchas
 
@@ -90,7 +90,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ## 9. Where to look
 
 - Auth, cookies, sessions, rate limits -> `SoundChangerBlazorServer/Security/`, `SoundChangerBlazorServer/Endpoints/`
-- Workspaces, quotas, jobs, options -> `SoundChanger.Core/Tenancy/`, `SoundChanger.Core/Jobs/`, `SoundChanger.Core/Options/`
+- `WorkspaceLimits`, `WorkspaceCleanup`, `WorkspaceFolders`, `GuestTransfer`, jobs, options -> `SoundChanger.Core/Tenancy/`, `SoundChanger.Core/Jobs/`, `SoundChanger.Core/Options/`
 - Audio DSP, probing, covers, peaks -> `SoundChanger.Core/Audio/`, `SoundChangerBlazorServer/Services/`
 - YouTube, `yt-dlp`, OAuth, SQLite -> `SoundChanger.Infrastructure/YouTube/`, `SoundChanger.Infrastructure/OAuth/`, `SoundChanger.Infrastructure/Persistence/`
 - UI, VMs, JS -> `SoundChangerBlazorServer/Pages/`, `Shared/`, `ViewModels/`, `wwwroot/js/`

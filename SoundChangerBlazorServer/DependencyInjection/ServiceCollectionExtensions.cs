@@ -212,7 +212,7 @@ public static class ServiceCollectionExtensions
 
     private static void AddSoundChangerWorkspacesAndViewModels(IServiceCollection services)
     {
-        services.AddSingleton<IUserWorkspaceManager, UserWorkspaceManager>();
+        services.AddSingleton<IUserWorkspaceManager, WorkspaceManager>();
         services.AddSingleton<CircuitLimiter>();
         services.AddScoped<CircuitAdmission>();
         services.AddScoped<SignInNavigation>();

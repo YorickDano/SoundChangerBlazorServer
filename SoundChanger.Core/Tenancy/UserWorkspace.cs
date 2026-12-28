@@ -18,6 +18,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
     private readonly AudioJobScheduler _jobScheduler;
     private readonly WorkspaceJobStore _jobStore;
     private readonly CancellationTokenSource _closeCts = new();
+    private readonly Lock _capacityLock;
     private readonly Lock _laneIdleLock = new();
     private TaskCompletionSource? _processingIdleWaiter;
     private TaskCompletionSource? _downloadIdleWaiter;
@@ -65,6 +66,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         RootPath = Path.GetFullPath(rootPath);
         QuotaBytes = Limits.GetQuotaBytes(IsGuest);
         _storageBudget = storageBudget;
+        _capacityLock = storageBudget?.CapacityLock ?? new Lock();
         _library = new AudioLibrary(_timeProvider, () =>
         {
             if (!IsClosed)
@@ -145,29 +147,29 @@ public sealed partial class UserWorkspace : IUserWorkspace
     public void MarkActive() =>
         Interlocked.Exchange(ref _lastAccessedUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
 
-    public void OnTabOpened()
+    public IDisposable OpenTab()
     {
-        Interlocked.Increment(ref _activeTabs);
-        MarkActive();
+        lock (_reservationLock)
+        {
+            EnsureOpen();
+            Interlocked.Increment(ref _activeTabs);
+            MarkActive();
+        }
+        return new Tab(this);
     }
 
-    public void OnTabClosed()
+    private sealed class Tab(UserWorkspace workspace) : IDisposable
     {
-        while (true)
-        {
-            var current = Volatile.Read(ref _activeTabs);
-            if (current <= 0)
-            {
-                break;
-            }
+        private UserWorkspace? _owner = workspace;
 
-            if (Interlocked.CompareExchange(ref _activeTabs, current - 1, current) == current)
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _owner, null) is { } owner)
             {
-                break;
+                owner.MarkActive();
+                Interlocked.Decrement(ref owner._activeTabs);
             }
         }
-
-        MarkActive();
     }
 
     /// <summary>Entry gate for new user operations; in-flight work is not affected.</summary>
@@ -372,7 +374,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
             var committed = CommitFiles(
                 [new CommitItem(result.Path, template with { Id = 0, CreatedAt = default }, resolvedInfo, result.RetainedSourcePath)],
-                register: items => [_library.Add(items[0])],
+                register: items => [RegisterWrite(items[0], staging!.Reservation)],
                 skipFailed: false);
 
             return committed[0];
@@ -381,6 +383,25 @@ public sealed partial class UserWorkspace : IUserWorkspace
         {
             staging?.Dispose();
         }
+    }
+
+    private AudioFile RegisterWrite(AudioFile track, WriteReservation reservation)
+    {
+        AudioFile result;
+        bool added;
+        lock (_capacityLock)
+        {
+            result = _library.AddWithoutNotification(track, out added);
+            // Keep any staging leftovers charged and both paths pinned until cleanup.
+            reservation.Adjust(reservation.Bytes - track.StorageBytes);
+        }
+
+        if (added)
+        {
+            _library.RaiseChanged();
+        }
+
+        return result;
     }
 
     internal IReadOnlyList<AudioFile> CommitFiles(
@@ -589,13 +610,28 @@ public sealed partial class UserWorkspace : IUserWorkspace
         }
     }
 
+    // Make the last eligibility check atomic with opening a tab or reserving a path or bytes.
+    internal bool TryCloseIfIdle(WorkspaceCloseReason reason, WorkspaceCleanup cleanup)
+    {
+        lock (_reservationLock)
+        lock (_quotaLock)
+        {
+            return !IsClosed && cleanup.CanRemove(this, reason)
+                && Interlocked.CompareExchange(ref _closed, (int)reason, 0) == 0;
+        }
+    }
+
     internal void Close(WorkspaceCloseReason reason)
     {
-        if (Interlocked.Exchange(ref _closed, (int)reason) != 0)
+        if (Interlocked.CompareExchange(ref _closed, (int)reason, 0) == 0)
         {
-            return;
+            NotifyClosed();
         }
+    }
 
+    internal void NotifyClosed()
+    {
+        var reason = (WorkspaceCloseReason)Volatile.Read(ref _closed);
         if (reason != WorkspaceCloseReason.Moved)
         {
             _closeCts.Cancel();
@@ -603,11 +639,6 @@ public sealed partial class UserWorkspace : IUserWorkspace
         }
 
         ReleaseLaneIdleWaiters();
-    }
-
-    internal void NotifyClosed()
-    {
-        var reason = (WorkspaceCloseReason)Volatile.Read(ref _closed);
         if (reason is WorkspaceCloseReason.Expired or WorkspaceCloseReason.Evicted)
         {
             InvokeIsolated(Closed, reason, nameof(Closed));

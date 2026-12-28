@@ -3,6 +3,7 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -111,7 +112,7 @@ public class WorkspaceStorageTests
         Assert.True(File.Exists(track.FullPath));
         Assert.True(File.Exists(orphan));
         Assert.Equal(0, requester.CommittedBytes);
-        idle.OnTabOpened();
+        using var idleTab = idle.OpenTab();
         Assert.Throws<UserFacingException>(() => requester.EnsureCanFit(200 * 1024));
     }
 
@@ -262,7 +263,7 @@ public class WorkspaceStorageTests
         using var manager = new TestWorkspaceManager(limits: limits);
 
         var wsA = manager.CreateGuestWorkspace(out _);
-        wsA.OnTabOpened();
+        using var wsATab = wsA.OpenTab();
         var wsB = manager.CreateGuestWorkspace(out _);
         Directory.CreateDirectory(wsA.RootPath);
         var trackA = Path.Combine(wsA.RootPath, "a.mp3");
@@ -322,7 +323,7 @@ public class WorkspaceStorageTests
         using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
 
         var expiredActive = manager.CreateGuestWorkspace(out var expiredKey);
-        expiredActive.OnTabOpened();
+        using var expiredActiveTab = expiredActive.OpenTab();
         Directory.CreateDirectory(expiredActive.RootPath);
         var track = Path.Combine(expiredActive.RootPath, "old.mp3");
         File.WriteAllBytes(track, new byte[800 * 1024]);
@@ -364,6 +365,127 @@ public class WorkspaceStorageTests
         guest.ReserveWrite(150 * 1024).Dispose();
     }
 
+    [Theory]
+    [InlineData("guest")]
+    [InlineData("write")]
+    [InlineData("transfer")]
+    public async Task SlowFolderDeletion_DoesNotBlockOtherWorkspaces(string operation)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var manager = new TestWorkspaceManager(limits: new()
+        {
+            MaxGuestWorkspacesPerIp = 1,
+            MaxGlobalStorageMegabytes = 1,
+            MaxGuestStoragePercent = 100
+        });
+        var victim = operation == "transfer"
+            ? manager.CreateUserWorkspace("google:idle", out _)
+            : (UserWorkspace)manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "192.0.2.1");
+        manager.AddTextFile(victim, "old.wav", new string('a', 700 * 1024));
+        var writer = manager.CreateUserWorkspace("google:writer", out _);
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        if (operation == "transfer")
+        {
+            manager.AddTextFile(guest, "song.wav", new string('b', 200 * 1024));
+        }
+
+        var deleting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        manager.Instance.Folders.DeleteDirectory = path =>
+        {
+            if (path.StartsWith(victim.RootPath + ".deleting-", StringComparison.Ordinal))
+            {
+                deleting.SetResult();
+                release.Wait(ct);
+            }
+            return StorageFileHelper.TryDeleteDirectory(path);
+        };
+
+        var first = Task.Run(async () =>
+        {
+            switch (operation)
+            {
+                case "guest":
+                    manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "192.0.2.1");
+                    break;
+                case "write":
+                    guest.ReserveWrite(400 * 1024).Dispose();
+                    break;
+                case "transfer":
+                    var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(
+                        guestKey, WorkspaceKey.ForUser("google:target"), ct);
+                    Assert.Equal(1, result.FilesMoved);
+                    break;
+            }
+        }, ct);
+
+        Task second = Task.CompletedTask;
+        try
+        {
+            await deleting.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            second = Task.Run(() =>
+            {
+                manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.1");
+                writer.ReserveWrite(1).Dispose();
+            }, ct);
+            await second.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(first, second);
+        }
+
+        Assert.False(manager.Instance.TryGet(victim.WorkspaceKey, out _));
+        Assert.Empty(Directory.GetDirectories(manager.Directory.RootPath, "*.deleting-*"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StoragePressure_ChecksActualFreeSpaceAfterDeletion(bool canDelete)
+    {
+        var freed = false;
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MaxGlobalStorageMegabytes = 1, MinFreeDiskMegabytes = 0 },
+            availableFreeSpace: _ => freed ? 1024 * 1024 : 0);
+        var idle = manager.CreateGuestWorkspace(out _);
+        manager.AddTextFile(idle, "old.wav", new string('a', 400 * 1024));
+        var writer = manager.CreateGuestWorkspace(out _);
+        manager.Instance.Folders.DeleteDirectory = path => freed = canDelete && StorageFileHelper.TryDeleteDirectory(path);
+
+        if (canDelete)
+        {
+            writer.ReserveWrite(200 * 1024).Dispose();
+            Assert.True(freed);
+        }
+        else
+        {
+            Assert.Throws<UserFacingException>(() => writer.ReserveWrite(200 * 1024));
+        }
+        Assert.Equal(0, writer.ReservedBytes);
+    }
+
+    [Fact]
+    public void GlobalLimitFailure_AfterGuestEviction_DeletesFolderAndReleasesBytes()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var idle = manager.CreateGuestWorkspace(out _);
+        manager.AddTextFile(idle, "old.wav", new string('a', 200 * 1024));
+        var active = manager.CreateUserWorkspace("google:active", out _);
+        using var held = active.ReserveWrite(700 * 1024);
+        var writer = manager.CreateGuestWorkspace(out _);
+        WorkspaceCloseReason? closed = null;
+        idle.Closed += reason => closed = reason;
+
+        Assert.Throws<UserFacingException>(() => writer.ReserveWrite(400 * 1024));
+
+        Assert.Equal(WorkspaceCloseReason.Evicted, closed);
+        Assert.Equal(0, writer.ReservedBytes);
+        Assert.False(Directory.Exists(idle.RootPath));
+        Assert.Empty(Directory.GetDirectories(manager.Directory.RootPath, "*.deleting-*"));
+    }
+
     [Fact]
     public void GlobalPressure_EvictsIdleUserAfterGuests_KeepsUserWithTab_NeverEvictsRequester()
     {
@@ -371,7 +493,7 @@ public class WorkspaceStorageTests
         var guest = manager.CreateGuestWorkspace(out var guestKey);
         var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
         var active = manager.CreateUserWorkspace("google:active", out var activeKey);
-        active.OnTabOpened();
+        using var activeTab = active.OpenTab();
         var requester = manager.CreateGuestWorkspace(out var requesterKey);
         foreach (var ws in new[] { guest, idle, active })
         {
@@ -401,7 +523,7 @@ public class WorkspaceStorageTests
         using var manager = new TestWorkspaceManager(clock: clock, limits: limits);
 
         var userWs = manager.CreateUserWorkspace("google:keep", out var userKey);
-        userWs.OnTabOpened();
+        using var userWsTab = userWs.OpenTab();
         Directory.CreateDirectory(userWs.RootPath);
         var track = Path.Combine(userWs.RootPath, "user.mp3");
         File.WriteAllBytes(track, new byte[900 * 1024]);
@@ -428,7 +550,7 @@ public class WorkspaceStorageTests
         using var manager = new TestWorkspaceManager(limits: limits);
 
         var activeGuest = manager.CreateGuestWorkspace(out _);
-        activeGuest.OnTabOpened();
+        using var activeGuestTab = activeGuest.OpenTab();
         Directory.CreateDirectory(activeGuest.RootPath);
         var guestTrack = Path.Combine(activeGuest.RootPath, "g.mp3");
         File.WriteAllBytes(guestTrack, new byte[800 * 1024]);
@@ -508,7 +630,7 @@ public class WorkspaceStorageTests
             limits: new() { MaxGlobalStorageMegabytes = 1, MinFreeDiskMegabytes = 0, UserQuotaMegabytes = 1 },
             availableFreeSpace: _ => 200 * 1024);
         var guest = manager.CreateGuestWorkspace(out _);
-        guest.OnTabOpened();
+        using var guestTab = guest.OpenTab();
         manager.AddTextFile(guest, "source.wav", new string('s', 400 * 1024));
         var user = manager.CreateUserWorkspace("google:import", out _);
         var other = manager.CreateUserWorkspace("google:second", out _);
@@ -521,7 +643,7 @@ public class WorkspaceStorageTests
         Assert.Null(user.TryReserveForImport(700 * 1024));
         using var write = other.ReserveWrite(100 * 1024);
         Assert.True(manager.Instance.TryGet(idleKey, out _));
-        idle.OnTabOpened();
+        using var idleTab = idle.OpenTab();
         Assert.Throws<UserFacingException>(() => other.EnsureCanFit(150 * 1024));
     }
 
@@ -626,9 +748,9 @@ public class WorkspaceStorageTests
         using var manager = new TestWorkspaceManager(limits: limits);
 
         var guestA = manager.CreateGuestWorkspace(out _);
-        guestA.OnTabOpened();
+        using var guestATab = guestA.OpenTab();
         var guestB = manager.CreateGuestWorkspace(out _);
-        guestB.OnTabOpened();
+        using var guestBTab = guestB.OpenTab();
 
         // Guest A holds an in-flight 700 KB reservation with 0 bytes written to disk yet.
         using var resA = guestA.ReserveWrite(700 * 1024);

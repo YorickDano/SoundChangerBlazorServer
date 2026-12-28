@@ -11,6 +11,20 @@ namespace SoundChanger.Tests.Security;
 public class CircuitUserContextTests
 {
     [Fact]
+    public async Task ParallelFirstRead_UsesOneGuestKey()
+    {
+        var gate = new TaskCompletionSource<AuthenticationState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var context = new CircuitUserContext(new FakeAuthStateProvider(gate.Task));
+        var readers = Enumerable.Range(0, 32).Select(_ => context.EnsureInitializedAsync()).ToArray();
+        gate.SetResult(new AuthenticationState(new System.Security.Claims.ClaimsPrincipal()));
+
+        var users = await Task.WhenAll(readers);
+
+        Assert.True(WorkspaceKey.IsGuest(context.Current.WorkspaceKey));
+        Assert.All(users, user => Assert.Same(context.Current, user));
+    }
+
+    [Fact]
     public void Current_ReadsAlreadyCompletedAuthenticationStateWithoutBlocking()
     {
         var principal = TestUsers.Authenticated("google:fast", "fast@example.com");

@@ -148,19 +148,29 @@ public sealed class AudioLibrary
     /// </summary>
     public AudioFile Add(AudioFile track)
     {
-        ArgumentNullException.ThrowIfNull(track);
+        var result = AddWithoutNotification(track, out var added);
+        if (added)
+        {
+            RaiseChanged();
+        }
 
-        AudioFile result;
+        return result;
+    }
+
+    internal AudioFile AddWithoutNotification(AudioFile track, out bool added)
+    {
+        ArgumentNullException.ThrowIfNull(track);
 
         lock (_sync)
         {
             var existing = FindByPathLocked(track.FullPath, out var normalizedPath);
+            added = existing is null;
             if (existing is not null)
             {
                 return existing;
             }
 
-            result = track with
+            var result = track with
             {
                 Id = ++_nextId,
                 SourceId = track.SourceId == Guid.Empty ? Guid.NewGuid() : track.SourceId,
@@ -168,10 +178,8 @@ public sealed class AudioLibrary
                 CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
             };
             AddTrackLocked(result, normalizedPath);
+            return result;
         }
-
-        RaiseChanged();
-        return result;
     }
 
     public int RemainingCoverBytes

@@ -10,26 +10,38 @@ public sealed partial class UserWorkspace
 
     private readonly IStorageBudget? _storageBudget;
 
-    // Lock order: _globalCapacityLock -> key stripe -> _reservationLock.
-    // _globalCapacityLock -> AudioLibrary._sync -> _reservationLock. Never enter
+    // Lock order: CapacityLock -> RegistryLock -> _reservationLock -> _quotaLock.
+    // CapacityLock -> AudioLibrary._sync -> _reservationLock. Never enter
     // the library under a path lock or invoke library subscribers under the capacity lock.
     // _quotaLock covers arithmetic only. Do not enter the manager while holding it.
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
     private long _writeBytes;
+    private long _pendingWriteBytes;
     private long _importBytes;
 
     public string RootPath { get; }
     public long QuotaBytes { get; }
     public long UsedBytes => _library.TotalSizeBytes;
 
+    // Files already written still count toward quota, but the OS has deducted them from free space.
+    internal long PendingWriteBytes => Interlocked.Read(ref _pendingWriteBytes);
+
     // Imports are already charged to the guest on disk and globally until ownership changes.
     internal long WriteBytes => Interlocked.Read(ref _writeBytes);
     internal long ReservedBytes => WriteBytes + Interlocked.Read(ref _importBytes);
 
-    // Read reservations first so a concurrent register-then-release cannot hide both values.
-    internal long CommittedBytes => ReservedBytes + UsedBytes;
+    internal long CommittedBytes
+    {
+        get
+        {
+            lock (_capacityLock)
+            {
+                return ReservedBytes + UsedBytes;
+            }
+        }
+    }
 
     internal void EnsureCanFit(long bytes)
     {
@@ -44,21 +56,26 @@ public sealed partial class UserWorkspace
         _storageBudget?.EnsureCanFit(this, incoming);
     }
 
-    private void ChangeReservedBytes(long delta)
+    private void ChangeReservedBytes(long delta, long pendingDelta)
     {
         if (delta > 0 && _storageBudget is not null)
         {
-            _storageBudget.ReserveBytes(this, delta);
+            _storageBudget.ReserveBytes(this, delta, pendingDelta);
             return;
         }
 
-        ChangeLocalWriteBytes(delta);
+        ChangeLocalWriteBytes(delta, pendingDelta);
     }
 
-    internal void ChangeLocalWriteBytes(long delta)
+    internal void ChangeLocalWriteBytes(long delta, long pendingDelta)
     {
         lock (_quotaLock)
         {
+            if (delta > 0)
+            {
+                EnsureOpen();
+            }
+
             var committed = UsedBytes + _writeBytes + _importBytes;
             if (delta > 0 && delta > QuotaBytes - committed)
             {
@@ -66,16 +83,17 @@ public sealed partial class UserWorkspace
             }
 
             _writeBytes += delta;
-            System.Diagnostics.Debug.Assert(_writeBytes >= 0);
+            _pendingWriteBytes += pendingDelta;
+            System.Diagnostics.Debug.Assert(_pendingWriteBytes >= 0 && _pendingWriteBytes <= _writeBytes);
         }
     }
 
     internal WriteReservation? TryReserveForImport(long bytes)
     {
-        EnsureOpen();
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
         lock (_quotaLock)
         {
+            EnsureOpen();
             if (bytes > QuotaBytes - UsedBytes - _writeBytes - _importBytes)
             {
                 return null;
@@ -84,7 +102,7 @@ public sealed partial class UserWorkspace
             _importBytes += bytes;
         }
 
-        return new WriteReservation(bytes, ReleaseImportBytes, releasePaths: null);
+        return new WriteReservation(bytes, (delta, _) => ReleaseImportBytes(delta), releasePaths: null);
     }
 
     private void ReleaseImportBytes(long delta)
@@ -113,7 +131,6 @@ public sealed partial class UserWorkspace
         string baseName,
         params string[] extensions)
     {
-        EnsureOpen();
         ArgumentException.ThrowIfNullOrWhiteSpace(baseName);
         if (extensions.Length == 0)
         {
@@ -128,6 +145,7 @@ public sealed partial class UserWorkspace
 
         lock (_reservationLock)
         {
+            EnsureOpen();
             candidate = baseName;
             var suffix = 1;
 
@@ -168,6 +186,7 @@ public sealed partial class UserWorkspace
         {
             lock (_reservationLock)
             {
+                EnsureOpen();
                 foreach (var fullPath in normalizedPaths)
                 {
                     AddNormalizedReservationLocked(fullPath);
@@ -180,7 +199,7 @@ public sealed partial class UserWorkspace
         {
             if (reserve > 0)
             {
-                ChangeReservedBytes(reserve);
+                ChangeReservedBytes(reserve, reserve);
             }
 
             return new WriteReservation(reserve, ChangeReservedBytes, releasePaths);
@@ -263,7 +282,7 @@ public sealed partial class UserWorkspace
 
     internal FileCleanupResult DeleteUnusedFiles(TimeSpan minAge)
     {
-        if (!Directory.Exists(RootPath))
+        if (IsClosed || IsSealedForAdoption || !Directory.Exists(RootPath))
         {
             return default;
         }
