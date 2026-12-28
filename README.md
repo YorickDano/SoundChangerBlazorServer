@@ -80,7 +80,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 | `AudioLimits:MaxPlaylistItems` | `200` | Maximum YouTube playlist entries returned to the UI |
 | `AudioLimits:DownloadTimeoutSeconds` | `300` | Timeout per YouTube download or playlist fetch (seconds) |
 | `AudioLimits:ProcessingTimeoutSeconds` | `600` | Timeout per audio processing, cut, or conversion job (seconds) |
-| `AudioLimits:MaxGlobalStorageMegabytes` | `10240` | Combined limit for registered tracks (including retained originals) and active write reservations across all workspaces (MB) |
+| `AudioLimits:MaxGlobalStorageMegabytes` | `10240` | Combined limit for registered tracks (including retained originals) and active write reservations across all workspaces (MB). Guest files count once during sign-in. |
 | `AudioLimits:MinFreeDiskMegabytes` | `512` | Free space to preserve on the audio volume after active reservations, for SQLite, keys and logs (MiB). Set to 0 to disable the margin. |
 | `AudioLimits:MaxGuestStoragePercent` | `50` | Maximum share (%) of global storage allowed for all guests combined |
 | `AudioLimits:MaxUserStoragePercent` | `80` | Maximum share (%) of global storage allowed for all signed-in accounts combined |

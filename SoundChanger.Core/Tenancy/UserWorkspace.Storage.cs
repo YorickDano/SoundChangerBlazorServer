@@ -11,17 +11,22 @@ public sealed partial class UserWorkspace
     private readonly IStorageBudget? _storageBudget;
 
     // Lock order: _globalCapacityLock -> key stripe -> _reservationLock.
-    // AudioLibrary._sync -> _reservationLock. Never acquire the library lock under a path lock.
+    // _globalCapacityLock -> AudioLibrary._sync -> _reservationLock. Never enter
+    // the library under a path lock or invoke library subscribers under the capacity lock.
     // _quotaLock covers arithmetic only. Do not enter the manager while holding it.
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
     private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
-    private long _reservedBytes;
+    private long _writeBytes;
+    private long _importBytes;
 
     public string RootPath { get; }
     public long QuotaBytes { get; }
     public long UsedBytes => _library.TotalSizeBytes;
-    internal long ReservedBytes => Interlocked.Read(ref _reservedBytes);
+
+    // Imports are already charged to the guest on disk and globally until ownership changes.
+    internal long WriteBytes => Interlocked.Read(ref _writeBytes);
+    internal long ReservedBytes => WriteBytes + Interlocked.Read(ref _importBytes);
 
     // Read reservations first so a concurrent register-then-release cannot hide both values.
     internal long CommittedBytes => ReservedBytes + UsedBytes;
@@ -39,51 +44,58 @@ public sealed partial class UserWorkspace
         _storageBudget?.EnsureCanFit(this, incoming);
     }
 
-    private bool TryChangeLocalBytes(long delta, out long committed)
+    private void ChangeReservedBytes(long delta)
+    {
+        if (delta > 0 && _storageBudget is not null)
+        {
+            _storageBudget.ReserveBytes(this, delta);
+            return;
+        }
+
+        ChangeLocalWriteBytes(delta);
+    }
+
+    internal void ChangeLocalWriteBytes(long delta)
     {
         lock (_quotaLock)
         {
-            committed = UsedBytes + _reservedBytes;
+            var committed = UsedBytes + _writeBytes + _importBytes;
             if (delta > 0 && delta > QuotaBytes - committed)
             {
-                return false;
+                throw UserFacingException.Quota(committed, QuotaBytes);
             }
 
-            _reservedBytes += delta;
-            System.Diagnostics.Debug.Assert(_reservedBytes >= 0);
-            return true;
+            _writeBytes += delta;
+            System.Diagnostics.Debug.Assert(_writeBytes >= 0);
         }
     }
 
-    private void ChangeReservedBytes(long delta)
-    {
-        if (!TryChangeLocalBytes(delta, out var committed))
-        {
-            throw UserFacingException.Quota(committed, QuotaBytes);
-        }
-
-        if (delta > 0)
-        {
-            try
-            {
-                _storageBudget?.EnsureCapacity(this);
-            }
-            catch
-            {
-                TryChangeLocalBytes(-delta, out _);
-                throw;
-            }
-        }
-    }
-
-    // The guest already owns these bytes. Only the destination quota and user pool need admission.
     internal WriteReservation? TryReserveForImport(long bytes)
     {
         EnsureOpen();
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
-        return TryChangeLocalBytes(bytes, out _)
-            ? new WriteReservation(bytes, ChangeReservedBytes, releasePaths: null)
-            : null;
+        lock (_quotaLock)
+        {
+            if (bytes > QuotaBytes - UsedBytes - _writeBytes - _importBytes)
+            {
+                return null;
+            }
+
+            _importBytes += bytes;
+        }
+
+        return new WriteReservation(bytes, ReleaseImportBytes, releasePaths: null);
+    }
+
+    private void ReleaseImportBytes(long delta)
+    {
+        // A transfer is sized from a finished file. Its reservation can only shrink.
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(delta, 0L);
+        lock (_quotaLock)
+        {
+            _importBytes += delta;
+            System.Diagnostics.Debug.Assert(_importBytes >= 0);
+        }
     }
 
     internal bool HasReservedPaths
@@ -301,12 +313,12 @@ public sealed partial class UserWorkspace
             }
         }
 
-        PruneEmptyStagingDirectories(reserved);
+        PruneEmptyStagingDirectories();
 
         return new FileCleanupResult(removed, freed);
     }
 
-    private void PruneEmptyStagingDirectories(IReadOnlySet<string> reserved)
+    private void PruneEmptyStagingDirectories()
     {
         var stagingRoot = Path.Combine(RootPath, StagingFolderName);
         if (!Directory.Exists(stagingRoot))
@@ -319,7 +331,8 @@ public sealed partial class UserWorkspace
             foreach (var subDir in new DirectoryInfo(stagingRoot).EnumerateDirectories())
             {
                 var fullSubDir = Path.GetFullPath(subDir.FullName);
-                if (IsPathReserved(fullSubDir, reserved))
+                // This enumeration can see directories created after the candidate snapshot.
+                if (IsPathReserved(fullSubDir))
                 {
                     continue;
                 }

@@ -24,8 +24,11 @@ public sealed class StagingArea : IDisposable
 
     internal WriteReservation Reservation { get; }
 
+    internal void ReserveAdditionalBytes(long bytes) =>
+        Reservation.Adjust(checked(Reservation.Bytes + bytes));
+
     internal void AdjustToActualSize() =>
-        Reservation.Adjust(StorageFileHelper.GetDirectorySizeBytes(DirectoryPath));
+        Reservation.Adjust(StorageFileHelper.GetDirectorySizeBytes(DirectoryPath, requireComplete: true));
 
     /// <summary>
     /// Resolves <paramref name="fileName"/> inside <see cref="DirectoryPath"/>, rejecting

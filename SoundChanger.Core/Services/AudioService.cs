@@ -510,7 +510,7 @@ public sealed class AudioService
                         {
                             try
                             {
-                                area.Reservation.Adjust(area.Reservation.Bytes + picture.Jpeg.Length);
+                                area.ReserveAdditionalBytes(picture.Jpeg.Length);
                             }
                             catch (UserFacingException)
                             {
@@ -843,11 +843,14 @@ public sealed class AudioService
         }
 
         var normalized = file with { DirectoryPath = _workspace.RootPath };
-        if (normalized.SizeBytes <= 0
-            && !string.IsNullOrEmpty(normalized.FullPath)
-            && File.Exists(normalized.FullPath))
+        if (File.Exists(normalized.FullPath))
         {
             normalized = normalized with { SizeBytes = new FileInfo(normalized.FullPath).Length };
+        }
+
+        if (normalized.RetainedSourcePath is { } source && File.Exists(source))
+        {
+            normalized = normalized with { RetainedSourceSizeBytes = new FileInfo(source).Length };
         }
 
         return normalized;

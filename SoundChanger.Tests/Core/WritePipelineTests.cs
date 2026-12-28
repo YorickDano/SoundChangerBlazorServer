@@ -31,6 +31,17 @@ public class WritePipelineTests
             : [];
 
     [Fact]
+    public void AdjustToActualSize_MissingStagingDoesNotReleaseQuota()
+    {
+        using var ws = new TestWorkspace();
+        using var staging = ws.UserWorkspace.OpenStaging(123);
+        Directory.Delete(staging.DirectoryPath);
+        Assert.Throws<DirectoryNotFoundException>(() => staging.AdjustToActualSize());
+        Assert.Equal(123, ws.UserWorkspace.ReservedBytes);
+        Assert.True(ws.UserWorkspace.IsPathReserved(staging.DirectoryPath));
+    }
+
+    [Fact]
     public async Task Render_HoldsReservationUntilRegistered()
     {
         using var ws = new TestWorkspace();
@@ -185,10 +196,19 @@ public class WritePipelineTests
             return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Downloaded" }, path));
         };
 
+        long heldAtRegistration = -1;
+        ws.UserWorkspace.Changed += () =>
+        {
+            if (ws.UserWorkspace.UsedBytes > 0)
+            {
+                heldAtRegistration = ws.UserWorkspace.ReservedBytes;
+            }
+        };
         var downloaded = await ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
 
         Assert.NotNull(downloaded);
         Assert.True(downloaded.SizeBytes < ws.UserWorkspace.Limits.MaxDownloadBytes);
+        Assert.Equal(downloaded.SizeBytes, heldAtRegistration);
         Assert.Equal(0, ws.UserWorkspace.ReservedBytes);
         Assert.Equal(downloaded.SizeBytes, ws.UserWorkspace.CommittedBytes);
         Assert.True(File.Exists(downloaded.FullPath));
@@ -662,7 +682,7 @@ public class WritePipelineTests
                         throw new InvalidOperationException("Simulated mid-migration failure.");
                     }
 
-                    return (true, null);
+                    return true;
                 }));
 
         // First file was already moved and must be preserved in the destination library, not deleted.

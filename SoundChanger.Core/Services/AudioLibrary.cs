@@ -150,7 +150,6 @@ public sealed class AudioLibrary
     {
         ArgumentNullException.ThrowIfNull(track);
 
-        var added = false;
         AudioFile result;
 
         lock (_sync)
@@ -168,20 +167,10 @@ public sealed class AudioLibrary
                 Cover = FitCoverLocked(track.Cover),
                 CreatedAt = track.CreatedAt == default ? _timeProvider.GetUtcNow() : track.CreatedAt
             };
-            _tracks.Add(result);
-            Interlocked.Add(ref _totalSizeBytes, result.StorageBytes);
-            if (normalizedPath is not null)
-            {
-                _byPath[normalizedPath] = result;
-            }
-            added = true;
+            AddTrackLocked(result, normalizedPath);
         }
 
-        if (added)
-        {
-            RaiseChanged();
-        }
-
+        RaiseChanged();
         return result;
     }
 
@@ -218,8 +207,18 @@ public sealed class AudioLibrary
     public IReadOnlyList<AudioFile> ImportRange(IEnumerable<AudioFile> tracks)
     {
         ArgumentNullException.ThrowIfNull(tracks);
+        var added = ImportWithoutNotification(tracks.Where(static t => t is not null).ToList());
+        if (added.Count > 0)
+        {
+            RaiseChanged();
+        }
 
-        var importedList = tracks.Where(static t => t is not null).ToList();
+        return added;
+    }
+
+    // Adoption publishes the change after ownership and reservations have switched under the capacity lock.
+    internal IReadOnlyList<AudioFile> ImportWithoutNotification(IReadOnlyList<AudioFile> importedList)
+    {
         if (importedList.Count == 0)
         {
             return [];
@@ -261,22 +260,31 @@ public sealed class AudioLibrary
                     idMap[track.Id] = created.Id;
                 }
 
-                _tracks.Add(created);
-                Interlocked.Add(ref _totalSizeBytes, created.StorageBytes);
-                if (normalizedPath is not null)
-                {
-                    _byPath[normalizedPath] = created;
-                }
+                AddTrackLocked(created, normalizedPath);
                 added.Add(created);
             }
         }
 
-        if (added.Count > 0)
-        {
-            RaiseChanged();
-        }
-
         return added;
+    }
+
+    internal void DetachTransferredTracks(HashSet<int> moved)
+    {
+        lock (_sync)
+        {
+            _tracks.RemoveAll(track =>
+            {
+                var convertedChild = track.Kind == AudioFileKind.Converted
+                    && track.ParentId is { } parent && moved.Contains(parent);
+                if (!moved.Contains(track.Id) && !convertedChild)
+                {
+                    return false;
+                }
+
+                UnindexTrackLocked(track);
+                return true;
+            });
+        }
     }
 
     // A child and its parent can arrive in different attempts after a partial guest adoption.
@@ -436,9 +444,24 @@ public sealed class AudioLibrary
         return pathsToDelete;
     }
 
+    private void AddTrackLocked(AudioFile track, string? normalizedPath)
+    {
+        _tracks.Add(track);
+        Interlocked.Add(ref _totalSizeBytes, track.StorageBytes);
+        if (normalizedPath is not null)
+        {
+            _byPath[normalizedPath] = track;
+        }
+    }
+
     private void RemoveTrackLocked(AudioFile track)
     {
         _tracks.Remove(track);
+        UnindexTrackLocked(track);
+    }
+
+    private void UnindexTrackLocked(AudioFile track)
+    {
         Interlocked.Add(ref _totalSizeBytes, -track.StorageBytes);
         if (!string.IsNullOrWhiteSpace(track.FullPath))
         {
@@ -465,5 +488,5 @@ public sealed class AudioLibrary
     private bool IsPathReferencedLocked(string normalizedFullPath) =>
         _byPath.ContainsKey(normalizedFullPath);
 
-    private void RaiseChanged() => _onChanged();
+    internal void RaiseChanged() => _onChanged();
 }

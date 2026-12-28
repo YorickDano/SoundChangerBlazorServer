@@ -329,7 +329,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
                 }
                 else if (request.EstimatedBytes > 0)
                 {
-                    staging.Reservation.Adjust(checked(staging.Reservation.Bytes + request.EstimatedBytes));
+                    staging.ReserveAdditionalBytes(request.EstimatedBytes);
                 }
 
                 var produced = await request.Produce(staging, ct).ConfigureAwait(false);
@@ -387,7 +387,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         IReadOnlyList<CommitItem> items,
         Func<IReadOnlyList<AudioFile>, IReadOnlyList<AudioFile>> register,
         bool skipFailed,
-        Func<CommitItem, (bool Proceed, IDisposable? Scope)>? beforeItemMove = null,
+        Func<CommitItem, bool>? beforeItemMove = null,
         Action<CommitItem, Exception>? onItemFailed = null,
         Action<CommitItem, AudioFile>? onItemMoved = null)
     {
@@ -411,93 +411,82 @@ public sealed partial class UserWorkspace : IUserWorkspace
         {
             foreach (var item in items)
             {
-                IDisposable? itemScope = null;
-                if (beforeItemMove is not null)
+                if (beforeItemMove is not null && !beforeItemMove(item))
                 {
-                    var (proceed, scope) = beforeItemMove(item);
-                    if (!proceed)
-                    {
-                        scope?.Dispose();
-                        continue;
-                    }
-
-                    itemScope = scope;
+                    continue;
                 }
 
-                using (itemScope)
+                var sourceExt = Path.GetExtension(item.SourcePath).ToLowerInvariant();
+                var ext = string.IsNullOrWhiteSpace(sourceExt)
+                    ? item.Template.Extension.ToLowerInvariant()
+                    : sourceExt;
+                var baseName = !string.IsNullOrWhiteSpace(item.Template.FileNameWithoutExtension)
+                    ? item.Template.FileNameWithoutExtension
+                    : Path.GetFileNameWithoutExtension(item.SourcePath);
+                if (string.IsNullOrWhiteSpace(baseName))
                 {
-                    var sourceExt = Path.GetExtension(item.SourcePath).ToLowerInvariant();
-                    var ext = string.IsNullOrWhiteSpace(sourceExt)
-                        ? item.Template.Extension.ToLowerInvariant()
-                        : sourceExt;
-                    var baseName = !string.IsNullOrWhiteSpace(item.Template.FileNameWithoutExtension)
-                        ? item.Template.FileNameWithoutExtension
-                        : Path.GetFileNameWithoutExtension(item.SourcePath);
-                    if (string.IsNullOrWhiteSpace(baseName))
-                    {
-                        baseName = "audio";
-                    }
-
-                    var extensions = item.RetainedSourcePath is null
-                        ? new[] { ext }
-                        : new[] { ext, AudioFile.RetainedSourceExtension };
-                    var (uniqueBaseName, nameReservation) = ReserveUniqueFileName(baseName, extensions);
-                    reservations.Add(nameReservation);
-
-                    var destinationPath = Path.Combine(RootPath, uniqueBaseName + ext);
-                    try
-                    {
-                        if (item.RetainedSourcePath is null)
-                        {
-                            StorageFileHelper.MoveOrCopyFile(item.SourcePath, destinationPath);
-                        }
-                        else
-                        {
-                            StorageFileHelper.MovePlaybackPair(item.SourcePath, destinationPath, item.RetainedSourcePath);
-                        }
-                    }
-                    catch (Exception ex) when (skipFailed && ex is not OutOfMemoryException)
-                    {
-                        if (item.RetainedSourcePath is null)
-                        {
-                            StorageFileHelper.TryDeleteFile(destinationPath);
-                        }
-
-                        reservations.Remove(nameReservation);
-                        nameReservation.Dispose();
-                        onItemFailed?.Invoke(item, ex);
-                        continue;
-                    }
-                    catch
-                    {
-                        if (item.RetainedSourcePath is null)
-                        {
-                            StorageFileHelper.TryDeleteFile(destinationPath);
-                        }
-
-                        throw;
-                    }
-
-                    var retainedDestination = item.RetainedSourcePath is not null
-                        ? Path.ChangeExtension(destinationPath, AudioFile.RetainedSourceExtension)
-                        : null;
-                    movedEntries.Add((item, destinationPath, retainedDestination));
-
-                    var fileFinalized = item.Template with
-                    {
-                        DirectoryPath = RootPath,
-                        FileNameWithoutExtension = uniqueBaseName,
-                        Extension = ext,
-                        SizeBytes = new FileInfo(destinationPath).Length,
-                        RetainedSourceSizeBytes = retainedDestination is null ? 0 : new FileInfo(retainedDestination).Length,
-                        Duration = item.Info?.Duration is { Ticks: > 0 } d ? d : item.Template.Duration,
-                        SampleRateHz = item.Info?.SampleRateHz is > 0 ? item.Info.Value.SampleRateHz : item.Template.SampleRateHz,
-                        Channels = item.Info?.Channels is > 0 ? item.Info.Value.Channels : item.Template.Channels
-                    };
-
-                    onItemMoved?.Invoke(item, fileFinalized);
-                    finalized.Add(fileFinalized);
+                    baseName = "audio";
                 }
+
+                var extensions = item.RetainedSourcePath is null
+                    ? new[] { ext }
+                    : new[] { ext, AudioFile.RetainedSourceExtension };
+                var (uniqueBaseName, nameReservation) = ReserveUniqueFileName(baseName, extensions);
+                reservations.Add(nameReservation);
+
+                var destinationPath = Path.Combine(RootPath, uniqueBaseName + ext);
+                try
+                {
+                    if (item.RetainedSourcePath is null)
+                    {
+                        StorageFileHelper.MoveOrCopyFile(item.SourcePath, destinationPath);
+                    }
+                    else
+                    {
+                        StorageFileHelper.MovePlaybackPair(item.SourcePath, destinationPath, item.RetainedSourcePath);
+                    }
+                }
+                catch (Exception ex) when (skipFailed && ex is not OutOfMemoryException)
+                {
+                    if (item.RetainedSourcePath is null)
+                    {
+                        StorageFileHelper.TryDeleteFile(destinationPath);
+                    }
+
+                    reservations.Remove(nameReservation);
+                    nameReservation.Dispose();
+                    onItemFailed?.Invoke(item, ex);
+                    continue;
+                }
+                catch
+                {
+                    if (item.RetainedSourcePath is null)
+                    {
+                        StorageFileHelper.TryDeleteFile(destinationPath);
+                    }
+
+                    throw;
+                }
+
+                var retainedDestination = item.RetainedSourcePath is not null
+                    ? Path.ChangeExtension(destinationPath, AudioFile.RetainedSourceExtension)
+                    : null;
+                movedEntries.Add((item, destinationPath, retainedDestination));
+
+                var fileFinalized = item.Template with
+                {
+                    DirectoryPath = RootPath,
+                    FileNameWithoutExtension = uniqueBaseName,
+                    Extension = ext,
+                    SizeBytes = new FileInfo(destinationPath).Length,
+                    RetainedSourceSizeBytes = retainedDestination is null ? 0 : new FileInfo(retainedDestination).Length,
+                    Duration = item.Info?.Duration is { Ticks: > 0 } d ? d : item.Template.Duration,
+                    SampleRateHz = item.Info?.SampleRateHz is > 0 ? item.Info.Value.SampleRateHz : item.Template.SampleRateHz,
+                    Channels = item.Info?.Channels is > 0 ? item.Info.Value.Channels : item.Template.Channels
+                };
+
+                onItemMoved?.Invoke(item, fileFinalized);
+                finalized.Add(fileFinalized);
             }
 
             if (finalized.Count == 0)

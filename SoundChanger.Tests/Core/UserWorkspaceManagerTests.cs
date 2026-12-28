@@ -753,9 +753,12 @@ public class UserWorkspaceManagerTests
     public async Task Adoption_FailedPlaybackMoveRestoresPrivateSourceAndDefersDependentEdits()
     {
         var ct = TestContext.Current.CancellationToken;
-        using var manager = new TestWorkspaceManager();
-        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        // The source fits the user pool. Charging its edit before the source can move would evict this user.
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
         var user = manager.CreateUserWorkspace("google:retry-pair", out var userKey);
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var idleTrack = manager.AddTextFile(idle, "old.wav", new string('a', (int)idle.Limits.MaxUserStorageBytes - 13));
         var blocker = Directory.CreateDirectory(Path.Combine(user.RootPath, "track.mp3"));
         Directory.CreateDirectory(guest.RootPath);
         var path = Path.Combine(guest.RootPath, "track.mp3");
@@ -778,6 +781,8 @@ public class UserWorkspaceManagerTests
         Assert.Empty(user.AudioService.GetTracks());
         Assert.False(File.Exists(Path.Combine(user.RootPath, "track.source")));
         Assert.Equal("native", await File.ReadAllTextAsync(source.RetainedSourcePath!, ct));
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+        idle.AudioService.DeleteTrack(idleTrack.Id);
         Assert.False(user.HasReservedPaths);
 
         var pending = manager.Instance.GetPendingAdoptionTask(guestKey);

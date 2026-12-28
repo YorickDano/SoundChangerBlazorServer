@@ -153,7 +153,8 @@ public class WorkspaceStorageTests
         var held = await Task.WhenAll(attempts);
         try
         {
-            Assert.InRange(guests.Sum(ws => ws.CommittedBytes), seed.Bytes, 1 << 20);
+            Assert.Equal(3, held.Count(r => r is not null));
+            Assert.Equal(1 << 20, guests.Sum(ws => ws.CommittedBytes));
             Assert.Equal(seed.Bytes + held.Sum(r => r?.Bytes ?? 0), guests.Sum(ws => ws.ReservedBytes));
         }
         finally
@@ -479,6 +480,78 @@ public class WorkspaceStorageTests
 
         first.Dispose();
         Assert.False(testWs.UserWorkspace.IsPathReserved(protectedPath));
+    }
+
+    [Fact]
+    public void HostFreeSpace_WriterFinishingDuringProbeCannotEscapeBothCounts()
+    {
+        WriteReservation? completing = null;
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MinFreeDiskMegabytes = 0.25 },
+            availableFreeSpace: _ =>
+            {
+                // Simulate a writer consuming its reserved space just after the OS sample.
+                completing?.Dispose();
+                return 1024 * 1024;
+            });
+        using var first = manager.CreateGuestWorkspace(out _).ReserveWrite(500 * 1024);
+        completing = first;
+        var second = manager.CreateGuestWorkspace(out _);
+        Assert.Throws<UserFacingException>(() => second.ReserveWrite(400 * 1024));
+        Assert.Equal(0, second.ReservedBytes);
+    }
+
+    [Fact]
+    public void ImportReservation_ChargesLocalAndUserBudgetsOnly()
+    {
+        using var manager = new TestWorkspaceManager(
+            limits: new() { MaxGlobalStorageMegabytes = 1, MinFreeDiskMegabytes = 0, UserQuotaMegabytes = 1 },
+            availableFreeSpace: _ => 200 * 1024);
+        var guest = manager.CreateGuestWorkspace(out _);
+        guest.OnTabOpened();
+        manager.AddTextFile(guest, "source.wav", new string('s', 400 * 1024));
+        var user = manager.CreateUserWorkspace("google:import", out _);
+        var other = manager.CreateUserWorkspace("google:second", out _);
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
+        manager.AddTextFile(idle, "old.wav", new string('i', 200 * 1024));
+
+        using var hold = user.TryReserveForImport(400 * 1024);
+        Assert.NotNull(hold);
+        Assert.Equal(400 * 1024, user.CommittedBytes);
+        Assert.Null(user.TryReserveForImport(700 * 1024));
+        using var write = other.ReserveWrite(100 * 1024);
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
+        idle.OnTabOpened();
+        Assert.Throws<UserFacingException>(() => other.EnsureCanFit(150 * 1024));
+    }
+
+    [Fact]
+    public async Task Adoption_ConcurrentWriteDuringRegistrationDoesNotEvictIdleUser()
+    {
+        using var manager = new TestWorkspaceManager(limits: new() { MaxGlobalStorageMegabytes = 1 });
+        var guest = manager.CreateGuestWorkspace(out var guestKey);
+        var destination = manager.CreateUserWorkspace("google:import", out var userKey);
+        var idle = manager.CreateUserWorkspace("google:idle", out var idleKey);
+        var other = manager.CreateUserWorkspace("google:writer", out _);
+        manager.AddTextFile(idle, "old.wav", new string('i', 200 * 1024));
+        manager.AddTextFile(guest, "source.wav", new string('s', 400 * 1024));
+        Exception? failure = null;
+        var attempted = false;
+        destination.Changed += () =>
+        {
+            if (destination.UsedBytes > 0 && !attempted)
+            {
+                attempted = true;
+                failure = Record.Exception(() => other.ReserveWrite(100 * 1024).Dispose());
+            }
+        };
+
+        var result = await manager.Instance.MoveGuestWorkspaceToUserAsync(
+            guestKey, userKey, TestContext.Current.CancellationToken);
+        Assert.Equal(1, result.FilesMoved);
+        Assert.True(attempted);
+        Assert.Null(failure);
+        Assert.True(manager.Instance.TryGet(idleKey, out _));
     }
 
     [Fact]

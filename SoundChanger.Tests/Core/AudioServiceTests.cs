@@ -33,6 +33,24 @@ public class AudioServiceTests
     }
 
     [Fact]
+    public void AddTrack_UsesActualPlaybackAndRetainedFileSizes()
+    {
+        using var ws = new TestWorkspace();
+        var path = ws.Directory.WriteBytes("recording.mp3", new byte[123]);
+        ws.Directory.WriteBytes("recording.source", new byte[456]);
+        var track = ws.AudioService.AddTrack(AudioFile.FromFilePath(path) with
+        {
+            RetainedSourceInfo = new AudioMediaInfo(TimeSpan.FromSeconds(1), 44100, 1),
+            SizeBytes = 1
+        });
+
+        Assert.Equal(123, track.SizeBytes);
+        Assert.Equal(579, ws.UserWorkspace.UsedBytes);
+        ws.AudioService.DeleteTrack(track.Id);
+        Assert.Equal(0, ws.UserWorkspace.UsedBytes);
+    }
+
+    [Fact]
     public void DeleteTrack_RemovesFileAndConvertedChildren()
     {
         using var testWs = new TestWorkspace();

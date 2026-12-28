@@ -30,6 +30,14 @@ public class DiskSpaceTests
     }
 
     [Fact]
+    public void TryGetAvailableFreeSpace_ExistingDirectoryReturnsUsableSize()
+    {
+        var free = DiskSpace.TryGetAvailableFreeSpace(Path.GetTempPath());
+        Assert.NotNull(free);
+        Assert.True(free >= 0);
+    }
+
+    [Fact]
     public void TryGetAvailableFreeSpace_MissingDirectory_ReturnsNull() =>
         Assert.Null(DiskSpace.TryGetAvailableFreeSpace(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
 }
