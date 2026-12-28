@@ -1,9 +1,9 @@
-using System.Collections.Concurrent;
 using Microsoft.Extensions.Caching.Memory;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Utils;
+using SoundChanger.Infrastructure.Caching;
 
 namespace SoundChangerBlazorServer.Services;
 
@@ -23,9 +23,8 @@ public sealed class WaveformPeaksService : IDisposable
     private readonly AudioJobScheduler _jobScheduler;
     private readonly AudioLimitsOptions _limits;
     private readonly Func<string, int, TimeSpan?, CancellationToken, Task<byte[]>> _extractor;
-    private readonly MemoryCache _cache;
+    private readonly SingleFlightCache<PeakCacheKey> _cache;
     private readonly TimeSpan _cacheTtl;
-    private readonly ConcurrentDictionary<PeakCacheKey, CancellableFlight<byte[]>> _inFlight = new();
     private readonly KeyedConcurrencyGate _workspaceGate = new(MaxPeakJobsPerWorkspace);
     private int _disposed;
 
@@ -55,10 +54,7 @@ public sealed class WaveformPeaksService : IDisposable
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _extractor = extractor ?? throw new ArgumentNullException(nameof(extractor));
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
-        _cache = new MemoryCache(new MemoryCacheOptions
-        {
-            SizeLimit = Math.Max(1, cacheSizeLimitKiB)
-        });
+        _cache = new SingleFlightCache<PeakCacheKey>(cacheSizeLimitKiB);
     }
 
     /// <summary>Chooses the peak count from the track duration during extraction.</summary>
@@ -103,15 +99,15 @@ public sealed class WaveformPeaksService : IDisposable
             fileInfo.Length,
             bucketCount);
 
-        if (TryGetCached(key, out var cached))
-        {
-            return cached!;
-        }
-
-        return await CancellableFlight<byte[]>.RunAsync(
-            _inFlight,
+        return await _cache.GetOrCreateAsync(
             key,
-            ct => ExtractAndCacheAsync(key, workspaceKey, ct),
+            ct => ExtractAsync(key, workspaceKey, ct),
+            peaks => new MemoryCacheEntryOptions
+            {
+                SlidingExpiration = _cacheTtl,
+                Size = Math.Max(1, (peaks.Length + 1023) / 1024)
+            },
+            cancelWhenAbandoned: true,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -125,16 +121,11 @@ public sealed class WaveformPeaksService : IDisposable
         _cache.Dispose();
     }
 
-    private async Task<byte[]> ExtractAndCacheAsync(
+    private Task<byte[]> ExtractAsync(
         PeakCacheKey key,
         string workspaceKey,
         CancellationToken flightCt)
     {
-        if (TryGetCached(key, out var cached))
-        {
-            return cached!;
-        }
-
         var maxDuration = TimeSpan.FromTicks(Math.Max(_limits.MaxTrackDuration.Ticks, _limits.MaxOutputDuration.Ticks));
 
         Task<byte[]> RunOnPeaksLane(CancellationToken ct) =>
@@ -147,38 +138,7 @@ public sealed class WaveformPeaksService : IDisposable
                     jobCt),
                 ct);
 
-        var peaks = await _workspaceGate.RunAsync(workspaceKey, RunOnPeaksLane, flightCt).ConfigureAwait(false);
-
-        if (!flightCt.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
-        {
-            try
-            {
-                _cache.Set(key, peaks, new MemoryCacheEntryOptions
-                {
-                    SlidingExpiration = _cacheTtl,
-                    Size = Math.Max(1, (peaks.Length + 1023) / 1024)
-                });
-            }
-            catch (ObjectDisposedException)
-            {
-                // Service disposed while extraction finished.
-            }
-        }
-
-        return peaks;
-    }
-
-    private bool TryGetCached(PeakCacheKey key, out byte[]? peaks)
-    {
-        try
-        {
-            return _cache.TryGetValue(key, out peaks) && peaks is not null;
-        }
-        catch (ObjectDisposedException)
-        {
-            peaks = null;
-            return false;
-        }
+        return _workspaceGate.RunAsync(workspaceKey, RunOnPeaksLane, flightCt);
     }
 
     private readonly record struct PeakCacheKey(

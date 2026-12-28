@@ -92,7 +92,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 - Auth, cookies, sessions, rate limits -> `SoundChangerBlazorServer/Security/`, `SoundChangerBlazorServer/Endpoints/`
 - `WorkspaceLimits`, `WorkspaceCleanup`, `WorkspaceFolders`, `GuestTransfer`, jobs, options -> `SoundChanger.Core/Tenancy/`, `SoundChanger.Core/Jobs/`, `SoundChanger.Core/Options/`
 - Audio DSP, probing, covers, peaks -> `SoundChanger.Core/Audio/`, `SoundChangerBlazorServer/Services/`
-- YouTube, `yt-dlp`, OAuth, SQLite -> `SoundChanger.Infrastructure/YouTube/`, `SoundChanger.Infrastructure/OAuth/`, `SoundChanger.Infrastructure/Persistence/`
+- Single-flight cache, YouTube, `yt-dlp`, OAuth, SQLite -> `SoundChanger.Infrastructure/{Caching,YouTube,OAuth,Persistence}/`
 - UI, VMs, JS -> `SoundChangerBlazorServer/Pages/`, `Shared/`, `ViewModels/`, `wwwroot/js/`
 - DI & pipeline -> `SoundChangerBlazorServer/DependencyInjection/`
 - Docker & CI -> `SoundChangerBlazorServer/Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `.github/scripts/`
