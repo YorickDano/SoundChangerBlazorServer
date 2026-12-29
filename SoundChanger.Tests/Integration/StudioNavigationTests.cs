@@ -53,6 +53,15 @@ public class StudioNavigationTests
                 Assert.NotNull(track);
                 var updated = Format.WorkspaceStorage(track.SizeBytes, workspace.QuotaBytes);
                 Assert.NotEqual(empty, updated);
+
+                // MainLayout re-renders via a fire-and-forget InvokeAsync on Workspace.Changed,
+                // which can still be queued behind the awaited download continuation under CI load.
+                var deadline = DateTime.UtcNow.AddSeconds(2);
+                while (!app.ToHtmlString().Contains(updated, StringComparison.Ordinal) && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(10, ct);
+                }
+
                 Assert.Contains(updated, app.ToHtmlString());
             }
             finally

@@ -9,7 +9,6 @@ namespace SoundChanger.Core.Audio;
 public static class CoverArtExtractor
 {
     internal const int MaxJpegBytes = 64 * 1024;
-    internal const string StandaloneImageFormats = "jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,gif";
 
     private static readonly TimeSpan QueueTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(5);
@@ -26,23 +25,35 @@ public static class CoverArtExtractor
     /// <summary>
     /// Re-encodes a local standalone image file (JPEG/PNG/WebP/BMP/GIF) into a sanitized
     /// 320×320 JPEG <see cref="CoverArt"/> using hardened FFmpeg demuxer/codec/pixel limits.
+    /// Forces the single-image pipe demuxer from magic bytes so JFIF JPEGs never trigger
+    /// FFmpeg's <c>image2</c> sequence demuxer.
     /// </summary>
     public static Task<CoverArt?> TryExtractFromImageAsync(
         string path,
         CancellationToken ct,
         ILogger? logger = null) =>
-        TryExtractCoreAsync(path, () => BuildImageStartInfo(path), ct, logger);
+        TryExtractCoreAsync(path, () =>
+        {
+            var format = TryDetectStandaloneImageFormatFromFile(path);
+            return format is null ? null : BuildImageStartInfo(path, format);
+        }, ct, logger);
 
     private static async Task<CoverArt?> TryExtractCoreAsync(
         string path,
-        Func<ProcessStartInfo> buildStartInfo,
+        Func<ProcessStartInfo?> buildStartInfo,
         CancellationToken ct,
         ILogger? logger)
     {
         try
         {
+            var startInfo = buildStartInfo();
+            if (startInfo is null)
+            {
+                return null;
+            }
+
             return await MediaProbe.RunGatedAsync(Gate, QueueTimeout,
-                token => RunAsync(buildStartInfo(), logger, token), ct).ConfigureAwait(false);
+                token => RunAsync(startInfo, logger, token), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -55,6 +66,47 @@ public static class CoverArtExtractor
         }
     }
 
+    private static ReadOnlySpan<byte> JpegSignature => [0xFF, 0xD8, 0xFF];
+    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    internal static string? DetectStandaloneImageFormat(ReadOnlySpan<byte> header)
+    {
+        if (header.StartsWith(JpegSignature))
+        {
+            return "jpeg_pipe";
+        }
+
+        if (header.StartsWith(PngSignature))
+        {
+            return "png_pipe";
+        }
+
+        if (header.Length >= 12 && header.StartsWith("RIFF"u8) && header.Slice(8, 4).SequenceEqual("WEBP"u8))
+        {
+            return "webp_pipe";
+        }
+
+        if (header.StartsWith("BM"u8))
+        {
+            return "bmp_pipe";
+        }
+
+        if (header.StartsWith("GIF87a"u8) || header.StartsWith("GIF89a"u8))
+        {
+            return "gif";
+        }
+
+        return null;
+    }
+
+    private static string? TryDetectStandaloneImageFormatFromFile(string path)
+    {
+        Span<byte> header = stackalloc byte[12];
+        using var stream = File.OpenRead(path);
+        var read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        return DetectStandaloneImageFormat(header[..read]);
+    }
+
     internal static ProcessStartInfo BuildStartInfo(string path, int index) =>
         BuildCoreStartInfo(
             path,
@@ -62,26 +114,35 @@ public static class CoverArtExtractor
             $"{MediaProbe.AllowedCodecWhitelist},{MediaProbe.CoverArtCodecs}",
             "0:" + index.ToString(CultureInfo.InvariantCulture));
 
-    internal static ProcessStartInfo BuildImageStartInfo(string path) =>
+    internal static ProcessStartInfo BuildImageStartInfo(string path, string inputFormat) =>
         BuildCoreStartInfo(
             path,
-            StandaloneImageFormats,
+            inputFormat,
             MediaProbe.CoverArtCodecs,
-            "0:v:0");
+            "0:v:0",
+            forcedInputFormat: inputFormat);
 
     private static ProcessStartInfo BuildCoreStartInfo(
         string path,
         string formatWhitelist,
         string codecWhitelist,
-        string streamMap)
+        string streamMap,
+        string? forcedInputFormat = null)
     {
-        var info = FfmpegProcessHelper.CreateInputStartInfo(path,
+        List<string> inputArgs =
         [
             "-max_alloc", "67108864",
             "-protocol_whitelist", "file", "-format_whitelist", formatWhitelist,
             "-codec_whitelist", codecWhitelist,
             "-max_pixels", MediaProbe.MaxCoverArtPixels, "-threads", "1"
-        ]);
+        ];
+        if (forcedInputFormat is not null)
+        {
+            inputArgs.Add("-f");
+            inputArgs.Add(forcedInputFormat);
+        }
+
+        var info = FfmpegProcessHelper.CreateInputStartInfo(path, inputArgs);
         string[] output =
         [
             "-map", streamMap, "-an", "-sn", "-dn", "-frames:v", "1",
