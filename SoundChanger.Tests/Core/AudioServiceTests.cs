@@ -820,6 +820,42 @@ public class AudioServiceTests
     }
 
     [Fact]
+    public async Task LoadYoutubeVideoAsync_AttachesFetchedThumbnailAsCoverArt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fakeCover = new CoverArt([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+        string? fetchedUrl = null;
+
+        var downloader = new FakeYoutubeDownloader
+        {
+            OnDownload = (videoId, outputDirectory, _) =>
+            {
+                var path = AudioTestFiles.WriteWave(outputDirectory, $"{videoId}.wav", seconds: 1.0);
+                var track = TestYoutubeData.Track(
+                    id: videoId,
+                    title: "Demo Track",
+                    channelTitle: "Demo Artist - Topic",
+                    thumbnailUrl: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg");
+                return Task.FromResult((track, path));
+            },
+            OnFetchThumbnail = (url, _) =>
+            {
+                fetchedUrl = url;
+                return Task.FromResult<CoverArt?>(fakeCover);
+            }
+        };
+
+        using var testWs = new TestWorkspace(downloader: downloader);
+        var loaded = await testWs.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
+
+        Assert.Equal("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", fetchedUrl);
+        Assert.Equal("Demo Track", loaded.Title);
+        Assert.Equal("Demo Artist", loaded.Author);
+        Assert.Same(fakeCover, loaded.Cover);
+        Assert.Equal("/media/covers/" + fakeCover.Id, loaded.ArtworkUrl);
+    }
+
+    [Fact]
     [RequiresFfmpeg]
     public async Task WriteNewFileAsync_Mp3HitsFsLimit_ThrowsAndLeavesNoFiles()
     {

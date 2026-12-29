@@ -14,4 +14,13 @@ public interface IYoutubeDownloader
         string outputDirectory,
         CancellationToken cancellationToken = default,
         IProgress<AudioJobProgress>? progress = null);
+
+    /// <summary>
+    /// Safely downloads and re-encodes an allowlisted YouTube thumbnail into a sanitized
+    /// local JPEG <see cref="CoverArt"/>, returning <see langword="null"/> on rejection or failure.
+    /// </summary>
+    Task<CoverArt?> TryFetchThumbnailAsync(
+        string? thumbnailUrl,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<CoverArt?>(null);
 }

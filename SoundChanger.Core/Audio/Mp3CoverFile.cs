@@ -32,7 +32,7 @@ internal sealed class Mp3CoverFile : IDisposable
             {
                 StorageFileHelper.TryDeleteFile(path);
             }
-            logger?.LogWarning("Skipped MP3 cover ({ExceptionType}).", ex.GetType().Name);
+            logger?.LogWarning("Skipped cover ({ExceptionType}).", ex.GetType().Name);
             return null;
         }
     }

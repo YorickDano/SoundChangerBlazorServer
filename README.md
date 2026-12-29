@@ -20,7 +20,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 - Independent tempo and pitch export with SoundTouch, musical semitone pitch mode (`±12 st`), and one-click built-in / custom presets
 - Volume, bass boost, quality (output sample rate), output format (MP3, WAV, FLAC, Opus, M4A), and lossy bitrate controls
 - Trim or remove-and-stitch cuts with fade-in, fade-out, and export splice crossfade in the built-in Cutter
-- Download finished edits in their exported format. The player offers MP3 downloads for original tracks. New MP3s embed the local JPEG thumbnail when available. Direct uploads keep the original and non-MP3 exports omit embedded images. Private thumbnails may remain cached in the browser for 24 hours.
+- Download finished edits in their exported format. The player offers MP3 downloads for original tracks. New MP3, M4A, FLAC, and Opus exports write `title`/`artist` tags and embed cover art (from uploaded files or safely fetched YouTube thumbnails) when available. Direct uploads keep the original and WAV exports omit tags and images. Private thumbnails may remain cached in the browser for 24 hours.
 
 ### YouTube integration
 - Search YouTube videos and playlists

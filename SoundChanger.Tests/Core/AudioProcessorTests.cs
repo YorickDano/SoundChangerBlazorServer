@@ -642,6 +642,178 @@ public class AudioProcessorTests
     }
 
     [Theory]
+    [InlineData(AudioOutputFormat.Mp3)]
+    [InlineData(AudioOutputFormat.M4a)]
+    [InlineData(AudioOutputFormat.Flac)]
+    [InlineData(AudioOutputFormat.Opus)]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_WritesMetadataAndCoverArtForAllNonWavFormats(AudioOutputFormat format)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 1.0, sampleRate: 44_100, channels: 2);
+        var output = dir.GetFilePath("tagged" + format.GetExtension());
+        var cover = new CoverArt(await CreateTestJpegBytesAsync(dir.RootPath, ct));
+        const string expectedTitle = "Song \"A\" = 1 ; # тест";
+        const string expectedArtist = @"Artist \ Name";
+
+        await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            new AudioEffectsSettings
+            {
+                OutputFormat = format,
+                Mp3BitrateKbps = 192
+            },
+            new AudioProcessingOptions(
+                Cover: cover,
+                Metadata: new AudioMetadata(expectedTitle, expectedArtist)),
+            ct);
+
+        var probeJson = await RunFfprobeJsonAsync(output, ct);
+        using var doc = System.Text.Json.JsonDocument.Parse(probeJson);
+
+        // Opus stores tags on the audio stream; MP3/M4A/FLAC store them on format (or both).
+        var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (doc.RootElement.TryGetProperty("format", out var fmt)
+            && fmt.TryGetProperty("tags", out var fmtTags))
+        {
+            foreach (var prop in fmtTags.EnumerateObject())
+            {
+                tags[prop.Name] = prop.Value.GetString() ?? string.Empty;
+            }
+        }
+
+        var hasAttachedPic = false;
+        foreach (var stream in doc.RootElement.GetProperty("streams").EnumerateArray())
+        {
+            if (stream.TryGetProperty("tags", out var streamTags))
+            {
+                foreach (var prop in streamTags.EnumerateObject())
+                {
+                    tags.TryAdd(prop.Name, prop.Value.GetString() ?? string.Empty);
+                }
+            }
+
+            if (stream.TryGetProperty("disposition", out var disp)
+                && disp.TryGetProperty("attached_pic", out var pic)
+                && pic.GetInt32() == 1)
+            {
+                hasAttachedPic = true;
+            }
+        }
+
+        Assert.Equal(expectedTitle, tags.GetValueOrDefault("title"));
+        Assert.Equal(expectedArtist, tags.GetValueOrDefault("artist"));
+        Assert.True(hasAttachedPic, $"Expected attached_pic stream in {format} export.");
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_OpusWithTrailingBackslashTags_PreservesTagsAndCoverArt()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 1.0, sampleRate: 44_100, channels: 2);
+        var output = dir.GetFilePath("trailing.opus");
+        var cover = new CoverArt(await CreateTestJpegBytesAsync(dir.RootPath, ct));
+
+        await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            new AudioEffectsSettings { OutputFormat = AudioOutputFormat.Opus, Mp3BitrateKbps = 192 },
+            new AudioProcessingOptions(
+                Cover: cover,
+                Metadata: new AudioMetadata(@"Song\", @"Artist\")),
+            ct);
+
+        var probeJson = await RunFfprobeJsonAsync(output, ct);
+        using var doc = System.Text.Json.JsonDocument.Parse(probeJson);
+        var streamTags = doc.RootElement.GetProperty("streams")[0].GetProperty("tags");
+        Assert.Equal("Song", streamTags.GetProperty("title").GetString());
+        Assert.Equal("Artist", streamTags.GetProperty("artist").GetString());
+        Assert.Contains(
+            doc.RootElement.GetProperty("streams").EnumerateArray(),
+            s => s.TryGetProperty("disposition", out var d)
+                && d.TryGetProperty("attached_pic", out var pic)
+                && pic.GetInt32() == 1);
+    }
+
+    [Fact]
+    public async Task ApplyEffectsAsync_WavSkipsMetadataAndCoverArtCleanly()
+    {
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 0.5, sampleRate: 44_100, channels: 2);
+        var output = dir.GetFilePath("plain.wav");
+
+        var info = await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            new AudioEffectsSettings { OutputFormat = AudioOutputFormat.Wav },
+            new AudioProcessingOptions(
+                Cover: new CoverArt([0xFF, 0xD8, 0xFF, 0xD9]),
+                Metadata: new AudioMetadata("Ignored Title", "Ignored Artist")),
+            ct);
+
+        Assert.True(File.Exists(output));
+        Assert.InRange(info.Duration.TotalSeconds, 0.45, 0.55);
+    }
+
+    private static async Task<byte[]> CreateTestJpegBytesAsync(string directory, CancellationToken ct)
+    {
+        var path = Path.Combine(directory, $"cover-{Guid.NewGuid():N}.jpg");
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = FFMpegCore.GlobalFFOptions.GetFFMpegBinaryPath(FFMpegCore.GlobalFFOptions.Current),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true
+        };
+        foreach (var arg in new[]
+        {
+            "-hide_banner", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=160x160:d=1",
+            "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", path
+        })
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+
+        using var process = System.Diagnostics.Process.Start(startInfo)!;
+        await process.WaitForExitAsync(ct);
+        Assert.Equal(0, process.ExitCode);
+        return await File.ReadAllBytesAsync(path, ct);
+    }
+
+    private static async Task<string> RunFfprobeJsonAsync(string filePath, CancellationToken ct)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = FFMpegCore.GlobalFFOptions.GetFFProbeBinaryPath(FFMpegCore.GlobalFFOptions.Current),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var arg in new[]
+        {
+            "-v", "error", "-show_format", "-show_streams", "-of", "json", filePath
+        })
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+
+        using var process = System.Diagnostics.Process.Start(startInfo)!;
+        var stdout = await process.StandardOutput.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+        Assert.Equal(0, process.ExitCode);
+        return stdout;
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     [RequiresFfmpeg]

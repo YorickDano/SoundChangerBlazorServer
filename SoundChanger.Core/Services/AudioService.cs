@@ -164,7 +164,6 @@ public sealed class AudioService
 
         AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, settings.OutputFormat);
 
-        var processingOptions = BuildProcessingOptions(original, outputDuration, progress);
         var target = source with
         {
             Id = 0,
@@ -178,6 +177,7 @@ public sealed class AudioService
             Tempo = settings.Tempo,
             Pitch = settings.Pitch
         };
+        var processingOptions = BuildProcessingOptions(original, target, outputDuration, progress);
 
         return await RenderVersionToWorkspaceAsync(
             original,
@@ -243,7 +243,6 @@ public sealed class AudioService
         AudioSizeEstimator.EnsureOutputSizeAllowed(estimatedBytes, settings.OutputFormat);
 
         var modeLabel = settings.Mode == AudioCutMode.RemoveSelection ? "Cut Out" : "Trimmed";
-        var cutOptions = BuildProcessingOptions(original, expectedDuration, progress);
         var target = source with
         {
             Id = 0,
@@ -256,6 +255,7 @@ public sealed class AudioService
             RetainedSourceInfo = null,
             ParentId = source.Id
         };
+        var cutOptions = BuildProcessingOptions(original, target, expectedDuration, progress);
 
         return await RenderVersionToWorkspaceAsync(
             original,
@@ -357,6 +357,7 @@ public sealed class AudioService
             MaxOutputBytes: _workspace.QuotaBytes,
             KnownSourceInfo: sourceInfo,
             Cover: source.Cover,
+            Metadata: new AudioMetadata(source.Title, source.Author),
             ExpectedOutputDuration: sourceInfo.Duration,
             Progress: progress,
             Logger: _logger);
@@ -510,6 +511,7 @@ public sealed class AudioService
                 MaxOutputBytes: _workspace.QuotaBytes,
                 KnownSourceInfo: sourceInfo,
                 Cover: cover,
+                Metadata: new AudioMetadata(title, null),
                 Logger: _logger);
 
             return await _workspace.WriteNewFileAsync(
@@ -718,6 +720,7 @@ public sealed class AudioService
 
     private AudioProcessingOptions BuildProcessingOptions(
         AudioFile source,
+        AudioFile target,
         TimeSpan? expectedOutputDuration = null,
         IProgress<AudioJobProgress>? progress = null)
     {
@@ -734,6 +737,7 @@ public sealed class AudioService
             MaxOutputBytes: _workspace.QuotaBytes,
             KnownSourceInfo: source.RetainedSourceInfo ?? source.MediaInfo,
             Cover: source.Cover,
+            Metadata: new AudioMetadata(target.Title, target.Author),
             ExpectedOutputDuration: expectedOutputDuration,
             Progress: progress,
             Logger: _logger);
@@ -798,13 +802,27 @@ public sealed class AudioService
                         baseName = "download";
                     }
 
+                    var thumbnailUrl = string.IsNullOrWhiteSpace(track.ThumbnailUrl) ? null : track.ThumbnailUrl;
+                    CoverArt? cover = null;
+                    if (thumbnailUrl is not null && RemainingCoverBytes > 0)
+                    {
+                        var fetched = await _youtubeDownloader
+                            .TryFetchThumbnailAsync(thumbnailUrl, ct)
+                            .ConfigureAwait(false);
+                        if (fetched is not null && fetched.Jpeg.Length <= RemainingCoverBytes)
+                        {
+                            cover = fetched;
+                        }
+                    }
+
                     var updatedTemplate = template with
                     {
                         FileNameWithoutExtension = baseName,
                         Extension = Path.GetExtension(path).ToLowerInvariant(),
                         Title = string.IsNullOrWhiteSpace(track.Title) ? baseName : track.Title,
                         Author = track.ChannelTitle?.Replace("- Topic", string.Empty).Trim(),
-                        ThumbnailUrl = string.IsNullOrWhiteSpace(track.ThumbnailUrl) ? null : track.ThumbnailUrl
+                        ThumbnailUrl = thumbnailUrl,
+                        Cover = cover
                     };
 
                     return new ProducedFile(path, Info: null, updatedTemplate);

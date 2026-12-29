@@ -124,4 +124,28 @@ public class AudioSizeEstimatorTests
         AudioSizeEstimator.EnsureOutputSizeAllowed(oversizedBytes, AudioOutputFormat.Opus);
         AudioSizeEstimator.EnsureOutputSizeAllowed(oversizedBytes, AudioOutputFormat.M4a);
     }
+
+    [Fact]
+    public void EstimateBytes_AccountsForCoverArtOnAllFormatsExceptWav()
+    {
+        var duration = TimeSpan.FromSeconds(5);
+        var cover = new CoverArt(new byte[30_000]);
+
+        var mp3Without = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Mp3);
+        var mp3With = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Mp3, cover: cover);
+        var m4aWithout = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.M4a);
+        var m4aWith = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.M4a, cover: cover);
+        var flacWithout = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Flac);
+        var flacWith = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Flac, cover: cover);
+        var opusWithout = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Opus);
+        var opusWith = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Opus, cover: cover);
+        var wavWithout = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Wav);
+        var wavWith = AudioSizeEstimator.EstimateBytes(duration, AudioOutputFormat.Wav, cover: cover);
+
+        Assert.Equal(30_000 + 4096, mp3With - mp3Without);
+        Assert.Equal(30_000 + 4096, m4aWith - m4aWithout);
+        Assert.Equal(30_000 + 4096, flacWith - flacWithout);
+        Assert.Equal(40_000 + 4096, opusWith - opusWithout); // 4/3 base64 expansion
+        Assert.Equal(0, wavWith - wavWithout);
+    }
 }

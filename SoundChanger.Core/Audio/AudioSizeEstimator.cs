@@ -32,11 +32,11 @@ public static class AudioSizeEstimator
     {
         var seconds = Math.Max(0, duration.TotalSeconds);
 
+        var pictureBytes = EstimateCoverBytes(format, cover);
+
         if (format.IsLossy())
         {
             var bitrate = AudioRanges.ResolveEffectiveBitrateKbps(format, mp3BitrateKbps, sampleRateHz, channels, quality);
-            // Reserve the thumbnail plus ID3/APIC framing and encoder padding for MP3.
-            var pictureBytes = format == AudioOutputFormat.Mp3 && cover is not null ? cover.Jpeg.Length + 4096 : 0;
             return (long)(seconds * bitrate * 1000 / 8) + pictureBytes;
         }
 
@@ -45,7 +45,21 @@ public static class AudioSizeEstimator
 
         var effectiveChannels = FfmpegProcessHelper.ClampInternalChannels(channels);
         var headerBytes = format == AudioOutputFormat.Flac ? FlacHeaderBytes : WavHeaderBytes;
-        return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + headerBytes;
+        return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + headerBytes + pictureBytes;
+    }
+
+    private static long EstimateCoverBytes(AudioOutputFormat format, CoverArt? cover)
+    {
+        if (cover is null || format == AudioOutputFormat.Wav)
+        {
+            return 0;
+        }
+
+        // Opus stores METADATA_BLOCK_PICTURE as base64 in VorbisComment (~4/3 expansion).
+        var payloadBytes = format == AudioOutputFormat.Opus
+            ? ((long)cover.Jpeg.Length * 4 + 2) / 3
+            : cover.Jpeg.Length;
+        return payloadBytes + 4096;
     }
 
     public static void EnsureOutputSizeAllowed(long estimatedBytes, AudioOutputFormat format)

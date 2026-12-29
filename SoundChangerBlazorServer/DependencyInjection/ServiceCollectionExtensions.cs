@@ -133,6 +133,14 @@ public static class ServiceCollectionExtensions
                 PooledConnectionLifetime = TimeSpan.FromMinutes(2)
             });
 
+        services.AddHttpClient(YoutubeThumbnailFetcher.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            });
+
         var externalTools = (configuration.GetSection(ExternalToolsOptions.SectionName).Get<ExternalToolsOptions>()
             ?? new ExternalToolsOptions())
             .Resolve(environment.ContentRootPath);
@@ -209,6 +217,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IYtDlpRunner>(sp => new YtDlpRunner(
             sp.GetRequiredService<ExternalToolsOptions>().ToolPath("yt-dlp"),
             sp.GetRequiredService<ILogger<YtDlpRunner>>()));
+        services.AddSingleton<YoutubeThumbnailFetcher>();
         services.AddSingleton<IYoutubeCatalog, YoutubeCatalog>();
         services.AddSingleton<IYoutubeDownloader, YoutubeDownloader>();
     }
