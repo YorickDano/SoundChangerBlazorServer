@@ -28,11 +28,6 @@ public sealed class ClientNetworkFilterMiddleware
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (_allowedNetworks.Count == 0)
-        {
-            return _next(context);
-        }
-
         var remoteIp = context.Connection.RemoteIpAddress;
         if (remoteIp is not null && (IsAllowed(remoteIp) || IsLoopbackHealthCheck(remoteIp, context.Request.Path)))
         {

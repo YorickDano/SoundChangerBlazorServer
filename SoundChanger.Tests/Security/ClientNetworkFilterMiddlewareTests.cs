@@ -53,15 +53,20 @@ public class ClientNetworkFilterMiddlewareTests
     }
 
     [Fact]
-    public async Task InvokeAsync_EmptyAllowlistBypassesFilter()
+    public async Task InvokeAsync_EmptyAllowlist_RejectsRemoteRequest_AllowsLoopbackHealth()
     {
         var called = false;
         var middleware = CreateMiddleware([], () => called = true);
-        var context = CreateContext(IPAddress.Parse("198.51.100.10"));
 
-        await middleware.InvokeAsync(context);
+        var remoteContext = CreateContext(IPAddress.Parse("198.51.100.10"), "/");
+        await middleware.InvokeAsync(remoteContext);
+        Assert.False(called);
+        Assert.Equal(StatusCodes.Status403Forbidden, remoteContext.Response.StatusCode);
 
+        var healthContext = CreateContext(IPAddress.Loopback, "/health");
+        await middleware.InvokeAsync(healthContext);
         Assert.True(called);
+        Assert.Equal(StatusCodes.Status200OK, healthContext.Response.StatusCode);
     }
 
     [Theory]

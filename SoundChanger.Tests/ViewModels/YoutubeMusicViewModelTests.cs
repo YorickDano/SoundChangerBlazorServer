@@ -414,4 +414,37 @@ public class YoutubeMusicViewModelTests
         Assert.StartsWith("Too many requests", vm.DownloadError, StringComparison.Ordinal);
         Assert.Equal(0, harness.Downloader.DownloadCalls);
     }
+
+    [Fact]
+    public async Task SearchAsync_StaleSearchFailure_DoesNotSetErrorOrClearBusy()
+    {
+        var firstGate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var harness = new YoutubeMusicTestHarness().AsGuest();
+        harness.Catalog.OnSearch = (query, _, _, _) =>
+            query == "first" ? firstGate.Task : secondGate.Task;
+        var vm = harness.ViewModel;
+
+        vm.SearchQuery = "first";
+        var firstTask = vm.SearchAsync();
+
+        vm.SearchQuery = "second";
+        var secondTask = vm.SearchAsync();
+
+        firstGate.SetException(new InvalidOperationException("stale search boom"));
+        await firstTask;
+
+        Assert.Null(vm.SearchError);
+        Assert.True(vm.IsSearching);
+
+        secondGate.SetResult(([TestYoutubeData.Track("second-1", "Second Result")], null));
+        await secondTask;
+
+        Assert.Null(vm.SearchError);
+        Assert.False(vm.IsSearching);
+        var result = Assert.Single(vm.SearchResults);
+        Assert.Equal("second-1", result.Id);
+    }
 }

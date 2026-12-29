@@ -568,6 +568,25 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
+    public async Task Login_WithoutGoogleScheme_RequireSignInOff_RedirectsToAuthError()
+    {
+        await using var factory = new SoundChangerWebAppFactory(options =>
+        {
+            options.UseTestHeaderAuth = false;
+            options.Configuration["Access:RequireSignIn"] = "false";
+            options.Configuration["Google:ClientId"] = string.Empty;
+            options.Configuration["Google:ClientSecret"] = string.Empty;
+        });
+
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateNoRedirectClient(handleCookies: false);
+
+        var loginResp = await client.GetAsync("/auth/google/login", ct);
+        Assert.Equal(HttpStatusCode.Redirect, loginResp.StatusCode);
+        Assert.Equal("/auth/error?reason=unconfigured", loginResp.Headers.Location?.ToString());
+    }
+
+    [Fact]
     public async Task AllowedNetworks_BlocksUnmatchedClientsAndAllowsForwardedProxyClientInAllowlist()
     {
         await using var factory = new SoundChangerWebAppFactory(options =>

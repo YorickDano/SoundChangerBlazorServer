@@ -1,11 +1,10 @@
 ﻿@page "/cutter"
-@implements IAsyncDisposable
+@inherits ViewModelPage<CutterViewModel>
 @using System.Globalization
-@using Microsoft.Extensions.DependencyInjection
 @using SoundChanger.Core.Utils
 
-@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
+@inject ILogger<Cutter> Logger
 
 <PageTitle>Cutter · SoundChanger</PageTitle>
 
@@ -251,7 +250,7 @@
                                        class="range range-static cutter-range-fade-in"
                                        type="range"
                                        min="0"
-                                       max="@Format.Number(CutterViewModel.MaxFadeSeconds)"
+                                       max="@Format.Number(AudioRanges.MaxFadeSeconds)"
                                        step="0.1"
                                        value="@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
                                        data-cutter-option="fadeIn"
@@ -268,7 +267,7 @@
                                        class="range range-static cutter-range-fade-out"
                                        type="range"
                                        min="0"
-                                       max="@Format.Number(CutterViewModel.MaxFadeSeconds)"
+                                       max="@Format.Number(AudioRanges.MaxFadeSeconds)"
                                        step="0.1"
                                        value="@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)"
                                        data-cutter-option="fadeOut"
@@ -287,7 +286,7 @@
                                            class="range range-static"
                                            type="range"
                                            min="0"
-                                           max="@Format.Number(CutterViewModel.MaxCrossfadeSeconds)"
+                                           max="@Format.Number(AudioRanges.MaxCrossfadeSeconds)"
                                            step="0.05"
                                            value="@ViewModel.CrossfadeSeconds.ToString("0.00", CultureInfo.InvariantCulture)"
                                            data-cutter-option="crossfade"
@@ -440,24 +439,8 @@
 </div>
 
 @code {
-    private CutterViewModel? _viewModel;
-    private CutterViewModel ViewModel
-    {
-        get
-        {
-            if (_viewModel is null)
-            {
-                _viewModel = ActivatorUtilities.CreateInstance<CutterViewModel>(Services);
-                _viewModel.StateChanged += HandleViewModelStateChanged;
-            }
-
-            return _viewModel;
-        }
-    }
-
     private DotNetObjectReference<Cutter>? _dotNetReference;
     private IJSObjectReference? _cutterModule;
-    private bool _disposed;
     private bool _importFailed;
     private bool _jsInitialized;
     private bool _jsInitializing;
@@ -515,7 +498,7 @@
                 var imported = await JSRuntime.TryImportModuleAsync($"./{Assets["js/cutter.interop.js"]}");
                 if (imported is null)
                 {
-                    if (!_disposed)
+                    if (!IsDisposed)
                     {
                         _importFailed = true;
                         ViewModel.ReportInteropError();
@@ -525,7 +508,7 @@
                     return;
                 }
 
-                if (_disposed)
+                if (IsDisposed)
                 {
                     await imported.TryDisposeAsync();
                     return;
@@ -534,7 +517,7 @@
                 _cutterModule = imported;
             }
 
-            if (_disposed || !ViewModel.IsReady)
+            if (IsDisposed || !ViewModel.IsReady)
             {
                 return;
             }
@@ -543,7 +526,7 @@
             var initialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
             if (!initialized)
             {
-                if (!_disposed)
+                if (!IsDisposed)
                 {
                     _importFailed = true;
                     ViewModel.ReportInteropError();
@@ -553,7 +536,7 @@
                 return;
             }
 
-            if (_disposed || !ViewModel.IsReady)
+            if (IsDisposed || !ViewModel.IsReady)
             {
                 await _cutterModule.TryInvokeVoidAsync("dispose");
                 return;
@@ -561,9 +544,12 @@
 
             _jsInitialized = true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (!_disposed)
+            Logger.LogWarning(
+                "Cutter JS module initialization failed: {Reason}",
+                LogRedaction.DescribeException(ex));
+            if (!IsDisposed)
             {
                 ViewModel.ReportInteropError();
                 StateHasChanged();
@@ -582,7 +568,7 @@
     [JSInvokable]
     public void OnWaveformFailed(string? audioUrl)
     {
-        if (_disposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -641,7 +627,7 @@
 
     private static void ApplyFade(ChangeEventArgs e, Action<double> apply)
     {
-        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+        if (Format.TryParseDouble(e.Value) is { } val)
         {
             apply(val);
         }
@@ -681,40 +667,8 @@
     private async Task DownloadCutAsync(AudioFile cut) =>
         await JSRuntime.TryTriggerDownloadAsync(cut);
 
-    private void HandleViewModelStateChanged()
+    protected override async ValueTask DisposeAsyncCore()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        try
-        {
-            _ = InvokeAsync(() =>
-            {
-                if (_disposed)
-                {
-                    return;
-                }
-
-                ViewModel.SyncFromLibrary();
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        _disposed = true;
-        if (_viewModel is not null)
-        {
-            _viewModel.StateChanged -= HandleViewModelStateChanged;
-            _viewModel.Dispose();
-        }
-
         if (_jsInitialized || _jsInitializing)
         {
             _jsInitialized = false;

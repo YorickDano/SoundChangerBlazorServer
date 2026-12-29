@@ -46,7 +46,7 @@ public sealed class ReverseProxyOptions : IValidatableObject
         var options = new ForwardedHeadersOptions
         {
             ForwardedHeaders = headers,
-            ForwardLimit = Math.Max(1, ForwardLimit)
+            ForwardLimit = ForwardLimit
         };
 
         options.KnownProxies.Clear();
@@ -102,7 +102,7 @@ public sealed class ReverseProxyOptions : IValidatableObject
         networks = [];
         error = null;
 
-        foreach (var entry in KnownProxies ?? [])
+        foreach (var entry in KnownProxies)
         {
             if (string.IsNullOrWhiteSpace(entry))
             {
@@ -118,7 +118,7 @@ public sealed class ReverseProxyOptions : IValidatableObject
             proxies.Add(ip);
         }
 
-        foreach (var entry in KnownNetworks ?? [])
+        foreach (var entry in KnownNetworks)
         {
             if (string.IsNullOrWhiteSpace(entry))
             {

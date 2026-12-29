@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.Extensions.Options;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChangerBlazorServer.Security;
@@ -22,19 +21,12 @@ public static class AuthEndpoints
             IAuthenticationSchemeProvider schemeProvider,
             IDataProtectionProvider dataProtectionProvider,
             IUserWorkspaceManager workspaceManager,
-            IHostEnvironment environment,
-            IOptions<AccessOptions> accessOptions) =>
+            IHostEnvironment environment) =>
         {
             var safeReturnUrl = NormalizeLocalReturnUrl(returnUrl);
-            var scheme = await schemeProvider.GetSchemeAsync(GoogleDefaults.AuthenticationScheme)
-                ?? await schemeProvider.GetDefaultChallengeSchemeAsync();
-
-            if (scheme is null
-                || string.Equals(scheme.Name, CookieAuthenticationDefaults.AuthenticationScheme, StringComparison.Ordinal))
+            if (await schemeProvider.GetSchemeAsync(GoogleDefaults.AuthenticationScheme) is null)
             {
-                return Results.Redirect(accessOptions.Value.RequireSignIn
-                    ? "/auth/error?reason=unconfigured"
-                    : "/?auth=unconfigured");
+                return Results.Redirect("/auth/error?reason=unconfigured");
             }
 
             var properties = new AuthenticationProperties
@@ -52,7 +44,7 @@ public static class AuthEndpoints
                 properties.Items[GoogleAuthEvents.GuestWorkspaceItemKey] = guestWorkspaceKey;
             }
 
-            return Results.Challenge(properties, [scheme.Name]);
+            return Results.Challenge(properties, [GoogleDefaults.AuthenticationScheme]);
         }).AllowAnonymous();
 
         endpoints.MapPost("/auth/logout", async (

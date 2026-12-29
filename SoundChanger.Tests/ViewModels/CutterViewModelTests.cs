@@ -1,3 +1,4 @@
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Harnesses;
@@ -13,7 +14,7 @@ public class CutterViewModelTests
         using var harness = new CutterTestHarness();
         var vm = harness.ViewModel;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync();
 
         Assert.False(vm.IsReady);
         Assert.NotNull(vm.LoadError);
@@ -27,7 +28,7 @@ public class CutterViewModelTests
         harness.Workspace.AddWaveTrack("Pizza Cutter.wav", seconds: 1.5, populateDuration: true);
         var vm = harness.ViewModel;
 
-        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        await vm.InitializeAsync();
 
         Assert.True(vm.IsReady);
         Assert.NotNull(vm.CurrentFile);
@@ -40,12 +41,11 @@ public class CutterViewModelTests
         using var harness = new CutterTestHarness();
         harness.Workspace.AddWaveTrack("song.wav", seconds: 2.0);
         var vm = harness.ViewModel;
-        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         Assert.True(vm.IsReady);
 
-        await vm.CutAsync(startSeconds: 5, endSeconds: 2, ct);
+        await vm.CutAsync(startSeconds: 5, endSeconds: 2);
 
         Assert.True(vm.IsReady);
         Assert.Null(vm.LoadError);
@@ -63,12 +63,12 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetOutputFormat(AudioOutputFormat.Wav);
         vm.SetFadeIn(0.1);
         vm.SetFadeOut(0.1);
 
-        await vm.CutAsync(0.5, 2.0, ct);
+        await vm.CutAsync(0.5, 2.0);
         await WaitForLastJobAsync(vm, ct);
 
         Assert.Null(vm.ActionError);
@@ -87,12 +87,12 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetMode(AudioCutMode.RemoveSelection);
         vm.SetCrossfade(0.2);
         vm.SetOutputFormat(AudioOutputFormat.Wav);
 
-        await vm.CutAsync(1.0, 2.0, ct);
+        await vm.CutAsync(1.0, 2.0);
         await WaitForLastJobAsync(vm, ct);
 
         Assert.Null(vm.ActionError);
@@ -107,12 +107,11 @@ public class CutterViewModelTests
         using var harness = new CutterTestHarness();
         harness.Workspace.AddWaveTrack("track.wav", seconds: 2.0);
         var vm = harness.ViewModel;
-        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetMode(AudioCutMode.RemoveSelection);
 
-        await vm.CutAsync(0.0, 2.0, ct);
+        await vm.CutAsync(0.0, 2.0);
 
         Assert.NotNull(vm.ActionError);
         Assert.Empty(vm.SavedCuts);
@@ -142,13 +141,13 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetOutputFormat(AudioOutputFormat.Wav);
-        await vm.CutAsync(0.5, 2.0, ct);
+        await vm.CutAsync(0.5, 2.0);
         await WaitForLastJobAsync(vm, ct);
 
         var cutFile = vm.SavedCuts[0];
-        var loaded = await vm.LoadCutAsSourceAsync(cutFile.Id, ct);
+        var loaded = await vm.LoadCutAsSourceAsync(cutFile.Id);
 
         Assert.True(loaded);
         Assert.Equal(cutFile.FullPath, vm.CurrentFile!.FullPath);
@@ -159,7 +158,7 @@ public class CutterViewModelTests
         Assert.True(File.Exists(cutFile.FullPath));
 
         // Switching back to original allows deleting the cut cleanly from the single library.
-        var switched = await vm.SelectTrackAsync(original.Id, ct);
+        var switched = await vm.SelectTrackAsync(original.Id);
         Assert.True(switched);
         vm.DeleteCut(cutFile.Id);
         Assert.Null(vm.ActionError);
@@ -181,9 +180,9 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetOutputFormat(AudioOutputFormat.Wav);
-        await vm.CutAsync(0.2, 1.2, ct);
+        await vm.CutAsync(0.2, 1.2);
         await WaitForLastJobAsync(vm, ct);
 
         var cutId = vm.SavedCuts[0].Id;
@@ -203,15 +202,14 @@ public class CutterViewModelTests
         var second = harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
         var studioVm = harness.ViewModel;
         using var cutterVm = harness.GetRequiredService<SoundChangerBlazorServer.ViewModels.CutterViewModel>();
-        var ct = TestContext.Current.CancellationToken;
 
         await studioVm.InitializeAsync(null);
-        await cutterVm.InitializeAsync(ct);
+        await cutterVm.InitializeAsync();
 
         Assert.Equal(second.Id, studioVm.CurrentTrack!.Id);
         Assert.Equal(second.Id, cutterVm.CurrentFile!.Id);
 
-        Assert.True(await cutterVm.SelectTrackAsync(first.Id, ct));
+        Assert.True(await cutterVm.SelectTrackAsync(first.Id));
         Assert.Equal(first.Id, cutterVm.CurrentFile!.Id);
         Assert.Equal(second.Id, studioVm.CurrentTrack!.Id);
     }
@@ -225,15 +223,15 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetOutputFormat(AudioOutputFormat.Wav);
-        await vm.CutAsync(0.2, 1.0, ct);
+        await vm.CutAsync(0.2, 1.0);
         await WaitForLastJobAsync(vm, ct);
         var cut = vm.SavedCuts[0];
 
         // Delete track from another tab before selecting it in Cutter.
         harness.Workspace.AudioService.DeleteTrack(first.Id);
-        var selected = await vm.SelectTrackAsync(first.Id, ct);
+        var selected = await vm.SelectTrackAsync(first.Id);
         Assert.False(selected);
         Assert.NotNull(vm.ActionError);
 
@@ -252,9 +250,8 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var stateNotifications = 0;
         vm.StateChanged += () => Interlocked.Increment(ref stateNotifications);
-        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         Assert.True(vm.IsReady);
 
         // External deletion raises StateChanged without mutating ViewModel off-thread;
@@ -277,9 +274,8 @@ public class CutterViewModelTests
         var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 2.0);
         harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
         var vm = harness.ViewModel;
-        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         Assert.False(vm.IsWaveformUnavailable);
 
         // Null or empty audioUrl is rejected by the stale-track guard.
@@ -292,7 +288,7 @@ public class CutterViewModelTests
         Assert.True(vm.IsWaveformUnavailable);
         Assert.NotNull(vm.ActionError);
 
-        Assert.True(await vm.SelectTrackAsync(first.Id, ct));
+        Assert.True(await vm.SelectTrackAsync(first.Id));
         Assert.False(vm.IsWaveformUnavailable);
         Assert.Null(vm.ActionError);
 
@@ -305,7 +301,7 @@ public class CutterViewModelTests
         Assert.True(vm.ReportWaveformUnavailable(first.AudioUrl));
         Assert.True(vm.IsWaveformUnavailable);
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         Assert.False(vm.IsWaveformUnavailable);
         Assert.Null(vm.ActionError);
     }
@@ -316,9 +312,8 @@ public class CutterViewModelTests
         using var harness = new CutterTestHarness();
         harness.Workspace.AddWaveTrack("ten-seconds.wav", seconds: 10.0, populateDuration: true);
         var vm = harness.ViewModel;
-        var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
 
         vm.SyncRangeFromTimeline(-1, 20);
         Assert.Equal(0, vm.StartSeconds);
@@ -340,7 +335,7 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
 
         vm.SetFadeIn(99);
-        Assert.Equal(SoundChangerBlazorServer.ViewModels.CutterViewModel.MaxFadeSeconds, vm.FadeInSeconds);
+        Assert.Equal(AudioRanges.MaxFadeSeconds, vm.FadeInSeconds);
 
         vm.SetFadeOut(-5);
         Assert.Equal(0, vm.FadeOutSeconds);
@@ -349,7 +344,7 @@ public class CutterViewModelTests
         Assert.Equal(0.12, vm.CrossfadeSeconds);
 
         vm.SetFadeIn(double.NaN);
-        Assert.Equal(SoundChangerBlazorServer.ViewModels.CutterViewModel.MaxFadeSeconds, vm.FadeInSeconds);
+        Assert.Equal(AudioRanges.MaxFadeSeconds, vm.FadeInSeconds);
     }
 
     [Fact]
@@ -360,10 +355,10 @@ public class CutterViewModelTests
         var vm = harness.ViewModel;
         var ct = TestContext.Current.CancellationToken;
 
-        await vm.InitializeAsync(ct);
+        await vm.InitializeAsync();
         vm.SetOutputFormat(AudioOutputFormat.Wav);
 
-        await vm.CutAsync(0.2, 1.2, ct);
+        await vm.CutAsync(0.2, 1.2);
         Assert.NotNull(vm.LastSubmittedJob);
         var handle = vm.LastSubmittedJob!;
 
@@ -373,6 +368,32 @@ public class CutterViewModelTests
         var completed = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(SoundChanger.Core.Jobs.AudioJobStatus.Completed, completed.Status);
         Assert.Single(harness.Workspace.AudioService.GetTracks(AudioFileKind.Cut));
+    }
+
+    [Fact]
+    public async Task Dispose_DuringInitialize_LeavesNoError()
+    {
+        using var harness = new CutterTestHarness();
+        harness.Workspace.AddWaveTrack("source.wav", seconds: 1.0, populateDuration: false);
+        var vm = harness.ViewModel;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.EnsureDurationFunc = async (_, ct) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return null;
+        };
+
+        var initTask = vm.InitializeAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        Assert.False(initTask.IsCompleted);
+
+        vm.Dispose();
+        await initTask;
+
+        Assert.Null(vm.LoadError);
+        Assert.Null(vm.ActionError);
+        Assert.Null(vm.CurrentFile);
     }
 
     private static async Task WaitForLastJobAsync(

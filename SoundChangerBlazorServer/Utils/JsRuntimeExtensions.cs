@@ -22,24 +22,14 @@ public static class JsRuntimeExtensions
         _logger = loggerFactory.CreateLogger(typeof(JsRuntimeExtensions).FullName!);
     }
 
-    public static async ValueTask<IJSObjectReference?> TryImportModuleAsync(
+#pragma warning disable BL0016 // Invocations are executed inside TryCoreAsync's try/catch guard.
+    public static ValueTask<IJSObjectReference?> TryImportModuleAsync(
         this IJSRuntime jsRuntime,
-        string modulePath)
-    {
-        try
-        {
-            return await jsRuntime.InvokeAsync<IJSObjectReference>("import", modulePath);
-        }
-        catch (Exception ex) when (IsCircuitTeardownException(ex))
-        {
-            return null;
-        }
-        catch (JSException ex)
-        {
-            LogJsException(ex, $"import '{modulePath}'");
-            return null;
-        }
-    }
+        string modulePath) =>
+        TryCoreAsync(
+            () => jsRuntime.InvokeAsync<IJSObjectReference?>("import", modulePath),
+            fallback: null,
+            $"import '{modulePath}'");
 
     public static ValueTask<bool> TryTriggerDownloadAsync(
         this IJSRuntime jsRuntime,
@@ -55,140 +45,75 @@ public static class JsRuntimeExtensions
             file.AudioUrl);
     }
 
-    public static async ValueTask<bool> TryInvokeVoidAsync(
+    public static ValueTask<bool> TryInvokeVoidAsync(
         this IJSRuntime jsRuntime,
         string identifier,
         CancellationToken cancellationToken,
-        params object?[] args)
-    {
-        try
-        {
-            await jsRuntime.InvokeVoidAsync(identifier, cancellationToken, args);
-            return true;
-        }
-        catch (Exception ex) when (IsCircuitTeardownException(ex))
-        {
-            return false;
-        }
-        catch (JSException ex)
-        {
-            LogJsException(ex, identifier);
-            return false;
-        }
-    }
+        params object?[] args) =>
+        TryCoreAsync(
+            () => jsRuntime.InvokeVoidAsync(identifier, cancellationToken, args),
+            identifier);
 
-    public static async ValueTask<bool> TryInvokeVoidAsync(
-        this IJSRuntime jsRuntime,
-        string identifier,
-        params object?[] args)
-    {
-        try
-        {
-            await jsRuntime.InvokeVoidAsync(identifier, args);
-            return true;
-        }
-        catch (Exception ex) when (IsCircuitTeardownException(ex))
-        {
-            return false;
-        }
-        catch (JSException ex)
-        {
-            LogJsException(ex, identifier);
-            return false;
-        }
-    }
-
-    public static async ValueTask<bool> TryInvokeVoidAsync(
+    public static ValueTask<bool> TryInvokeVoidAsync(
         this IJSObjectReference? module,
         string identifier,
-        params object?[] args)
-    {
-        if (module is null)
-        {
-            return false;
-        }
+        params object?[] args) =>
+        module is null
+            ? ValueTask.FromResult(false)
+            : TryCoreAsync(() => module.InvokeVoidAsync(identifier, args), identifier);
 
-        try
-        {
-            await module.InvokeVoidAsync(identifier, args);
-            return true;
-        }
-        catch (Exception ex) when (IsCircuitTeardownException(ex))
-        {
-            return false;
-        }
-        catch (JSException ex)
-        {
-            LogJsException(ex, identifier);
-            return false;
-        }
-    }
-
-    public static async ValueTask<T> TryInvokeAsync<T>(
+    public static ValueTask<T> TryInvokeAsync<T>(
         this IJSRuntime jsRuntime,
         string identifier,
         CancellationToken cancellationToken,
         T fallback,
-        params object?[] args)
-    {
-        try
-        {
-            return await jsRuntime.InvokeAsync<T>(identifier, cancellationToken, args);
-        }
-        catch (Exception ex) when (IsCircuitTeardownException(ex))
-        {
-            return fallback;
-        }
-        catch (JSException ex)
-        {
-            LogJsException(ex, identifier);
-            return fallback;
-        }
-    }
-
-    public static async ValueTask<T> TryInvokeAsync<T>(
-        this IJSObjectReference? module,
-        string identifier,
-        T fallback,
-        params object?[] args)
-    {
-        if (module is null)
-        {
-            return fallback;
-        }
-
-        try
-        {
-            return await module.InvokeAsync<T>(identifier, args);
-        }
-        catch (Exception ex) when (IsCircuitTeardownException(ex))
-        {
-            return fallback;
-        }
-        catch (JSException ex)
-        {
-            LogJsException(ex, identifier);
-            return fallback;
-        }
-    }
+        params object?[] args) =>
+        TryCoreAsync(
+            () => jsRuntime.InvokeAsync<T>(identifier, cancellationToken, args),
+            fallback,
+            identifier);
+#pragma warning restore BL0016
 
     public static async ValueTask TryDisposeAsync(this IJSObjectReference? module)
     {
-        if (module is null)
+        if (module is not null)
         {
-            return;
+            _ = await TryCoreAsync(() => module.DisposeAsync(), "module.dispose");
         }
+    }
 
+    private static async ValueTask<bool> TryCoreAsync(Func<ValueTask> call, string identifier)
+    {
         try
         {
-            await module.DisposeAsync();
+            await call();
+            return true;
         }
         catch (Exception ex) when (IsCircuitTeardownException(ex))
         {
+            return false;
         }
         catch (JSException ex)
         {
-            LogJsException(ex, "module.dispose");
+            LogJsException(ex, identifier);
+            return false;
+        }
+    }
+
+    private static async ValueTask<T> TryCoreAsync<T>(Func<ValueTask<T>> call, T fallback, string identifier)
+    {
+        try
+        {
+            return await call();
+        }
+        catch (Exception ex) when (IsCircuitTeardownException(ex))
+        {
+            return fallback;
+        }
+        catch (JSException ex)
+        {
+            LogJsException(ex, identifier);
+            return fallback;
         }
     }
 

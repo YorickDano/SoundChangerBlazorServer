@@ -19,7 +19,7 @@
     {
         if (firstRender)
         {
-            await JS.TryInvokeVoidAsync("soundChanger.pauseRejectedCircuit");
+            await JS.TryInvokeVoidAsync("soundChanger.pauseRejectedCircuit", CancellationToken.None);
         }
     }
 }
