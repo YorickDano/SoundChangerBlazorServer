@@ -302,25 +302,20 @@
                 <!-- Export Bar -->
                 <div class="cutter-actions">
                     <div class="cutter-export-options">
-                        <div class="cutter-segmented" role="group" aria-label="Output format">
-                            <button type="button"
-                                    class="cutter-seg-btn @(ViewModel.OutputFormat == AudioOutputFormat.Mp3 ? "is-active-keep" : string.Empty)"
-                                    aria-pressed="@(ViewModel.OutputFormat == AudioOutputFormat.Mp3)"
-                                    @onclick="() => ViewModel.SetOutputFormat(AudioOutputFormat.Mp3)">
-                                MP3
-                            </button>
-                            <button type="button"
-                                    class="cutter-seg-btn @(ViewModel.OutputFormat == AudioOutputFormat.Wav ? "is-active-keep" : string.Empty)"
-                                    aria-pressed="@(ViewModel.OutputFormat == AudioOutputFormat.Wav)"
-                                    @onclick="() => ViewModel.SetOutputFormat(AudioOutputFormat.Wav)">
-                                WAV
-                            </button>
-                        </div>
+                        <select class="select cutter-select"
+                                aria-label="Output format"
+                                value="@ViewModel.OutputFormat"
+                                @onchange="OnOutputFormatChanged">
+                            @foreach (var format in AudioOutputFormatExtensions.AllFormats)
+                            {
+                                <option @key="format" value="@format">@format.GetOptionLabel()</option>
+                            }
+                        </select>
 
-                        @if (ViewModel.OutputFormat == AudioOutputFormat.Mp3)
+                        @if (ViewModel.ShowBitrate)
                         {
-                            <select class="select cutter-bitrate-select"
-                                    aria-label="MP3 bitrate"
+                            <select class="select cutter-select"
+                                    aria-label="Bitrate"
                                     value="@ViewModel.Mp3BitrateKbps"
                                     @onchange="OnBitrateChanged">
                                 @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
@@ -649,6 +644,14 @@
         if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
         {
             apply(val);
+        }
+    }
+
+    private void OnOutputFormatChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<AudioOutputFormat>(e.Value?.ToString(), out var format))
+        {
+            ViewModel.SetOutputFormat(format);
         }
     }
 

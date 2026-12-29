@@ -1,7 +1,9 @@
+using SoundChanger.Core.Models;
+
 namespace SoundChanger.Core.Audio;
 
 /// <summary>
-/// Single source of truth for audio effect, cutter, and MP3 encoding ranges and defaults.
+/// Single source of truth for audio effect, cutter, and export encoding ranges and defaults.
 /// </summary>
 public static class AudioRanges
 {
@@ -68,6 +70,7 @@ public static class AudioRanges
     public const int MinMp3BitrateKbps = 128;
     public const int MaxMp3BitrateKbps = 320;
     public const int DefaultMp3BitrateKbps = 192;
+    public const int MaxOpusMonoBitrateKbps = 256;
 
     public const double MinLivePreviewFactor = 0.25;
 
@@ -157,4 +160,49 @@ public static class AudioRanges
         var mp3SampleRate = FfmpegProcessHelper.ResolveMp3SampleRate(resampledRate) ?? resampledRate;
         return EffectiveMp3BitrateKbps(requestedBitrateKbps, mp3SampleRate);
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when size estimation or encoder bitrate capping needs the
+    /// source channel count (lossless PCM/FLAC sizing and libopus mono 256 kbps cap).
+    /// </summary>
+    public static bool RequiresChannelCount(AudioOutputFormat format) =>
+        !format.IsLossy() || format == AudioOutputFormat.Opus;
+
+    /// <summary>
+    /// Returns the actual bitrate an encoder accepts for <paramref name="format"/> at the given
+    /// output sample rate and channel count (0 for lossless formats; libopus mono caps at 256 kbps).
+    /// </summary>
+    public static int EffectiveBitrateKbps(
+        AudioOutputFormat format,
+        int requestedBitrateKbps,
+        int outputSampleRateHz,
+        int channels) => format switch
+    {
+        AudioOutputFormat.Mp3 => EffectiveMp3BitrateKbps(requestedBitrateKbps, outputSampleRateHz),
+        AudioOutputFormat.Opus => channels == 1
+            ? Math.Min(ClampMp3Bitrate(requestedBitrateKbps), MaxOpusMonoBitrateKbps)
+            : ClampMp3Bitrate(requestedBitrateKbps),
+        AudioOutputFormat.M4a => ClampMp3Bitrate(requestedBitrateKbps),
+        _ => 0
+    };
+
+    /// <summary>
+    /// Resolves the effective export bitrate for <paramref name="format"/> from source metadata.
+    /// </summary>
+    public static int ResolveEffectiveBitrateKbps(
+        AudioOutputFormat format,
+        int requestedBitrateKbps,
+        int? sourceSampleRateHz,
+        int? channels = null,
+        double quality = DefaultQuality) => format switch
+    {
+        AudioOutputFormat.Mp3 => ResolveEffectiveMp3BitrateKbps(requestedBitrateKbps, sourceSampleRateHz, quality),
+        AudioOutputFormat.Opus => EffectiveBitrateKbps(
+            AudioOutputFormat.Opus,
+            requestedBitrateKbps,
+            outputSampleRateHz: 0,
+            FfmpegProcessHelper.ClampInternalChannels(channels)),
+        AudioOutputFormat.M4a => ClampMp3Bitrate(requestedBitrateKbps),
+        _ => 0
+    };
 }

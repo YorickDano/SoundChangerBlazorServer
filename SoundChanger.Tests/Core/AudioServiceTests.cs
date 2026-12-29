@@ -736,6 +736,89 @@ public class AudioServiceTests
         Assert.Equal(22_050, rendered.SampleRateHz);
     }
 
+    [Theory]
+    [InlineData(AudioOutputFormat.Flac, ".flac", "_flac")]
+    [InlineData(AudioOutputFormat.Opus, ".opus", "_opus-256k")]
+    [InlineData(AudioOutputFormat.M4a, ".m4a", "_m4a-320k")]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_ExportsFlacOpusAndM4aToWorkspace(
+        AudioOutputFormat format,
+        string expectedExtension,
+        string expectedTag)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        // Mono source verifies Opus clamps 320k -> 256k in both filename and encoder.
+        var path = AudioTestFiles.WritePcmWave(testWs.RootPath, "song.wav", seconds: 1.0, sampleRate: 44_100, channels: 1);
+        var source = testWs.AudioService.AddTrack(AudioFile.FromFilePath(path, testWs.RootPath) with
+        {
+            Title = "Song",
+            Duration = TimeSpan.FromSeconds(1.0),
+            SampleRateHz = 44_100,
+            Channels = 1
+        });
+
+        var rendered = await testWs.AudioService.ApplyEffectsAsync(
+            source.Id,
+            new AudioEffectsSettings
+            {
+                OutputFormat = format,
+                Mp3BitrateKbps = 320
+            },
+            ct);
+
+        Assert.Equal(expectedExtension, rendered.Extension);
+        Assert.Contains(expectedTag, rendered.FileNameWithoutExtension, StringComparison.Ordinal);
+        Assert.True(File.Exists(rendered.FullPath));
+        Assert.True(rendered.SizeBytes > 0);
+    }
+
+    [Fact]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_ChainedEditAfterReducedQualityOpus_UsesReplayPipelineRate()
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        var ct = TestContext.Current.CancellationToken;
+        using var testWs = new TestWorkspace();
+        var path = AudioTestFiles.WritePcmWave(testWs.RootPath, "song.wav", seconds: 1.0, sampleRate: 44_100, channels: 2);
+        var source = testWs.AudioService.AddTrack(AudioFile.FromFilePath(path, testWs.RootPath) with
+        {
+            Title = "Song",
+            Duration = TimeSpan.FromSeconds(1.0),
+            SampleRateHz = 44_100,
+            Channels = 2
+        });
+
+        // Edit 1: 44.1 kHz -> Quality 0.7 -> 32 kHz pipeline, Opus container reports 48 kHz.
+        var opusVersion = await testWs.AudioService.ApplyEffectsAsync(
+            source.Id,
+            new AudioEffectsSettings
+            {
+                Quality = 0.7,
+                OutputFormat = AudioOutputFormat.Opus,
+                Mp3BitrateKbps = 256
+            },
+            ct);
+
+        Assert.Equal(48_000, opusVersion.SampleRateHz);
+
+        // Edit 2 on Opus version: replay runs 44.1 -> 32 -> 22.05 kHz, so MP3 caps at 160 kbps.
+        var mp3Version = await testWs.AudioService.ApplyEffectsAsync(
+            opusVersion.Id,
+            new AudioEffectsSettings
+            {
+                Quality = 0.7,
+                OutputFormat = AudioOutputFormat.Mp3,
+                Mp3BitrateKbps = 320
+            },
+            ct);
+
+        Assert.Contains("mp3-160k", mp3Version.FileNameWithoutExtension, StringComparison.Ordinal);
+        Assert.DoesNotContain("mp3-320k", mp3Version.FileNameWithoutExtension, StringComparison.Ordinal);
+        Assert.Equal(22_050, mp3Version.SampleRateHz);
+    }
+
     [Fact]
     [RequiresFfmpeg]
     public async Task WriteNewFileAsync_Mp3HitsFsLimit_ThrowsAndLeavesNoFiles()

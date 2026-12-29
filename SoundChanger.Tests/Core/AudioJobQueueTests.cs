@@ -393,6 +393,29 @@ public class AudioJobQueueTests
             }));
 
         Assert.Equal(
+            "No effect changes → FLAC",
+            AudioJobSummaryFormatter.ForEffects(AudioEffectsSettings.Default with
+            {
+                OutputFormat = AudioOutputFormat.Flac
+            }));
+
+        Assert.Equal(
+            "No effect changes → Opus 256k",
+            AudioJobSummaryFormatter.ForEffects(AudioEffectsSettings.Default with
+            {
+                OutputFormat = AudioOutputFormat.Opus,
+                Mp3BitrateKbps = 256
+            }));
+
+        Assert.Equal(
+            "No effect changes → M4A 192k",
+            AudioJobSummaryFormatter.ForEffects(AudioEffectsSettings.Default with
+            {
+                OutputFormat = AudioOutputFormat.M4a,
+                Mp3BitrateKbps = 192
+            }));
+
+        Assert.Equal(
             "Keep 0:15–1:30 · Fade 0.5s/0.5s → MP3 320k",
             AudioJobSummaryFormatter.ForCut(new AudioCutSettings
             {

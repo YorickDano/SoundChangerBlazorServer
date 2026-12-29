@@ -19,6 +19,7 @@ public static class AudioSizeEstimator
     private const int AssumedSampleRateHz = 48_000;
     private const int Pcm16BytesPerSample = 2;
     private const int WavHeaderBytes = 44;
+    private const int FlacHeaderBytes = 8192;
 
     public static long EstimateBytes(
         TimeSpan duration,
@@ -31,11 +32,11 @@ public static class AudioSizeEstimator
     {
         var seconds = Math.Max(0, duration.TotalSeconds);
 
-        if (format == AudioOutputFormat.Mp3)
+        if (format.IsLossy())
         {
-            var bitrate = AudioRanges.ResolveEffectiveMp3BitrateKbps(mp3BitrateKbps, sampleRateHz, quality);
-            // Reserve the thumbnail plus ID3/APIC framing and encoder padding.
-            var pictureBytes = cover is null ? 0 : cover.Jpeg.Length + 4096;
+            var bitrate = AudioRanges.ResolveEffectiveBitrateKbps(format, mp3BitrateKbps, sampleRateHz, channels, quality);
+            // Reserve the thumbnail plus ID3/APIC framing and encoder padding for MP3.
+            var pictureBytes = format == AudioOutputFormat.Mp3 && cover is not null ? cover.Jpeg.Length + 4096 : 0;
             return (long)(seconds * bitrate * 1000 / 8) + pictureBytes;
         }
 
@@ -43,7 +44,8 @@ public static class AudioSizeEstimator
         var effectiveSampleRate = AudioRanges.ResolveOutputSampleRate(sourceRate, quality);
 
         var effectiveChannels = FfmpegProcessHelper.ClampInternalChannels(channels);
-        return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + WavHeaderBytes;
+        var headerBytes = format == AudioOutputFormat.Flac ? FlacHeaderBytes : WavHeaderBytes;
+        return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + headerBytes;
     }
 
     public static void EnsureOutputSizeAllowed(long estimatedBytes, AudioOutputFormat format)

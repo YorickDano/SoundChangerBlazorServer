@@ -234,7 +234,7 @@ public static class MediaProbe
 
     /// <summary>
     /// Returns cached metadata when sufficient for size/duration/bitrate checks, or probes the file via
-    /// <see cref="ProbeOrThrowAsync"/> when duration, sample rate, or WAV channel details are missing.
+    /// <see cref="ProbeOrThrowAsync"/> when duration, sample rate, or channel details (for lossless/Opus formats) are missing.
     /// </summary>
     public static Task<AudioMediaInfo> GetOrProbeAsync(
         string path,
@@ -245,7 +245,7 @@ public static class MediaProbe
     {
         var needsProbe = cached.Duration <= TimeSpan.Zero
             || cached.SampleRateHz <= 0
-            || (outputFormat == AudioOutputFormat.Wav && cached.Channels <= 0);
+            || (AudioRanges.RequiresChannelCount(outputFormat) && cached.Channels <= 0);
 
         return needsProbe
             ? ProbeOrThrowAsync(path, cancellationToken, logger)

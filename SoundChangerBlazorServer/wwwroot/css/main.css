@@ -3718,7 +3718,7 @@ audio {
     gap: 0.65rem;
 }
 
-.cutter-bitrate-select {
+.cutter-select {
     width: auto;
     min-width: 128px;
 }

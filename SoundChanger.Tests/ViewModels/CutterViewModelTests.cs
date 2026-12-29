@@ -118,6 +118,22 @@ public class CutterViewModelTests
         Assert.Empty(vm.SavedCuts);
     }
 
+    [Theory]
+    [InlineData(AudioOutputFormat.Mp3, true)]
+    [InlineData(AudioOutputFormat.Opus, true)]
+    [InlineData(AudioOutputFormat.M4a, true)]
+    [InlineData(AudioOutputFormat.Wav, false)]
+    [InlineData(AudioOutputFormat.Flac, false)]
+    public void ShowBitrate_OnlyEnabledForLossyFormats(AudioOutputFormat format, bool expected)
+    {
+        using var harness = new CutterTestHarness();
+        var vm = harness.ViewModel;
+
+        vm.SetOutputFormat(format);
+
+        Assert.Equal(expected, vm.ShowBitrate);
+    }
+
     [Fact]
     public async Task LoadCutAsSourceAndDelete_ProtectsActiveSourceAndAllowsDeletingOthers()
     {

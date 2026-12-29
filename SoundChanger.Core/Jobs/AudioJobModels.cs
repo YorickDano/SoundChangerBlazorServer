@@ -1,3 +1,5 @@
+using SoundChanger.Core.Models;
+
 namespace SoundChanger.Core.Jobs;
 
 public enum AudioJobOperation
@@ -26,6 +28,18 @@ public static class AudioJobStages
     public const string RenderingWav = "Rendering WAV";
     public const string CuttingWav = "Cutting WAV";
     public const string EncodingMp3 = "Encoding MP3";
+    public const string EncodingFlac = "Encoding FLAC";
+    public const string EncodingOpus = "Encoding Opus";
+    public const string EncodingM4a = "Encoding M4A";
+
+    public static string ForEncoding(AudioOutputFormat format) => format switch
+    {
+        AudioOutputFormat.Mp3 => EncodingMp3,
+        AudioOutputFormat.Flac => EncodingFlac,
+        AudioOutputFormat.Opus => EncodingOpus,
+        AudioOutputFormat.M4a => EncodingM4a,
+        _ => RenderingWav
+    };
 }
 
 public readonly record struct AudioJobProgress(

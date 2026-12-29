@@ -264,7 +264,7 @@ public sealed class StudioViewModel : PageViewModel
 
     public bool CanRevertToPreviousVersion => GetCurrentTrackIndex() > 0;
 
-    public bool ShowMp3Bitrate => Settings.OutputFormat == AudioOutputFormat.Mp3;
+    public bool ShowBitrate => Settings.OutputFormat.IsLossy();
 
     public double MaxUploadMegabytes => _limits.MaxUploadMegabytes;
 

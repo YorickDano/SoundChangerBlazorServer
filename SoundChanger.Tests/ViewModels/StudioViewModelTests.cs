@@ -39,6 +39,22 @@ public class StudioViewModelTests
         Assert.Equal(AudioOutputFormat.Wav, vm.Settings.OutputFormat);
     }
 
+    [Theory]
+    [InlineData(AudioOutputFormat.Mp3, true)]
+    [InlineData(AudioOutputFormat.Opus, true)]
+    [InlineData(AudioOutputFormat.M4a, true)]
+    [InlineData(AudioOutputFormat.Wav, false)]
+    [InlineData(AudioOutputFormat.Flac, false)]
+    public void ShowBitrate_OnlyEnabledForLossyFormats(AudioOutputFormat format, bool expected)
+    {
+        using var harness = new StudioTestHarness();
+        var vm = harness.ViewModel;
+
+        vm.OutputFormat = format;
+
+        Assert.Equal(expected, vm.ShowBitrate);
+    }
+
     [Fact]
     public void ToggleLivePreview_TogglesState()
     {

@@ -146,9 +146,11 @@ public sealed class AudioService
             throw UserFacingException.OutputTooLong(outputDuration, limits.MaxOutputDuration);
         }
 
-        var effectiveBitrate = AudioRanges.ResolveEffectiveMp3BitrateKbps(
+        var effectiveBitrate = AudioRanges.ResolveEffectiveBitrateKbps(
+            settings.OutputFormat,
             settings.Mp3BitrateKbps,
             info.SampleRateHz,
+            info.Channels,
             settings.Quality);
 
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(
@@ -167,7 +169,7 @@ public sealed class AudioService
         {
             Id = 0,
             DirectoryPath = _workspace.RootPath,
-            Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
+            Extension = settings.OutputFormat.GetExtension(),
             FileNameWithoutExtension = AudioFileName.ForEffects(source.Title, settings, effectiveBitrate),
             Kind = AudioFileKind.Effect,
             Edits = source.Edits.Add(new AudioEdit.Effects(settings)),
@@ -223,9 +225,11 @@ public sealed class AudioService
         var info = await GetEditInputInfoAsync(source, original, settings.OutputFormat, cancellationToken)
             .ConfigureAwait(false);
 
-        var effectiveBitrate = AudioRanges.ResolveEffectiveMp3BitrateKbps(
+        var effectiveBitrate = AudioRanges.ResolveEffectiveBitrateKbps(
+            settings.OutputFormat,
             settings.Mp3BitrateKbps,
-            info.SampleRateHz);
+            info.SampleRateHz,
+            info.Channels);
 
         var expectedDuration = EstimateCutDuration(info.Duration, settings);
         var estimatedBytes = AudioSizeEstimator.EstimateBytes(
@@ -245,7 +249,7 @@ public sealed class AudioService
             Id = 0,
             Title = $"{source.Title} ({modeLabel})",
             DirectoryPath = _workspace.RootPath,
-            Extension = settings.OutputFormat == AudioOutputFormat.Mp3 ? ".mp3" : ".wav",
+            Extension = settings.OutputFormat.GetExtension(),
             FileNameWithoutExtension = AudioFileName.ForCut(source.Title, settings, effectiveBitrate),
             Kind = AudioFileKind.Cut,
             Edits = source.Edits.Add(new AudioEdit.Cut(settings, info.Duration)),
@@ -673,14 +677,20 @@ public sealed class AudioService
                 original.RetainedSourceInfo ?? original.MediaInfo, format, cancellationToken, _logger).ConfigureAwait(false);
         }
 
-        // The parent duration is measured before encoding. Its MP3 sample rate may have
-        // been rounded down by the encoder, even though the float pipeline still runs at
-        // the original rate. Only an explicit Quality edit resamples the pipeline itself.
-        if (format == AudioOutputFormat.Wav && source.IsMp3
-            && !source.Edits.OfType<AudioEdit.Effects>().Any(e => !AudioRanges.IsNeutralQuality(e.Settings.Quality)))
+        // The parent duration is measured before encoding, while its stored sample rate reflects
+        // the encoded container (e.g. Opus always reports 48 kHz; MP3 snaps down). Replay always
+        // starts from the original clamped rate and applies each Quality edit in order.
+        var originalRate = FfmpegProcessHelper.ClampInternalSampleRate(
+            (original.RetainedSourceInfo ?? original.MediaInfo).SampleRateHz);
+        if (originalRate is > 0)
         {
-            var originalRate = (original.RetainedSourceInfo ?? original.MediaInfo).SampleRateHz;
-            return source.MediaInfo with { SampleRateHz = originalRate };
+            var pipelineRate = originalRate.Value;
+            foreach (var edit in source.Edits.OfType<AudioEdit.Effects>())
+            {
+                pipelineRate = AudioRanges.ResolveOutputSampleRate(pipelineRate, edit.Settings.Quality);
+            }
+
+            return source.MediaInfo with { SampleRateHz = pipelineRate };
         }
 
         return source.MediaInfo;
