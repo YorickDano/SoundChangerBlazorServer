@@ -137,7 +137,7 @@ public static class ServiceCollectionExtensions
             ?? new ExternalToolsOptions())
             .Resolve(environment.ContentRootPath);
 
-        AudioProcessor.ConfigureFFmpeg(externalTools.GetFFmpegBinaryFolder());
+        AudioProcessor.ConfigureFFmpeg(externalTools.BinaryFolder);
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(externalTools);
@@ -206,8 +206,11 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton<YoutubeSearchCache>();
         services.AddSingleton<YoutubeQuotaBudget>();
+        services.AddSingleton<IYtDlpRunner>(sp => new YtDlpRunner(
+            sp.GetRequiredService<ExternalToolsOptions>().ToolPath("yt-dlp"),
+            sp.GetRequiredService<ILogger<YtDlpRunner>>()));
+        services.AddSingleton<IYoutubeCatalog, YoutubeCatalog>();
         services.AddSingleton<IYoutubeDownloader, YoutubeDownloader>();
-        services.AddSingleton<IYoutubeMusicService, YoutubeMusicService>();
     }
 
     private static void AddSoundChangerWorkspacesAndViewModels(IServiceCollection services)

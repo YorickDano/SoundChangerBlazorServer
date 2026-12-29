@@ -773,7 +773,7 @@ public sealed class AudioService
                 AudioJobKind.Download,
                 async (staging, ct) =>
                 {
-                    var (video, path) = await _youtubeDownloader
+                    var (track, path) = await _youtubeDownloader
                         .DownloadAudioAsync(videoId, staging.DirectoryPath, ct, progress)
                         .ConfigureAwait(false);
 
@@ -792,9 +792,9 @@ public sealed class AudioService
                     {
                         FileNameWithoutExtension = baseName,
                         Extension = Path.GetExtension(path).ToLowerInvariant(),
-                        Title = string.IsNullOrWhiteSpace(video.Title) ? baseName : video.Title,
-                        Author = video.ChannelTitle?.Replace("- Topic", string.Empty).Trim(),
-                        ThumbnailUrl = string.IsNullOrWhiteSpace(video.ThumbnailUrl) ? null : video.ThumbnailUrl
+                        Title = string.IsNullOrWhiteSpace(track.Title) ? baseName : track.Title,
+                        Author = track.ChannelTitle?.Replace("- Topic", string.Empty).Trim(),
+                        ThumbnailUrl = string.IsNullOrWhiteSpace(track.ThumbnailUrl) ? null : track.ThumbnailUrl
                     };
 
                     return new ProducedFile(path, Info: null, updatedTemplate);

@@ -126,7 +126,7 @@ public class AudioJobQueueTests
                 await release.Task.WaitAsync(ct);
 
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.5);
-                return (new YoutubeVideo { Id = videoId, Title = "Async Track" }, file);
+                return (new YoutubeTrack { Id = videoId, Title = "Async Track" }, file);
             };
 
             var handle = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "dQw4w9WgXcQ", "Async Track");
@@ -191,7 +191,7 @@ public class AudioJobQueueTests
 
                 Interlocked.Decrement(ref activeDownloads);
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = videoId }, file);
+                return (new YoutubeTrack { Id = videoId, Title = videoId }, file);
             };
 
             var first = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "Track A");
@@ -244,7 +244,7 @@ public class AudioJobQueueTests
                 }
 
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = videoId }, file);
+                return (new YoutubeTrack { Id = videoId, Title = videoId }, file);
             };
 
             var first = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "Running");
@@ -434,7 +434,7 @@ public class AudioJobQueueTests
             {
                 await gate.Task.WaitAsync(ct);
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = "Atomic Dedup" }, file);
+                return (new YoutubeTrack { Id = videoId, Title = "Atomic Dedup" }, file);
             };
 
             var handles = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
@@ -478,7 +478,7 @@ public class AudioJobQueueTests
                 ws1Started.TrySetResult();
                 await ws1Release.Task.WaitAsync(ct);
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = "First" }, file);
+                return (new YoutubeTrack { Id = videoId, Title = "First" }, file);
             };
 
             ws2.UserWorkspace.Changed += () =>
@@ -501,7 +501,7 @@ public class AudioJobQueueTests
                 ws2ProgressCheck.TrySetResult();
                 await Task.Yield();
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = "Second" }, file);
+                return (new YoutubeTrack { Id = videoId, Title = "Second" }, file);
             };
 
             var h1 = queue.EnqueueYoutubeDownload(ws1.UserWorkspace, "aaaaaaaaaaa", "First");
@@ -558,7 +558,7 @@ public class AudioJobQueueTests
                 }
 
                 var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = videoId }, file);
+                return (new YoutubeTrack { Id = videoId, Title = videoId }, file);
             };
 
             var first = queue.EnqueueYoutubeDownload(ws.UserWorkspace, "aaaaaaaaaaa", "First");

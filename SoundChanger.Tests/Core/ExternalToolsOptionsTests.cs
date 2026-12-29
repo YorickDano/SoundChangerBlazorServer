@@ -11,84 +11,37 @@ namespace SoundChanger.Tests.Core;
 [TestCategory(TestCategory.Unit)]
 public class ExternalToolsOptionsTests
 {
-    [Fact]
-    public void Resolve_EmptyValues_ReturnsNullsForPathResolution()
-    {
-        using var dir = new TestDirectory();
-        var resolved = new ExternalToolsOptions().Resolve(dir.RootPath);
+    private static string PlatformName(string tool) =>
+        OperatingSystem.IsWindows() ? tool + ".exe" : tool;
 
-        Assert.Null(resolved.BinaryFolder);
-        Assert.Null(resolved.YtDlpPath);
-        Assert.Null(resolved.FFmpegPath);
-        Assert.Null(resolved.GetFFmpegBinaryFolder());
-        Assert.Equal("yt-dlp", resolved.ResolveYtDlpPath("yt-dlp"));
-        Assert.Equal("ffmpeg", resolved.ResolveFFmpegPath("ffmpeg"));
+    [Fact]
+    public void ToolPath_NoFolder_ReturnsPlatformFileName()
+    {
+        var options = new ExternalToolsOptions();
+
+        Assert.Equal(PlatformName("yt-dlp"), options.ToolPath("yt-dlp"));
+        Assert.Equal(PlatformName("ffmpeg"), options.ToolPath("ffmpeg"));
+        Assert.Equal(PlatformName("ffprobe"), options.ToolPath("ffprobe"));
     }
 
     [Fact]
-    public void Resolve_RelativeBinaryFolder_ResolvesAgainstContentRoot()
+    public void ToolPath_WithFolder_Combines()
     {
         using var dir = new TestDirectory();
-        var resolved = new ExternalToolsOptions
-        {
-            BinaryFolder = "custom-bin"
-        }.Resolve(dir.RootPath);
+        var options = new ExternalToolsOptions { BinaryFolder = dir.RootPath };
 
-        var expectedFolder = Path.GetFullPath("custom-bin", dir.RootPath);
-        Assert.Equal(expectedFolder, resolved.BinaryFolder);
-        Assert.Equal(expectedFolder, resolved.GetFFmpegBinaryFolder());
-        Assert.Equal(Path.Combine(expectedFolder, "yt-dlp"), resolved.ResolveYtDlpPath("yt-dlp"));
-        Assert.Equal(Path.Combine(expectedFolder, "ffmpeg"), resolved.ResolveFFmpegPath("ffmpeg"));
+        Assert.Equal(Path.Combine(dir.RootPath, PlatformName("yt-dlp")), options.ToolPath("yt-dlp"));
+        Assert.Equal(Path.Combine(dir.RootPath, PlatformName("ffmpeg")), options.ToolPath("ffmpeg"));
     }
 
     [Fact]
-    public void Resolve_BareCommandNames_PreservedAndOverrideBinaryFolder()
+    public void Resolve_RelativeFolder_IsRootedAtContentRoot()
     {
         using var dir = new TestDirectory();
-        var resolved = new ExternalToolsOptions
-        {
-            BinaryFolder = "custom-bin",
-            YtDlpPath = "yt-dlp",
-            FFmpegPath = "ffmpeg"
-        }.Resolve(dir.RootPath);
+        Assert.Null(new ExternalToolsOptions().Resolve(dir.RootPath).BinaryFolder);
 
-        Assert.Equal("yt-dlp", resolved.YtDlpPath);
-        Assert.Equal("ffmpeg", resolved.FFmpegPath);
-        // Bare command override must bypass BinaryFolder so FFMpegCore also resolves from PATH.
-        Assert.Null(resolved.GetFFmpegBinaryFolder());
-        Assert.Equal("yt-dlp", resolved.ResolveYtDlpPath("yt-dlp.exe"));
-        Assert.Equal("ffmpeg", resolved.ResolveFFmpegPath("ffmpeg.exe"));
-    }
-
-    [Fact]
-    public void GetFFmpegBinaryFolder_PrefersExplicitFFmpegPathOverBinaryFolder()
-    {
-        using var dir = new TestDirectory();
-        var binDir = dir.GetFilePath("bin-a");
-        var explicitDir = dir.SubDirectory("bin-b");
-
-        var resolved = new ExternalToolsOptions
-        {
-            BinaryFolder = binDir,
-            FFmpegPath = Path.Combine(explicitDir, "ffmpeg")
-        }.Resolve(dir.RootPath);
-
-        Assert.Equal(explicitDir, resolved.GetFFmpegBinaryFolder());
-    }
-
-    [Fact]
-    public void ResolveFFprobePath_FollowsFFmpegDirectoryOverride()
-    {
-        using var dir = new TestDirectory();
-        var explicitDir = dir.SubDirectory("ffmpeg-bin");
-
-        var resolved = new ExternalToolsOptions
-        {
-            FFmpegPath = explicitDir
-        }.Resolve(dir.RootPath);
-
-        Assert.Equal(Path.Combine(explicitDir, "ffmpeg"), resolved.ResolveFFmpegPath("ffmpeg"));
-        Assert.Equal(Path.Combine(explicitDir, "ffprobe"), resolved.ResolveFFprobePath("ffprobe"));
+        var resolved = new ExternalToolsOptions { BinaryFolder = "custom-bin" }.Resolve(dir.RootPath);
+        Assert.Equal(Path.GetFullPath("custom-bin", dir.RootPath), resolved.BinaryFolder);
     }
 
     [Fact]
@@ -96,23 +49,25 @@ public class ExternalToolsOptionsTests
     {
         using var dir = new TestDirectory();
         var binDir = dir.SubDirectory("custom-bin");
+        var options = new ExternalToolsOptions { BinaryFolder = binDir };
         var probed = new ConcurrentBag<(string Executable, string Arg, TimeSpan Timeout)>();
         var timeout = TimeSpan.FromSeconds(2);
+        var expectedYtDlp = options.ToolPath("yt-dlp");
 
         var missing = await ExternalToolsStartupCheck.CheckAsync(
-            new ExternalToolsOptions { BinaryFolder = binDir },
+            options,
             probeTimeout: timeout,
             probe: (executable, arg, t, _) =>
             {
                 probed.Add((executable, arg, t));
-                return Task.FromResult(!executable.EndsWith("yt-dlp", StringComparison.Ordinal));
+                return Task.FromResult(!string.Equals(executable, expectedYtDlp, StringComparison.Ordinal));
             },
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["yt-dlp"], missing);
-        Assert.Contains((Path.Combine(binDir, "ffmpeg"), "-version", timeout), probed);
-        Assert.Contains((Path.Combine(binDir, "ffprobe"), "-version", timeout), probed);
-        Assert.Contains((Path.Combine(binDir, "yt-dlp"), "--version", timeout), probed);
+        Assert.Contains((options.ToolPath("ffmpeg"), "-version", timeout), probed);
+        Assert.Contains((options.ToolPath("ffprobe"), "-version", timeout), probed);
+        Assert.Contains((expectedYtDlp, "--version", timeout), probed);
     }
 
     [Fact]
@@ -156,6 +111,7 @@ public class ExternalToolsOptionsTests
     {
         var logger = Substitute.For<ILogger>();
         var ct = TestContext.Current.CancellationToken;
+        var ffmpegExe = new ExternalToolsOptions().ToolPath("ffmpeg");
 
         await ExternalToolsStartupCheck.CheckAsync(
             new ExternalToolsOptions(),
@@ -175,7 +131,7 @@ public class ExternalToolsOptionsTests
             new ExternalToolsOptions(),
             logger,
             ExternalToolsStartupCheck.DefaultProbeTimeout,
-            static (exe, _, _, _) => Task.FromResult(exe == "ffmpeg"),
+            (exe, _, _, _) => Task.FromResult(exe == ffmpegExe),
             ct);
 
         logger.Received(1).Log(

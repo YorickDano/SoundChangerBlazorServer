@@ -16,48 +16,33 @@ public class YoutubeSearchCacheTests
     }
 
     [Fact]
-    public void ResolvePlaylistCacheKey_UsesCaseSensitiveExtractedIdForDifferentUrlFormats()
+    public void BuildPlaylistKeys_PreserveCaseSensitiveIdAndNormalizeQueries()
     {
         const string playlistId = "PLaBcDeFgHiJkLmNoPqRsTuVwXyZ1234";
 
-        var (fromFullUrl, id1) = YoutubeSearchCache.ResolvePlaylistCacheKey(
-            $"https://www.youtube.com/playlist?list={playlistId}");
-        var (fromWatchUrl, id2) = YoutubeSearchCache.ResolvePlaylistCacheKey(
-            $"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list={playlistId}");
-        var (fromListFragment, id3) = YoutubeSearchCache.ResolvePlaylistCacheKey($"list={playlistId}");
-        var (differentCase, id4) = YoutubeSearchCache.ResolvePlaylistCacheKey($"list={playlistId.ToLowerInvariant()}");
+        var upper = YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId);
+        var lower = YoutubeSearchCache.BuildPlaylistByIdCacheKey(playlistId.ToLowerInvariant());
+        Assert.NotEqual(upper, lower);
 
-        Assert.Equal(playlistId, id1);
-        Assert.Equal(playlistId, id2);
-        Assert.Equal(playlistId, id3);
-        Assert.Equal(fromFullUrl, fromWatchUrl);
-        Assert.Equal(fromFullUrl, fromListFragment);
-        Assert.NotEqual(fromFullUrl, differentCase);
-        Assert.Equal(playlistId.ToLowerInvariant(), id4);
+        var q1 = YoutubeSearchCache.BuildPlaylistQueryCacheKey("  Chill   Synthwave ");
+        var q2 = YoutubeSearchCache.BuildPlaylistQueryCacheKey("chill synthwave");
+        Assert.Equal(q1, q2);
+        Assert.NotEqual(upper, q1);
     }
 
     [Fact]
-    public void ResolvePlaylistCacheKey_NormalizesFreeTextPlaylistQueries()
+    public void BuildSearchCacheKey_DistinguishesScopeAndCaseSensitivePageToken()
     {
-        var (k1, id1) = YoutubeSearchCache.ResolvePlaylistCacheKey("  Chill   Synthwave ");
-        var (k2, id2) = YoutubeSearchCache.ResolvePlaylistCacheKey("chill synthwave");
-
-        Assert.Null(id1);
-        Assert.Null(id2);
-        Assert.Equal(k1, k2);
-    }
-
-    [Fact]
-    public void BuildMusicSearchCacheKey_NormalizesQueryAndPreservesCaseSensitivePageToken()
-    {
-        var k1 = YoutubeSearchCache.BuildMusicSearchCacheKey("  LoFi  Mix ", 25, "AbC123");
-        var k2 = YoutubeSearchCache.BuildMusicSearchCacheKey("lofi mix", 25, "AbC123");
-        var k3 = YoutubeSearchCache.BuildMusicSearchCacheKey("lofi mix", 25, "abc123");
-        var k4 = YoutubeSearchCache.BuildMusicSearchCacheKey("lofi mix", 25, null);
+        var k1 = YoutubeSearchCache.BuildSearchCacheKey(YoutubeSearchScope.Music, "AbC123", "  LoFi  Mix ");
+        var k2 = YoutubeSearchCache.BuildSearchCacheKey(YoutubeSearchScope.Music, "AbC123", "lofi mix");
+        var k3 = YoutubeSearchCache.BuildSearchCacheKey(YoutubeSearchScope.Music, "abc123", "lofi mix");
+        var k4 = YoutubeSearchCache.BuildSearchCacheKey(YoutubeSearchScope.Music, null, "lofi mix");
+        var k5 = YoutubeSearchCache.BuildSearchCacheKey(YoutubeSearchScope.Video, null, "lofi mix");
 
         Assert.Equal(k1, k2);
         Assert.NotEqual(k1, k3);
         Assert.NotEqual(k1, k4);
+        Assert.NotEqual(k4, k5);
     }
 
     [Theory]
@@ -71,7 +56,7 @@ public class YoutubeSearchCacheTests
         string[] result = empty ? [] : ["track"];
 
         Task<string[]> Load() => cache.GetOrCreateAsync(
-            "yt:search:video:query",
+            "yt:public:search:video::query",
             _ =>
             {
                 calls++;
@@ -107,37 +92,6 @@ public class YoutubeSearchCacheTests
         Assert.Equal("two", second);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task GetOrCreateAsync_LongKeysBypassBothCacheAndCoalescing(bool cancelWhenAbandoned)
-    {
-        using var cache = new YoutubeSearchCache();
-        using var caller = new CancellationTokenSource();
-        var key = new string('x', YoutubeSearchCache.MaxCacheableKeyLength + 1);
-        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
-
-        Task<string> Load() => cache.GetOrCreateAsync(
-            key,
-            token =>
-            {
-                Assert.Equal(cancelWhenAbandoned ? caller.Token : CancellationToken.None, token);
-                return ++calls == 1 ? gate.Task : Task.FromResult("fresh");
-            },
-            _ => cache.DefaultCacheDuration,
-            cancelWhenAbandoned,
-            caller.Token);
-
-        var first = Load();
-        var second = Load();
-        gate.SetResult("first");
-        Assert.Equal("first", await first);
-        Assert.Equal("fresh", await second);
-        Assert.Equal("fresh", await Load());
-        Assert.Equal(3, calls);
-    }
-
     [Fact]
     public async Task GetOrCreateAsync_CancelWhenAbandoned_CancelsUnderlyingWorkOnlyWhenZeroWaitersRemain()
     {
@@ -158,10 +112,10 @@ public class YoutubeSearchCacheTests
         }
 
         var task1 = cache.GetOrCreateAsync(
-            "yt:search:playlist:id:PLcancel", Factory, _ => cache.DefaultCacheDuration, cancelWhenAbandoned: true, waiter1Cts.Token);
+            "yt:public:playlist:id:RDcancel", Factory, _ => cache.DefaultCacheDuration, cancelWhenAbandoned: true, waiter1Cts.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
         var task2 = cache.GetOrCreateAsync(
-            "yt:search:playlist:id:PLcancel", Factory, _ => cache.DefaultCacheDuration, cancelWhenAbandoned: true, waiter2Cts.Token);
+            "yt:public:playlist:id:RDcancel", Factory, _ => cache.DefaultCacheDuration, cancelWhenAbandoned: true, waiter2Cts.Token);
 
         // Cancelling waiter 1 must NOT cancel the shared flight while waiter 2 is still waiting.
         await waiter1Cts.CancelAsync();
@@ -175,7 +129,7 @@ public class YoutubeSearchCacheTests
 
         // Subsequent caller starts a fresh flight cleanly.
         var recovered = await cache.GetOrCreateAsync(
-            "yt:search:playlist:id:PLcancel",
+            "yt:public:playlist:id:RDcancel",
             _ => Task.FromResult("fresh"),
             _ => cache.DefaultCacheDuration,
             cancelWhenAbandoned: true,

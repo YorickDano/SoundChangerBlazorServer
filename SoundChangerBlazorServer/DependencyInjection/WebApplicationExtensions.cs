@@ -23,6 +23,13 @@ public static class WebApplicationExtensions
                 "YoutubeApiSettings:ApiKey is not configured. YouTube search and channel recommendations will be unavailable.");
         }
 
+        if (!string.IsNullOrWhiteSpace(app.Configuration["ExternalTools:YtDlpPath"])
+            || !string.IsNullOrWhiteSpace(app.Configuration["ExternalTools:FFmpegPath"]))
+        {
+            app.Logger.LogWarning(
+                "ExternalTools:YtDlpPath and ExternalTools:FFmpegPath are no longer supported; put the tools in ExternalTools:BinaryFolder or on PATH.");
+        }
+
         var dataProtection = app.Services.GetRequiredService<IOptions<DataProtectionSettings>>().Value;
         if (!string.IsNullOrWhiteSpace(dataProtection.CertificatePath))
         {

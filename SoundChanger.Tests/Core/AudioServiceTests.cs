@@ -121,7 +121,10 @@ public class AudioServiceTests
         using var testWs = new TestWorkspace(downloader: downloader);
         var path = AudioTestFiles.WriteWave(testWs.RootPath, "downloaded.wav");
         downloader.WithDownloadResult(
-            TestYoutubeData.Video(title: "Downloaded title", channelTitle: "Artist - Topic"),
+            TestYoutubeData.Track(
+                title: "Downloaded title",
+                channelTitle: "Artist - Topic",
+                thumbnailUrl: "https://example.test/image.jpg"),
             path);
         var service = testWs.AudioService;
 
@@ -147,7 +150,7 @@ public class AudioServiceTests
         var downloader = new FakeYoutubeDownloader();
         using var testWs = new TestWorkspace(downloader: downloader);
         var path = AudioTestFiles.WriteWave(testWs.RootPath, "downloaded.wav");
-        downloader.WithDownloadResult(new YoutubeVideo { Title = "Downloaded" }, path);
+        downloader.WithDownloadResult(new YoutubeTrack { Id = "video-id", Title = "Downloaded" }, path);
         var service = testWs.AudioService;
         var ct = TestContext.Current.CancellationToken;
 
@@ -195,7 +198,7 @@ public class AudioServiceTests
         using var testWs = new TestWorkspace(downloader: downloader);
         var changedPath = AudioTestFiles.WriteWave(testWs.RootPath, "changed.wav");
         var originalPath = AudioTestFiles.WriteWave(testWs.RootPath, "original.wav");
-        downloader.WithDownloadResult(new YoutubeVideo { Title = "Original" }, originalPath);
+        downloader.WithDownloadResult(new YoutubeTrack { Id = "dQw4w9WgXcQ", Title = "Original" }, originalPath);
         var service = testWs.AudioService;
         service.AddTrack(TestAudioData.Metadata(
             fileNameWithoutExtension: "changed",
@@ -552,7 +555,7 @@ public class AudioServiceTests
         {
             var path = Path.Combine(staging, videoId + "." + format);
             File.Copy(native, path);
-            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Tone" }, path));
+            return Task.FromResult((new YoutubeTrack { Id = videoId, Title = "Tone" }, path));
         };
 
         var track = await ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
@@ -592,7 +595,7 @@ public class AudioServiceTests
             capturedStagingDir = stagingDir;
             var path = Path.Combine(stagingDir, $"{videoId}.mp3");
             File.WriteAllBytes(path, new byte[4096]);
-            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Downloaded Song" }, path));
+            return Task.FromResult((new YoutubeTrack { Id = videoId, Title = "Downloaded Song" }, path));
         };
 
         var loaded = await testWs.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);

@@ -252,7 +252,7 @@ public class WritePipelineTests
             var path = AudioTestFiles.WriteWave(dir, "download.wav", 0.5);
             written.SetResult();
             await release.Task.WaitAsync(token);
-            return (new YoutubeVideo { Id = id, Title = "Test" }, path);
+            return (new YoutubeTrack { Id = id, Title = "Test" }, path);
         };
         var download = workspace.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct);
         try
@@ -301,7 +301,7 @@ public class WritePipelineTests
         ws.Downloader.OnDownload = (videoId, stagingDir, _) =>
         {
             var path = AudioTestFiles.WriteWave(stagingDir, $"{videoId}.wav", seconds: 0.5);
-            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Downloaded" }, path));
+            return Task.FromResult((new YoutubeTrack { Id = videoId, Title = "Downloaded" }, path));
         };
 
         long chargedAtRegistration = -1;
@@ -467,7 +467,7 @@ public class WritePipelineTests
         {
             var path = Path.Combine(stagingDir, $"{videoId}.mp3");
             File.WriteAllBytes(path, new byte[32 * 1024]);
-            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Too Big" }, path));
+            return Task.FromResult((new YoutubeTrack { Id = videoId, Title = "Too Big" }, path));
         };
 
         await Assert.ThrowsAsync<UserFacingException>(() => ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct));
@@ -529,7 +529,7 @@ public class WritePipelineTests
         {
             var path = AudioTestFiles.WriteWave(stagingDir, $"{videoId}.wav", seconds: 0.4);
             cts.Cancel();
-            return Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Finished Download" }, path));
+            return Task.FromResult((new YoutubeTrack { Id = videoId, Title = "Finished Download" }, path));
         };
 
         var registered = await ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", cts.Token);
@@ -573,7 +573,7 @@ public class WritePipelineTests
         try
         {
             ws.Downloader.OnDownload = (videoId, _, _) =>
-                Task.FromResult((new YoutubeVideo { Id = videoId, Title = "Escape" }, outsideFile));
+                Task.FromResult((new YoutubeTrack { Id = videoId, Title = "Escape" }, outsideFile));
 
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 ws.AudioService.LoadYoutubeVideoAsync("dQw4w9WgXcQ", ct));

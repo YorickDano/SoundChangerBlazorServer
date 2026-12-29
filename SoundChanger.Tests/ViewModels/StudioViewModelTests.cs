@@ -154,9 +154,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task SearchYoutubeAsync_IgnoresConcurrentInvocationsWhileBusy()
     {
-        var gate = new TaskCompletionSource<IReadOnlyList<YoutubeVideo>>();
+        var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>();
         using var harness = new StudioTestHarness()
-            .WithDownloader(d => d.OnSearch = (_, _) => gate.Task);
+            .WithCatalog(c => c.OnSearch = (_, _, _, _) => gate.Task);
         var vm = harness.ViewModel;
 
         vm.YoutubeSearchQuery = "synthwave";
@@ -166,9 +166,9 @@ public class StudioViewModelTests
         Assert.Equal(StudioOperation.SearchingYoutube, vm.ActiveOperation);
 
         await vm.SearchYoutubeAsync();
-        Assert.Equal(1, harness.Downloader.SearchCalls);
+        Assert.Equal(1, harness.Catalog.SearchCalls);
 
-        gate.SetResult([TestYoutubeData.Video()]);
+        gate.SetResult(([TestYoutubeData.Track()], null));
         await first;
 
         Assert.False(vm.IsBusy);
@@ -212,7 +212,7 @@ public class StudioViewModelTests
 
         await vm.SearchYoutubeAsync();
 
-        Assert.Equal(1, harness.Downloader.SearchCalls);
+        Assert.Equal(1, harness.Catalog.SearchCalls);
         Assert.StartsWith("Too many requests", vm.YoutubeSearchError, StringComparison.Ordinal);
         Assert.False(vm.IsBusy);
     }
@@ -235,7 +235,7 @@ public class StudioViewModelTests
     public async Task SearchYoutubeAsync_DoesNotLeakRawInvalidOperationExceptionMessages()
     {
         using var harness = new StudioTestHarness()
-            .WithDownloader(d => d.OnSearch = (_, _) => Task.FromException<IReadOnlyList<YoutubeVideo>>(
+            .WithCatalog(c => c.OnSearch = (_, _, _, _) => Task.FromException<(IReadOnlyList<YoutubeTrack>, string?)>(
                 new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey.")));
         var vm = harness.ViewModel;
 
@@ -255,13 +255,13 @@ public class StudioViewModelTests
         var wasCanceled = false;
 
         using var harness = new StudioTestHarness()
-            .WithDownloader(d => d.OnSearch = async (_, ct) =>
+            .WithCatalog(c => c.OnSearch = async (_, _, _, ct) =>
             {
                 started.TrySetResult();
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(30), ct);
-                    return [];
+                    return ([], null);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -395,9 +395,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task InitializeAsync_WhenBusyAndTrackNotLoaded_SetsErrorWithoutClearingNavigation()
     {
-        var gate = new TaskCompletionSource<IReadOnlyList<YoutubeVideo>>();
+        var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>();
         using var harness = new StudioTestHarness()
-            .WithDownloader(d => d.OnSearch = (_, _) => gate.Task);
+            .WithCatalog(c => c.OnSearch = (_, _, _, _) => gate.Task);
         var vm = harness.ViewModel;
         vm.YoutubeSearchQuery = "ambient";
 
@@ -411,7 +411,7 @@ public class StudioViewModelTests
         Assert.Equal(SoundChanger.Core.Services.UserFacingException.WorkspaceBusyMessage, vm.OperationError);
         Assert.Null(vm.YoutubeSearchError);
 
-        gate.SetResult([]);
+        gate.SetResult(([], null));
         await searchTask;
     }
 
@@ -438,7 +438,7 @@ public class StudioViewModelTests
             "deep-link.wav",
             seconds: 0.5);
         harness.Downloader.WithDownloadResult(
-            new YoutubeVideo { Id = "dQw4w9WgXcQ", Title = "Confirmed Track" },
+            new YoutubeTrack { Id = "dQw4w9WgXcQ", Title = "Confirmed Track" },
             downloadedPath);
         var vm = harness.ViewModel;
 
@@ -483,44 +483,6 @@ public class StudioViewModelTests
         Assert.Null(vm.PendingDeepLinkVideoId);
         Assert.Equal(0, harness.Downloader.DownloadCalls);
         Assert.Equal("/", harness.Navigation.LastNavigatedUri);
-    }
-
-    [Fact]
-    public async Task SearchYoutubeAsync_ResolvesDirectVideoUrlViaGetVideoWithoutCallingSearch()
-    {
-        using var harness = new StudioTestHarness();
-        harness.Downloader.VideoResult = new YoutubeVideo
-        {
-            Id = "dQw4w9WgXcQ",
-            Title = "Direct Video",
-            Url = YoutubeIds.VideoUrl("dQw4w9WgXcQ")
-        };
-
-        var vm = harness.ViewModel;
-        vm.YoutubeSearchQuery = "https://youtu.be/dQw4w9WgXcQ?si=" + new string('x', 180);
-        await vm.SearchYoutubeAsync();
-
-        Assert.Null(vm.YoutubeSearchError);
-        Assert.Equal(1, harness.Downloader.GetVideoCalls);
-        Assert.Equal(0, harness.Downloader.SearchCalls);
-        Assert.Equal("dQw4w9WgXcQ", harness.Downloader.LastVideoId);
-        var result = Assert.Single(vm.YoutubeSearchResults!);
-        Assert.Equal("Direct Video", result.Title);
-    }
-
-    [Fact]
-    public async Task SearchYoutubeAsync_RejectsOverlongFreeTextQuery()
-    {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
-        vm.YoutubeSearchQuery = new string('a', YoutubeApiOptions.MaxSearchQueryLength + 1);
-
-        await vm.SearchYoutubeAsync();
-
-        Assert.NotNull(vm.YoutubeSearchError);
-        Assert.Contains("too long", vm.YoutubeSearchError, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, harness.Downloader.SearchCalls);
-        Assert.Equal(0, harness.Downloader.GetVideoCalls);
     }
 
     [Fact]
@@ -573,7 +535,7 @@ public class StudioViewModelTests
 
         Assert.Null(vm.YoutubeSearchError);
         Assert.Null(vm.OperationError);
-        Assert.Equal(0, harness.Downloader.SearchCalls);
+        Assert.Equal(0, harness.Catalog.SearchCalls);
     }
 
     [Fact]
@@ -809,7 +771,7 @@ public class StudioViewModelTests
             {
                 await gate.Task.WaitAsync(ct);
                 var file = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeVideo { Id = videoId, Title = "Dup Track" }, file);
+                return (new YoutubeTrack { Id = videoId, Title = "Dup Track" }, file);
             });
         var vm = harness.ViewModel;
 

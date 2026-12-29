@@ -9,21 +9,9 @@ public interface IYoutubeDownloader
     /// Downloads audio for <paramref name="videoId"/> strictly inside the existing
     /// <paramref name="outputDirectory"/>; caller owns the directory.
     /// </summary>
-    Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
+    Task<(YoutubeTrack Track, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
         CancellationToken cancellationToken = default,
         IProgress<AudioJobProgress>? progress = null);
-
-    Task<YoutubeVideo?> GetVideoAsync(
-        string videoId,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(
-        string query,
-        CancellationToken cancellationToken = default);
-
-    Task<YoutubePlaylist> GetPlaylistAsync(
-        string playlistUrlOrQuery,
-        CancellationToken cancellationToken = default);
 }

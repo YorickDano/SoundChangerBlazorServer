@@ -1,4 +1,4 @@
-using SoundChanger.Infrastructure.YouTube;
+using SoundChanger.Core.Models;
 using SoundChangerBlazorServer.Models;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -49,7 +49,7 @@ internal static class YoutubeExploreFeedBuilder
             Key = $"because-{seed.ChannelId}",
             Kicker = "Made for you",
             Title = $"Because you liked {seed.ChannelTitle}",
-            Subtitle = $"More from {seed.ChannelTitle} and similar picks",
+            Subtitle = $"More from {seed.ChannelTitle}",
             Tracks = recommendations
         };
     }

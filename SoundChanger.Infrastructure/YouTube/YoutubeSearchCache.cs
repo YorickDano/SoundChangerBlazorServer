@@ -1,6 +1,6 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
-using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Caching;
 
 namespace SoundChanger.Infrastructure.YouTube;
@@ -70,39 +70,25 @@ public sealed class YoutubeSearchCache : IDisposable
         return builder.ToString();
     }
 
-    public static string BuildPlaylistByIdCacheKey(string playlistId)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(playlistId);
-        return "yt:search:playlist:id:" + playlistId;
-    }
-
-    /// <summary>
-    /// Resolves a cache key for a playlist lookup. Extracted playlist IDs keep their
-    /// original casing (YouTube IDs are case-sensitive); free-text queries are normalized.
-    /// </summary>
-    public static (string Key, string? PlaylistId) ResolvePlaylistCacheKey(string query)
-    {
-        if (YoutubeIds.TryParsePlaylistId(query, out var playlistId))
-        {
-            return (BuildPlaylistByIdCacheKey(playlistId), playlistId);
-        }
-
-        return ("yt:search:playlist:q:" + NormalizeSearchQuery(query), null);
-    }
-
-    public static string BuildVideoSearchCacheKey(string query) =>
-        "yt:search:video:" + NormalizeSearchQuery(query);
+    public static string BuildSearchCacheKey(YoutubeSearchScope scope, string? pageToken, string query) =>
+        $"yt:public:search:{(scope == YoutubeSearchScope.Music ? "music" : "video")}:{pageToken ?? string.Empty}:{NormalizeSearchQuery(query)}";
 
     public static string BuildVideoByIdCacheKey(string videoId) =>
         "yt:public:video:id:" + videoId;
 
-    public static string BuildMusicSearchCacheKey(string query, int clampedMaxResults, string? pageToken) =>
-        $"yt:public:music-search:{clampedMaxResults}:{pageToken ?? string.Empty}:{NormalizeSearchQuery(query)}";
+    public static string BuildPlaylistByIdCacheKey(string playlistId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(playlistId);
+        return "yt:public:playlist:id:" + playlistId;
+    }
+
+    public static string BuildPlaylistQueryCacheKey(string query) =>
+        "yt:public:playlist:q:" + NormalizeSearchQuery(query);
 
     public static string BuildChannelTracksCacheKey(string channelId, int clampedMaxResults) =>
         $"yt:public:channel:{channelId}:{clampedMaxResults}";
 
-    public async Task<T> GetOrCreateAsync<T>(
+    public Task<T> GetOrCreateAsync<T>(
         string key,
         Func<CancellationToken, Task<T>> factory,
         Func<T, TimeSpan?> ttl,
@@ -113,26 +99,18 @@ public sealed class YoutubeSearchCache : IDisposable
         ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(ttl);
 
-        if (key.Length > MaxCacheableKeyLength)
-        {
-            if (cancelWhenAbandoned)
-            {
-                return await factory(cancellationToken).ConfigureAwait(false);
-            }
+        Debug.Assert(
+            key.Length <= MaxCacheableKeyLength,
+            $"Cache key length {key.Length} exceeded {MaxCacheableKeyLength}; callers must validate query length before caching.");
 
-            var uncached = factory(CancellationToken.None);
-            CancellableFlight.ObserveFault(uncached);
-            return await uncached.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        return await _cache.GetOrCreateAsync(
+        return _cache.GetOrCreateAsync(
             key,
             factory,
             value => ttl(value) is { Ticks: > 0 } duration
                 ? new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = duration }
                 : null,
             cancelWhenAbandoned,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
     }
 
     public void Dispose() => _cache.Dispose();
