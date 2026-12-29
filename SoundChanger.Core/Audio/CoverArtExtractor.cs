@@ -66,35 +66,32 @@ public static class CoverArtExtractor
         }
     }
 
+    private static ReadOnlySpan<byte> JpegSignature => [0xFF, 0xD8, 0xFF];
+    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
     internal static string? DetectStandaloneImageFormat(ReadOnlySpan<byte> header)
     {
-        if (header.Length >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF)
+        if (header.StartsWith(JpegSignature))
         {
             return "jpeg_pipe";
         }
 
-        if (header.Length >= 8
-            && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
-            && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A)
+        if (header.StartsWith(PngSignature))
         {
             return "png_pipe";
         }
 
-        if (header.Length >= 12
-            && header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F'
-            && header[8] == (byte)'W' && header[9] == (byte)'E' && header[10] == (byte)'B' && header[11] == (byte)'P')
+        if (header.Length >= 12 && header.StartsWith("RIFF"u8) && header.Slice(8, 4).SequenceEqual("WEBP"u8))
         {
             return "webp_pipe";
         }
 
-        if (header.Length >= 2 && header[0] == (byte)'B' && header[1] == (byte)'M')
+        if (header.StartsWith("BM"u8))
         {
             return "bmp_pipe";
         }
 
-        if (header.Length >= 6
-            && header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'8'
-            && (header[4] == (byte)'7' || header[4] == (byte)'9') && header[5] == (byte)'a')
+        if (header.StartsWith("GIF87a"u8) || header.StartsWith("GIF89a"u8))
         {
             return "gif";
         }
@@ -105,8 +102,8 @@ public static class CoverArtExtractor
     private static string? TryDetectStandaloneImageFormatFromFile(string path)
     {
         Span<byte> header = stackalloc byte[12];
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var read = stream.Read(header);
+        using var stream = File.OpenRead(path);
+        var read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
         return DetectStandaloneImageFormat(header[..read]);
     }
 
