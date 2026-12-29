@@ -14,9 +14,9 @@ public class JsRuntimeExtensionsTests
         var module = new ThrowingJsModule(() => new JSException("mod boom"));
 
         Assert.Null(await jsRuntime.TryImportModuleAsync("./missing.js"));
-        Assert.False(await jsRuntime.TryInvokeVoidAsync("fn"));
+        Assert.False(await jsRuntime.TryInvokeVoidAsync("fn", CancellationToken.None));
         Assert.False(await module.TryInvokeVoidAsync("modFn"));
-        Assert.Equal(42, await module.TryInvokeAsync("getVal", fallback: 42));
+        Assert.Equal(42, await jsRuntime.TryInvokeAsync("getVal", CancellationToken.None, fallback: 42));
         await module.TryDisposeAsync();
     }
 
@@ -26,7 +26,7 @@ public class JsRuntimeExtensionsTests
         var jsRuntime = new ThrowingJsRuntime(() => new InvalidOperationException("unexpected bug"));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            jsRuntime.TryInvokeVoidAsync("fn").AsTask());
+            jsRuntime.TryInvokeVoidAsync("fn", CancellationToken.None).AsTask());
     }
 
     private sealed class ThrowingJsRuntime(Func<Exception> exceptionFactory) : IJSRuntime

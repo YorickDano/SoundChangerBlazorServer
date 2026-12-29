@@ -1,12 +1,9 @@
 ﻿@page "/"
 @page "/{id:length(11)}"
-@implements IDisposable
+@inherits ViewModelPage<StudioViewModel>
 
-@using System.Globalization
-@using Microsoft.Extensions.DependencyInjection
 @using SoundChangerBlazorServer.Security
 
-@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
 @inject CircuitNavigationState NavigationState
 
@@ -112,11 +109,7 @@
 
                 <label class="dropzone file-input-label @(ViewModel.IsUploading ? "is-uploading" : string.Empty)">
                     <span class="dropzone-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none">
-                            <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                            <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.7" />
-                            <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.7" />
-                        </svg>
+                        <MusicNoteIcon />
                     </span>
                     <span class="dropzone-title">@(ViewModel.IsUploading ? "Uploading audio…" : "Drop your file here")</span>
                     <span class="dropzone-hint">@(ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
@@ -304,11 +297,7 @@
                     else
                     {
                         <span class="current-art current-art-empty" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" fill="none">
-                                <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                                <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
-                                <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
-                            </svg>
+                            <MusicNoteIcon />
                         </span>
                     }
                 </div>
@@ -450,28 +439,21 @@
             </div>
 
             <div class="settings-grid">
-                <div class="control-card">
-                    <div class="control-head">
-                        <label for="tempo">Tempo</label>
-                        <output data-value-for="tempo">@Format.Number(ViewModel.Settings.Tempo)<span>x</span></output>
-                    </div>
-                    <input id="tempo"
-                           class="range"
-                           type="range"
-                           min="@Format.Number(ViewModel.MinTempo)"
-                           max="@Format.Number(ViewModel.MaxTempo)"
-                           step="0.01"
-                           value="@Format.Number(ViewModel.Settings.Tempo)"
-                           data-format="x"
-                           data-live-key="tempo"
-                           disabled="@ViewModel.IsBusy"
-                           @onchange="e => ViewModel.SetTempo(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@(Format.Number(ViewModel.MinTempo))x</span><span>@(Format.Number(ViewModel.MaxTempo))x</span></div>
+                <EffectSlider Id="tempo"
+                              Label="Tempo"
+                              Value="ViewModel.Settings.Tempo"
+                              Min="AudioRanges.MinTempo"
+                              Max="AudioRanges.MaxTempo"
+                              DataFormat="x"
+                              LiveKey="tempo"
+                              Suffix="x"
+                              Disabled="ViewModel.IsBusy"
+                              ValueCommitted="ViewModel.SetTempo">
                     @if (ViewModel.ShowTempoPreviewClampHint)
                     {
-                        <p class="control-hint">Live preview clamps at @(Format.Number(ViewModel.MinLivePreviewTempo))x; export uses @(Format.Number(ViewModel.Settings.Tempo))x.</p>
+                        <p class="control-hint">Live preview clamps at @(Format.Number(AudioRanges.MinLivePreviewFactor))x; export uses @(Format.Number(ViewModel.Settings.Tempo))x.</p>
                     }
-                </div>
+                </EffectSlider>
 
                 <div class="control-card">
                     <div class="control-head">
@@ -511,16 +493,16 @@
                                @key="PitchDisplayMode.Semitones"
                                class="range"
                                type="range"
-                               min="@ViewModel.MinPitchSemitones"
-                               max="@ViewModel.MaxPitchSemitones"
+                               min="@AudioRanges.MinPitchSemitones"
+                               max="@AudioRanges.MaxPitchSemitones"
                                step="1"
                                value="@ViewModel.PitchSemitoneSliderValue"
                                data-format="st"
                                data-live-key="pitchSemitones"
                                data-unsnapped="@(!ViewModel.IsPitchSnappedToSemitone ? "true" : null)"
                                disabled="@ViewModel.IsBusy"
-                               @onchange="e => ViewModel.SetPitchSemitones(TryParseInvariantDouble(e))" />
-                        <div class="control-scale"><span>@Format.PitchSemitones(ViewModel.MinPitchSemitones)</span><span>0 st</span><span>@Format.PitchSemitones(ViewModel.MaxPitchSemitones)</span></div>
+                               @onchange="e => ViewModel.SetPitchSemitones(Format.TryParseDouble(e.Value))" />
+                        <div class="control-scale"><span>@Format.PitchSemitones(AudioRanges.MinPitchSemitones)</span><span>0 st</span><span>@Format.PitchSemitones(AudioRanges.MaxPitchSemitones)</span></div>
                     }
                     else
                     {
@@ -528,81 +510,57 @@
                                @key="PitchDisplayMode.Ratio"
                                class="range"
                                type="range"
-                               min="@Format.Number(ViewModel.MinPitch)"
-                               max="@Format.Number(ViewModel.MaxPitch)"
+                               min="@Format.Number(AudioRanges.MinPitch)"
+                               max="@Format.Number(AudioRanges.MaxPitch)"
                                step="0.01"
                                value="@Format.Number(ViewModel.Settings.Pitch)"
                                data-format="x"
                                data-live-key="pitch"
                                disabled="@ViewModel.IsBusy"
-                               @onchange="e => ViewModel.SetPitch(TryParseInvariantDouble(e))" />
-                        <div class="control-scale"><span>@(Format.Number(ViewModel.MinPitch))x</span><span>@(Format.Number(ViewModel.MaxPitch))x</span></div>
+                               @onchange="e => ViewModel.SetPitch(Format.TryParseDouble(e.Value))" />
+                        <div class="control-scale"><span>@(Format.Number(AudioRanges.MinPitch))x</span><span>@(Format.Number(AudioRanges.MaxPitch))x</span></div>
                     }
                     @if (ViewModel.ShowPitchBelowSemitoneRangeHint)
                     {
-                        <p class="control-hint">Current pitch (@(Format.Number(ViewModel.Settings.Pitch))x) is below @Format.PitchSemitones(ViewModel.MinPitchSemitones); adjusting snaps to semitones.</p>
+                        <p class="control-hint">Current pitch (@(Format.Number(ViewModel.Settings.Pitch))x) is below @Format.PitchSemitones(AudioRanges.MinPitchSemitones); adjusting snaps to semitones.</p>
                     }
                     @if (ViewModel.ShowPitchPreviewClampHint)
                     {
-                        <p class="control-hint">Live preview clamps at @(Format.Number(ViewModel.MinLivePreviewPitch))x; export uses @(Format.Number(ViewModel.Settings.Pitch))x.</p>
+                        <p class="control-hint">Live preview clamps at @(Format.Number(AudioRanges.MinLivePreviewFactor))x; export uses @(Format.Number(ViewModel.Settings.Pitch))x.</p>
                     }
                 </div>
 
-                <div class="control-card">
-                    <div class="control-head">
-                        <label for="volume">Volume</label>
-                        <output data-value-for="volume">@Format.Number(ViewModel.Settings.Volume)</output>
-                    </div>
-                    <input id="volume"
-                           class="range"
-                           type="range"
-                           min="@Format.Number(ViewModel.MinVolume)"
-                           max="@Format.Number(ViewModel.MaxVolume)"
-                           step="0.01"
-                           value="@Format.Number(ViewModel.Settings.Volume)"
-                           data-format="x"
-                           data-live-key="volume"
-                           disabled="@ViewModel.IsBusy"
-                           @onchange="e => ViewModel.SetVolume(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@Format.Number(ViewModel.MinVolume)</span><span>@Format.Number(ViewModel.MaxVolume)</span></div>
-                </div>
+                <EffectSlider Id="volume"
+                              Label="Volume"
+                              Value="ViewModel.Settings.Volume"
+                              Min="AudioRanges.MinVolume"
+                              Max="AudioRanges.MaxVolume"
+                              DataFormat="x"
+                              LiveKey="volume"
+                              Disabled="ViewModel.IsBusy"
+                              ValueCommitted="ViewModel.SetVolume" />
 
-                <div class="control-card">
-                    <div class="control-head">
-                        <label for="bass">Bass boost</label>
-                        <output data-value-for="bass">@Format.BassDecibels(ViewModel.Settings.BassGainDb)</output>
-                    </div>
-                    <input id="bass"
-                           class="range"
-                           type="range"
-                           min="@Format.Number(ViewModel.MinBassGainDb)"
-                           max="@Format.Number(ViewModel.MaxBassGainDb)"
-                           step="0.5"
-                           value="@Format.Number(ViewModel.Settings.BassGainDb)"
-                           data-format="db"
-                           data-live-key="bassGainDb"
-                           disabled="@ViewModel.IsBusy"
-                           @onchange="e => ViewModel.SetBassGainDb(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@Format.BassDecibels(ViewModel.MinBassGainDb)</span><span>@Format.BassDecibels(ViewModel.MaxBassGainDb)</span></div>
-                </div>
+                <EffectSlider Id="bass"
+                              Label="Bass boost"
+                              Value="ViewModel.Settings.BassGainDb"
+                              Min="AudioRanges.MinBassGainDb"
+                              Max="AudioRanges.MaxBassGainDb"
+                              Step="0.5"
+                              DataFormat="db"
+                              LiveKey="bassGainDb"
+                              Disabled="ViewModel.IsBusy"
+                              ValueCommitted="ViewModel.SetBassGainDb" />
 
-                <div class="control-card">
-                    <div class="control-head">
-                        <label for="quality">Quality</label>
-                        <output data-value-for="quality">@Format.Number(ViewModel.Settings.Quality)<span>x</span></output>
-                    </div>
-                    <input id="quality"
-                           class="range"
-                           type="range"
-                           min="@Format.Number(ViewModel.MinQuality)"
-                           max="@Format.Number(ViewModel.MaxQuality)"
-                           step="0.01"
-                           value="@Format.Number(ViewModel.Settings.Quality)"
-                           data-format="x"
-                           disabled="@ViewModel.IsBusy"
-                           @onchange="e => ViewModel.SetQuality(TryParseInvariantDouble(e))" />
-                    <div class="control-scale"><span>@(Format.Number(ViewModel.MinQuality))x</span><span>Export</span></div>
-                </div>
+                <EffectSlider Id="quality"
+                              Label="Quality"
+                              Value="ViewModel.Settings.Quality"
+                              Min="AudioRanges.MinQuality"
+                              Max="AudioRanges.MaxQuality"
+                              DataFormat="x"
+                              Suffix="x"
+                              MaxLabel="Export"
+                              Disabled="ViewModel.IsBusy"
+                              ValueCommitted="ViewModel.SetQuality" />
             </div>
 
             <div class="settings-footer">
@@ -688,11 +646,7 @@
                             else
                             {
                                 <span class="library-art" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none">
-                                        <path d="M9 18V6l10-2v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                                        <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.6" />
-                                        <circle cx="16.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.6" />
-                                    </svg>
+                                    <MusicNoteIcon />
                                 </span>
                             }
                             <div class="library-info">
@@ -731,23 +685,6 @@
     [CascadingParameter(Name = "RetentionText")] public string RetentionText { get; set; } = "";
     private const int EqualizerBarCount = 26;
     private (AudioEffectsSettings Settings, bool Semitones)? _renderedSliders;
-
-    private StudioViewModel? _viewModel;
-    private StudioViewModel ViewModel
-    {
-        get
-        {
-            if (_viewModel is null)
-            {
-                _viewModel = ActivatorUtilities.CreateInstance<StudioViewModel>(Services);
-                _viewModel.StateChanged += HandleViewModelStateChanged;
-            }
-
-            return _viewModel;
-        }
-    }
-
-    private bool _disposed;
     private (string? Id, int? TrackId)? _lastParams;
 
     [Parameter]
@@ -781,57 +718,17 @@
         else if (_renderedSliders != (ViewModel.Settings, ViewModel.IsSemitonePitchMode))
         {
             _renderedSliders = (ViewModel.Settings, ViewModel.IsSemitonePitchMode);
-            await JSRuntime.TryInvokeVoidAsync("soundChanger.syncStudioSliders");
+            await JSRuntime.TryInvokeVoidAsync("soundChanger.syncStudioSliders", CancellationToken.None);
         }
 
-        if (firstRender && await ViewModel.LoadUserPresetsAsync() && !_disposed)
+        if (firstRender && await ViewModel.LoadUserPresetsAsync() && !IsDisposed)
         {
             StateHasChanged();
         }
 
         if (ViewModel.ConsumePendingScrollToEditor())
         {
-            await JSRuntime.TryInvokeVoidAsync("soundChanger.scrollToElement", "edit-section");
-        }
-    }
-
-    private static double? TryParseInvariantDouble(ChangeEventArgs args) =>
-        double.TryParse(args.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : null;
-
-    private void HandleViewModelStateChanged()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        try
-        {
-            _ = InvokeAsync(() =>
-            {
-                if (_disposed)
-                {
-                    return;
-                }
-
-                ViewModel.SyncFromLibrary();
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
-
-    public void Dispose()
-    {
-        _disposed = true;
-        if (_viewModel is not null)
-        {
-            _viewModel.StateChanged -= HandleViewModelStateChanged;
-            _viewModel.Dispose();
+            await JSRuntime.TryInvokeVoidAsync("soundChanger.scrollToElement", CancellationToken.None, "edit-section");
         }
     }
 }

@@ -1,0 +1,80 @@
+<div class="control-card">
+    <div class="control-head">
+        <label for="@Id">@Label</label>
+        @if (IsDb)
+        {
+            <output data-value-for="@Id">@Format.BassDecibels(Value)</output>
+        }
+        else if (!string.IsNullOrEmpty(Suffix))
+        {
+            <output data-value-for="@Id">@Format.Number(Value)<span>@Suffix</span></output>
+        }
+        else
+        {
+            <output data-value-for="@Id">@Format.Number(Value)</output>
+        }
+    </div>
+    <input id="@Id"
+           class="range"
+           type="range"
+           min="@Format.Number(Min)"
+           max="@Format.Number(Max)"
+           step="@Format.Number(Step)"
+           value="@Format.Number(Value)"
+           data-format="@DataFormat"
+           data-live-key="@LiveKey"
+           disabled="@Disabled"
+           @onchange="OnChangeAsync" />
+    <div class="control-scale"><span>@MinLabelText</span><span>@MaxLabelText</span></div>
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = default!;
+
+    [Parameter]
+    public double Value { get; set; }
+
+    [Parameter]
+    public double Min { get; set; }
+
+    [Parameter]
+    public double Max { get; set; }
+
+    [Parameter]
+    public double Step { get; set; } = 0.01;
+
+    [Parameter]
+    public string DataFormat { get; set; } = "x";
+
+    [Parameter]
+    public string? LiveKey { get; set; }
+
+    [Parameter]
+    public string? Suffix { get; set; }
+
+    [Parameter]
+    public string? MaxLabel { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public EventCallback<double?> ValueCommitted { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool IsDb => string.Equals(DataFormat, "db", StringComparison.Ordinal);
+
+    private string MinLabelText => IsDb ? Format.BassDecibels(Min) : $"{Format.Number(Min)}{Suffix}";
+
+    private string MaxLabelText => MaxLabel ?? (IsDb ? Format.BassDecibels(Max) : $"{Format.Number(Max)}{Suffix}");
+
+    private Task OnChangeAsync(ChangeEventArgs args) =>
+        ValueCommitted.InvokeAsync(Format.TryParseDouble(args.Value));
+}

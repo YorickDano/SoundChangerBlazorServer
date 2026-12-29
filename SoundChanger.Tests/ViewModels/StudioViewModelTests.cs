@@ -547,7 +547,7 @@ public class StudioViewModelTests
         vm.YoutubeSearchQuery = "test query";
         await vm.SearchYoutubeAsync();
         await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
-        await vm.DownloadTrackAsync();
+        await vm.DownloadTrackAsync(1);
 
         Assert.Null(vm.YoutubeSearchError);
         Assert.Null(vm.OperationError);
@@ -844,5 +844,72 @@ public class StudioViewModelTests
 
         vm.SetTempo(0.01);
         Assert.Equal(AudioRanges.MinTempo, vm.Settings.Tempo);
+    }
+
+    [Fact]
+    public async Task ActiveOperation_ReflectsRunningCommand()
+    {
+        var uploadGate = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searchGate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var harness = new StudioTestHarness()
+            .WithCatalog(c => c.OnSearch = (_, _, _, _) => searchGate.Task);
+        harness.JsRuntime.OnInvokeAsync = (id, _, _) =>
+            id == "soundChanger.uploadSelectedFile"
+                ? uploadGate.Task
+                : Task.FromResult<object?>(null);
+        var vm = harness.ViewModel;
+
+        Assert.Equal(StudioOperation.None, vm.ActiveOperation);
+
+        var uploadTask = vm.UploadSelectedFileAsync();
+        Assert.True(vm.IsBusy);
+        Assert.Equal(StudioOperation.Uploading, vm.ActiveOperation);
+        Assert.True(vm.IsUploading);
+
+        uploadGate.SetResult(new StudioViewModel.UploadResult("empty", null, null));
+        await uploadTask;
+
+        Assert.False(vm.IsBusy);
+        Assert.Equal(StudioOperation.None, vm.ActiveOperation);
+        Assert.False(vm.IsUploading);
+
+        vm.YoutubeSearchQuery = "synthwave";
+        var searchTask = vm.SearchYoutubeAsync();
+        Assert.True(vm.IsBusy);
+        Assert.Equal(StudioOperation.SearchingYoutube, vm.ActiveOperation);
+
+        searchGate.SetResult(([], null));
+        await searchTask;
+
+        Assert.False(vm.IsBusy);
+        Assert.Equal(StudioOperation.None, vm.ActiveOperation);
+    }
+
+    [Fact]
+    public async Task ChangingCurrentTrack_ClearsDownloadError_RefreshDoesNot()
+    {
+        using var harness = new StudioTestHarness()
+            .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 0.5);
+        var second = harness.Workspace.AddWaveTrack("second.wav", seconds: 0.5);
+        harness.ExhaustRateLimit(RateLimitedAction.Process);
+        var dock = harness.GetRequiredService<PlayerDockState>();
+        var vm = harness.ViewModel;
+
+        await vm.InitializeAsync(null);
+        Assert.Equal(second.Id, vm.CurrentTrack?.Id);
+
+        await vm.DownloadTrackAsync(second.Id);
+        Assert.NotNull(dock.ErrorMessage);
+
+        // Refreshing the library for the same track preserves the download error.
+        vm.SyncFromLibrary();
+        Assert.NotNull(dock.ErrorMessage);
+
+        // Switching to a different track clears the download error.
+        vm.OpenTrackVersion(first.Id);
+        Assert.Equal(first.Id, vm.CurrentTrack?.Id);
+        Assert.Null(dock.ErrorMessage);
     }
 }

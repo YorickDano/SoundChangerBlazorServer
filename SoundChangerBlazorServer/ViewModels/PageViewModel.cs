@@ -27,6 +27,8 @@ public abstract class PageViewModel : IDisposable
         DisposedToken = _cts.Token;
     }
 
+    protected BusyGate Gate { get; } = new();
+
     protected ActionRateLimiter RateLimiter { get; }
 
     protected IUserContext UserContext { get; }
@@ -37,67 +39,49 @@ public abstract class PageViewModel : IDisposable
 
     protected bool IsDisposed => _disposed;
 
-    public bool IsBusy { get; protected set; }
+    public bool IsBusy => Gate.IsBusy;
+
+    public event Action? StateChanged;
+
+    protected void NotifyStateChanged() => StateChanged?.Invoke();
+
+    public virtual void SyncFromLibrary()
+    {
+    }
+
+    protected virtual void OnBusyChanged(BusyGate gate)
+    {
+    }
 
     protected void EnsureAllowed(RateLimitedAction action) =>
         RateLimiter.EnsureAllowed(action, UserContext.Current);
 
-    protected Task<bool> RunAsync(
+    /// <summary>
+    /// Runs an async command guarded by <paramref name="gate"/> (defaulting to <see cref="Gate"/>),
+    /// optional rate limiting, disposal-scoped cancellation, and consistent error handling.
+    /// </summary>
+    /// <param name="token">Default: <see cref="DisposedToken"/>. A custom token must already be linked to <see cref="DisposedToken"/>.</param>
+    protected async Task<bool> RunAsync(
         Func<CancellationToken, Task> body,
         Action<string?> setError,
         string fallbackMessage,
         RateLimitedAction? rateLimit = null,
-        Action? onFinally = null,
-        CancellationToken externalToken = default,
-        Func<Exception, bool>? handleException = null,
-        [CallerMemberName] string operation = "") =>
-        RunGuardedAsync(
-            isBlocked: () => IsBusy,
-            setBusy: busy => IsBusy = busy,
-            token: DisposedToken,
-            body: body,
-            setError: setError,
-            fallbackMessage: fallbackMessage,
-            rateLimit: rateLimit,
-            externalToken: externalToken,
-            onFinally: onFinally,
-            handleException: handleException,
-            operation: operation);
-
-    protected async Task<bool> RunGuardedAsync(
-        Func<bool> isBlocked,
-        Action<bool> setBusy,
-        CancellationToken token,
-        Func<CancellationToken, Task> body,
-        Action<string?> setError,
-        string fallbackMessage,
-        RateLimitedAction? rateLimit = null,
-        CancellationToken externalToken = default,
-        Func<bool>? isCurrent = null,
-        Action? onFinally = null,
-        Func<Exception, bool>? handleException = null,
+        BusyGate? gate = null,
+        CancellationToken token = default,
         [CallerMemberName] string operation = "")
     {
-        ArgumentNullException.ThrowIfNull(isBlocked);
-        ArgumentNullException.ThrowIfNull(setBusy);
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(setError);
 
-        if (_disposed || isBlocked())
+        gate ??= Gate;
+        if (IsDisposed || !gate.TryEnter(operation, out var generation))
         {
             return false;
         }
 
-        setBusy(true);
+        OnBusyChanged(gate);
         setError(null);
-
-        using var linkedCts = externalToken.CanBeCanceled
-            ? (token == DisposedToken
-                ? CancellationTokenSource.CreateLinkedTokenSource(DisposedToken, externalToken)
-                : CancellationTokenSource.CreateLinkedTokenSource(DisposedToken, token, externalToken))
-            : null;
-        var effectiveToken = linkedCts?.Token ?? token;
-
+        var ct = token.CanBeCanceled ? token : DisposedToken;
         try
         {
             if (rateLimit is { } action)
@@ -105,51 +89,35 @@ public abstract class PageViewModel : IDisposable
                 EnsureAllowed(action);
             }
 
-            await body(effectiveToken);
+            await body(ct);
             return true;
         }
-        catch (OperationCanceledException) when (externalToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (
-            DisposedToken.IsCancellationRequested
-            || (isCurrent is not null && !isCurrent())
-            || effectiveToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || !gate.IsCurrent(generation))
         {
             return false;
         }
-        catch (Exception ex) when (handleException?.Invoke(ex) == true)
-        {
-        }
-        catch (UserFacingException ex)
+        catch (UserFacingException ex) when (gate.IsCurrent(generation))
         {
             if (ex.InnerException is { } cause)
             {
                 Logger.LogWarning("{Operation} rejected audio ({CauseType}).", operation, cause.GetType().Name);
             }
 
-            if (isCurrent is null || isCurrent())
-            {
-                setError(ex.Message);
-            }
+            setError(ex.Message);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (gate.IsCurrent(generation))
         {
-            if (isCurrent is null || isCurrent())
-            {
-                setError(UiErrorFormatting.WithCorrelationId(fallbackMessage, out var correlationId));
-                Logger.LogWarning(ex, "{Operation} failed (ref: {CorrelationId}).", operation, correlationId);
-            }
+            setError(UiErrorFormatting.WithCorrelationId(fallbackMessage, out var correlationId));
+            Logger.LogWarning(ex, "{Operation} failed (ref: {CorrelationId}).", operation, correlationId);
+        }
+        catch (Exception)
+        {
+            // Superseded: stale result, the current operation owns errors.
         }
         finally
         {
-            if (isCurrent is null || isCurrent())
-            {
-                setBusy(false);
-            }
-
-            onFinally?.Invoke();
+            gate.Exit(generation);
+            OnBusyChanged(gate);
         }
 
         return false;

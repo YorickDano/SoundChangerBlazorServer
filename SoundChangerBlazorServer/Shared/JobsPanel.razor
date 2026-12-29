@@ -1,8 +1,7 @@
 @implements IDisposable
-@using Microsoft.Extensions.DependencyInjection
 @using SoundChanger.Core.Tenancy
 
-@inject IServiceProvider Services
+@inject NavigationManager NavigationManager
 
 @if (ViewModel.Jobs.Count > 0)
 {
@@ -210,21 +209,13 @@
     [Parameter]
     public IUserWorkspace? Workspace { get; set; }
 
-    private JobsPanelViewModel? _viewModel;
+    private JobsPanelViewModel ViewModel { get; set; } = default!;
     private bool _disposed;
 
-    private JobsPanelViewModel ViewModel
+    protected override void OnInitialized()
     {
-        get
-        {
-            if (_viewModel is null)
-            {
-                _viewModel = ActivatorUtilities.CreateInstance<JobsPanelViewModel>(Services);
-                _viewModel.StateChanged += HandleViewModelStateChanged;
-            }
-
-            return _viewModel;
-        }
+        ViewModel = new JobsPanelViewModel(NavigationManager);
+        ViewModel.StateChanged += HandleViewModelStateChanged;
     }
 
     protected override void OnParametersSet() => ViewModel.Attach(Workspace);
@@ -236,31 +227,25 @@
             return;
         }
 
-        try
+        _ = InvokeAsync(() =>
         {
-            _ = InvokeAsync(() =>
+            if (_disposed)
             {
-                if (_disposed)
-                {
-                    return;
-                }
+                return;
+            }
 
-                ViewModel.SyncFromWorkspace();
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+            ViewModel.SyncFromWorkspace();
+            StateHasChanged();
+        });
     }
 
     public void Dispose()
     {
         _disposed = true;
-        if (_viewModel is not null)
+        if (ViewModel is not null)
         {
-            _viewModel.StateChanged -= HandleViewModelStateChanged;
-            _viewModel.Dispose();
+            ViewModel.StateChanged -= HandleViewModelStateChanged;
+            ViewModel.Dispose();
         }
     }
 }

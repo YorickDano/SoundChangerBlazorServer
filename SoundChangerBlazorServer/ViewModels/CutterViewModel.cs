@@ -18,10 +18,6 @@ namespace SoundChangerBlazorServer.ViewModels;
 /// </summary>
 public sealed class CutterViewModel : PageViewModel
 {
-    public const double MinSelectionSeconds = AudioRanges.MinSelectionSeconds;
-    public const double MaxFadeSeconds = AudioRanges.MaxFadeSeconds;
-    public const double MaxCrossfadeSeconds = AudioRanges.MaxCrossfadeSeconds;
-
     private readonly IUserWorkspace _workspace;
     private readonly AudioJobQueue _jobQueue;
     private readonly AudioService _audioService;
@@ -48,12 +44,10 @@ public sealed class CutterViewModel : PageViewModel
         _audioService = audioService;
         _navigationManager = navigationManager;
 
-        _workspace.Changed += HandleWorkspaceChanged;
+        _workspace.Changed += NotifyStateChanged;
         RefreshLibrarySnapshots();
         WorkspaceJobs = _workspace.GetJobs();
     }
-
-    public event Action? StateChanged;
 
     public AudioFile? CurrentFile { get; private set; }
 
@@ -122,10 +116,7 @@ public sealed class CutterViewModel : PageViewModel
 
     public int Mp3BitrateKbps { get; private set; } = AudioRanges.DefaultMp3BitrateKbps;
 
-    public Task InitializeAsync(CancellationToken cancellationToken = default) =>
-        InitializeAsync(trackId: null, cancellationToken);
-
-    public async Task InitializeAsync(int? trackId, CancellationToken cancellationToken = default)
+    public async Task InitializeAsync(int? trackId = null)
     {
         LoadError = null;
         ActionError = null;
@@ -150,17 +141,8 @@ public sealed class CutterViewModel : PageViewModel
             return;
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(DisposedToken, cancellationToken);
-        AudioFile? ready;
-        try
-        {
-            ready = await EnsureDurationAsync(initial, linkedCts.Token);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (DisposedToken.IsCancellationRequested)
+        var ready = await TryEnsureDurationAsync(initial);
+        if (IsDisposed)
         {
             return;
         }
@@ -176,7 +158,7 @@ public sealed class CutterViewModel : PageViewModel
         InitializeDefaultsForCurrentFile(ready);
     }
 
-    public async Task<bool> SelectTrackAsync(int trackId, CancellationToken cancellationToken = default)
+    public async Task<bool> SelectTrackAsync(int trackId)
     {
         if (IsBusy)
         {
@@ -193,8 +175,7 @@ public sealed class CutterViewModel : PageViewModel
         return await LoadSourceAsync(
             target,
             failureMessage: "Could not load the selected track into the cutter.",
-            statusMessage: null,
-            cancellationToken);
+            statusMessage: null);
     }
 
     public void SyncRangeFromTimeline(double startSeconds, double endSeconds)
@@ -212,8 +193,8 @@ public sealed class CutterViewModel : PageViewModel
             return;
         }
 
-        StartSeconds = Math.Clamp(startSeconds, 0, Math.Max(0, max - MinSelectionSeconds));
-        EndSeconds = Math.Clamp(endSeconds, Math.Min(max, StartSeconds + MinSelectionSeconds), max);
+        StartSeconds = Math.Clamp(startSeconds, 0, Math.Max(0, max - AudioRanges.MinSelectionSeconds));
+        EndSeconds = Math.Clamp(endSeconds, Math.Min(max, StartSeconds + AudioRanges.MinSelectionSeconds), max);
     }
 
     public void SetMode(AudioCutMode mode)
@@ -222,45 +203,24 @@ public sealed class CutterViewModel : PageViewModel
         ActionError = null;
     }
 
-    public void SetFadeIn(double seconds)
-    {
-        if (!double.IsFinite(seconds))
-        {
-            return;
-        }
+    public void SetFadeIn(double seconds) =>
+        FadeInSeconds = ClampFade(seconds, AudioRanges.MaxFadeSeconds, FadeInSeconds);
 
-        FadeInSeconds = Math.Round(Math.Clamp(seconds, 0, MaxFadeSeconds), 2);
-    }
+    public void SetFadeOut(double seconds) =>
+        FadeOutSeconds = ClampFade(seconds, AudioRanges.MaxFadeSeconds, FadeOutSeconds);
 
-    public void SetFadeOut(double seconds)
-    {
-        if (!double.IsFinite(seconds))
-        {
-            return;
-        }
+    public void SetCrossfade(double seconds) =>
+        CrossfadeSeconds = ClampFade(seconds, AudioRanges.MaxCrossfadeSeconds, CrossfadeSeconds);
 
-        FadeOutSeconds = Math.Round(Math.Clamp(seconds, 0, MaxFadeSeconds), 2);
-    }
-
-    public void SetCrossfade(double seconds)
-    {
-        if (!double.IsFinite(seconds))
-        {
-            return;
-        }
-
-        CrossfadeSeconds = Math.Round(Math.Clamp(seconds, 0, MaxCrossfadeSeconds), 2);
-    }
+    private static double ClampFade(double value, double max, double fallback) =>
+        double.IsFinite(value) ? Math.Round(Math.Clamp(value, 0, max), 2) : fallback;
 
     public void SetOutputFormat(AudioOutputFormat format) => OutputFormat = format;
 
     public void SetMp3BitrateKbps(int bitrateKbps) =>
         Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(bitrateKbps);
 
-    public Task CutAsync(
-        double startSeconds,
-        double endSeconds,
-        CancellationToken cancellationToken = default)
+    public Task CutAsync(double startSeconds, double endSeconds)
     {
         if (IsBusy || IsDisposed)
         {
@@ -338,7 +298,7 @@ public sealed class CutterViewModel : PageViewModel
         _navigationManager.NavigateTo(Routes.StudioTrack(cut.Id), forceLoad: false);
     }
 
-    public async Task<bool> LoadCutAsSourceAsync(int cutId, CancellationToken cancellationToken = default)
+    public async Task<bool> LoadCutAsSourceAsync(int cutId)
     {
         if (IsBusy)
         {
@@ -355,8 +315,7 @@ public sealed class CutterViewModel : PageViewModel
         return await LoadSourceAsync(
             cut,
             failureMessage: "Could not load the selected cut into the cutter.",
-            statusMessage: $"Loaded \"{cut.Title}\" for further cutting.",
-            cancellationToken);
+            statusMessage: $"Loaded \"{cut.Title}\" for further cutting.");
     }
 
     public void DeleteCut(int cutId)
@@ -416,28 +375,13 @@ public sealed class CutterViewModel : PageViewModel
 
     protected override void OnDisposing()
     {
-        _workspace.Changed -= HandleWorkspaceChanged;
+        _workspace.Changed -= NotifyStateChanged;
     }
 
-    public void SyncFromLibrary()
+    public override void SyncFromLibrary()
     {
-        if (IsDisposed)
-        {
-            return;
-        }
-
         RefreshLibrarySnapshots();
         SyncSubmittedJobs();
-    }
-
-    private void HandleWorkspaceChanged()
-    {
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        StateChanged?.Invoke();
     }
 
     private void SyncSubmittedJobs()
@@ -502,25 +446,15 @@ public sealed class CutterViewModel : PageViewModel
     private async Task<bool> LoadSourceAsync(
         AudioFile source,
         string failureMessage,
-        string? statusMessage,
-        CancellationToken cancellationToken)
+        string? statusMessage)
     {
         if (IsDisposed)
         {
             return false;
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(DisposedToken, cancellationToken);
-        AudioFile? ready;
-        try
-        {
-            ready = await EnsureDurationAsync(source, linkedCts.Token);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (DisposedToken.IsCancellationRequested)
+        var ready = await TryEnsureDurationAsync(source);
+        if (IsDisposed)
         {
             return false;
         }
@@ -537,6 +471,20 @@ public sealed class CutterViewModel : PageViewModel
         IsWaveformUnavailable = false;
         InitializeDefaultsForCurrentFile(ready);
         return true;
+    }
+
+    internal Func<AudioFile, CancellationToken, Task<AudioFile?>>? EnsureDurationFunc { get; set; }
+
+    private async Task<AudioFile?> TryEnsureDurationAsync(AudioFile file)
+    {
+        try
+        {
+            return await (EnsureDurationFunc?.Invoke(file, DisposedToken) ?? EnsureDurationAsync(file, DisposedToken));
+        }
+        catch (OperationCanceledException) when (DisposedToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     private async Task<AudioFile?> EnsureDurationAsync(AudioFile source, CancellationToken cancellationToken)

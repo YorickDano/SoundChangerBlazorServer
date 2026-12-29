@@ -15,6 +15,11 @@ public static class Format
     public static string Number(double value) =>
         value.ToString("0.##", CultureInfo.InvariantCulture);
 
+    public static double? TryParseDouble(object? value) =>
+        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
+
     /// <summary>
     /// Formats a track duration uniformly as <c>M:SS</c> or <c>H:MM:SS</c>, returning
     /// <paramref name="empty"/> when null or non-positive.

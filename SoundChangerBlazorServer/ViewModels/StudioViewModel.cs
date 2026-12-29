@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Audio;
@@ -51,6 +50,7 @@ public sealed class StudioViewModel : PageViewModel
     private readonly IJSRuntime _jsRuntime;
     private readonly AudioLimitsOptions _limits;
     private readonly Dictionary<Guid, SubmittedStudioJob> _submittedJobs = [];
+    private readonly BusyGate _presetGate = new();
 
     private AudioFile? _currentTrack;
     private AudioEffectsSettings _settings = AudioEffectsSettings.Default;
@@ -98,11 +98,9 @@ public sealed class StudioViewModel : PageViewModel
         _presetService = presetService;
         _playerDock = playerDock;
 
-        _workspace.Changed += HandleWorkspaceChanged;
+        _workspace.Changed += NotifyStateChanged;
         WorkspaceJobs = _workspace.GetJobs();
     }
-
-    public event Action? StateChanged;
 
     public AudioFile? CurrentTrack
     {
@@ -141,12 +139,8 @@ public sealed class StudioViewModel : PageViewModel
         Math.Abs(Settings.Pitch - AudioRanges.SemitonesToPitchRatio(PitchSemitoneSliderValue))
         <= AudioPreset.FactorMatchEpsilon;
 
-    public int MinPitchSemitones => AudioRanges.MinPitchSemitones;
-
-    public int MaxPitchSemitones => AudioRanges.MaxPitchSemitones;
-
     public bool ShowPitchBelowSemitoneRangeHint =>
-        IsSemitonePitchMode && Settings.Pitch < AudioRanges.SemitonesToPitchRatio(MinPitchSemitones) - AudioRanges.NeutralEpsilon;
+        IsSemitonePitchMode && Settings.Pitch < AudioRanges.SemitonesToPitchRatio(AudioRanges.MinPitchSemitones) - AudioRanges.NeutralEpsilon;
 
     public IReadOnlyList<AudioPreset> BuiltInPresets => BuiltInAudioPresets.All;
 
@@ -156,7 +150,7 @@ public sealed class StudioViewModel : PageViewModel
 
     public bool IsPresetSaveFormOpen { get; private set; }
 
-    public bool IsPresetBusy { get; private set; }
+    public bool IsPresetBusy => _presetGate.IsBusy;
 
     public string? PresetError { get; private set; }
 
@@ -185,7 +179,12 @@ public sealed class StudioViewModel : PageViewModel
         set => Settings = Settings with { Mp3BitrateKbps = value };
     }
 
-    public StudioOperation ActiveOperation { get; private set; } = StudioOperation.None;
+    public StudioOperation ActiveOperation => Gate.Operation switch
+    {
+        nameof(UploadSelectedFileAsync) => StudioOperation.Uploading,
+        nameof(SearchYoutubeAsync) => StudioOperation.SearchingYoutube,
+        _ => StudioOperation.None
+    };
 
     public bool IsUploading => ActiveOperation == StudioOperation.Uploading;
 
@@ -268,33 +267,9 @@ public sealed class StudioViewModel : PageViewModel
 
     public double MaxUploadMegabytes => _limits.MaxUploadMegabytes;
 
-    public double MinTempo => AudioRanges.MinTempo;
+    public bool ShowTempoPreviewClampHint => IsLivePreviewEnabled && Settings.Tempo < AudioRanges.MinLivePreviewFactor;
 
-    public double MaxTempo => AudioRanges.MaxTempo;
-
-    public double MinPitch => AudioRanges.MinPitch;
-
-    public double MaxPitch => AudioRanges.MaxPitch;
-
-    public double MinVolume => AudioRanges.MinVolume;
-
-    public double MaxVolume => AudioRanges.MaxVolume;
-
-    public double MinBassGainDb => AudioRanges.MinBassGainDb;
-
-    public double MaxBassGainDb => AudioRanges.MaxBassGainDb;
-
-    public double MinQuality => AudioRanges.MinQuality;
-
-    public double MaxQuality => AudioRanges.MaxQuality;
-
-    public double MinLivePreviewTempo => AudioRanges.MinLivePreviewFactor;
-
-    public double MinLivePreviewPitch => AudioRanges.MinLivePreviewFactor;
-
-    public bool ShowTempoPreviewClampHint => IsLivePreviewEnabled && Settings.Tempo < MinLivePreviewTempo;
-
-    public bool ShowPitchPreviewClampHint => IsLivePreviewEnabled && Settings.Pitch < MinLivePreviewPitch;
+    public bool ShowPitchPreviewClampHint => IsLivePreviewEnabled && Settings.Pitch < AudioRanges.MinLivePreviewFactor;
 
     public bool IsCurrentTrack(int id) => CurrentTrack is not null && CurrentTrack.Id == id;
 
@@ -406,52 +381,58 @@ public sealed class StudioViewModel : PageViewModel
     }
 
     public Task UploadSelectedFileAsync() =>
-        RunStudioAsync(
-            StudioOperation.Uploading,
+        RunAsync(
             async ct =>
             {
-                var result = await _jsRuntime.TryInvokeAsync<UploadResult?>(
-                    "soundChanger.uploadSelectedFile",
-                    ct,
-                    fallback: null,
-                    "studio-file-input",
-                    _antiforgeryToken.RequestToken ?? string.Empty,
-                    _limits.MaxUploadBytes);
-
-                if (result is null)
+                try
                 {
-                    if (!ct.IsCancellationRequested && !IsDisposed)
+                    var result = await _jsRuntime.TryInvokeAsync<UploadResult?>(
+                        "soundChanger.uploadSelectedFile",
+                        ct,
+                        fallback: null,
+                        "studio-file-input",
+                        _antiforgeryToken.RequestToken ?? string.Empty,
+                        _limits.MaxUploadBytes);
+
+                    if (result is null)
                     {
-                        OperationError = "Could not upload the selected file. Please try again.";
-                    }
+                        if (!ct.IsCancellationRequested && !IsDisposed)
+                        {
+                            OperationError = "Could not upload the selected file. Please try again.";
+                        }
 
-                    return;
-                }
-
-                if (string.Equals(result.Status, "empty", StringComparison.Ordinal)
-                    || string.Equals(result.Status, "aborted", StringComparison.Ordinal))
-                {
-                    return;
-                }
-
-                if (string.Equals(result.Status, "ok", StringComparison.Ordinal) && result.TrackId is > 0)
-                {
-                    RefreshLibrary();
-                    var uploaded = _audioService.TryGetById(result.TrackId.Value);
-                    if (uploaded is not null)
-                    {
-                        CurrentTrack = uploaded;
-                        PendingScrollToEditor = true;
                         return;
                     }
-                }
 
-                OperationError = !string.IsNullOrWhiteSpace(result.Error)
-                    ? result.Error
-                    : MapUploadErrorCode(result.Code);
+                    if (string.Equals(result.Status, "empty", StringComparison.Ordinal)
+                        || string.Equals(result.Status, "aborted", StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    if (string.Equals(result.Status, "ok", StringComparison.Ordinal) && result.TrackId is > 0)
+                    {
+                        RefreshLibrary();
+                        var uploaded = _audioService.TryGetById(result.TrackId.Value);
+                        if (uploaded is not null)
+                        {
+                            CurrentTrack = uploaded;
+                            PendingScrollToEditor = true;
+                            return;
+                        }
+                    }
+
+                    OperationError = !string.IsNullOrWhiteSpace(result.Error)
+                        ? result.Error
+                        : MapUploadErrorCode(result.Code);
+                }
+                finally
+                {
+                    RefreshLibrary();
+                }
             },
-            UserFacingException.UnreadableAudio().Message,
-            onFinally: RefreshLibrary);
+            error => OperationError = error,
+            UserFacingException.UnreadableAudio().Message);
 
     private string MapUploadErrorCode(string? code) => code switch
     {
@@ -480,8 +461,7 @@ public sealed class StudioViewModel : PageViewModel
 
         var trimmedQuery = YoutubeSearchQuery.Trim();
 
-        return RunStudioAsync(
-            StudioOperation.SearchingYoutube,
+        return RunAsync(
             async ct =>
             {
                 YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
@@ -490,6 +470,7 @@ public sealed class StudioViewModel : PageViewModel
 
                 AreSearchResultsVisible = true;
             },
+            error => YoutubeSearchError = error,
             "YouTube search failed. Please try again.",
             rateLimit: RateLimitedAction.Search);
     }
@@ -645,13 +626,8 @@ public sealed class StudioViewModel : PageViewModel
 
     public void SetPitchMode(PitchDisplayMode mode) => PitchMode = mode;
 
-    public void SetPitchSemitones(double? value)
-    {
-        if (value is { } semitones && double.IsFinite(semitones))
-        {
-            Settings = Settings with { Pitch = AudioRanges.SemitonesToPitchRatio(semitones) };
-        }
-    }
+    public void SetPitchSemitones(double? value) =>
+        UpdateSetting(value, static (s, v) => s with { Pitch = AudioRanges.SemitonesToPitchRatio(v) });
 
     public bool IsPresetActive(AudioPreset preset) => preset.Matches(Settings);
 
@@ -689,12 +665,11 @@ public sealed class StudioViewModel : PageViewModel
 
     public async Task<bool> LoadUserPresetsAsync()
     {
-        if (_presetsLoaded || IsPresetBusy || IsDisposed)
+        if (_presetsLoaded || IsDisposed || !_presetGate.TryEnter(nameof(LoadUserPresetsAsync), out var generation))
         {
             return false;
         }
 
-        IsPresetBusy = true;
         try
         {
             var (succeeded, presets) = await _presetService.TryListAsync(DisposedToken);
@@ -718,7 +693,7 @@ public sealed class StudioViewModel : PageViewModel
         }
         finally
         {
-            IsPresetBusy = false;
+            _presetGate.Exit(generation);
         }
     }
 
@@ -738,11 +713,8 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         var snapshot = Settings;
-        return RunGuardedAsync(
-            isBlocked: () => IsBusy || IsPresetBusy,
-            setBusy: busy => IsPresetBusy = busy,
-            token: DisposedToken,
-            body: async ct =>
+        return RunAsync(
+            async ct =>
             {
                 var (saved, updatedList) = await _presetService.SaveAsync(normalizedName, snapshot, ct);
                 UserPresets = updatedList ?? AudioPreset.Upsert(UserPresets, saved);
@@ -750,8 +722,9 @@ public sealed class StudioViewModel : PageViewModel
                 NewPresetName = null;
                 IsPresetSaveFormOpen = false;
             },
-            setError: error => PresetError = error,
-            fallbackMessage: "Could not save the preset. Please try again.");
+            error => PresetError = error,
+            "Could not save the preset. Please try again.",
+            gate: _presetGate);
     }
 
     public Task DeleteUserPresetAsync(string presetId)
@@ -761,57 +734,33 @@ public sealed class StudioViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
-        return RunGuardedAsync(
-            isBlocked: () => IsBusy || IsPresetBusy,
-            setBusy: busy => IsPresetBusy = busy,
-            token: DisposedToken,
-            body: async ct =>
+        return RunAsync(
+            async ct =>
             {
                 var updatedList = await _presetService.DeleteAsync(presetId, ct);
                 UserPresets = updatedList
                     ?? UserPresets.Where(p => !string.Equals(p.Id, presetId, StringComparison.Ordinal)).ToList();
             },
-            setError: error => PresetError = error,
-            fallbackMessage: "Could not delete the preset. Please try again.");
+            error => PresetError = error,
+            "Could not delete the preset. Please try again.",
+            gate: _presetGate);
     }
 
-    public void SetTempo(double? value)
-    {
-        if (value is { } tempo && double.IsFinite(tempo))
-        {
-            Settings = Settings with { Tempo = tempo };
-        }
-    }
+    public void SetTempo(double? value) => UpdateSetting(value, static (s, v) => s with { Tempo = v });
 
-    public void SetPitch(double? value)
-    {
-        if (value is { } pitch && double.IsFinite(pitch))
-        {
-            Settings = Settings with { Pitch = pitch };
-        }
-    }
+    public void SetPitch(double? value) => UpdateSetting(value, static (s, v) => s with { Pitch = v });
 
-    public void SetVolume(double? value)
-    {
-        if (value is { } volume && double.IsFinite(volume))
-        {
-            Settings = Settings with { Volume = volume };
-        }
-    }
+    public void SetVolume(double? value) => UpdateSetting(value, static (s, v) => s with { Volume = v });
 
-    public void SetBassGainDb(double? value)
-    {
-        if (value is { } bassGainDb && double.IsFinite(bassGainDb))
-        {
-            Settings = Settings with { BassGainDb = bassGainDb };
-        }
-    }
+    public void SetBassGainDb(double? value) => UpdateSetting(value, static (s, v) => s with { BassGainDb = v });
 
-    public void SetQuality(double? value)
+    public void SetQuality(double? value) => UpdateSetting(value, static (s, v) => s with { Quality = v });
+
+    private void UpdateSetting(double? value, Func<AudioEffectsSettings, double, AudioEffectsSettings> apply)
     {
-        if (value is { } quality && double.IsFinite(quality))
+        if (value is { } v && double.IsFinite(v))
         {
-            Settings = Settings with { Quality = quality };
+            Settings = apply(Settings, v);
         }
     }
 
@@ -823,24 +772,15 @@ public sealed class StudioViewModel : PageViewModel
 
     public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
 
-    public async Task DownloadTrackAsync(int? sourceId = null)
+    public async Task DownloadTrackAsync(int sourceId)
     {
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        var targetId = sourceId is > 0
-            ? sourceId.Value
-            : CurrentTrack?.Id ?? _audioService.GetTracks().LastOrDefault()?.Id ?? 0;
-
-        if (targetId <= 0)
+        if (IsDisposed || sourceId <= 0)
         {
             return;
         }
 
         OperationError = null;
-        var immediateMp3 = await _playerDock.RequestDownloadAsync(_workspace, targetId, DisposedToken);
+        var immediateMp3 = await _playerDock.RequestDownloadAsync(_workspace, sourceId, DisposedToken);
         if (_playerDock.ErrorMessage is { } error)
         {
             OperationError = error;
@@ -855,13 +795,21 @@ public sealed class StudioViewModel : PageViewModel
         WorkspaceJobs = _workspace.GetJobs();
     }
 
+    protected override void OnBusyChanged(BusyGate gate)
+    {
+        if (ReferenceEquals(gate, Gate))
+        {
+            SyncPlayerDock();
+        }
+    }
+
     protected override void OnDisposing()
     {
-        _workspace.Changed -= HandleWorkspaceChanged;
+        _workspace.Changed -= NotifyStateChanged;
         _playerDock.OnLeftStudio();
         if (ActiveOperation == StudioOperation.Uploading)
         {
-            _ = _jsRuntime.TryInvokeVoidAsync("soundChanger.abortUpload");
+            _ = _jsRuntime.TryInvokeVoidAsync("soundChanger.abortUpload", CancellationToken.None);
         }
     }
 
@@ -872,25 +820,10 @@ public sealed class StudioViewModel : PageViewModel
         int? ExpectedCurrentTrackId,
         bool AutoSelect);
 
-    public void SyncFromLibrary()
+    public override void SyncFromLibrary()
     {
-        if (IsDisposed)
-        {
-            return;
-        }
-
         RefreshLibrary();
         SyncSubmittedJobs();
-    }
-
-    private void HandleWorkspaceChanged()
-    {
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        StateChanged?.Invoke();
     }
 
     private void SuppressPendingAutoSelect()
@@ -965,33 +898,6 @@ public sealed class StudioViewModel : PageViewModel
             }
         }
     }
-
-    private Task<bool> RunStudioAsync(
-        StudioOperation operation,
-        Func<CancellationToken, Task> body,
-        string fallbackMessage,
-        RateLimitedAction? rateLimit = null,
-        Action? onFinally = null,
-        Func<Exception, bool>? handleException = null,
-        [CallerMemberName] string caller = "") =>
-        RunGuardedAsync(
-            isBlocked: () => IsBusy,
-            setBusy: busy =>
-            {
-                ActiveOperation = busy ? operation : StudioOperation.None;
-                IsBusy = busy;
-                SyncPlayerDock();
-            },
-            token: DisposedToken,
-            body: body,
-            setError: operation == StudioOperation.SearchingYoutube
-                ? error => YoutubeSearchError = error
-                : error => OperationError = error,
-            fallbackMessage: fallbackMessage,
-            rateLimit: rateLimit,
-            onFinally: onFinally,
-            handleException: handleException,
-            operation: caller);
 
     private int GetCurrentTrackIndex()
     {

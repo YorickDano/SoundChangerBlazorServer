@@ -45,7 +45,7 @@ Features & config: `README.md`.
 - **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID. Warning+ must omit raw keys, user IDs, paths and stderr (incl. exceptions). Use `LogRedaction`.
 - **OAuth & YouTube:** Single `IYoutubeCatalog` (Data API; `yt-dlp` for `RD...` Mixes), download-only `IYoutubeDownloader`, immutable `YoutubeTrack`, `ExternalTools:BinaryFolder`. No user Bearer tokens in public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentEvents.cs`.
 - **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8); DP keys encrypt via `DataProtection:CertificatePath` (req non-Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` for `WipeStorageAsync` and `RunMaintenanceAsync`.
-- **Lifecycle & locks:** `WorkspaceManager` closes non-disposable `IUserWorkspace`. `OpenTab()` uses the circuit instance. Capacity lock before registry lock. Rename under registry lock, notify and delete outside both. Create disposable VMs via `ActivatorUtilities.CreateInstance`.
+- **Lifecycle & locks:** `WorkspaceManager` closes non-disposable `IUserWorkspace`. `OpenTab()` uses the circuit instance. Capacity lock before registry lock. Rename under registry lock, notify and delete outside both. Pages use `ViewModelPage<T>` (`ActivatorUtilities`, `BusyGate`/`RunAsync`).
 
 ## 5. Gotchas
 

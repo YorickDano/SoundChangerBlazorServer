@@ -46,6 +46,10 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     private readonly List<YoutubeMusicShelf> _recommendationShelves = [];
     private readonly List<YoutubeTrack> _searchResults = [];
     private readonly HashSet<Guid> _submittedDownloadJobIds = [];
+    private readonly BusyGate _exploreGate = new();
+    private readonly BusyGate _searchGate = new();
+    private readonly BusyGate _loadMoreSearchGate = new();
+    private readonly BusyGate _likedGate = new();
 
     private CancellationTokenSource? _searchCancellation;
     private CancellationToken _searchToken;
@@ -85,11 +89,9 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         _antiforgeryToken = antiforgeryToken;
 
         IsGoogleAuthConfigured = googleOptions.Value.IsSignInConfigured;
-        _workspace.Changed += HandleWorkspaceChanged;
+        _workspace.Changed += NotifyStateChanged;
         SyncWorkspaceState();
     }
-
-    public event Action? StateChanged;
 
     public static IReadOnlyList<string> Genres { get; } =
     [
@@ -111,13 +113,13 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
     public string? AntiforgeryRequestToken => _antiforgeryToken.RequestToken;
 
-    public bool IsExploreLoading { get; private set; }
+    public bool IsExploreLoading => _exploreGate.IsBusy;
 
-    public bool IsSearching { get; private set; }
+    public bool IsSearching => _searchGate.IsBusy;
 
-    public bool IsLoadingMoreSearch { get; private set; }
+    public bool IsLoadingMoreSearch => _loadMoreSearchGate.IsBusy;
 
-    public bool IsLoadingMoreLiked { get; private set; }
+    public bool IsLoadingMoreLiked => _likedGate.IsBusy;
 
     public string? ExploreError { get; private set; }
 
@@ -198,6 +200,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
         return cancelled;
     }
+
+    public override void SyncFromLibrary() => SyncWorkspaceState();
 
     public void SyncWorkspaceState()
     {
@@ -344,11 +348,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     }
 
     public Task InitializeAsync(string? auth = null, string? reason = null) =>
-        RunGuardedAsync(
-            isBlocked: () => IsExploreLoading,
-            setBusy: busy => IsExploreLoading = busy,
-            token: DisposedToken,
-            body: async ct =>
+        RunAsync(
+            async ct =>
             {
                 StatusMessage = null;
                 ConnectionState = YoutubeConnectionState.Loading;
@@ -425,8 +426,9 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
                 BuildExplore(recommendations);
             },
-            setError: error => ExploreError = error is null ? null : CombineErrors(ExploreError, error),
-            fallbackMessage: "Could not load YouTube Music. Please try again.");
+            error => ExploreError = error is null ? null : CombineErrors(ExploreError, error),
+            "Could not load YouTube Music. Please try again.",
+            gate: _exploreGate);
 
     public Task ConnectAccountAsync() =>
         NeedsSignIn
@@ -458,13 +460,9 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         var searchToken = cancellation.Token;
         _searchCancellation = cancellation;
         _searchToken = searchToken;
-        IsLoadingMoreSearch = false;
 
-        return RunGuardedAsync(
-            isBlocked: static () => false,
-            setBusy: busy => IsSearching = busy,
-            token: searchToken,
-            body: async ct =>
+        return RunAsync(
+            async ct =>
             {
                 var (tracks, nextPageToken) = await _catalog.SearchAsync(
                     query,
@@ -480,10 +478,11 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                 _searchResults.AddRange(tracks);
                 _searchPageToken = nextPageToken;
             },
-            setError: error => SearchError = error,
-            fallbackMessage: "Could not search YouTube Music right now. Please try again.",
+            error => SearchError = error,
+            "Could not search YouTube Music right now. Please try again.",
             rateLimit: RateLimitedAction.Search,
-            isCurrent: () => ReferenceEquals(_searchCancellation, cancellation));
+            gate: _searchGate,
+            token: searchToken);
     }
 
     public Task SearchGenreAsync(string genre)
@@ -509,11 +508,8 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         var cancellation = _searchCancellation;
         var searchToken = cancellation is not null ? _searchToken : DisposedToken;
 
-        return RunGuardedAsync(
-            isBlocked: () => IsLoadingMoreSearch,
-            setBusy: busy => IsLoadingMoreSearch = busy,
-            token: searchToken,
-            body: async ct =>
+        return RunAsync(
+            async ct =>
             {
                 var (tracks, nextPageToken) = await _catalog.SearchAsync(
                     query,
@@ -537,10 +533,11 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
                 _searchPageToken = nextPageToken;
             },
-            setError: error => SearchError = error,
-            fallbackMessage: "Could not load more search results. Please try again.",
+            error => SearchError = error,
+            "Could not load more search results. Please try again.",
             rateLimit: RateLimitedAction.Search,
-            isCurrent: () => ReferenceEquals(_searchCancellation, cancellation));
+            gate: _loadMoreSearchGate,
+            token: searchToken);
     }
 
     public void ClearSearch()
@@ -551,8 +548,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         _searchPageToken = null;
         _searchResults.Clear();
         SearchError = null;
-        IsSearching = false;
-        IsLoadingMoreSearch = false;
     }
 
     public Task LoadMoreLikedAsync()
@@ -566,64 +561,52 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         }
 
         var userId = UserContext.UserId;
-        return RunGuardedAsync(
-            isBlocked: () => IsLoadingMoreLiked,
-            setBusy: busy => IsLoadingMoreLiked = busy,
-            token: DisposedToken,
-            body: async ct =>
+        return RunAsync(
+            async ct =>
             {
-                var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(userId, LikedBatchSize, ct);
-
-                var addedTracks = new List<YoutubeTrack>(tracks.Count);
-                foreach (var track in tracks)
+                try
                 {
-                    if (AddLikedTrack(track))
+                    var (tracks, nextPageToken) = await FetchLikedTracksPageAsync(userId, LikedBatchSize, ct);
+
+                    var addedTracks = new List<YoutubeTrack>(tracks.Count);
+                    foreach (var track in tracks)
                     {
-                        addedTracks.Add(track);
+                        if (AddLikedTrack(track))
+                        {
+                            addedTracks.Add(track);
+                        }
                     }
+
+                    // Always update the page token so reaching the final page clears CanLoadMore.
+                    _likedNextPageToken = string.IsNullOrWhiteSpace(nextPageToken)
+                        ? null
+                        : nextPageToken;
+
+                    UpdateLikesShelfInPlace(addedTracks);
                 }
-
-                // Always update the page token so reaching the final page clears CanLoadMore.
-                _likedNextPageToken = string.IsNullOrWhiteSpace(nextPageToken)
-                    ? null
-                    : nextPageToken;
-
-                UpdateLikesShelfInPlace(addedTracks);
-            },
-            setError: error => ExploreError = error,
-            fallbackMessage: "Could not load more liked tracks. Please try again.",
-            rateLimit: RateLimitedAction.Search,
-            handleException: ex =>
-            {
-                if (ex is not YoutubeReauthorizationRequiredException)
+                catch (YoutubeReauthorizationRequiredException)
                 {
-                    return false;
+                    ClearExplore();
+                    ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
                 }
-
-                ClearExplore();
-                ConnectionState = YoutubeConnectionState.NeedsYoutubeConnection;
-                return true;
-            });
+            },
+            error => ExploreError = error,
+            "Could not load more liked tracks. Please try again.",
+            rateLimit: RateLimitedAction.Search,
+            gate: _likedGate);
     }
 
     protected override void OnDisposing()
     {
-        _workspace.Changed -= HandleWorkspaceChanged;
+        _workspace.Changed -= NotifyStateChanged;
         CancelActiveSearch();
-    }
-
-    private void HandleWorkspaceChanged()
-    {
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        StateChanged?.Invoke();
     }
 
     private void CancelActiveSearch()
     {
+        _searchGate.Supersede();
+        _loadMoreSearchGate.Supersede();
+
         var previous = _searchCancellation;
         _searchCancellation = null;
         _searchToken = default;

@@ -235,31 +235,24 @@
             return;
         }
 
-        try
+        _ = InvokeAsync(async () =>
         {
-            _ = InvokeAsync(async () =>
+            if (_disposed)
             {
-                if (_disposed)
-                {
-                    return;
-                }
+                return;
+            }
 
-                if (_workspace is not null)
+            if (_workspace is not null)
+            {
+                PlayerDock.SyncWithLibrary(_workspace.AudioService);
+                foreach (var completedMp3 in PlayerDock.SyncJobsAndTakeCompletedDownloads(_workspace))
                 {
-                    PlayerDock.SyncWithLibrary(_workspace.AudioService);
-                    foreach (var completedMp3 in PlayerDock.SyncJobsAndTakeCompletedDownloads(_workspace))
-                    {
-                        await JSRuntime.TryTriggerDownloadAsync(completedMp3);
-                    }
+                    await JSRuntime.TryTriggerDownloadAsync(completedMp3);
                 }
+            }
 
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException)
-        {
-            // The circuit shut down between the event and the dispatch.
-        }
+            StateHasChanged();
+        });
     }
 
     private async Task DownloadDockTrackAsync(int trackId)
@@ -283,20 +276,14 @@
             return;
         }
 
-        try
+        _ = InvokeAsync(() =>
         {
-            _ = InvokeAsync(() =>
+            if (UserContext.HasSessionEnded)
             {
-                if (UserContext.HasSessionEnded)
-                {
-                    StateHasChanged();
-                }
-                NavigationManager.NavigateTo(NavigationManager.Uri, forceLoad: true);
-            });
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+                StateHasChanged();
+            }
+            NavigationManager.NavigateTo(NavigationManager.Uri, forceLoad: true);
+        });
     }
 
     public void Dispose()

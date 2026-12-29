@@ -37,6 +37,8 @@ internal sealed class FakeJsRuntime : IJSRuntime
 
     public Func<string, object?[]?, object?>? OnInvoke { get; set; }
 
+    public Func<string, CancellationToken, object?[]?, Task<object?>>? OnInvokeAsync { get; set; }
+
     public ValueTask<TValue> InvokeAsync<TValue>(
         string identifier,
         CancellationToken cancellationToken,
@@ -47,6 +49,13 @@ internal sealed class FakeJsRuntime : IJSRuntime
             _invocations.Add(new JsInvocation(identifier, args));
         }
 
+        if (OnInvokeAsync is not null)
+        {
+#pragma warning disable BL0016 // Test double implements IJSRuntime directly; internal helper is not browser interop.
+            return AwaitResultAsync<TValue>(OnInvokeAsync(identifier, cancellationToken, args));
+#pragma warning restore BL0016
+        }
+
         if (OnInvoke is not null && OnInvoke(identifier, args) is TValue result)
         {
             return ValueTask.FromResult(result);
@@ -54,4 +63,7 @@ internal sealed class FakeJsRuntime : IJSRuntime
 
         return ValueTask.FromResult(default(TValue)!);
     }
+
+    private static async ValueTask<TValue> AwaitResultAsync<TValue>(Task<object?> task) =>
+        await task is TValue result ? result : default!;
 }
