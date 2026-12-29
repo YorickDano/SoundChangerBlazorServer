@@ -25,16 +25,58 @@ internal readonly record struct Mp3Encoding(
     private const string FirstAudioStream = "-map 0:a:0";
     private const string CoverStream = "-map 1:v:0";
     private const string CopyAttachedPicture = "-c:v copy -disposition:v:0 attached_pic";
-    private const string Id3FrontCover = """-metadata:s:v:0 comment="Cover (front)" -id3v2_version 3""";
+    private const string FrontCoverComment = """-metadata:s:v:0 comment="Cover (front)" """;
+    private const string Id3v2Version3 = "-id3v2_version 3";
 
-    public string BuildOutputArgs(bool includeCover) =>
+    public string BuildOutputArgs(bool includeCover, int? metadataInputIndex = null) =>
         FormatOutputArgs(
-            BuildStreamArgs(includeCover),
+            BuildStreamArgs(AudioOutputFormat.Mp3, includeCover, metadataInputIndex, MapFirstAudio),
             Channels,
             SampleRateHz,
             string.Create(CultureInfo.InvariantCulture, $"-b:a {BitrateKbps}k"),
             MaxDuration,
             MaxBytes);
+
+    /// <summary>
+    /// Formats stream mapping, attached picture disposition, and FFMETADATA mapping arguments
+    /// across MP3, M4A, FLAC, and Opus outputs.
+    /// </summary>
+    internal static string BuildStreamArgs(
+        AudioOutputFormat format,
+        bool includeCover,
+        int? metadataInputIndex,
+        bool mapFirstAudio = false)
+    {
+        if (format == AudioOutputFormat.Opus)
+        {
+            return metadataInputIndex is { } opusMetaIdx
+                ? string.Create(CultureInfo.InvariantCulture, $"-vn -sn -dn {FirstAudioStream} -map_metadata:s:a:0 {opusMetaIdx}:g")
+                : "-vn -sn -dn";
+        }
+
+        var metaArg = metadataInputIndex is { } idx
+            ? string.Create(CultureInfo.InvariantCulture, $" -map_metadata {idx}")
+            : string.Empty;
+
+        if (includeCover)
+        {
+            var coverMeta = format switch
+            {
+                AudioOutputFormat.Mp3 => $" {FrontCoverComment}{Id3v2Version3}",
+                AudioOutputFormat.Flac => $" {FrontCoverComment.TrimEnd()}",
+                _ => string.Empty
+            };
+            return $"-sn -dn {FirstAudioStream} {CoverStream}{metaArg} {CopyAttachedPicture}{coverMeta}";
+        }
+
+        if (metadataInputIndex.HasValue)
+        {
+            var id3Suffix = format == AudioOutputFormat.Mp3 ? $" {Id3v2Version3}" : string.Empty;
+            return $"-vn -sn -dn {FirstAudioStream}{metaArg}{id3Suffix}";
+        }
+
+        return mapFirstAudio ? $"-vn -sn -dn {FirstAudioStream}" : "-vn -sn -dn";
+    }
 
     /// <summary>
     /// Formats shared FFmpeg output hardening arguments (<c>-ac</c>, optional <c>-ar</c>,
@@ -57,15 +99,5 @@ internal readonly record struct Mp3Encoding(
         return string.Create(
             CultureInfo.InvariantCulture,
             $"{streams} -ac {channels} {rate}{codecArgs} -t {durationCapSeconds:0.###} -fs {maxBytes}");
-    }
-
-    private string BuildStreamArgs(bool includeCover)
-    {
-        if (includeCover)
-        {
-            return $"-sn -dn {FirstAudioStream} {CoverStream} {CopyAttachedPicture} {Id3FrontCover}";
-        }
-
-        return MapFirstAudio ? $"-vn -sn -dn {FirstAudioStream}" : "-vn -sn -dn";
     }
 }

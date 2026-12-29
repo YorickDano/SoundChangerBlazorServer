@@ -21,6 +21,7 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
 
     public Func<string, string, CancellationToken, Task<(YoutubeTrack Track, string FilePath)>>? OnDownload { get; set; }
     public Func<string, string, IProgress<AudioJobProgress>?, CancellationToken, Task<(YoutubeTrack Track, string FilePath)>>? OnDownloadWithProgress { get; set; }
+    public Func<string?, CancellationToken, Task<CoverArt?>>? OnFetchThumbnail { get; set; }
 
     public static FakeYoutubeDownloader OversizedDownload(int fileSizeBytes, string title = "Big Track") =>
         new()
@@ -74,4 +75,11 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
             ? OnDownload(videoId, outputDirectory, cancellationToken)
             : Task.FromResult(DownloadResult);
     }
+
+    public Task<CoverArt?> TryFetchThumbnailAsync(
+        string? thumbnailUrl,
+        CancellationToken cancellationToken = default) =>
+        OnFetchThumbnail is not null
+            ? OnFetchThumbnail(thumbnailUrl, cancellationToken)
+            : Task.FromResult<CoverArt?>(null);
 }

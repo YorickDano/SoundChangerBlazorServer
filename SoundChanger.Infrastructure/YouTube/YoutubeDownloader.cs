@@ -15,6 +15,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
     private readonly AudioLimitsOptions _limits;
     private readonly string _ffmpegPath;
     private readonly IYtDlpRunner _ytDlp;
+    private readonly YoutubeThumbnailFetcher? _thumbnailFetcher;
     private readonly ILogger<YoutubeDownloader> _logger;
 
     public YoutubeDownloader(
@@ -22,7 +23,8 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         AudioLimitsOptions limits,
         ExternalToolsOptions externalTools,
         IYtDlpRunner ytDlp,
-        ILogger<YoutubeDownloader> logger)
+        ILogger<YoutubeDownloader> logger,
+        YoutubeThumbnailFetcher? thumbnailFetcher = null)
     {
         ArgumentNullException.ThrowIfNull(externalTools);
 
@@ -30,6 +32,7 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _ytDlp = ytDlp ?? throw new ArgumentNullException(nameof(ytDlp));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _thumbnailFetcher = thumbnailFetcher;
 
         _ffmpegPath = externalTools.ToolPath("ffmpeg");
     }
@@ -92,6 +95,13 @@ public sealed class YoutubeDownloader : IYoutubeDownloader
 
         return (track, downloadedPath);
     }
+
+    public Task<CoverArt?> TryFetchThumbnailAsync(
+        string? thumbnailUrl,
+        CancellationToken cancellationToken = default) =>
+        _thumbnailFetcher is null
+            ? Task.FromResult<CoverArt?>(null)
+            : _thumbnailFetcher.TryFetchAsync(thumbnailUrl, cancellationToken);
 
     internal static string? TryGetPrintedFilePath(string stdout, string workDir)
     {

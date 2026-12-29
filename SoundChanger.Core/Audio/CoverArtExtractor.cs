@@ -9,21 +9,40 @@ namespace SoundChanger.Core.Audio;
 public static class CoverArtExtractor
 {
     internal const int MaxJpegBytes = 64 * 1024;
+    internal const string StandaloneImageFormats = "jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,gif";
+
     private static readonly TimeSpan QueueTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(2);
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
-    public static async Task<CoverArt?> TryExtractAsync(
+    public static Task<CoverArt?> TryExtractAsync(
         string path,
         int streamIndex,
         CancellationToken ct,
-        ILogger? logger = null)
+        ILogger? logger = null) =>
+        TryExtractCoreAsync(path, () => BuildStartInfo(path, streamIndex), ct, logger);
+
+    /// <summary>
+    /// Re-encodes a local standalone image file (JPEG/PNG/WebP/BMP/GIF) into a sanitized
+    /// 320×320 JPEG <see cref="CoverArt"/> using hardened FFmpeg demuxer/codec/pixel limits.
+    /// </summary>
+    public static Task<CoverArt?> TryExtractFromImageAsync(
+        string path,
+        CancellationToken ct,
+        ILogger? logger = null) =>
+        TryExtractCoreAsync(path, () => BuildImageStartInfo(path), ct, logger);
+
+    private static async Task<CoverArt?> TryExtractCoreAsync(
+        string path,
+        Func<ProcessStartInfo> buildStartInfo,
+        CancellationToken ct,
+        ILogger? logger)
     {
         try
         {
             return await MediaProbe.RunGatedAsync(Gate, QueueTimeout,
-                token => RunAsync(path, streamIndex, logger, token), ct).ConfigureAwait(false);
+                token => RunAsync(buildStartInfo(), logger, token), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -36,18 +55,36 @@ public static class CoverArtExtractor
         }
     }
 
-    internal static ProcessStartInfo BuildStartInfo(string path, int index)
+    internal static ProcessStartInfo BuildStartInfo(string path, int index) =>
+        BuildCoreStartInfo(
+            path,
+            MediaProbe.AllowedFormatWhitelist,
+            $"{MediaProbe.AllowedCodecWhitelist},{MediaProbe.CoverArtCodecs}",
+            "0:" + index.ToString(CultureInfo.InvariantCulture));
+
+    internal static ProcessStartInfo BuildImageStartInfo(string path) =>
+        BuildCoreStartInfo(
+            path,
+            StandaloneImageFormats,
+            MediaProbe.CoverArtCodecs,
+            "0:v:0");
+
+    private static ProcessStartInfo BuildCoreStartInfo(
+        string path,
+        string formatWhitelist,
+        string codecWhitelist,
+        string streamMap)
     {
         var info = FfmpegProcessHelper.CreateInputStartInfo(path,
         [
             "-max_alloc", "67108864",
-            "-protocol_whitelist", "file", "-format_whitelist", MediaProbe.AllowedFormatWhitelist,
-            "-codec_whitelist", $"{MediaProbe.AllowedCodecWhitelist},{MediaProbe.CoverArtCodecs}",
+            "-protocol_whitelist", "file", "-format_whitelist", formatWhitelist,
+            "-codec_whitelist", codecWhitelist,
             "-max_pixels", MediaProbe.MaxCoverArtPixels, "-threads", "1"
         ]);
         string[] output =
         [
-            "-map", "0:" + index.ToString(CultureInfo.InvariantCulture), "-an", "-sn", "-dn", "-frames:v", "1",
+            "-map", streamMap, "-an", "-sn", "-dn", "-frames:v", "1",
             "-vf", "scale=320:320:force_original_aspect_ratio=decrease,format=yuvj420p",
             "-map_metadata", "-1", "-c:v", "mjpeg", "-q:v", "4", "-threads", "1", "-f", "mjpeg", "pipe:1"
         ];
@@ -58,11 +95,11 @@ public static class CoverArtExtractor
         return info;
     }
 
-    private static async Task<CoverArt?> RunAsync(string path, int index, ILogger? logger, CancellationToken ct)
+    private static async Task<CoverArt?> RunAsync(ProcessStartInfo startInfo, ILogger? logger, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(RunTimeout);
-        using var process = Process.Start(BuildStartInfo(path, index))
+        using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start FFmpeg.");
         using var registration = timeout.Token.Register(() => ProcessTree.TryKill(process));
         using var stderrReader = process.StandardError;

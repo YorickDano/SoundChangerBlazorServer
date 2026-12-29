@@ -20,6 +20,48 @@ public class CoverArtExtractorTests
         Assert.Contains("-map 0:3 -an -sn -dn -frames:v 1", args);
         Assert.Equal($"-hide_banner -nostdin -v error {MediaProbe.SafeInputArgs} -i test -vn -sn -dn -map 0:a:0",
             string.Join(' ', FfmpegProcessHelper.CreateHardenedInputStartInfo("test").ArgumentList));
+
+        var imageArgs = string.Join(' ', CoverArtExtractor.BuildImageStartInfo("thumb.img").ArgumentList);
+        Assert.Contains("-max_alloc 67108864", imageArgs);
+        Assert.Contains("-protocol_whitelist file", imageArgs);
+        Assert.Contains($"-format_whitelist {CoverArtExtractor.StandaloneImageFormats}", imageArgs);
+        Assert.DoesNotContain("image2", imageArgs);
+        Assert.Contains($"-codec_whitelist {MediaProbe.CoverArtCodecs}", imageArgs);
+        Assert.Contains("-max_pixels 16777216 -threads 1", imageArgs);
+        Assert.Contains("-map 0:v:0 -an -sn -dn -frames:v 1", imageArgs);
+    }
+
+    [Fact]
+    public void AudioMetadataFile_EscapesSpecialCharsAndPreventsNewlineOrBackslashInjection()
+    {
+        Assert.Null(AudioMetadataFile.BuildContent(null, null));
+        Assert.Null(AudioMetadataFile.BuildContent(new AudioMetadata("   ", "\r\n"), null));
+        Assert.Null(AudioMetadataFile.BuildContent(new AudioMetadata(@"\\\", null), null));
+
+        var content = AudioMetadataFile.BuildContent(
+            new AudioMetadata("Song = 1; #2\n[CHAPTER]\r\ntitle=hack\\", @"Artist \ Name\\"),
+            opusCover: new CoverArt([0xFF, 0xD8, 0xFF, 0xD9]));
+
+        Assert.NotNull(content);
+        Assert.StartsWith(";FFMETADATA1\n", content, StringComparison.Ordinal);
+        Assert.Contains(@"title=Song \= 1\; \#2 [CHAPTER] title\=hack" + "\n", content, StringComparison.Ordinal);
+        Assert.Contains(@"artist=Artist \\ Name" + "\n", content, StringComparison.Ordinal);
+        Assert.Contains("METADATA_BLOCK_PICTURE=", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n[CHAPTER]", content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AudioMetadataFile_DisposeDeletesTempFile()
+    {
+        string? path;
+        using (var file = AudioMetadataFile.TryCreate(new AudioMetadata("Title", "Artist")))
+        {
+            Assert.NotNull(file);
+            path = file.Path;
+            Assert.True(File.Exists(path));
+        }
+
+        Assert.False(File.Exists(path));
     }
 
     [Fact]

@@ -105,7 +105,8 @@ public static class AudioProcessor
             normalizedBitrate,
             mp3SampleRate,
             normalizedChannels,
-            processingOptions.MaxOutputBytes);
+            processingOptions.MaxOutputBytes,
+            processingOptions.Cover);
 
         var expectedDuration = processingOptions.ExpectedOutputDuration
             ?? (processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } knownDuration ? knownDuration.Duration : (TimeSpan?)null);
@@ -113,7 +114,8 @@ public static class AudioProcessor
         var encoding = new Mp3Encoding(effectiveBitrate, normalizedChannels, mp3SampleRate,
             effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
         using var coverFile = Mp3CoverFile.TryCreate(processingOptions.Cover, processingOptions.Logger);
-        var processor = BuildConvertToMp3Arguments(inputPath, outputPath, encoding, coverFile?.Path);
+        using var metadataFile = AudioMetadataFile.TryCreate(processingOptions.Metadata, opusCover: null, processingOptions.Logger);
+        var processor = BuildConvertToMp3Arguments(inputPath, outputPath, encoding, coverFile?.Path, metadataFile?.Path);
         await RunEncoderAsync(
                 processor,
                 AudioOutputFormat.Mp3,
@@ -215,12 +217,18 @@ public static class AudioProcessor
                 normalizedBitrate,
                 outputSampleRate,
                 channels,
-                options.MaxOutputBytes);
+                options.MaxOutputBytes,
+                options.Cover);
             var pipeSource = new SampleProviderPipeSource(guard);
             var input = FFMpegArguments.FromPipeInput(pipeSource);
-            using var coverFile = outputFormat == AudioOutputFormat.Mp3
+            var attachVideoCover = outputFormat is AudioOutputFormat.Mp3 or AudioOutputFormat.M4a or AudioOutputFormat.Flac;
+            using var coverFile = attachVideoCover
                 ? Mp3CoverFile.TryCreate(options.Cover, options.Logger)
                 : null;
+            using var metadataFile = AudioMetadataFile.TryCreate(
+                options.Metadata,
+                outputFormat == AudioOutputFormat.Opus ? options.Cover : null,
+                options.Logger);
             var spec = new EncodedOutputSpec(
                 outputFormat,
                 effectiveBitrate,
@@ -228,7 +236,7 @@ public static class AudioProcessor
                 outputSampleRate,
                 maxOutputDuration,
                 effectiveMaxBytes);
-            var processor = BuildEncodedOutputProcessor(input, outputPath, spec, coverFile?.Path);
+            var processor = BuildEncodedOutputProcessor(input, outputPath, spec, coverFile?.Path, metadataFile?.Path);
             await RunEncoderAsync(
                     processor,
                     outputFormat,
@@ -324,24 +332,28 @@ public static class AudioProcessor
         string inputPath,
         string outputPath,
         Mp3Encoding encoding,
-        string? coverPath = null)
+        string? coverPath = null,
+        string? metadataPath = null)
     {
         var input = FFMpegArguments.FromFileInput(inputPath, o => o.WithCustomArgument(MediaProbe.SafeInputArgs));
-        return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath);
+        return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath, metadataPath);
     }
 
     private static FFMpegArgumentProcessor BuildEncodedOutputProcessor(
         FFMpegArguments input,
         string outputPath,
         EncodedOutputSpec spec,
-        string? coverPath)
+        string? coverPath,
+        string? metadataPath)
     {
         if (spec.Format == AudioOutputFormat.Mp3)
         {
             var encoding = new Mp3Encoding(spec.BitrateKbps, spec.Channels, spec.SampleRateHz,
                 spec.MaxDuration, spec.MaxBytes, MapFirstAudio: false);
-            return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath);
+            return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath, metadataPath);
         }
+
+        (input, var metadataInputIndex) = AddAuxiliaryInputs(input, coverPath, metadataPath);
 
         var (codec, formatArgs) = spec.Format switch
         {
@@ -351,8 +363,9 @@ public static class AudioProcessor
             _ => throw new NotSupportedException($"Unsupported output format '{spec.Format}'.")
         };
 
+        var streams = Mp3Encoding.BuildStreamArgs(spec.Format, coverPath is not null, metadataInputIndex);
         var outputArgs = Mp3Encoding.FormatOutputArgs(
-            "-vn -sn -dn",
+            streams,
             spec.Channels,
             spec.SampleRateHz,
             formatArgs,
@@ -368,7 +381,21 @@ public static class AudioProcessor
         FFMpegArguments input,
         string outputPath,
         Mp3Encoding encoding,
-        string? coverPath)
+        string? coverPath,
+        string? metadataPath = null)
+    {
+        (input, var metadataInputIndex) = AddAuxiliaryInputs(input, coverPath, metadataPath);
+
+        var outputArgs = encoding.BuildOutputArgs(includeCover: coverPath is not null, metadataInputIndex);
+        return input.OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
+            .WithAudioCodec("libmp3lame")
+            .WithCustomArgument(outputArgs));
+    }
+
+    private static (FFMpegArguments Input, int? MetadataInputIndex) AddAuxiliaryInputs(
+        FFMpegArguments input,
+        string? coverPath,
+        string? metadataPath)
     {
         if (coverPath is not null)
         {
@@ -376,10 +403,15 @@ public static class AudioProcessor
                 o.WithCustomArgument(Mp3Encoding.CoverInputArgs));
         }
 
-        var outputArgs = encoding.BuildOutputArgs(includeCover: coverPath is not null);
-        return input.OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
-            .WithAudioCodec("libmp3lame")
-            .WithCustomArgument(outputArgs));
+        int? metadataInputIndex = null;
+        if (metadataPath is not null)
+        {
+            metadataInputIndex = coverPath is not null ? 2 : 1;
+            input = input.AddFileInput(metadataPath, verifyExists: true, o =>
+                o.WithCustomArgument(AudioMetadataFile.InputArgs));
+        }
+
+        return (input, metadataInputIndex);
     }
 
     private static async Task RunEncoderAsync(
@@ -455,7 +487,8 @@ public static class AudioProcessor
         int bitrateKbps,
         int? sampleRateHz,
         int channels,
-        long? explicitLimitBytes)
+        long? explicitLimitBytes,
+        CoverArt? cover = null)
     {
         // Always include generous headroom for container/frame headers and VBR/CBR padding so
         // legitimate exports never hit -fs prematurely, while still capping runaway outputs.
@@ -464,7 +497,8 @@ public static class AudioProcessor
             format,
             bitrateKbps,
             sampleRateHz: sampleRateHz,
-            channels: channels);
+            channels: channels,
+            cover: cover);
         var durationBasedCap = (long)(estimatedCeiling * 1.25) + 2L * 1024 * 1024;
 
         if (explicitLimitBytes is > 0)
