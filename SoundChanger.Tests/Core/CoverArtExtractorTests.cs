@@ -21,14 +21,22 @@ public class CoverArtExtractorTests
         Assert.Equal($"-hide_banner -nostdin -v error {MediaProbe.SafeInputArgs} -i test -vn -sn -dn -map 0:a:0",
             string.Join(' ', FfmpegProcessHelper.CreateHardenedInputStartInfo("test").ArgumentList));
 
-        var imageArgs = string.Join(' ', CoverArtExtractor.BuildImageStartInfo("thumb.img").ArgumentList);
+        var imageArgs = string.Join(' ', CoverArtExtractor.BuildImageStartInfo("thumb.img", "jpeg_pipe").ArgumentList);
         Assert.Contains("-max_alloc 67108864", imageArgs);
         Assert.Contains("-protocol_whitelist file", imageArgs);
-        Assert.Contains($"-format_whitelist {CoverArtExtractor.StandaloneImageFormats}", imageArgs);
+        Assert.Contains("-format_whitelist jpeg_pipe", imageArgs);
+        Assert.Contains("-f jpeg_pipe -i thumb.img", imageArgs);
         Assert.DoesNotContain("image2", imageArgs);
         Assert.Contains($"-codec_whitelist {MediaProbe.CoverArtCodecs}", imageArgs);
         Assert.Contains("-max_pixels 16777216 -threads 1", imageArgs);
         Assert.Contains("-map 0:v:0 -an -sn -dn -frames:v 1", imageArgs);
+
+        Assert.Equal("jpeg_pipe", CoverArtExtractor.DetectStandaloneImageFormat([0xFF, 0xD8, 0xFF, 0xE0]));
+        Assert.Equal("png_pipe", CoverArtExtractor.DetectStandaloneImageFormat([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+        Assert.Equal("webp_pipe", CoverArtExtractor.DetectStandaloneImageFormat("RIFF\0\0\0\0WEBP"u8));
+        Assert.Equal("bmp_pipe", CoverArtExtractor.DetectStandaloneImageFormat("BM"u8));
+        Assert.Equal("gif", CoverArtExtractor.DetectStandaloneImageFormat("GIF89a"u8));
+        Assert.Null(CoverArtExtractor.DetectStandaloneImageFormat("<html>not an image</html>"u8));
     }
 
     [Fact]

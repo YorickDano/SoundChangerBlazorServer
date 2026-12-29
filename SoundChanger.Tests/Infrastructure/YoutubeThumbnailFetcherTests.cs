@@ -111,25 +111,29 @@ public class YoutubeThumbnailFetcherTests
         Assert.Empty(handler.RecordedRequests);
     }
 
-    [Fact]
+    [Theory]
+    [InlineData("png")]
+    [InlineData("jpeg")]
     [RequiresFfmpeg]
-    public async Task TryFetchAsync_SanitizesValidThumbnailImageIntoJpegCoverArt()
+    public async Task TryFetchAsync_SanitizesValidThumbnailImageIntoJpegCoverArt(string kind)
     {
         FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
-        var pngBytes = FfmpegTestHelpers.CreateZeroPng(640, 480);
+        var (imageBytes, contentType, url) = kind == "png"
+            ? (FfmpegTestHelpers.CreateZeroPng(640, 480), "image/png", "https://i.ytimg.com/vi/test/hqdefault.png")
+            : (await CreateRealisticJpegBytesAsync(ct), "image/jpeg", "https://i.ytimg.com/vi/test/mqdefault.jpg");
 
         var handler = new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new ByteArrayContent(pngBytes)
+            Content = new ByteArrayContent(imageBytes)
             {
-                Headers = { ContentType = new MediaTypeHeaderValue("image/png") }
+                Headers = { ContentType = new MediaTypeHeaderValue(contentType) }
             }
         });
         using var client = new HttpClient(handler);
         var fetcher = new YoutubeThumbnailFetcher(client, NullLogger<YoutubeThumbnailFetcher>.Instance);
 
-        var cover = await fetcher.TryFetchAsync("https://i.ytimg.com/vi/test/hqdefault.png", ct);
+        var cover = await fetcher.TryFetchAsync(url, ct);
 
         Assert.NotNull(cover);
         var span = cover.Jpeg.Span;
@@ -137,5 +141,41 @@ public class YoutubeThumbnailFetcherTests
         Assert.Equal(0xFF, span[0]);
         Assert.Equal(0xD8, span[1]);
         Assert.Equal(0xFF, span[2]);
+    }
+
+    private static async Task<byte[]> CreateRealisticJpegBytesAsync(CancellationToken ct)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sc-test-thumb-{Guid.NewGuid():N}.jpg");
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = FFMpegCore.GlobalFFOptions.GetFFMpegBinaryPath(FFMpegCore.GlobalFFOptions.Current),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true
+            };
+            foreach (var arg in new[]
+            {
+                "-hide_banner", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc=s=320x180:d=1",
+                "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", path
+            })
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
+
+            using var process = System.Diagnostics.Process.Start(startInfo)!;
+            await process.WaitForExitAsync(ct);
+            Assert.Equal(0, process.ExitCode);
+            return await File.ReadAllBytesAsync(path, ct);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 }
