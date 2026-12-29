@@ -110,6 +110,29 @@ public class AudioFileNameTests
     }
 
     [Theory]
+    [InlineData(AudioOutputFormat.Flac, 256, "flac")]
+    [InlineData(AudioOutputFormat.Opus, 256, "opus-256k")]
+    [InlineData(AudioOutputFormat.M4a, 192, "m4a-192k")]
+    public void ForEffectsAndCut_FormatsNewExportTags(AudioOutputFormat format, int bitrate, string expectedTag)
+    {
+        var effects = AudioFileName.ForEffects("Song", new AudioEffectsSettings
+        {
+            OutputFormat = format,
+            Mp3BitrateKbps = bitrate
+        });
+        var cut = AudioFileName.ForCut("Song", new AudioCutSettings
+        {
+            StartSeconds = 1,
+            EndSeconds = 5,
+            OutputFormat = format,
+            Mp3BitrateKbps = bitrate
+        });
+
+        Assert.StartsWith($"Song T-1_P-1_V-1_Q-1_{expectedTag} ", effects);
+        Assert.StartsWith($"Song Cut_Keep_1-5_{expectedTag} ", cut);
+    }
+
+    [Theory]
     [InlineData("CON")]
     [InlineData("nul")]
     [InlineData("COM1")]

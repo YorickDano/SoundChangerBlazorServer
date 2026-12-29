@@ -601,6 +601,47 @@ public class AudioProcessorTests
     }
 
     [Theory]
+    [InlineData(AudioOutputFormat.Flac, 2, 44_100, 192, 44_100)]
+    [InlineData(AudioOutputFormat.Opus, 2, 44_100, 256, 48_000)]
+    [InlineData(AudioOutputFormat.Opus, 1, 44_100, 320, 48_000)]
+    [InlineData(AudioOutputFormat.Opus, 2, 22_050, 192, 48_000)]
+    [InlineData(AudioOutputFormat.M4a, 2, 44_100, 192, 44_100)]
+    [RequiresFfmpeg]
+    public async Task ApplyEffectsAsync_EncodesFlacOpusAndM4a(
+        AudioOutputFormat format,
+        int channels,
+        int sourceSampleRate,
+        int bitrateKbps,
+        int expectedSampleRate)
+    {
+        FfmpegTestHelpers.SkipIfMissing();
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 1.5, sampleRate: sourceSampleRate, channels: channels);
+        var output = dir.GetFilePath("output" + format.GetExtension());
+
+        var info = await AudioProcessor.ApplyEffectsAsync(
+            input,
+            output,
+            new AudioEffectsSettings
+            {
+                OutputFormat = format,
+                Mp3BitrateKbps = bitrateKbps
+            },
+            cancellationToken: ct);
+
+        Assert.True(File.Exists(output));
+        Assert.True(new FileInfo(output).Length > 0);
+        Assert.Equal(expectedSampleRate, info.SampleRateHz);
+        Assert.Equal(channels, info.Channels);
+
+        var probed = await MediaProbe.ProbeOrThrowAsync(output, ct);
+        Assert.InRange(Math.Abs(probed.Duration.TotalSeconds - 1.5), 0, 0.1);
+        Assert.Equal(expectedSampleRate, probed.SampleRateHz);
+        Assert.Equal(channels, probed.Channels);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     [RequiresFfmpeg]

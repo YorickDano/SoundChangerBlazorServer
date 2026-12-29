@@ -609,16 +609,18 @@
                 <div class="field">
                     <label class="field-label" for="output-format">Output format</label>
                     <select id="output-format" @bind="ViewModel.OutputFormat" class="select" disabled="@ViewModel.IsBusy">
-                        <option value="@AudioOutputFormat.Mp3">MP3 · compact</option>
-                        <option value="@AudioOutputFormat.Wav">WAV · lossless</option>
+                        @foreach (var format in AudioOutputFormatExtensions.AllFormats)
+                        {
+                            <option @key="format" value="@format">@format.GetOptionLabel()</option>
+                        }
                     </select>
                 </div>
 
-                @if (ViewModel.ShowMp3Bitrate)
+                @if (ViewModel.ShowBitrate)
                 {
                     <div class="field">
-                        <label class="field-label" for="mp3-bitrate">MP3 bitrate</label>
-                        <select id="mp3-bitrate" @bind="ViewModel.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
+                        <label class="field-label" for="output-bitrate">Bitrate</label>
+                        <select id="output-bitrate" @bind="ViewModel.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
                             @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
                             {
                                 <option value="@bitrate">@bitrate kbps</option>

@@ -83,10 +83,10 @@ public static class AudioJobSummaryFormatter
         return $"{srcFormat} → MP3 {AudioRanges.DefaultMp3BitrateKbps}k";
     }
 
-    private static string FormatOutput(AudioOutputFormat format, int mp3BitrateKbps) =>
-        format == AudioOutputFormat.Mp3
-            ? string.Create(CultureInfo.InvariantCulture, $"MP3 {mp3BitrateKbps}k")
-            : "WAV";
+    private static string FormatOutput(AudioOutputFormat format, int bitrateKbps) =>
+        format.IsLossy()
+            ? string.Create(CultureInfo.InvariantCulture, $"{format.GetDisplayLabel()} {bitrateKbps}k")
+            : format.GetDisplayLabel();
 
     private static string FormatNumber(double value) =>
         value.ToString("0.##", CultureInfo.InvariantCulture);

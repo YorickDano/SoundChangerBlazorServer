@@ -118,6 +118,8 @@ public sealed class CutterViewModel : PageViewModel
 
     public AudioOutputFormat OutputFormat { get; private set; } = AudioOutputFormat.Mp3;
 
+    public bool ShowBitrate => OutputFormat.IsLossy();
+
     public int Mp3BitrateKbps { get; private set; } = AudioRanges.DefaultMp3BitrateKbps;
 
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
@@ -581,7 +583,9 @@ public sealed class CutterViewModel : PageViewModel
 
     private void InitializeDefaultsForCurrentFile(AudioFile file)
     {
-        OutputFormat = file.IsMp3 ? AudioOutputFormat.Mp3 : AudioOutputFormat.Wav;
+        OutputFormat = AudioOutputFormatExtensions.TryFromExtension(file.Extension, out var detected)
+            ? detected
+            : AudioOutputFormat.Mp3;
         var total = Math.Max(0, file.Duration.TotalSeconds);
 
         if (total >= 4.0)

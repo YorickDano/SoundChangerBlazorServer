@@ -83,4 +83,45 @@ public class AudioSizeEstimatorTests
         Assert.Equal(10L * 160 * 1000 / 8, halfQuality);
         Assert.Equal(10L * 64 * 1000 / 8, quarterQuality);
     }
+
+    [Fact]
+    public void EstimateBytes_FlacOpusM4a_UsesConservativeBoundsAndOpusMonoCap()
+    {
+        var duration = TimeSpan.FromSeconds(10);
+
+        var flac = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Flac,
+            sampleRateHz: 44_100,
+            channels: 2);
+        var opusStereo = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Opus,
+            mp3BitrateKbps: 320,
+            sampleRateHz: 44_100,
+            channels: 2);
+        var opusMono = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.Opus,
+            mp3BitrateKbps: 320,
+            sampleRateHz: 44_100,
+            channels: 1);
+        var m4a = AudioSizeEstimator.EstimateBytes(
+            duration,
+            AudioOutputFormat.M4a,
+            mp3BitrateKbps: 256,
+            sampleRateHz: 44_100,
+            channels: 2);
+
+        Assert.Equal(10L * 44_100 * 2 * 2 + 8192, flac);
+        Assert.Equal(10L * 320 * 1000 / 8, opusStereo);
+        Assert.Equal(10L * 256 * 1000 / 8, opusMono);
+        Assert.Equal(10L * 256 * 1000 / 8, m4a);
+
+        // Only WAV is bound by the 4 GiB RIFF ceiling.
+        var oversizedBytes = AudioSizeEstimator.MaxSafeWavBytes + 1;
+        AudioSizeEstimator.EnsureOutputSizeAllowed(oversizedBytes, AudioOutputFormat.Flac);
+        AudioSizeEstimator.EnsureOutputSizeAllowed(oversizedBytes, AudioOutputFormat.Opus);
+        AudioSizeEstimator.EnsureOutputSizeAllowed(oversizedBytes, AudioOutputFormat.M4a);
+    }
 }

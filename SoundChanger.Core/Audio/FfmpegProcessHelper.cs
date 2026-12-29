@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using FFMpegCore;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Audio;
@@ -12,8 +13,14 @@ namespace SoundChanger.Core.Audio;
 /// </summary>
 internal static class FfmpegProcessHelper
 {
-    /// <summary>Valid MPEG-1 / MPEG-2 / MPEG-2.5 Layer III sample rates, descending.</summary>
+    /// <summary>Valid MPEG-1 / MPEG-2 / MPEG-2.5 Layer III (and AAC) sample rates, descending.</summary>
     private static readonly int[] MpegSampleRates = [48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+
+    /// <summary>Ogg Opus streams (RFC 7845) always decode and probe at 48 kHz regardless of encoder input rate.</summary>
+    public const int OpusDecodedSampleRateHz = 48_000;
+
+    /// <summary>Valid libopus input sample rates, ascending.</summary>
+    private static readonly int[] OpusSampleRates = [8000, 12000, 16000, 24000, 48000];
 
     public static int ClampInternalChannels(int? channels) =>
         channels is > 0
@@ -64,6 +71,33 @@ internal static class FfmpegProcessHelper
     /// <summary>Clamps to the internal 8–48 kHz range and snaps down to a libmp3lame-supported MPEG rate (never upsamples within 8–48 kHz).</summary>
     public static int? ResolveMp3SampleRate(int? sampleRateHz) =>
         ClampInternalSampleRate(sampleRateHz) is { } rate ? SnapToMpegSampleRate(rate, rate) : null;
+
+    /// <summary>Clamps to the internal 8–48 kHz range and snaps up to the nearest native libopus sample rate (e.g. 44.1 kHz -> 48 kHz).</summary>
+    public static int? ResolveOpusSampleRate(int? sampleRateHz)
+    {
+        if (ClampInternalSampleRate(sampleRateHz) is not { } clamped)
+        {
+            return null;
+        }
+
+        foreach (var candidate in OpusSampleRates)
+        {
+            if (candidate >= clamped)
+            {
+                return candidate;
+            }
+        }
+
+        return OpusSampleRates[^1];
+    }
+
+    /// <summary>Resolves the encoder-compatible sample rate for the requested output format.</summary>
+    public static int? ResolveOutputSampleRate(AudioOutputFormat format, int? sampleRateHz) => format switch
+    {
+        AudioOutputFormat.Mp3 or AudioOutputFormat.M4a => ResolveMp3SampleRate(sampleRateHz),
+        AudioOutputFormat.Opus => ResolveOpusSampleRate(sampleRateHz),
+        _ => ClampInternalSampleRate(sampleRateHz)
+    };
 
     /// <summary>
     /// Computes an FFmpeg <c>-t</c> cap slightly above the permitted deviation / maxDuration

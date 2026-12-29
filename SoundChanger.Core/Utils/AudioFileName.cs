@@ -29,9 +29,7 @@ public static class AudioFileName
         ArgumentNullException.ThrowIfNull(settings);
 
         var bitrate = effectiveMp3BitrateKbps ?? settings.Mp3BitrateKbps;
-        var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
-            ? $"mp3-{bitrate}k"
-            : "wav";
+        var formatTag = FormatTag(settings.OutputFormat, bitrate);
 
         var bassPart = Math.Abs(settings.BassGainDb) > 0.05
             ? FormattableString.Invariant($"_B-{settings.BassGainDb:+0.##;-0.##;0}dB")
@@ -49,9 +47,7 @@ public static class AudioFileName
 
         var modeTag = settings.Mode == AudioCutMode.RemoveSelection ? "Remove" : "Keep";
         var bitrate = effectiveMp3BitrateKbps ?? settings.Mp3BitrateKbps;
-        var formatTag = settings.OutputFormat == AudioOutputFormat.Mp3
-            ? $"mp3-{bitrate}k"
-            : "wav";
+        var formatTag = FormatTag(settings.OutputFormat, bitrate);
 
         var suffix = FormattableString.Invariant(
             $"Cut_{modeTag}_{settings.StartSeconds:0.##}-{settings.EndSeconds:0.##}_{formatTag}");
@@ -140,6 +136,11 @@ public static class AudioFileName
 
         return result;
     }
+
+    private static string FormatTag(AudioOutputFormat format, int bitrate) =>
+        format.IsLossy()
+            ? FormattableString.Invariant($"{format.GetFileTag()}-{bitrate}k")
+            : format.GetFileTag();
 
     private static string Build(string? title, string suffix) =>
         $"{Sanitize(title)} {suffix} {DateTime.UtcNow:yyyy-MM-dd_HH-mm-ss-fff}";
