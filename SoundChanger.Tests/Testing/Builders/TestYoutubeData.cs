@@ -1,21 +1,21 @@
 using SoundChanger.Core.Models;
-using SoundChanger.Infrastructure.YouTube;
 
 namespace SoundChanger.Tests.Testing.Builders;
 
 internal static class TestYoutubeData
 {
     public static YoutubeTrack Track(
-        string id = "t1",
+        string id = "dQw4w9WgXcQ",
         string? title = null,
         string? channelId = "ch-1",
         string? channelTitle = "Artist",
-        string categoryId = "10",
+        string? categoryId = "10",
         TimeSpan? duration = null,
         long? viewCount = null,
         string? thumbnailUrl = null,
         string? largeThumbnailUrl = null,
-        DateTime? publishedAtUtc = null) =>
+        DateTime? publishedAtUtc = null,
+        string? liveBroadcastContent = null) =>
         new()
         {
             Id = id,
@@ -27,19 +27,7 @@ internal static class TestYoutubeData
             ViewCount = viewCount,
             ThumbnailUrl = thumbnailUrl,
             LargeThumbnailUrl = largeThumbnailUrl,
-            PublishedAtUtc = publishedAtUtc
-        };
-
-    public static YoutubeVideo Video(
-        string id = "dQw4w9WgXcQ",
-        string title = "Track",
-        string channelTitle = "Artist",
-        string thumbnailUrl = "https://example.test/image.jpg") =>
-        new()
-        {
-            Id = id,
-            Title = title,
-            ChannelTitle = channelTitle,
-            ThumbnailUrl = thumbnailUrl
+            PublishedAtUtc = publishedAtUtc,
+            LiveBroadcastContent = liveBroadcastContent
         };
 }

@@ -30,8 +30,8 @@ Features & config: `README.md`.
 
 - **Cutter:** Server chooses ~200 peaks/s (3200–131072 bytes). Cache 16 MiB, entries in KiB, key includes `BucketCount` (0 = auto). Zoom stops at 1 peak/bar or 1 s.
 - **Workspace isolation:** Workspace key only from claims (`CurrentUserClaims.cs`); tracks only in own workspace (`AudioService.cs`) - `CurrentUserClaimsTests.cs`.
-- **Media serving:** Never serve `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`) - `MultiUserEndpointsIntegrationTests.cs`.
-- **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`) - `StaticAssetsIntegrationTests.cs`.
+- **Media serving:** Never serve `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`).
+- **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`).
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
 - **Untrusted media:** `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
 - **Versions:** Queue Apply/Cut on submit. Replay from original and encode once.
@@ -40,10 +40,10 @@ Features & config: `README.md`.
 - **Rate limits:** `ActionRateLimiter.cs` (`AutoReplenishment = false`, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.
 - **Requests:** Security headers first (CSP blocks inline styles). Safe GETs, antiforgery on POSTs, CIDR filter. Validate `WebSockets:AllowedOrigins` at startup. Run `WebSocketOriginMiddleware` after `UseWebSockets`.
 - **Cookies:** Outside Dev always set `Secure` and `__Host-`/`__Secure-` (including `__Host-sc_af`). Guest `sc_ws` uses `ITimeLimitedDataProtector` (`GuestWorkspaceCookie.cs`).
-- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`), enforced per request and 2-min circuit check (`SessionRevalidatingAuthStateProvider.cs`) - `SessionPolicyTests.cs`.
-- **Healthcheck:** `GET /health` (`ExternalToolsHealthCheck`) is anonymous, short-circuited, HTTP 200 (`ok`/`degraded`), loopback-allowed, host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`) - `ContainerHealthAndStaticAssetsTests.cs`.
+- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`), enforced per request and 2-min circuit check (`SessionRevalidatingAuthStateProvider.cs`).
+- **Healthcheck:** `GET /health` (`ExternalToolsHealthCheck`) is anonymous, short-circuited, HTTP 200 (`ok`/`degraded`), loopback-allowed, host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`).
 - **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID. Warning+ must omit raw keys, user IDs, paths and stderr (incl. exceptions). Use `LogRedaction`.
-- **OAuth & YouTube:** Never pass user Bearer tokens to public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentEvents.cs` - `SqliteOAuthTokenStoreTests.cs`.
+- **OAuth & YouTube:** Single `IYoutubeCatalog` (Data API; `yt-dlp` for `RD...` Mixes), download-only `IYoutubeDownloader`, immutable `YoutubeTrack`, `ExternalTools:BinaryFolder`. No user Bearer tokens in public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentEvents.cs`.
 - **Persistence & lock:** Eager forward-only SQLite migrations (`SqliteDatabase.cs`, v8); DP keys encrypt via `DataProtection:CertificatePath` (req non-Dev+Google); `StorageCleanupWorker.cs` holds `.instance.lock` for `WipeStorageAsync` and `RunMaintenanceAsync`.
 - **Lifecycle & locks:** `WorkspaceManager` closes non-disposable `IUserWorkspace`. `OpenTab()` uses the circuit instance. Capacity lock before registry lock. Rename under registry lock, notify and delete outside both. Create disposable VMs via `ActivatorUtilities.CreateInstance`.
 
@@ -54,7 +54,7 @@ Features & config: `README.md`.
 - **Preview vs export:** Server is DSP ref (neutral passthrough, undithered 16-bit `Pcm16WaveWriter`, clamped `f32le` MP3 pipe, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality (honest MP3 bitrate), export-only crossfade.
 - **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play/gesture, closes only in `dispose()`, never routes into suspended ctx (`realtime-audio`/`cutter.interop.js`).
 - **OAuth rejections:** `GoogleHandler`/`RemoteAuthenticationHandler` ignore `CreatingTicket` failures unless enforced via redirect + `HandleResponse()` in `TicketReceived` (`GoogleAuthEvents.cs`, `YoutubeConsentEvents.cs`).
-- **Removed:** Canvas Visualizer and AudioExtractor/Waveform; do not re-add. Config: `README.md`.
+- **Removed:** Canvas Visualizer, AudioExtractor/Waveform, `ExternalTools:YtDlpPath`/`FFmpegPath`. Config: `README.md`.
 
 ## 6. UI conventions
 

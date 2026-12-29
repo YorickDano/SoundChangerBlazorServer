@@ -32,9 +32,9 @@ public static class ExternalToolsStartupCheck
 
         var targets = new (string Name, string Executable, string VersionArgument)[]
         {
-            ("ffmpeg", options.ResolveFFmpegPath("ffmpeg"), "-version"),
-            ("ffprobe", options.ResolveFFprobePath("ffprobe"), "-version"),
-            ("yt-dlp", options.ResolveYtDlpPath("yt-dlp"), "--version")
+            ("ffmpeg", options.ToolPath("ffmpeg"), "-version"),
+            ("ffprobe", options.ToolPath("ffprobe"), "-version"),
+            ("yt-dlp", options.ToolPath("yt-dlp"), "--version")
         };
 
         var results = await Task.WhenAll(

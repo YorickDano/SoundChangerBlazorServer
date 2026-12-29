@@ -1,9 +1,9 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Jobs;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
@@ -30,11 +30,10 @@ public enum YoutubeConnectionState
 public sealed class YoutubeMusicViewModel : PageViewModel
 {
     private const int LikedBatchSize = 50;
-    private const int SearchPageSize = 25;
 
     private readonly IUserWorkspace _workspace;
     private readonly AudioJobQueue _jobQueue;
-    private readonly IYoutubeMusicService _musicService;
+    private readonly IYoutubeCatalog _catalog;
     private readonly IOAuthTokenStore _tokenStore;
     private readonly NavigationManager _navigationManager;
     private readonly SignInNavigation _signIn;
@@ -57,7 +56,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     public YoutubeMusicViewModel(
         IUserWorkspace workspace,
         AudioJobQueue jobQueue,
-        IYoutubeMusicService musicService,
+        IYoutubeCatalog catalog,
         IOAuthTokenStore tokenStore,
         IUserContext userContext,
         NavigationManager navigationManager,
@@ -70,7 +69,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(jobQueue);
-        ArgumentNullException.ThrowIfNull(musicService);
+        ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(tokenStore);
         ArgumentNullException.ThrowIfNull(navigationManager);
         ArgumentNullException.ThrowIfNull(signIn);
@@ -79,7 +78,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
         _workspace = workspace;
         _jobQueue = jobQueue;
-        _musicService = musicService;
+        _catalog = catalog;
         _tokenStore = tokenStore;
         _navigationManager = navigationManager;
         _signIn = signIn;
@@ -444,16 +443,6 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
-        try
-        {
-            YoutubeApiOptions.EnsureValidSearchQueryLength(query);
-        }
-        catch (UserFacingException ex)
-        {
-            SearchError = ex.Message;
-            return Task.CompletedTask;
-        }
-
         if (IsDisposed)
         {
             return Task.CompletedTask;
@@ -477,10 +466,11 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             token: searchToken,
             body: async ct =>
             {
-                var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
+                var (tracks, nextPageToken) = await _catalog.SearchAsync(
                     query,
-                    SearchPageSize,
-                    cancellationToken: ct);
+                    YoutubeSearchScope.Music,
+                    pageToken: null,
+                    ct);
 
                 if (ct.IsCancellationRequested || !ReferenceEquals(_searchCancellation, cancellation))
                 {
@@ -525,9 +515,9 @@ public sealed class YoutubeMusicViewModel : PageViewModel
             token: searchToken,
             body: async ct =>
             {
-                var (tracks, nextPageToken) = await _musicService.SearchTracksAsync(
+                var (tracks, nextPageToken) = await _catalog.SearchAsync(
                     query,
-                    SearchPageSize,
+                    YoutubeSearchScope.Music,
                     pageToken,
                     ct);
 
@@ -658,7 +648,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
 
     private async Task LoadLikedTracksAsync(string userId, CancellationToken cancellationToken)
     {
-        var (tracks, nextPageToken) = await _musicService.GetLikedTracksAsync(
+        var (tracks, nextPageToken) = await _catalog.GetLikedTracksAsync(
             userId,
             LikedBatchSize,
             pageToken: null,
@@ -678,7 +668,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         string userId,
         int maxResults,
         CancellationToken cancellationToken) =>
-        _musicService.GetLikedTracksAsync(userId, maxResults, _likedNextPageToken, cancellationToken);
+        _catalog.GetLikedTracksAsync(userId, maxResults, _likedNextPageToken, cancellationToken);
 
     private async Task<List<YoutubeMusicShelf>> BuildRecommendationShelvesAsync(CancellationToken cancellationToken)
     {
@@ -706,7 +696,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
     {
         try
         {
-            var tracks = await _musicService.GetChannelTracksAsync(
+            var tracks = await _catalog.GetChannelTracksAsync(
                 seed.ChannelId,
                 YoutubeExploreFeedBuilder.RecommendationCount,
                 cancellationToken);

@@ -78,7 +78,10 @@ public sealed class AudioLimitsOptions
     [Range(0, MaxSafeQueuedJobs)]
     public int MaxQueuedPeakJobs { get; set; } = 16;
 
-    /// <summary>Most playlist entries returned to the UI.</summary>
+    /// <summary>
+    /// Most playlist entries returned to the UI.
+    /// Each 50 entries costs 1 YouTube Data API quota unit on an uncached browse (up to 200 units at 10,000).
+    /// </summary>
     [Range(1, MaxSafePlaylistItems)]
     public int MaxPlaylistItems { get; set; } = 200;
 

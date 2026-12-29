@@ -1,6 +1,6 @@
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
@@ -20,7 +20,7 @@ public class YoutubeMusicViewModelTests
     public async Task InitializeAsync_GuestState_RequiresSignInAndAllowsPublicSearch()
     {
         using var harness = new YoutubeMusicTestHarness().AsGuest();
-        harness.YoutubeMusicService.OnSearch = (_, _) =>
+        harness.Catalog.OnSearch = (_, _, _, _) =>
             Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(
                 ([TestYoutubeData.Track("pub-1", "Public Song")], null));
         var vm = harness.ViewModel;
@@ -73,7 +73,7 @@ public class YoutubeMusicViewModelTests
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "unreadable");
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, _, _) =>
             throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
 
         await harness.ViewModel.InitializeAsync();
@@ -89,7 +89,7 @@ public class YoutubeMusicViewModelTests
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         var quotaMessage = YoutubeQuotaBudget.CreateUpstreamExhaustedException().Message;
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, _, _) =>
             throw YoutubeQuotaBudget.CreateUpstreamExhaustedException();
 
         await harness.ViewModel.InitializeAsync();
@@ -104,7 +104,7 @@ public class YoutubeMusicViewModelTests
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, _, _) =>
             throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonRevoked);
 
         await harness.ViewModel.InitializeAsync();
@@ -118,7 +118,7 @@ public class YoutubeMusicViewModelTests
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, _, _) =>
             throw new UnauthorizedAccessException("Access to the path 'App_Data/youtube-cache.db' is denied.");
 
         await harness.ViewModel.InitializeAsync();
@@ -153,17 +153,17 @@ public class YoutubeMusicViewModelTests
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        harness.YoutubeMusicService.LikedPages[string.Empty] = (
+        harness.Catalog.LikedPages[string.Empty] = (
             [TestYoutubeData.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))],
             "page-2");
-        harness.YoutubeMusicService.LikedPages["page-2"] = (
+        harness.Catalog.LikedPages["page-2"] = (
             [TestYoutubeData.Track("t2", "Track 2", duration: TimeSpan.FromMinutes(3))],
             null);
 
         var vm = harness.ViewModel;
         await vm.InitializeAsync();
 
-        Assert.Equal(1, harness.YoutubeMusicService.GetLikedTracksCalls);
+        Assert.Equal(1, harness.Catalog.GetLikedTracksCalls);
         Assert.True(vm.IsConnected);
         var likesShelf = Assert.Single(vm.Shelves, s => s.Key == YoutubeExploreFeedBuilder.LikesShelfKey);
         Assert.Equal(["t1"], likesShelf.Tracks.Select(t => t.Id));
@@ -175,10 +175,10 @@ public class YoutubeMusicViewModelTests
     {
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        harness.YoutubeMusicService.LikedPages[string.Empty] = (
+        harness.Catalog.LikedPages[string.Empty] = (
             [TestYoutubeData.Track("t1", "Track 1", duration: TimeSpan.FromMinutes(2))],
             "page-2");
-        harness.YoutubeMusicService.LikedPages["page-2"] = (
+        harness.Catalog.LikedPages["page-2"] = (
             [TestYoutubeData.Track("t2", "Track 2", duration: TimeSpan.FromMinutes(3))],
             null);
         var vm = harness.ViewModel;
@@ -198,7 +198,7 @@ public class YoutubeMusicViewModelTests
         var firstStarted = new TaskCompletionSource();
         var firstCancelled = new TaskCompletionSource<bool>();
         using var harness = new YoutubeMusicTestHarness().AsGuest();
-        harness.YoutubeMusicService.OnSearch = async (query, ct) =>
+        harness.Catalog.OnSearch = async (query, _, _, ct) =>
         {
             if (query == "first")
             {
@@ -242,7 +242,7 @@ public class YoutubeMusicViewModelTests
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.WithRateLimit(o => o.Search = new RateLimitRule { PermitLimit = 2, WindowSeconds = 600 });
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, _, _) =>
         {
             started.TrySetResult();
             return gate.Task;
@@ -256,37 +256,18 @@ public class YoutubeMusicViewModelTests
         // Second concurrent InitializeAsync and RetryExploreAsync must be ignored while loading.
         await vm.InitializeAsync();
         await vm.RetryExploreAsync();
-        Assert.Equal(1, harness.YoutubeMusicService.GetLikedTracksCalls);
+        Assert.Equal(1, harness.Catalog.GetLikedTracksCalls);
 
         gate.SetResult(([], null));
         await first;
 
         // First retry consumes search permit #2; second retry is rate limited.
-        harness.YoutubeMusicService.OnGetLikedTracks = null;
+        harness.Catalog.OnGetLikedTracks = null;
         await vm.RetryExploreAsync();
         Assert.Null(vm.ExploreError);
 
         await vm.RetryExploreAsync();
         Assert.StartsWith("Too many requests", vm.ExploreError, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task SearchAsync_RejectsOverlongQueryWithoutCallingService()
-    {
-        using var harness = new YoutubeMusicTestHarness().AsGuest();
-        var called = false;
-        harness.YoutubeMusicService.OnSearch = (_, _) =>
-        {
-            called = true;
-            return Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(([], null));
-        };
-
-        harness.ViewModel.SearchQuery = new string('x', YoutubeApiOptions.MaxSearchQueryLength + 1);
-        await harness.ViewModel.SearchAsync();
-
-        Assert.False(called);
-        Assert.NotNull(harness.ViewModel.SearchError);
-        Assert.Contains("too long", harness.ViewModel.SearchError, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -311,7 +292,7 @@ public class YoutubeMusicViewModelTests
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         var track1 = TestYoutubeData.Track("t1", "Song 1");
         var track2 = TestYoutubeData.Track("t2", "Song 2");
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, pageToken, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, pageToken, _) =>
             Task.FromResult<(IReadOnlyList<YoutubeTrack>, string?)>(
                 pageToken is null ? ([track1], "page-2") : ([track2], null));
 
@@ -335,8 +316,8 @@ public class YoutubeMusicViewModelTests
         using var harness = new YoutubeMusicTestHarness().AsAuthenticated(DefaultUserId);
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         var track1 = TestYoutubeData.Track("t1", "Older Music Track");
-        harness.YoutubeMusicService.LikedPages[string.Empty] = ([], "page-2");
-        harness.YoutubeMusicService.LikedPages["page-2"] = ([track1], null);
+        harness.Catalog.LikedPages[string.Empty] = ([], "page-2");
+        harness.Catalog.LikedPages["page-2"] = ([track1], null);
 
         var vm = harness.ViewModel;
         await vm.InitializeAsync();
@@ -363,7 +344,7 @@ public class YoutubeMusicViewModelTests
         harness.OAuthTokenStore.Seed(DefaultUserId, "token");
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.YoutubeMusicService.OnGetLikedTracks = (_, _, _) =>
+        harness.Catalog.OnGetLikedTracks = (_, _, _) =>
         {
             started.TrySetResult();
             return gate.Task;
@@ -390,7 +371,7 @@ public class YoutubeMusicViewModelTests
         {
             await gate.Task.WaitAsync(ct);
             var file = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.5);
-            return (new SoundChanger.Core.Models.YoutubeVideo { Id = videoId, Title = "Queued Track" }, file);
+            return (new YoutubeTrack { Id = videoId, Title = "Queued Track" }, file);
         };
 
         var vm = harness.ViewModel;

@@ -10,32 +10,17 @@ namespace SoundChanger.Tests.Testing.Fakes;
 internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
 {
     private int _downloadCalls;
-    private int _getVideoCalls;
-    private int _searchCalls;
-    private int _playlistCalls;
 
     public int DownloadCalls => Volatile.Read(ref _downloadCalls);
-    public int GetVideoCalls => Volatile.Read(ref _getVideoCalls);
-    public int SearchCalls => Volatile.Read(ref _searchCalls);
-    public int PlaylistCalls => Volatile.Read(ref _playlistCalls);
 
     public string? LastVideoId { get; private set; }
     public string? LastOutputDirectory { get; private set; }
-    public string? LastSearchQuery { get; private set; }
 
-    public (YoutubeVideo Video, string FilePath) DownloadResult { get; set; } = (new YoutubeVideo(), string.Empty);
-    public YoutubeVideo? VideoResult { get; set; }
-    public IReadOnlyList<YoutubeVideo> SearchResults { get; set; } = [];
-    public YoutubePlaylist PlaylistResult { get; set; } = new();
+    public (YoutubeTrack Track, string FilePath) DownloadResult { get; set; } =
+        (new YoutubeTrack { Id = "dQw4w9WgXcQ" }, string.Empty);
 
-    public Func<string, string, CancellationToken, Task<(YoutubeVideo Video, string FilePath)>>? OnDownload { get; set; }
-    public Func<string, string, IProgress<AudioJobProgress>?, CancellationToken, Task<(YoutubeVideo Video, string FilePath)>>? OnDownloadWithProgress { get; set; }
-    public Func<string, CancellationToken, Task<YoutubeVideo?>>? OnGetVideo { get; set; }
-    public Func<string, CancellationToken, Task<IReadOnlyList<YoutubeVideo>>>? OnSearch { get; set; }
-    public Func<string, CancellationToken, Task<YoutubePlaylist>>? OnGetPlaylist { get; set; }
-
-    public static FakeYoutubeDownloader BlockingSearch(Task<IReadOnlyList<YoutubeVideo>> searchTask) =>
-        new() { OnSearch = (_, _) => searchTask };
+    public Func<string, string, CancellationToken, Task<(YoutubeTrack Track, string FilePath)>>? OnDownload { get; set; }
+    public Func<string, string, IProgress<AudioJobProgress>?, CancellationToken, Task<(YoutubeTrack Track, string FilePath)>>? OnDownloadWithProgress { get; set; }
 
     public static FakeYoutubeDownloader OversizedDownload(int fileSizeBytes, string title = "Big Track") =>
         new()
@@ -49,28 +34,28 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
                     fs.SetLength(fileSizeBytes);
                 }
 
-                return Task.FromResult((new YoutubeVideo { Id = videoId, Title = title }, path));
+                return Task.FromResult((new YoutubeTrack { Id = videoId, Title = title }, path));
             }
         };
 
-    public FakeYoutubeDownloader WithDownloadResult(YoutubeVideo video, string filePath)
+    public FakeYoutubeDownloader WithDownloadResult(YoutubeTrack track, string filePath)
     {
-        DownloadResult = (video, filePath);
+        DownloadResult = (track, filePath);
         OnDownload = (_, outputDirectory, _) =>
         {
             if (string.IsNullOrWhiteSpace(filePath))
             {
-                return Task.FromResult((video, filePath));
+                return Task.FromResult((track, filePath));
             }
 
             var stagedPath = Path.Combine(outputDirectory, Path.GetFileName(filePath));
             File.Copy(filePath, stagedPath, overwrite: true);
-            return Task.FromResult((video, stagedPath));
+            return Task.FromResult((track, stagedPath));
         };
         return this;
     }
 
-    public Task<(YoutubeVideo Video, string FilePath)> DownloadAudioAsync(
+    public Task<(YoutubeTrack Track, string FilePath)> DownloadAudioAsync(
         string videoId,
         string outputDirectory,
         CancellationToken cancellationToken = default,
@@ -88,39 +73,5 @@ internal sealed class FakeYoutubeDownloader : IYoutubeDownloader
         return OnDownload is not null
             ? OnDownload(videoId, outputDirectory, cancellationToken)
             : Task.FromResult(DownloadResult);
-    }
-
-    public Task<YoutubeVideo?> GetVideoAsync(
-        string videoId,
-        CancellationToken cancellationToken = default)
-    {
-        Interlocked.Increment(ref _getVideoCalls);
-        LastVideoId = videoId;
-
-        return OnGetVideo is not null
-            ? OnGetVideo(videoId, cancellationToken)
-            : Task.FromResult(VideoResult);
-    }
-
-    public Task<IReadOnlyList<YoutubeVideo>> SearchVideosAsync(
-        string query,
-        CancellationToken cancellationToken = default)
-    {
-        Interlocked.Increment(ref _searchCalls);
-        LastSearchQuery = query;
-
-        return OnSearch is not null
-            ? OnSearch(query, cancellationToken)
-            : Task.FromResult(SearchResults);
-    }
-
-    public Task<YoutubePlaylist> GetPlaylistAsync(
-        string query,
-        CancellationToken cancellationToken = default)
-    {
-        Interlocked.Increment(ref _playlistCalls);
-        return OnGetPlaylist is not null
-            ? OnGetPlaylist(query, cancellationToken)
-            : Task.FromResult(PlaylistResult);
     }
 }

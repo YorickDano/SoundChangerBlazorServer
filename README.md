@@ -108,7 +108,7 @@ Configuration lives in `SoundChangerBlazorServer/appsettings.json` (committed wi
 | `Google:AuthUrl` / `TokenUrl` / `UserInfoUrl` / `RevokeUrl` | `null` | Optional test-only OAuth endpoint overrides (applied to both `Google` sign-in and `YoutubeConsent`) |
 | `Storage:DatabasePath` | `App_Data/youtube-cache.db` | SQLite database path (OAuth tokens, session cutoffs, and signed-in user presets) |
 | `Storage:AudioPath` | `App_Data/Audio` | Ephemeral workspace root (**single instance only** — acquires `.instance.lock`; fails startup if locked or stale workspace cannot be deleted) |
-| `ExternalTools:BinaryFolder` / `YtDlpPath` / `FFmpegPath` | `""` | Optional CLI tool overrides (leave empty to resolve `ffmpeg`, `ffprobe`, and `yt-dlp` from `PATH`) |
+| `ExternalTools:BinaryFolder` | `""` | Optional directory containing `ffmpeg`, `ffprobe`, and `yt-dlp` (leave empty to resolve from `PATH`) |
 | `DataProtection:KeysPath` | `DataProtectionKeys` | Directory storing Data Protection key files |
 | `DataProtection:CertificatePath` / `CertificatePassword` | `""` | PKCS#12 `.pfx` path and password to encrypt new Data Protection keys at rest |
 | `DataProtection:RequireCertificate` | `Google` configured (outside Dev) | Require certificate outside Development (`false` explicitly opts out; see [Data Protection and upgrades](#data-protection-and-upgrades)) |

@@ -12,6 +12,7 @@ using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.YouTube;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -53,6 +54,8 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
     public string AudioRootPath { get; }
 
     public FakeYoutubeDownloader YoutubeDownloader { get; } = new();
+
+    public FakeYoutubeCatalog YoutubeCatalog { get; } = new();
 
     public HttpClient CreateNoRedirectClient(bool handleCookies = true) =>
         CreateClient(new WebApplicationFactoryClientOptions
@@ -143,6 +146,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
                 }
             }
 
+            services.Replace(ServiceDescriptor.Singleton<IYoutubeCatalog>(YoutubeCatalog));
             services.Replace(ServiceDescriptor.Singleton<IYoutubeDownloader>(YoutubeDownloader));
             services.Replace(ServiceDescriptor.Singleton(sp => new ExternalToolsStatus(
                 sp.GetRequiredService<SoundChanger.Infrastructure.Options.ExternalToolsOptions>(),

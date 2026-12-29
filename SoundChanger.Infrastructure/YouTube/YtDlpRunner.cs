@@ -5,14 +5,23 @@ using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Infrastructure.YouTube;
 
-internal sealed class YtDlpResult(int exitCode, string standardOutput, string standardError)
+public sealed class YtDlpResult(int exitCode, string standardOutput, string standardError)
 {
     public int ExitCode { get; } = exitCode;
     public string StandardOutput { get; } = standardOutput;
     public string ErrorSummary { get; } = LogRedaction.Summarize(standardError);
 }
 
-internal sealed class YtDlpRunner(string ytDlpPath, ILogger logger)
+public interface IYtDlpRunner
+{
+    Task<YtDlpResult> RunAsync(
+        IReadOnlyList<string> arguments,
+        string workingDirectory,
+        CancellationToken ct,
+        Action<string>? onProgressLine = null);
+}
+
+public sealed class YtDlpRunner(string ytDlpPath, ILogger logger) : IYtDlpRunner
 {
     private const int MaxStdoutChars = 4 * 1024 * 1024; // -J --flat-playlist with --playlist-items 1:N is small
     private const int MaxProgressLineChars = 4096;

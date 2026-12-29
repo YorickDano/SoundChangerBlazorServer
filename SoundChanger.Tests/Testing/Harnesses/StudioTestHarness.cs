@@ -18,4 +18,10 @@ internal sealed class StudioTestHarness(
         configure(Downloader);
         return this;
     }
+
+    public StudioTestHarness WithCatalog(Action<FakeYoutubeCatalog> configure)
+    {
+        configure(Catalog);
+        return this;
+    }
 }

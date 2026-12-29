@@ -34,7 +34,7 @@ public class StudioNavigationTests
             var path = AudioTestFiles.WriteWave(dir, "pending.wav", seconds: 2);
             written.SetResult();
             await release.Task.WaitAsync(token);
-            return (new YoutubeVideo { Id = id, Title = "Pending" }, path);
+            return (new YoutubeTrack { Id = id, Title = "Pending" }, path);
         };
 
         var renderer = harness.GetRequiredService<HtmlRenderer>();
@@ -72,7 +72,7 @@ public class StudioNavigationTests
         const string track = "/" + videoId;
         await using var harness = AppServices(direct ? track : "/youtubemusic");
         harness.Downloader.WithDownloadResult(
-            new YoutubeVideo { Id = videoId, Title = "Studio link" },
+            new YoutubeTrack { Id = videoId, Title = "Studio link" },
             AudioTestFiles.WriteWave(harness.Workspace.RootPath, "track.wav", seconds: 0.5));
         var renderer = harness.GetRequiredService<HtmlRenderer>();
         await renderer.Dispatcher.InvokeAsync(async () =>

@@ -6,10 +6,9 @@ using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
-using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
-using SoundChanger.Infrastructure.Options;
+using SoundChanger.Infrastructure.YouTube;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Utils;
@@ -44,7 +43,7 @@ public sealed class StudioViewModel : PageViewModel
     private readonly IUserWorkspace _workspace;
     private readonly AudioJobQueue _jobQueue;
     private readonly AudioService _audioService;
-    private readonly IYoutubeDownloader _youtubeDownloader;
+    private readonly IYoutubeCatalog _youtubeCatalog;
     private readonly NavigationManager _navigationManager;
     private readonly StudioPresetService _presetService;
     private readonly PlayerDockState _playerDock;
@@ -65,7 +64,7 @@ public sealed class StudioViewModel : PageViewModel
         IUserWorkspace workspace,
         AudioJobQueue jobQueue,
         AudioService audioService,
-        IYoutubeDownloader youtubeDownloader,
+        IYoutubeCatalog youtubeCatalog,
         NavigationManager navigationManager,
         ActionRateLimiter rateLimiter,
         IUserContext userContext,
@@ -80,7 +79,7 @@ public sealed class StudioViewModel : PageViewModel
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(jobQueue);
         ArgumentNullException.ThrowIfNull(audioService);
-        ArgumentNullException.ThrowIfNull(youtubeDownloader);
+        ArgumentNullException.ThrowIfNull(youtubeCatalog);
         ArgumentNullException.ThrowIfNull(navigationManager);
         ArgumentNullException.ThrowIfNull(limits);
         ArgumentNullException.ThrowIfNull(antiforgeryToken);
@@ -91,7 +90,7 @@ public sealed class StudioViewModel : PageViewModel
         _workspace = workspace;
         _jobQueue = jobQueue;
         _audioService = audioService;
-        _youtubeDownloader = youtubeDownloader;
+        _youtubeCatalog = youtubeCatalog;
         _navigationManager = navigationManager;
         _limits = limits;
         _antiforgeryToken = antiforgeryToken;
@@ -117,7 +116,7 @@ public sealed class StudioViewModel : PageViewModel
 
     public IReadOnlyList<AudioFile> SessionTracks { get; private set; } = [];
 
-    public IReadOnlyList<YoutubeVideo>? YoutubeSearchResults { get; private set; }
+    public IReadOnlyList<YoutubeTrack>? YoutubeSearchResults { get; private set; }
 
     public AudioEffectsSettings Settings
     {
@@ -480,40 +479,14 @@ public sealed class StudioViewModel : PageViewModel
         }
 
         var trimmedQuery = YoutubeSearchQuery.Trim();
-        var directVideoId = string.Empty;
-        var isDirectVideoUrl = YoutubeSearchKind == YoutubeSearchKind.Video
-            && YoutubeIds.TryParseVideoId(trimmedQuery, out directVideoId);
-        var isDirectPlaylistUrl = YoutubeSearchKind == YoutubeSearchKind.Playlist
-            && YoutubeIds.TryParsePlaylistId(trimmedQuery, out _);
-
-        if (!isDirectVideoUrl && !isDirectPlaylistUrl)
-        {
-            try
-            {
-                YoutubeApiOptions.EnsureValidSearchQueryLength(trimmedQuery);
-            }
-            catch (UserFacingException ex)
-            {
-                YoutubeSearchError = ex.Message;
-                return Task.CompletedTask;
-            }
-        }
 
         return RunStudioAsync(
             StudioOperation.SearchingYoutube,
             async ct =>
             {
-                if (isDirectVideoUrl)
-                {
-                    var video = await _youtubeDownloader.GetVideoAsync(directVideoId!, ct);
-                    YoutubeSearchResults = video is not null ? [video] : [];
-                }
-                else
-                {
-                    YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
-                        ? await _youtubeDownloader.SearchVideosAsync(trimmedQuery, ct)
-                        : (await _youtubeDownloader.GetPlaylistAsync(trimmedQuery, ct)).Videos;
-                }
+                YoutubeSearchResults = YoutubeSearchKind == YoutubeSearchKind.Video
+                    ? (await _youtubeCatalog.SearchAsync(trimmedQuery, YoutubeSearchScope.Video, ct: ct)).Tracks
+                    : await _youtubeCatalog.GetPlaylistTracksAsync(trimmedQuery, ct);
 
                 AreSearchResultsVisible = true;
             },
