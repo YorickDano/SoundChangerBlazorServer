@@ -14,7 +14,6 @@ internal sealed class GuestTransfer(
     TimeProvider clock,
     ILogger<GuestTransfer> logger)
 {
-    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
     private const int MaxPartialFailureRetries = 5;
     private const int ForcedAdoptionAttempts = 30;
     private static readonly TimeSpan AdoptionPollInterval = TimeSpan.FromSeconds(1);
@@ -25,7 +24,7 @@ internal sealed class GuestTransfer(
 
     private sealed class AdoptionProgress
     {
-        public Dictionary<string, long> QuotaDrops { get; } = new(PathComparer);
+        public Dictionary<string, long> QuotaDrops { get; } = new(WorkspacePathGuard.PathComparer);
         public Dictionary<int, int> ImportedIds { get; } = [];
         public Dictionary<int, int> PendingParents { get; } = [];
         public HashSet<Guid> DroppedSources { get; } = [];
@@ -374,7 +373,7 @@ internal sealed class GuestTransfer(
 
     // A version inherits the priority of its own timestamp, but its original must
     // be admitted first. Other branches still compete by recency, one file at a time.
-    private static IEnumerable<FileInfo> OrderForAdoption(
+    internal static IEnumerable<FileInfo> OrderForAdoption(
         string root, IReadOnlyDictionary<string, AudioFile> tracks)
     {
         var files = new DirectoryInfo(root).EnumerateFiles()
@@ -383,8 +382,17 @@ internal sealed class GuestTransfer(
             .ThenByDescending(f => tracks[f.Name].Id)
             .ThenBy(static f => f.Name, StringComparer.Ordinal)
             .ToList();
-        var originals = files.Where(f => tracks[f.Name].Edits.IsEmpty)
-            .ToDictionary(f => tracks[f.Name].SourceId);
+
+        var originals = new Dictionary<Guid, FileInfo>();
+        List<FileInfo>? extraOriginals = null;
+        foreach (var file in files)
+        {
+            var track = tracks[file.Name];
+            if (track.Edits.IsEmpty && !originals.TryAdd(track.SourceId, file))
+            {
+                (extraOriginals ??= []).Add(file);
+            }
+        }
 
         foreach (var file in files)
         {
@@ -397,6 +405,14 @@ internal sealed class GuestTransfer(
             if (!track.Edits.IsEmpty)
             {
                 yield return file;
+            }
+        }
+
+        if (extraOriginals is not null)
+        {
+            foreach (var extra in extraOriginals)
+            {
+                yield return extra;
             }
         }
     }
@@ -433,7 +449,7 @@ internal sealed class GuestTransfer(
         UserWorkspace guestWorkspace,
         AdoptionProgress progress)
     {
-        var tracksByFileName = new Dictionary<string, AudioFile>(PathComparer);
+        var tracksByFileName = new Dictionary<string, AudioFile>(WorkspacePathGuard.PathComparer);
         var originalOrder = new Dictionary<int, int>(userTracksToImport.Count);
         for (var i = 0; i < userTracksToImport.Count; i++)
         {
@@ -458,7 +474,7 @@ internal sealed class GuestTransfer(
                     : PinPreviouslyMovedSources(userWorkspace, userTracksToImport, importReservations);
 
                 var candidateItems = new List<CommitItem>();
-                var itemLengths = new Dictionary<string, long>(PathComparer);
+                var itemLengths = new Dictionary<string, long>(WorkspacePathGuard.PathComparer);
 
                 foreach (var fileInfo in OrderForAdoption(migrationSourceRoot, tracksByFileName))
                 {

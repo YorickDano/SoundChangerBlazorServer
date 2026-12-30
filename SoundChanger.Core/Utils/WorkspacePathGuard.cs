@@ -2,6 +2,13 @@ namespace SoundChanger.Core.Utils;
 
 public static class WorkspacePathGuard
 {
+    /// <summary>
+    /// Platform-matching comparer for workspace paths and file names
+    /// (<see cref="StringComparer.OrdinalIgnoreCase"/> on Windows, <see cref="StringComparer.Ordinal"/> otherwise).
+    /// </summary>
+    public static StringComparer PathComparer { get; } =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     public static bool IsWithinRoot(string rootPath, string candidatePath) =>
         IsRelativeToRoot(rootPath, candidatePath, allowSamePath: false);
 

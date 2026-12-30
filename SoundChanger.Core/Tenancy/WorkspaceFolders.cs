@@ -7,7 +7,7 @@ namespace SoundChanger.Core.Tenancy;
 internal sealed class WorkspaceFolders(ILogger logger)
 {
     private const string DeleteMarker = ".deleting-";
-    private readonly ConcurrentDictionary<string, byte> _transfers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _transfers = new(WorkspacePathGuard.PathComparer);
 
     public static bool IsPendingDeletion(string? directoryName)
     {

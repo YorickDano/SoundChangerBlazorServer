@@ -1,4 +1,5 @@
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Core.Services;
 
@@ -8,11 +9,8 @@ namespace SoundChanger.Core.Services;
 /// </summary>
 public sealed class AudioLibrary
 {
-    private static readonly StringComparer PathComparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
     private readonly List<AudioFile> _tracks = [];
-    private readonly Dictionary<string, AudioFile> _byPath = new(PathComparer);
+    private readonly Dictionary<string, AudioFile> _byPath = new(WorkspacePathGuard.PathComparer);
     private readonly Lock _sync = new();
     private readonly TimeProvider _timeProvider;
     private readonly Action _onChanged;
@@ -124,7 +122,7 @@ public sealed class AudioLibrary
     {
         lock (_sync)
         {
-            var paths = new HashSet<string>(PathComparer);
+            var paths = new HashSet<string>(WorkspacePathGuard.PathComparer);
             foreach (var file in _tracks)
             {
                 if (!string.IsNullOrWhiteSpace(file.FullPath))

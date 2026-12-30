@@ -6,7 +6,6 @@ namespace SoundChanger.Core.Tenancy;
 public sealed partial class UserWorkspace
 {
     internal const string StagingFolderName = ".dl";
-    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
     private readonly IStorageBudget? _storageBudget;
 
@@ -16,7 +15,7 @@ public sealed partial class UserWorkspace
     // _quotaLock covers arithmetic only. Do not enter the manager while holding it.
     private readonly Lock _reservationLock = new();
     private readonly Lock _quotaLock = new();
-    private readonly Dictionary<string, int> _reservedPaths = new(PathComparer);
+    private readonly Dictionary<string, int> _reservedPaths = new(WorkspacePathGuard.PathComparer);
     private long _writeBytes;
     private long _pendingWriteBytes;
     private long _importBytes;
@@ -229,7 +228,7 @@ public sealed partial class UserWorkspace
     {
         lock (_reservationLock)
         {
-            return _reservedPaths.Keys.ToHashSet(PathComparer);
+            return _reservedPaths.Keys.ToHashSet(WorkspacePathGuard.PathComparer);
         }
     }
 
@@ -377,7 +376,7 @@ public sealed partial class UserWorkspace
     {
         foreach (var entry in reserved)
         {
-            if (PathComparer.Equals(entry, fullPath) || WorkspacePathGuard.IsWithinRoot(entry, fullPath))
+            if (WorkspacePathGuard.PathComparer.Equals(entry, fullPath) || WorkspacePathGuard.IsWithinRoot(entry, fullPath))
             {
                 return true;
             }
