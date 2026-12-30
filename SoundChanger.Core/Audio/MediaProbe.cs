@@ -73,6 +73,20 @@ public static class MediaProbe
     /// </summary>
     internal const string MaxCoverArtPixels = "16777216";
 
+    /// <summary>
+    /// Maximum input streams (audio plus embedded cover art) allowed by ffprobe and cover extraction
+    /// (1 audio stream plus up to 7 attached pictures). Prevents multi-cover OOM from crafted files
+    /// containing dozens of embedded image streams.
+    /// </summary>
+    internal const string MaxInputStreams = "8";
+
+    /// <summary>
+    /// Maximum single memory allocation (64 MiB) allowed inside ffprobe and cover extraction.
+    /// Blocks oversized per-frame buffers (such as 4096×4096 rgba64 PNGs) while keeping ample
+    /// headroom for audio container tables.
+    /// </summary>
+    internal const string MaxProbeAllocBytes = "67108864";
+
     internal const int MaxProbeOutputChars = 64 * 1024;
     private static readonly TimeSpan ExitWaitAfterKill = TimeSpan.FromSeconds(5);
 
@@ -113,7 +127,8 @@ public static class MediaProbe
 
     /// <summary>
     /// Hardened ffprobe arguments: requests only needed format/stream entries (excluding tags),
-    /// enforces protocol/format whitelists, and caps cover-art decoding at <see cref="MaxCoverArtPixels"/>.
+    /// enforces protocol/format whitelists, and caps cover-art pixels (<see cref="MaxCoverArtPixels"/>),
+    /// input streams (<see cref="MaxInputStreams"/>), and per-allocation memory (<see cref="MaxProbeAllocBytes"/>).
     /// </summary>
     private static readonly string[] ProbeArgumentList =
     [
@@ -123,7 +138,9 @@ public static class MediaProbe
         "-protocol_whitelist", "file",
         "-format_whitelist", AllowedFormatWhitelist,
         "-codec_whitelist", $"{AllowedCodecWhitelist},{CoverArtCodecs}",
-        "-max_pixels", MaxCoverArtPixels
+        "-max_pixels", MaxCoverArtPixels,
+        "-max_streams", MaxInputStreams,
+        "-max_alloc", MaxProbeAllocBytes
     ];
 
     private static readonly HashSet<string> DirectWavCodecs = new(StringComparer.OrdinalIgnoreCase)

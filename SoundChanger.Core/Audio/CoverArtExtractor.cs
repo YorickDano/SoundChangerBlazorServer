@@ -131,7 +131,8 @@ public static class CoverArtExtractor
     {
         List<string> inputArgs =
         [
-            "-max_alloc", "67108864",
+            "-max_alloc", MediaProbe.MaxProbeAllocBytes,
+            "-max_streams", MediaProbe.MaxInputStreams,
             "-protocol_whitelist", "file", "-format_whitelist", formatWhitelist,
             "-codec_whitelist", codecWhitelist,
             "-max_pixels", MediaProbe.MaxCoverArtPixels, "-threads", "1"
