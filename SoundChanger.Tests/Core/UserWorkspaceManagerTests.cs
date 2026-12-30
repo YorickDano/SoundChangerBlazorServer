@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -1320,5 +1321,70 @@ public class UserWorkspaceManagerTests
                  && e.Category.Contains(nameof(GuestTransfer), StringComparison.Ordinal)
                  && !e.Message.Contains(guestKey, StringComparison.Ordinal)
                  && !e.Message.Contains("locked.mp3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task MoveGuestWorkspaceToUserAsync_CaseVariantNames_MovesBoth()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Case-sensitive filename test requires Linux.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager();
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var user = workspaces.CreateUserWorkspace("google:case-variant", out var userKey);
+
+        workspaces.AddWaveTrack(guest, "Song.wav", seconds: 0.5);
+        workspaces.AddWaveTrack(guest, "song.wav", seconds: 0.5);
+
+        var result = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+
+        Assert.Equal(GuestAdoptionStatus.Completed, result.Status);
+        Assert.Equal(2, result.FilesMoved);
+        Assert.Equal(0, result.FilesFailed);
+        var names = user.AudioService.GetTracks()
+            .Select(static t => t.FileName)
+            .OrderBy(static n => n, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(["Song.wav", "song.wav"], names);
+        Assert.All(user.AudioService.GetTracks(), t => Assert.True(File.Exists(t.FullPath)));
+    }
+
+    [Fact]
+    public void OrderForAdoption_DuplicateOriginalSourceId_DoesNotThrowAndReturnsBoth()
+    {
+        using var dir = new TestDirectory();
+        var sharedSourceId = Guid.NewGuid();
+        var firstPath = AudioTestFiles.WriteWave(dir.RootPath, "first.wav", seconds: 0.5);
+        var secondPath = AudioTestFiles.WriteWave(dir.RootPath, "second.wav", seconds: 0.5);
+        var editPath = AudioTestFiles.WriteWave(dir.RootPath, "edit.wav", seconds: 0.5);
+
+        var now = DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(firstPath, now.AddSeconds(-3));
+        File.SetLastWriteTimeUtc(secondPath, now.AddSeconds(-2));
+        File.SetLastWriteTimeUtc(editPath, now.AddSeconds(-1));
+
+        var firstTrack = AudioFile.FromFilePath(firstPath, dir.RootPath) with { Id = 1, SourceId = sharedSourceId };
+        var secondTrack = AudioFile.FromFilePath(secondPath, dir.RootPath) with { Id = 2, SourceId = sharedSourceId };
+        var editTrack = AudioFile.FromFilePath(editPath, dir.RootPath) with
+        {
+            Id = 3,
+            SourceId = sharedSourceId,
+            ParentId = 2,
+            Kind = AudioFileKind.Effect,
+            Edits = [new AudioEdit.Effects(new AudioEffectsSettings { Tempo = 1.1 })]
+        };
+
+        var tracks = new Dictionary<string, AudioFile>(WorkspacePathGuard.PathComparer)
+        {
+            [firstTrack.FileName] = firstTrack,
+            [secondTrack.FileName] = secondTrack,
+            [editTrack.FileName] = editTrack
+        };
+
+        var ordered = GuestTransfer.OrderForAdoption(dir.RootPath, tracks)
+            .Select(static f => f.Name)
+            .ToArray();
+
+        Assert.Equal(["second.wav", "edit.wav", "first.wav"], ordered);
     }
 }

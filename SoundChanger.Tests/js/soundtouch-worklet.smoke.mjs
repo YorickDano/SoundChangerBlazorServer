@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertBoundedHeapGrowth } from './worklet-smoke-helpers.mjs';
 
 const SAMPLE_RATE = 48000;
 const QUANTUM = 128;
@@ -129,25 +130,15 @@ for (const pitch of [0.5, 1.5, 2.0]) {
     inR[i] = s;
   }
 
+  const runQuanta = (count) => {
+    for (let q = 0; q < count; q += 1) {
+      proc.process(inputs, outputs, params);
+    }
+  };
+
   // Warm up FIFO buffers and JIT before measuring heap growth.
-  for (let q = 0; q < 500; q += 1) {
-    proc.process(inputs, outputs, params);
-  }
-
-  assert.equal(typeof globalThis.gc, 'function', 'Run with node --expose-gc');
-  globalThis.gc();
-  const heapBefore = process.memoryUsage().heapUsed;
-
-  for (let q = 0; q < 10000; q += 1) {
-    proc.process(inputs, outputs, params);
-  }
-
-  const heapAfter = process.memoryUsage().heapUsed;
-  const growthBytes = heapAfter - heapBefore;
-  assert.ok(
-    growthBytes < 65536,
-    `Expected < 64 KB heap growth over 10,000 process() calls, got ${growthBytes} bytes`
-  );
+  runQuanta(500);
+  assertBoundedHeapGrowth(runQuanta, 'process() calls');
 }
 
 console.log('soundtouch-worklet smoke test passed');

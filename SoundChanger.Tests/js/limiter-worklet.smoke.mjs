@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertBoundedHeapGrowth } from './worklet-smoke-helpers.mjs';
 
 const SAMPLE_RATE = 48000;
 const QUANTUM = 128;
@@ -157,12 +158,7 @@ for (const inputDbfs of [-0.5, 0.0]) {
     }
   };
   runQuanta(2000);
-  assert.equal(typeof globalThis.gc, 'function', 'Run with node --expose-gc');
-  globalThis.gc();
-  const before = process.memoryUsage().heapUsed;
-  runQuanta(10000);
-  const growth = process.memoryUsage().heapUsed - before;
-  assert.ok(growth < 65536, `Expected < 64 KB heap growth over 10,000 calls, got ${growth} bytes`);
+  assertBoundedHeapGrowth(runQuanta);
 }
 
 console.log('limiter-worklet smoke test passed');
