@@ -44,8 +44,6 @@ public class FormatTests
         Assert.Equal("0:00", Format.Duration(TimeSpan.Zero, "0:00"));
         Assert.Equal("1:02:03", Format.Duration(new TimeSpan(1, 2, 3)));
         Assert.Equal("3:05", Format.Duration(new TimeSpan(0, 3, 5)));
-        Assert.Equal("01:05.3", Format.ClockWithTenths(65.34));
-        Assert.Equal("00:00.0", Format.ClockWithTenths(-1));
         Assert.Equal("2.5 MB", Format.Size((long)(2.5 * 1024 * 1024)));
         Assert.Equal("2.0 / 10 MB", Format.WorkspaceStorage(2L * 1024 * 1024, 10L * 1024 * 1024));
         Assert.Equal("1.5K views", Format.Views(1_500));

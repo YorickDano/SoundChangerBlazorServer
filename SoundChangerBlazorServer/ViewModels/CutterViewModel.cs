@@ -94,8 +94,6 @@ public sealed class CutterViewModel : PageViewModel
 
     public bool IsReady => CurrentFile is not null && string.IsNullOrEmpty(LoadError);
 
-    public bool IsWaveformUnavailable { get; private set; }
-
     public double DurationSeconds => CurrentFile?.Duration.TotalSeconds ?? 0;
 
     public AudioCutMode Mode { get; private set; } = AudioCutMode.KeepSelection;
@@ -121,7 +119,6 @@ public sealed class CutterViewModel : PageViewModel
         LoadError = null;
         ActionError = null;
         StatusMessage = null;
-        IsWaveformUnavailable = false;
 
         if (IsDisposed)
         {
@@ -368,7 +365,6 @@ public sealed class CutterViewModel : PageViewModel
             return false;
         }
 
-        IsWaveformUnavailable = true;
         ActionError = "Waveform preview is unavailable for this track. You can still play and cut using the time inputs.";
         return true;
     }
@@ -468,7 +464,6 @@ public sealed class CutterViewModel : PageViewModel
         CurrentFile = ready;
         ActionError = null;
         StatusMessage = statusMessage;
-        IsWaveformUnavailable = false;
         InitializeDefaultsForCurrentFile(ready);
         return true;
     }

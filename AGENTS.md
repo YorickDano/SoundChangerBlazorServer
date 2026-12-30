@@ -59,7 +59,8 @@ Features & config: `README.md`.
 ## 6. UI conventions
 
 - Inline errors (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**); `@key` on `@foreach` items, never only child roots.
-- Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated`; `AudioPlayerBar` delegates globally + `sc.volume`. Mutate Blazor text via `firstChild.nodeValue`, never `textContent`.
+- Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated` (JS owns `#cutterWaveUnavailable` overlay and time badges); `AudioPlayerBar` delegates globally + `sc.volume`.
+- DOM ownership: JS either owns a node completely (Razor renders a static literal without `@`) or mutates `firstChild.nodeValue` in place; never assign `textContent =` on a node containing a Razor expression.
 - Keep `asp-append-version="true"` (`_Host.cshtml`/`Error.cshtml`) + `MapStaticAssets`; dynamic JS via `$"./{Assets["js/..."]}"`; external images via `<img>`; root-absolute URLs only.
 
 ## 7. Commands
