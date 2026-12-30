@@ -9,6 +9,10 @@ on:
         description: "Pull request number to review"
         required: true
         type: number
+      allow_fork:
+        description: "Review a PR from a fork (untrusted content)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,21 +26,23 @@ jobs:
   review:
     name: Review PR with Gemini API
     runs-on: ubuntu-latest
-    # Skip drafts automatically; skip fork PRs where secrets and write permissions are unavailable.
+    timeout-minutes: 10
+    # Skip drafts, Dependabot, and fork PRs on pull_request where secrets/write permissions are unavailable.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (
         github.event.pull_request.draft == false &&
-        github.event.pull_request.head.repo.full_name == github.repository
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'
       )
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          persist-credentials: false
+          # On pull_request, use base.sha so a PR cannot modify its own review script or AGENTS.md rules.
+          # On workflow_dispatch, github.sha is the selected branch head, allowing script changes to be tested.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Run AI PR Review
         env:
@@ -45,4 +51,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'gemini-3.8-flash' }}
+          AI_REVIEW_FALLBACK_MODELS: ${{ vars.AI_REVIEW_FALLBACK_MODELS }}
+          ALLOW_FORK: ${{ inputs.allow_fork }}
         run: python3 .github/scripts/ai_pr_review.py
