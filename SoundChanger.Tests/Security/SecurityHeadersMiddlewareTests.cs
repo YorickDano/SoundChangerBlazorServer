@@ -18,7 +18,6 @@ public class SecurityHeadersMiddlewareTests
         antiforgery.GetAndStoreTokens(Arg.Any<HttpContext>()).Returns(_ => throw new InvalidOperationException());
         await using var factory = new SoundChangerWebAppFactory(o =>
         {
-            o.EnvironmentName = Microsoft.Extensions.Hosting.Environments.Production;
             o.ConfigureTestServices = services => services.AddSingleton(antiforgery);
         });
         using var client = factory.CreateNoRedirectClient();

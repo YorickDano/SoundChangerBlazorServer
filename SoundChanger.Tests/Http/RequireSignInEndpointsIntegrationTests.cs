@@ -127,7 +127,7 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
 
         var (afName, afValue) = HttpClientTestExtensions.ParseSetCookie(
             homeResponse,
-            SoundChangerBlazorServer.Security.AuthConstants.AntiforgeryCookieName + "=");
+            SoundChangerBlazorServer.Security.AuthConstants.GetAntiforgeryCookieName(factory.IsDevelopment) + "=");
         var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(
             factory,
             homeResponse,

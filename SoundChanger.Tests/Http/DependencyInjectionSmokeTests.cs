@@ -63,7 +63,6 @@ public class DependencyInjectionSmokeTests
         provider.CreateLogger(Arg.Any<string>()).Returns(logger);
         using var factory = new SoundChangerWebAppFactory(o =>
         {
-            o.EnvironmentName = Environments.Production;
             o.Configuration["Google:ClientId"] = "test";
             o.Configuration["Google:ClientSecret"] = "test";
             o.Configuration["DataProtection:KeysPath"] = keys;
@@ -92,7 +91,6 @@ public class DependencyInjectionSmokeTests
         provider.CreateLogger(Arg.Any<string>()).Returns(logger);
         using var factory = new SoundChangerWebAppFactory(o =>
         {
-            o.EnvironmentName = Environments.Production;
             o.Configuration["AllowedHosts"] = "*";
             o.Configuration["Google:ClientId"] = "test";
             o.Configuration["Google:ClientSecret"] = "test";
@@ -267,6 +265,7 @@ public class DependencyInjectionSmokeTests
             })
             .Build();
 
+        // Explicit Development: exercises container registration without requiring a DataProtection certificate.
         var env = TestHost.CreateEnvironment(dir.RootPath, Environments.Development);
 
         var services = new ServiceCollection();
@@ -301,6 +300,7 @@ public class DependencyInjectionSmokeTests
             .AddInMemoryCollection(values)
             .Build();
 
+        // Explicit Development: exercises container registration without requiring a DataProtection certificate.
         var env = TestHost.CreateEnvironment(dir.RootPath, Environments.Development);
 
         var services = new ServiceCollection();

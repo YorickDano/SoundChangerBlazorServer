@@ -211,6 +211,7 @@ public class WorkspaceIdentityMiddlewareTests
         await prodMiddleware.InvokeAsync(callbackContext);
         Assert.Equal(StatusCodes.Status200OK, callbackContext.Response.StatusCode);
 
+        // Explicit Development: verifies unconfigured X-Forwarded-For is allowed in Development mode.
         using var devContainer = CreateContainer(
             workspaces,
             reverseProxyEnabled: false,

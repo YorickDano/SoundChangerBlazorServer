@@ -138,6 +138,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.False(mediaA.Headers.CacheControl?.NoStore ?? false);
         Assert.NotNull(mediaA.Headers.ETag);
         Assert.Equal("nosniff", mediaA.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.True(mediaA.Headers.Contains("Content-Security-Policy"));
 
         // Client A Range request returns 206 Partial Content.
         using var rangeReq = new HttpRequestMessage(HttpMethod.Get, "/media/secret.mp3");
@@ -384,7 +385,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal("alice@example.com", query["login_hint"]);
         Assert.False(string.IsNullOrWhiteSpace(query["state"]));
         Assert.Contains(connectResp.Headers.GetValues("Set-Cookie"),
-            c => c.StartsWith(AuthConstants.YoutubeCorrelationCookieName, StringComparison.Ordinal));
+            c => c.StartsWith(AuthConstants.GetYoutubeCorrelationCookieName(factory.IsDevelopment), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -419,8 +420,8 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal(1, tokenCalls);
         if (callback1.Headers.TryGetValues("Set-Cookie", out var setCookies))
         {
-            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.AuthCookieName}=", StringComparison.Ordinal));
-            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.GuestWorkspaceCookieName}=", StringComparison.Ordinal));
+            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.GetAuthCookieName(factory.IsDevelopment)}=", StringComparison.Ordinal));
+            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.GetGuestWorkspaceCookieName(factory.IsDevelopment)}=", StringComparison.Ordinal));
         }
 
         var tokenStore = factory.Services.GetRequiredService<IOAuthTokenStore>();
@@ -518,7 +519,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal("/auth/denied", callback.Headers.Location?.ToString());
         if (callback.Headers.TryGetValues("Set-Cookie", out var setCookies))
         {
-            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.AuthCookieName}=", StringComparison.Ordinal));
+            Assert.DoesNotContain(setCookies, c => c.StartsWith($"{AuthConstants.GetAuthCookieName(factory.IsDevelopment)}=", StringComparison.Ordinal));
         }
     }
 
@@ -638,58 +639,97 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
-    public async Task UploadEndpoint_EnforcesAntiforgery_SizeLimit_AndSavesValidAudio()
+    public async Task UploadEndpoint_RejectsMissingAntiforgery()
     {
         var factory = defaultFixture.Factory;
         var ct = TestContext.Current.CancellationToken;
-        var client = factory.CreateNoRedirectClient();
+        using var client = factory.CreateNoRedirectClient();
 
         using var home = await client.GetAsync("/", ct);
         Assert.Equal(HttpStatusCode.OK, home.StatusCode);
 
-        var wavBytes = AudioTestFiles.GetWaveBytes(seconds: 0.5);
+        using var noAfResp = await PostUploadAsync(client, "track.wav", antiforgeryToken: null, ct);
+        Assert.Equal(HttpStatusCode.BadRequest, noAfResp.StatusCode);
+    }
 
-        // Missing antiforgery token -> 400.
-        using (var noAfContent = new ByteArrayContent(wavBytes))
-        {
-            noAfContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            using var noAfReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = noAfContent };
-            noAfReq.Headers.Add("X-File-Name", "track.wav");
-            using var noAfResp = await client.SendAsync(noAfReq, ct);
-            Assert.Equal(HttpStatusCode.BadRequest, noAfResp.StatusCode);
-        }
-
-        // Valid upload with antiforgery -> 200 with trackId.
-        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(factory, home);
-        using (var validContent = new ByteArrayContent(wavBytes))
-        {
-            validContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            using var validReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = validContent };
-            validReq.Headers.Add("RequestVerificationToken", afToken);
-            validReq.Headers.Add("X-File-Name", "my%20track.wav");
-            using var validResp = await client.SendAsync(validReq, ct);
-            Assert.Equal(HttpStatusCode.OK, validResp.StatusCode);
-            var body = await validResp.Content.ReadAsStringAsync(ct);
-            Assert.Contains("trackId", body, StringComparison.Ordinal);
-        }
-
-        // Oversized upload -> 413 Payload Too Large.
+    [Fact]
+    public async Task UploadEndpoint_RejectsOversizedBody()
+    {
+        var ct = TestContext.Current.CancellationToken;
         await using var tightFactory = new SoundChangerWebAppFactory(options =>
         {
             options.Configuration["AudioLimits:MaxUploadMegabytes"] = "0.001";
         });
-        var tightClient = tightFactory.CreateNoRedirectClient();
+        using var tightClient = tightFactory.CreateNoRedirectClient();
         using var tightHome = await tightClient.GetAsync("/", ct);
         var tightAfToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(tightFactory, tightHome);
-        using (var oversizedContent = new ByteArrayContent(wavBytes))
+
+        using var oversizedResp = await PostUploadAsync(tightClient, "big.wav", tightAfToken, ct);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversizedResp.StatusCode);
+    }
+
+    [FfmpegFact]
+    public async Task UploadEndpoint_SavesValidWav()
+    {
+        var factory = defaultFixture.Factory;
+        var ct = TestContext.Current.CancellationToken;
+        using var client = factory.CreateNoRedirectClient();
+
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(factory, home);
+
+        using var validResp = await PostUploadAsync(client, "my%20track.wav", afToken, ct);
+        Assert.Equal(HttpStatusCode.OK, validResp.StatusCode);
+        var body = await validResp.Content.ReadAsStringAsync(ct);
+        Assert.Contains("trackId", body, StringComparison.Ordinal);
+    }
+
+    [FfmpegFact]
+    public async Task UploadEndpoint_TraversalFileName_StaysInsideWorkspace()
+    {
+        await using var factory = new SoundChangerWebAppFactory();
+        var ct = TestContext.Current.CancellationToken;
+        using var client = factory.CreateNoRedirectClient();
+
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var workspaceKey = factory.ReadGuestWorkspaceKey(home);
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(factory, home);
+
+        var parentRoot = Path.GetDirectoryName(factory.AudioRootPath)!;
+        var beforeFiles = Directory.GetFiles(parentRoot, "*", SearchOption.AllDirectories)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        using var resp = await PostUploadAsync(client, "..%2F..%2Fevil.wav", afToken, ct);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+
+        var workspaceDir = Path.GetFullPath(Path.Combine(factory.AudioRootPath, workspaceKey)) + Path.DirectorySeparatorChar;
+        var addedFiles = Directory.GetFiles(parentRoot, "*", SearchOption.AllDirectories)
+            .Where(f => !beforeFiles.Contains(f))
+            .ToList();
+
+        Assert.NotEmpty(addedFiles);
+        Assert.All(addedFiles, f => Assert.StartsWith(workspaceDir, Path.GetFullPath(f), StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(addedFiles, f => Path.GetFileName(f).StartsWith("evil", StringComparison.OrdinalIgnoreCase) && f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static async Task<HttpResponseMessage> PostUploadAsync(
+        HttpClient client,
+        string fileNameHeader,
+        string? antiforgeryToken,
+        CancellationToken ct)
+    {
+        using var content = new ByteArrayContent(AudioTestFiles.GetWaveBytes(seconds: 0.5));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = content };
+        if (antiforgeryToken is not null)
         {
-            oversizedContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            using var oversizedReq = new HttpRequestMessage(HttpMethod.Post, "/media/upload") { Content = oversizedContent };
-            oversizedReq.Headers.Add("RequestVerificationToken", tightAfToken);
-            oversizedReq.Headers.Add("X-File-Name", "big.wav");
-            using var oversizedResp = await tightClient.SendAsync(oversizedReq, ct);
-            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversizedResp.StatusCode);
+            request.Headers.Add("RequestVerificationToken", antiforgeryToken);
         }
+
+        request.Headers.Add("X-File-Name", fileNameHeader);
+        return await client.SendAsync(request, ct);
     }
 
     [Theory]
@@ -699,7 +739,6 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     {
         await using var factory = new SoundChangerWebAppFactory(options =>
         {
-            options.EnvironmentName = Microsoft.Extensions.Hosting.Environments.Production;
             options.UseTestHeaderAuth = false;
         });
 
@@ -906,7 +945,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         var loginState = QueryHelpers.ParseQuery(loginResp.Headers.Location!.Query)["state"].ToString();
         var signInCallback = await client.GetAsync($"/signin-google?code=login-code&state={Uri.EscapeDataString(loginState)}", ct);
         Assert.Equal(HttpStatusCode.Redirect, signInCallback.StatusCode);
-        var (_, authCookie) = HttpClientTestExtensions.ParseSetCookie(signInCallback, $"{AuthConstants.AuthCookieName}=");
+        var (_, authCookie) = HttpClientTestExtensions.ParseSetCookie(signInCallback, $"{AuthConstants.GetAuthCookieName(isDevelopment: false)}=");
         return authCookie;
     }
 

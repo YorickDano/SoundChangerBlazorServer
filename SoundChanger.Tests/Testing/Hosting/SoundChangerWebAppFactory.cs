@@ -25,7 +25,7 @@ namespace SoundChanger.Tests.Testing.Hosting;
 
 internal sealed class WebAppFactoryOptions
 {
-    public string EnvironmentName { get; set; } = Environments.Development;
+    public string EnvironmentName { get; set; } = Environments.Production;
     public bool UseTestHeaderAuth { get; set; } = true;
     public bool DisableBackgroundCleanup { get; set; } = true;
     public Dictionary<string, string?> Configuration { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -51,6 +51,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
 
         AudioRootPath = _tempDirectory.SubDirectory("audio");
         _databasePath = _tempDirectory.GetFilePath("test-cache.db");
+        ClientOptions.BaseAddress = new Uri("https://localhost");
     }
 
     public string AudioRootPath { get; }
@@ -62,6 +63,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
     public HttpClient CreateNoRedirectClient(bool handleCookies = true) =>
         CreateClient(new WebApplicationFactoryClientOptions
         {
+            BaseAddress = ClientOptions.BaseAddress,
             AllowAutoRedirect = false,
             HandleCookies = handleCookies
         });
@@ -114,7 +116,9 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(_options.EnvironmentName);
+        builder.UseStaticWebAssets();
         builder.UseSetting("HttpsRedirection:Enabled", "false");
+        builder.UseSetting("DataProtection:RequireCertificate", "false");
         builder.UseSetting("Storage:AudioPath", AudioRootPath);
         builder.UseSetting("Storage:DatabasePath", _databasePath);
         builder.UseSetting("DataProtection:KeysPath", _tempDirectory.SubDirectory("dp-keys"));
