@@ -31,6 +31,8 @@
  * - Eliminates per-quantum subarray allocations, uses geometric FIFO growth,
  *   fixes `-Infinity` correlation seed, declares `k-rate` pitch automation,
  *   and removes the dead `createBuffers` branch.
+ * - Removes unused `Stretch.tempo` getter and unreachable manual sequence/seek
+ *   setting branches (`USE_AUTO_*` / `autoSeqSetting` / `autoSeekSetting`).
  * - Zero-fills underruns and clamps NaN output samples to 0.
  */
 
@@ -240,8 +242,6 @@ class RateTransposer extends AbstractFifoSamplePipe {
   }
 }
 
-const USE_AUTO_SEQUENCE_LEN = 0;
-const USE_AUTO_SEEKWINDOW_LEN = 0;
 const DEFAULT_OVERLAP_MS = 8;
 
 const SCAN_OFFSETS = [
@@ -268,11 +268,9 @@ class Stretch extends AbstractFifoSamplePipe {
     super();
     this.midBuffer = null;
     this.overlapLength = 0;
-    this.autoSeqSetting = true;
-    this.autoSeekSetting = true;
     this._tempo = 1;
     const effectiveSampleRate = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 44100;
-    this.setParameters(effectiveSampleRate, USE_AUTO_SEQUENCE_LEN, USE_AUTO_SEEKWINDOW_LEN, DEFAULT_OVERLAP_MS);
+    this.setParameters(effectiveSampleRate, DEFAULT_OVERLAP_MS);
   }
 
   clear() {
@@ -284,32 +282,16 @@ class Stretch extends AbstractFifoSamplePipe {
     this.midBuffer = null;
   }
 
-  setParameters(rate, sequenceMs, seekWindowMs, overlapMs) {
+  setParameters(rate, overlapMs) {
     if (rate > 0) {
       this.sampleRate = rate;
     }
     if (overlapMs > 0) {
       this.overlapMs = overlapMs;
     }
-    if (sequenceMs > 0) {
-      this.sequenceMs = sequenceMs;
-      this.autoSeqSetting = false;
-    } else {
-      this.autoSeqSetting = true;
-    }
-    if (seekWindowMs > 0) {
-      this.seekWindowMs = seekWindowMs;
-      this.autoSeekSetting = false;
-    } else {
-      this.autoSeekSetting = true;
-    }
     this.calculateSequenceParameters();
     this.calculateOverlapLength(this.overlapMs);
     this.tempo = this._tempo;
-  }
-
-  get tempo() {
-    return this._tempo;
   }
 
   set tempo(newTempo) {
@@ -335,14 +317,10 @@ class Stretch extends AbstractFifoSamplePipe {
   }
 
   calculateSequenceParameters() {
-    if (this.autoSeqSetting) {
-      const seq = this.checkLimits(AUTOSEQ_C + AUTOSEQ_K * this._tempo, AUTOSEQ_AT_MAX, AUTOSEQ_AT_MIN);
-      this.sequenceMs = Math.floor(seq + 0.5);
-    }
-    if (this.autoSeekSetting) {
-      const seek = this.checkLimits(AUTOSEEK_C + AUTOSEEK_K * this._tempo, AUTOSEEK_AT_MAX, AUTOSEEK_AT_MIN);
-      this.seekWindowMs = Math.floor(seek + 0.5);
-    }
+    const seq = this.checkLimits(AUTOSEQ_C + AUTOSEQ_K * this._tempo, AUTOSEQ_AT_MAX, AUTOSEQ_AT_MIN);
+    this.sequenceMs = Math.floor(seq + 0.5);
+    const seek = this.checkLimits(AUTOSEEK_C + AUTOSEEK_K * this._tempo, AUTOSEEK_AT_MAX, AUTOSEEK_AT_MIN);
+    this.seekWindowMs = Math.floor(seek + 0.5);
     this.seekWindowLength = Math.floor((this.sampleRate * this.sequenceMs) / 1000);
     this.seekLength = Math.floor((this.sampleRate * this.seekWindowMs) / 1000);
   }

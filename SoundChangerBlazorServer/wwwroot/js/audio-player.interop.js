@@ -129,7 +129,6 @@
   function updatePlayState(view) {
     const playing = !view.audio.paused && !view.audio.ended;
     view.root.classList.toggle('is-playing', playing);
-    view.playBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
     view.playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
     view.playBtn.title = playing ? 'Pause' : 'Play';
   }
@@ -247,7 +246,6 @@
 
     if (view.muteBtn) {
       const isMuted = level === 'muted';
-      view.muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
       view.muteBtn.setAttribute('aria-label', isMuted ? 'Unmute' : 'Mute');
       view.muteBtn.title = isMuted ? 'Unmute' : `Mute (${Math.round(effectiveVolume * 100)}%)`;
     }

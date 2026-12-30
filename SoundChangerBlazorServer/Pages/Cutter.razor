@@ -101,12 +101,12 @@
                         </button>
                     </div>
 
-                    <div class="cutter-zoom-group" aria-label="Timeline zoom">
-                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom out (-)" data-cutter-action="zoom-out">−</button>
+                    <div class="cutter-zoom-group" role="group" aria-label="Timeline zoom">
+                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom out (-)" aria-label="Zoom out" data-cutter-action="zoom-out">−</button>
                         <span id="cutterZoomLabel" class="cutter-zoom-value">1.0x</span>
-                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom in (+)" data-cutter-action="zoom-in">+</button>
-                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" data-cutter-action="zoom-fit">Fit sel</button>
-                        <button type="button" class="btn btn-secondary btn-sm" title="Reset zoom (0)" data-cutter-action="zoom-reset">1:1</button>
+                        <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom in (+)" aria-label="Zoom in" data-cutter-action="zoom-in">+</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" aria-label="Fit selection" data-cutter-action="zoom-fit">Fit sel</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Reset zoom (0)" aria-label="Reset zoom to 1:1" data-cutter-action="zoom-reset">1:1</button>
                     </div>
                 </div>
 
@@ -115,14 +115,19 @@
                     <audio id="cutterAudio" preload="metadata"></audio>
 
                     <div class="cutter-waveform-stage">
-                        <canvas id="cutterWaveform" class="cutter-waveform-canvas"></canvas>
+                        <canvas id="cutterWaveform"
+                                class="cutter-waveform-canvas"
+                                tabindex="0"
+                                role="application"
+                                aria-label="Waveform timeline"
+                                aria-describedby="cutterShortcuts"></canvas>
                         <canvas id="cutterOverlay" class="cutter-waveform-overlay" aria-hidden="true"></canvas>
-                        <div id="cutterWaveLoading" class="cutter-wave-loading">
-                            <span class="cutter-spinner" aria-hidden="true"></span>
+                        <div id="cutterWaveLoading" class="cutter-wave-loading" role="status" aria-live="polite">
+                            <span class="spinner spinner-sm" aria-hidden="true"></span>
                             <span>Analyzing waveform…</span>
                         </div>
                         <div id="cutterWaveUnavailable"
-                             class="cutter-wave-unavailable @(ViewModel.IsWaveformUnavailable ? "is-visible" : string.Empty)"
+                             class="cutter-wave-unavailable"
                              role="status"
                              aria-live="polite">
                             <span>Waveform unavailable</span>
@@ -210,27 +215,27 @@
                             <div>
                                 <label class="cutter-field-label" for="cutterStartInput">Start (mm:ss.d)</label>
                                 <div class="cutter-stepper">
-                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" data-cutter-action="nudge" data-which="start" data-delta="-0.1">−</button>
+                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" aria-label="Move start 0.1 seconds earlier" data-cutter-action="nudge" data-which="start" data-delta="-0.1">−</button>
                                     <input id="cutterStartInput" type="text" class="cutter-time-input" />
-                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" data-cutter-action="nudge" data-which="start" data-delta="0.1">+</button>
+                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" aria-label="Move start 0.1 seconds later" data-cutter-action="nudge" data-which="start" data-delta="0.1">+</button>
                                 </div>
                             </div>
 
                             <div>
                                 <label class="cutter-field-label" for="cutterEndInput">End (mm:ss.d)</label>
                                 <div class="cutter-stepper">
-                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" data-cutter-action="nudge" data-which="end" data-delta="-0.1">−</button>
+                                    <button type="button" class="cutter-stepper-btn" title="-0.1s" aria-label="Move end 0.1 seconds earlier" data-cutter-action="nudge" data-which="end" data-delta="-0.1">−</button>
                                     <input id="cutterEndInput" type="text" class="cutter-time-input" />
-                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" data-cutter-action="nudge" data-which="end" data-delta="0.1">+</button>
+                                    <button type="button" class="cutter-stepper-btn" title="+0.1s" aria-label="Move end 0.1 seconds later" data-cutter-action="nudge" data-which="end" data-delta="0.1">+</button>
                                 </div>
                             </div>
                         </div>
 
-                        <div class="cutter-presets">
-                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="first30">First 30s</button>
-                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="middle50">Middle 50%</button>
-                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="last30">Last 30s</button>
-                            <button type="button" class="cutter-preset-btn" data-cutter-action="preset" data-preset="full">Full track</button>
+                        <div class="chip-row">
+                            <button type="button" class="chip" data-cutter-action="preset" data-preset="first30">First 30s</button>
+                            <button type="button" class="chip" data-cutter-action="preset" data-preset="middle50">Middle 50%</button>
+                            <button type="button" class="chip" data-cutter-action="preset" data-preset="last30">Last 30s</button>
+                            <button type="button" class="chip" data-cutter-action="preset" data-preset="full">Full track</button>
                         </div>
                     </div>
 
@@ -247,7 +252,7 @@
                                     <span data-value-for="cutterFadeIn">@ViewModel.FadeInSeconds.ToString("0.0", CultureInfo.InvariantCulture)<span>s</span></span>
                                 </div>
                                 <input id="cutterFadeIn"
-                                       class="range range-static cutter-range-fade-in"
+                                       class="range range-static"
                                        type="range"
                                        min="0"
                                        max="@Format.Number(AudioRanges.MaxFadeSeconds)"
@@ -264,7 +269,7 @@
                                     <span data-value-for="cutterFadeOut">@ViewModel.FadeOutSeconds.ToString("0.0", CultureInfo.InvariantCulture)<span>s</span></span>
                                 </div>
                                 <input id="cutterFadeOut"
-                                       class="range range-static cutter-range-fade-out"
+                                       class="range range-static"
                                        type="range"
                                        min="0"
                                        max="@Format.Number(AudioRanges.MaxFadeSeconds)"
@@ -336,7 +341,7 @@
                                CancelTooltip="Cancel cut"
                                OnCancel="id => ViewModel.CancelJob(id)" />
 
-                <div class="cutter-shortcuts" aria-label="Keyboard shortcuts">
+                <div id="cutterShortcuts" class="cutter-shortcuts" role="group" aria-label="Keyboard shortcuts">
                     <span><kbd>Space</kbd> Play</span>
                     <span><kbd>[</kbd>/<kbd>I</kbd> Start</span>
                     <span><kbd>]</kbd>/<kbd>O</kbd> End</span>
@@ -378,12 +383,12 @@
                     <span class="badge">@ViewModel.SavedCuts.Count track@(ViewModel.SavedCuts.Count == 1 ? string.Empty : "s")</span>
                 </div>
 
-                <div class="cut-list">
+                <div class="track-list">
                     @foreach (var cut in ViewModel.SavedCuts)
                     {
                         var cutId = cut.Id;
                         var isNewest = cutId == ViewModel.NewestCutId;
-                        <article class="cut-item @(isNewest ? "is-newest" : string.Empty)" @key="cutId">
+                        <article class="track-item @(isNewest ? "is-highlight" : string.Empty)" @key="cutId">
                             <span class="library-art" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none">
                                     <circle cx="7" cy="7" r="2.5" stroke="currentColor" stroke-width="1.6" />
@@ -391,9 +396,9 @@
                                     <path d="M9 9l8 8M15 9l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
                                 </svg>
                             </span>
-                            <div class="cut-item-body">
-                                <div class="cut-item-head">
-                                    <span class="cut-item-title">@cut.Title</span>
+                            <div class="track-item-body">
+                                <div class="track-item-head">
+                                    <span class="track-item-title">@cut.Title</span>
                                     <div class="cutter-meta-pills">
                                         @if (isNewest)
                                         {
@@ -416,7 +421,7 @@
                                                 IsCompact="true"
                                                 AriaLabel="@($"Play {cut.Title}")" />
                             </div>
-                            <div class="cut-item-actions">
+                            <div class="track-item-actions">
                                 <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ViewModel.OpenCutInStudio(cutId)">
                                     Studio
                                 </button>
@@ -586,6 +591,7 @@
         duration = ViewModel.DurationSeconds,
         start = ViewModel.StartSeconds,
         end = ViewModel.EndSeconds,
+        minSelection = AudioRanges.MinSelectionSeconds,
         mode = ViewModel.Mode == AudioCutMode.RemoveSelection ? "remove" : "keep",
         fadeIn = ViewModel.FadeInSeconds,
         fadeOut = ViewModel.FadeOutSeconds,

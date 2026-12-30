@@ -200,22 +200,22 @@
 
                 @if (ViewModel.AreSearchResultsVisible)
                 {
-                    <div class="media-list">
+                    <div class="yt-result-list">
                         @foreach (var video in results)
                         {
                             var activeDownload = ViewModel.TryGetActiveDownloadJob(video.Id);
-                            <article class="media-row" @key="video.Id">
-                                <a class="media-thumb" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
+                            <article class="yt-row is-video" @key="video.Id">
+                                <a class="yt-row-art" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
                                     <img src="@video.ThumbnailUrl" alt="" loading="lazy" />
-                                    <span class="media-play">
+                                    <span class="yt-row-play">
                                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                             <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
                                         </svg>
                                     </span>
                                 </a>
-                                <div class="media-body">
-                                    <a class="media-title" href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
-                                    <span class="media-meta">@video.ChannelTitle</span>
+                                <div class="yt-row-body">
+                                    <a class="yt-row-title" href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
+                                    <span class="yt-row-meta">@video.ChannelTitle</span>
                                 </div>
                                 @if (activeDownload is not null)
                                 {
@@ -270,7 +270,7 @@
                         </span>
                         <span class="live-toggle-copy">
                             <span class="live-toggle-label">Live preview</span>
-                            <span class="live-toggle-state">@(ViewModel.IsLivePreviewEnabled ? "ON" : "OFF")</span>
+                            <span class="live-toggle-state" aria-hidden="true">@(ViewModel.IsLivePreviewEnabled ? "ON" : "OFF")</span>
                         </span>
                     </button>
                     <button type="button" class="btn btn-ghost btn-sm" @onclick="ViewModel.ResetEffects" disabled="@ViewModel.IsBusy">
@@ -631,12 +631,12 @@
 
             @if (ViewModel.IsVersionHistoryVisible)
             {
-                <div class="library-list">
+                <div class="track-list">
                     @foreach (var file in ViewModel.SessionTracks)
                     {
                         var fileId = file.Id;
                         var isCurrent = ViewModel.IsCurrentTrack(fileId);
-                        <article class="library-item @(isCurrent ? "is-current" : string.Empty)" @key="fileId">
+                        <article class="track-item @(isCurrent ? "is-highlight" : string.Empty)" @key="fileId">
                             @if (!string.IsNullOrEmpty(file.ArtworkUrl))
                             {
                                 <span class="library-art">
@@ -649,8 +649,8 @@
                                     <MusicNoteIcon />
                                 </span>
                             }
-                            <div class="library-info">
-                                <span class="library-title">@file.Title</span>
+                            <div class="track-item-body">
+                                <span class="track-item-title">@file.Title</span>
                                 <div class="library-meta">
                                     <span>Tempo @Format.Number(file.Tempo)</span>
                                     <span>Pitch @Format.Number(file.Pitch)</span>
@@ -665,7 +665,7 @@
                                                 IsCompact="true"
                                                 AriaLabel="@($"Play {file.Title}")" />
                             </div>
-                            <div class="library-actions">
+                            <div class="track-item-actions">
                                 <button class="btn btn-secondary btn-sm" @onclick="() => ViewModel.OpenTrackVersion(fileId)" disabled="@ViewModel.IsBusy">Open</button>
                                 <button class="btn btn-danger btn-sm" @onclick="() => ViewModel.DeleteTrackVersion(fileId)" disabled="@ViewModel.IsBusy">Delete</button>
                             </div>

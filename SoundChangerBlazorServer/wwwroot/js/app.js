@@ -7,16 +7,9 @@
 (() => {
   document.getElementById('reconnect-reload')?.addEventListener('click', () => location.reload());
 
-  let dragAndDropInitialized = false;
   let activeUploadController = null;
 
   function initDragAndDrop() {
-    if (dragAndDropInitialized) {
-      return;
-    }
-
-    dragAndDropInitialized = true;
-
     const isFileDrag = (event) =>
       Array.from(event.dataTransfer?.types ?? []).includes('Files');
 
@@ -125,7 +118,7 @@
     scrollToElement(elementId) {
       const element = document.getElementById(elementId);
       if (element) {
-        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        element.scrollIntoView({ block: 'start' });
       }
     },
 

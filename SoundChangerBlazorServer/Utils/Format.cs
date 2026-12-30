@@ -41,20 +41,6 @@ public static class Format
             : string.Create(CultureInfo.InvariantCulture, $"{minutes}:{seconds:00}");
     }
 
-    public static string ClockWithTenths(double seconds)
-    {
-        if (!double.IsFinite(seconds) || seconds <= 0)
-        {
-            return "00:00.0";
-        }
-
-        var totalTenths = (long)Math.Round(seconds * 10, MidpointRounding.AwayFromZero);
-        var minutes = totalTenths / 600;
-        var secs = (totalTenths % 600) / 10;
-        var tenths = totalTenths % 10;
-        return string.Create(CultureInfo.InvariantCulture, $"{minutes:00}:{secs:00}.{tenths}");
-    }
-
     public static double Megabytes(long bytes) => ByteSize.ToMegabytes(bytes);
 
     public static string Size(long bytes) =>

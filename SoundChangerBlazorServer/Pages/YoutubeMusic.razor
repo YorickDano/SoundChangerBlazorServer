@@ -87,11 +87,12 @@
         </button>
     </form>
 
-    <div class="yt-chips" aria-label="Browse genres">
+    <div class="chip-row" role="group" aria-label="Browse genres">
         @foreach (var genre in YoutubeMusicViewModel.Genres)
         {
             <button type="button"
-                    class="yt-chip"
+                    @key="genre"
+                    class="chip"
                     @onclick="() => ViewModel.SearchGenreAsync(genre)">@genre</button>
         }
     </div>
