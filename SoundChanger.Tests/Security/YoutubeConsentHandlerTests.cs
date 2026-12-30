@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
@@ -17,7 +16,6 @@ using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class YoutubeConsentHandlerTests
 {
     private static readonly string ValidTokenJson =
@@ -27,7 +25,8 @@ public class YoutubeConsentHandlerTests
     public async Task StoresTokens_WhenScopeGrantedAndSameUser()
     {
         var clock = TestClock.Create();
-        var store = new FakeOAuthTokenStore();
+        using var db = new TestSqliteDatabase("consent-store.db");
+        var store = db.CreateOAuthTokenStore(clock: clock);
         using var harness = CreateConsentHarness("google:123", store, clock);
         var httpContext = harness.CreateHttpContext();
 
@@ -80,7 +79,9 @@ public class YoutubeConsentHandlerTests
     public async Task Fails_WhenDifferentGoogleAccount_AndRevokes()
     {
         var clock = TestClock.Create();
-        var store = new FakeOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        using var db = new TestSqliteDatabase("consent-diff-account.db");
+        var store = db.CreateOAuthTokenStore(clock: clock);
         var revokeCalls = 0;
         using var flow = StubGoogleAuthFlowFactory.Create(_ =>
         {
@@ -98,7 +99,8 @@ public class YoutubeConsentHandlerTests
         await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Equal(OAuthCallbackFeedback.ReasonAccount, ctx.Result?.Failure?.Message);
-        Assert.Equal(0, store.StoreCalls);
+        Assert.False(await store.HasTokensAsync("google:alice", ct));
+        Assert.False(await store.HasTokensAsync("google:bob", ct));
         Assert.Equal(1, revokeCalls);
     }
 
@@ -106,7 +108,9 @@ public class YoutubeConsentHandlerTests
     public async Task Fails_WhenScopeMissing_AndRevokes()
     {
         var clock = TestClock.Create();
-        var store = new FakeOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        using var db = new TestSqliteDatabase("consent-missing-scope.db");
+        var store = db.CreateOAuthTokenStore(clock: clock);
         var revokeCalls = 0;
         using var flow = StubGoogleAuthFlowFactory.Create(_ =>
         {
@@ -125,7 +129,7 @@ public class YoutubeConsentHandlerTests
         await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Equal(OAuthCallbackFeedback.ReasonScope, ctx.Result?.Failure?.Message);
-        Assert.Equal(0, store.StoreCalls);
+        Assert.False(await store.HasTokensAsync("google:123", ct));
         Assert.Equal(1, revokeCalls);
     }
 
@@ -133,7 +137,9 @@ public class YoutubeConsentHandlerTests
     public async Task Fails_WhenCookieUserDiffersFromStateUser_WithoutRevokingGrant()
     {
         var clock = TestClock.Create();
-        var store = new FakeOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        using var db = new TestSqliteDatabase("consent-diff-cookie.db");
+        var store = db.CreateOAuthTokenStore(clock: clock);
         var revokeCalls = 0;
         using var flow = StubGoogleAuthFlowFactory.Create(_ =>
         {
@@ -151,7 +157,8 @@ public class YoutubeConsentHandlerTests
         await harness.YoutubeConsentEvents.CreatingTicket(ctx);
 
         Assert.Equal(OAuthCallbackFeedback.ReasonSignIn, ctx.Result?.Failure?.Message);
-        Assert.Equal(0, store.StoreCalls);
+        Assert.False(await store.HasTokensAsync("google:alice", ct));
+        Assert.False(await store.HasTokensAsync("google:bob", ct));
         Assert.Equal(0, revokeCalls);
     }
 

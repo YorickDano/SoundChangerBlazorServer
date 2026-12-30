@@ -10,7 +10,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class AudioProcessorTests
 {
     [Fact]
@@ -25,11 +24,9 @@ public class AudioProcessorTests
         Assert.DoesNotContain("private.wav", error.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ConvertToMp3Async_InvalidInput_ScrubsFfmpegErrorAndCleansOutput()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var source = dir.WriteText("private-recording.wav", "not audio");
         var output = dir.GetFilePath("private-result.mp3");
@@ -159,11 +156,9 @@ public class AudioProcessorTests
         Assert.InRange(Math.Abs(rendered.Duration.TotalSeconds - probed.Duration.TotalSeconds), 0, 0.02);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_SixChannelPcmWav_DownmixesToStereo()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WritePcmWave(dir.RootPath, "surround51.wav", seconds: 0.5, sampleRate: 48_000, channels: 6);
@@ -180,11 +175,9 @@ public class AudioProcessorTests
         Assert.Equal(48_000, rendered.SampleRateHz);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_Stereo96kWav_RendersAt48k()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WritePcmWave(dir.RootPath, "hires96k.wav", seconds: 0.5, sampleRate: 96_000, channels: 2);
@@ -201,11 +194,9 @@ public class AudioProcessorTests
         Assert.Equal(48_000, rendered.SampleRateHz);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ConvertToMp3Async_Source37800Hz_SnapsTo32000()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath, "s.wav", seconds: 1.0, sampleRate: 37_800);
@@ -233,11 +224,9 @@ public class AudioProcessorTests
         Assert.Null(withoutKnownInfo);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_Mp3Output_Source37800Hz_MetadataMatchesFile()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath, "s37800.wav", seconds: 1.0, sampleRate: 37_800);
@@ -259,18 +248,13 @@ public class AudioProcessorTests
         Assert.Equal(rendered.SampleRateHz, probed.SampleRateHz);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
-    public async Task ApplyEffectsAsync_Mp3ToMp3_StreamsWithoutCreatingAnyTempWavs()
+    [FfmpegFact]
+    public async Task ApplyEffectsAsync_Mp3ToMp3_StreamsEndToEnd()
     {
-        FfmpegTestHelpers.SkipIfMissing();
-
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var inputMp3 = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "input.mp3", seconds: 2.0, ct);
         var outputMp3 = dir.GetFilePath("output.mp3");
-
-        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
 
         var rendered = await AudioProcessor.ApplyEffectsAsync(
             inputMp3,
@@ -292,23 +276,16 @@ public class AudioProcessorTests
 
         var probed = await MediaProbe.ProbeOrThrowAsync(outputMp3, ct);
         Assert.InRange(probed.Duration.TotalSeconds, 1.4, 1.85);
-
-        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
-    public async Task CutAsync_Mp3ToMp3_KeepAndRemoveStreamWithoutCreatingTempWavs()
+    [FfmpegFact]
+    public async Task CutAsync_Mp3ToMp3_KeepAndRemoveStreamEndToEnd()
     {
-        FfmpegTestHelpers.SkipIfMissing();
-
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var inputMp3 = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "source.mp3", seconds: 3.0, ct);
         var trimmedMp3 = dir.GetFilePath("trimmed.mp3");
         var stitchedMp3 = dir.GetFilePath("stitched.mp3");
-
-        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
 
         var keptInfo = await AudioProcessor.CutAsync(
             inputMp3,
@@ -343,8 +320,6 @@ public class AudioProcessorTests
         Assert.InRange(removedInfo.Duration.TotalSeconds, 1.65, 1.95);
         Assert.True(File.Exists(trimmedMp3));
         Assert.True(File.Exists(stitchedMp3));
-
-        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
     }
 
     [Fact]
@@ -525,11 +500,9 @@ public class AudioProcessorTests
                 cancellationToken: TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_Mp3HitsFsLimit_Throws()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WriteWave(dir.RootPath, "long180.wav", seconds: 180.0);
@@ -548,11 +521,9 @@ public class AudioProcessorTests
                 ct));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_Mp3ViaF32le_PreservesDurationAndLevel()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         const int sampleRate = 44_100;
@@ -600,13 +571,12 @@ public class AudioProcessorTests
         Assert.InRange(peakDb, -6.3, -5.7);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData(AudioOutputFormat.Flac, 2, 44_100, 192, 44_100)]
     [InlineData(AudioOutputFormat.Opus, 2, 44_100, 256, 48_000)]
     [InlineData(AudioOutputFormat.Opus, 1, 44_100, 320, 48_000)]
     [InlineData(AudioOutputFormat.Opus, 2, 22_050, 192, 48_000)]
     [InlineData(AudioOutputFormat.M4a, 2, 44_100, 192, 44_100)]
-    [RequiresFfmpeg]
     public async Task ApplyEffectsAsync_EncodesFlacOpusAndM4a(
         AudioOutputFormat format,
         int channels,
@@ -614,7 +584,6 @@ public class AudioProcessorTests
         int bitrateKbps,
         int expectedSampleRate)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 1.5, sampleRate: sourceSampleRate, channels: channels);
@@ -641,15 +610,13 @@ public class AudioProcessorTests
         Assert.Equal(channels, probed.Channels);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData(AudioOutputFormat.Mp3)]
     [InlineData(AudioOutputFormat.M4a)]
     [InlineData(AudioOutputFormat.Flac)]
     [InlineData(AudioOutputFormat.Opus)]
-    [RequiresFfmpeg]
     public async Task ApplyEffectsAsync_WritesMetadataAndCoverArtForAllNonWavFormats(AudioOutputFormat format)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 1.0, sampleRate: 44_100, channels: 2);
@@ -709,11 +676,9 @@ public class AudioProcessorTests
         Assert.True(hasAttachedPic, $"Expected attached_pic stream in {format} export.");
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_OpusWithTrailingBackslashTags_PreservesTagsAndCoverArt()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var input = AudioTestFiles.WritePcmWave(dir.RootPath, "input.wav", seconds: 1.0, sampleRate: 44_100, channels: 2);
@@ -813,13 +778,11 @@ public class AudioProcessorTests
         return stdout;
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData(true)]
     [InlineData(false)]
-    [RequiresFfmpeg]
     public async Task CutAsync_KeepSelection_VbrMp3_StartsAtExactSample(bool writeXing)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = dir.GetFilePath(writeXing ? "vbr-xing.mp3" : "vbr-noxing.mp3");

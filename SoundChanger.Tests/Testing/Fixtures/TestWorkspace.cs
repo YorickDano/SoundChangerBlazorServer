@@ -67,45 +67,19 @@ internal sealed class TestWorkspace : IDisposable
         double seconds = 1.5,
         string? videoId = null,
         string? title = null,
-        bool populateDuration = false)
-    {
-        var path = AudioTestFiles.WriteWave(RootPath, name, seconds);
-        var file = AudioFile.FromFilePath(path, RootPath) with
-        {
-            VideoId = videoId,
-            Title = title ?? Path.GetFileNameWithoutExtension(path),
-            Duration = populateDuration ? TimeSpan.FromSeconds(seconds) : TimeSpan.Zero
-        };
+        bool populateDuration = false) =>
+        UserWorkspace.AddWaveTrack(name, seconds, videoId, title, populateDuration);
 
-        return AudioService.AddTrack(file);
-    }
-
-    public AudioFile AddMp3StubTrack(string name = "ready.mp3", int? sizeBytes = null, string? videoId = null)
-    {
-        var path = AudioTestFiles.WriteMp3Stub(RootPath, name, sizeBytes);
-        var file = AudioFile.FromFilePath(path, RootPath) with
-        {
-            VideoId = videoId
-        };
-
-        return AudioService.AddTrack(file);
-    }
+    public AudioFile AddMp3StubTrack(string name = "ready.mp3", int? sizeBytes = null, string? videoId = null) =>
+        UserWorkspace.AddMp3StubTrack(name, sizeBytes, videoId);
 
     public AudioFile AddMetadataTrack(
         string fileNameWithoutExtension = "song",
         string extension = ".wav",
         long sizeBytes = 0,
         bool isProcessed = false,
-        string? videoId = null)
-    {
-        var file = TestAudioData.Metadata(
-            fileNameWithoutExtension: fileNameWithoutExtension,
-            extension: extension,
-            sizeBytes: sizeBytes,
-            isProcessed: isProcessed,
-            videoId: videoId);
-        return AudioService.AddTrack(file);
-    }
+        string? videoId = null) =>
+        UserWorkspace.AddMetadataTrack(fileNameWithoutExtension, extension, sizeBytes, isProcessed, videoId);
 
     public void Dispose()
     {

@@ -3,13 +3,11 @@ using System.Diagnostics;
 using System.IO.Compression;
 using FFMpegCore;
 using SoundChanger.Core.Audio;
-using SoundChanger.Infrastructure.Options;
-using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Testing.Audio;
 
 /// <summary>
-/// Shared FFmpeg/FFProbe availability guard and media fixture helpers for tests.
+/// Shared FFmpeg/FFProbe media fixture helpers for tests.
 /// </summary>
 internal static class FfmpegTestHelpers
 {
@@ -25,15 +23,25 @@ internal static class FfmpegTestHelpers
     public static string BuildFfconcatPayload(string target) =>
         $"ffconcat version 1.0\nfile '{target}'\n";
 
-    public static void SkipIfMissing()
+    public static async Task<string> CreateToneMp3Async(
+        string outputPath,
+        int durationSeconds,
+        CancellationToken cancellationToken)
     {
-        var missing = ExternalToolsStartupCheck.CheckAsync(new ExternalToolsOptions())
-            .GetAwaiter()
-            .GetResult();
-        if (missing.Contains("ffmpeg") || missing.Contains("ffprobe"))
-        {
-            Assert.Skip("ffmpeg/ffprobe are not available on PATH in this environment.");
-        }
+        var created = await FFMpegArguments
+            .FromFileInput(
+                $"sine=frequency=440:sample_rate=44100:duration={durationSeconds}",
+                verifyExists: false,
+                options => options.WithCustomArgument("-f lavfi"))
+            .OutputToFile(outputPath, overwrite: true, options => options
+                .WithAudioCodec("libmp3lame")
+                .WithCustomArgument("-ac 2 -b:a 128k"))
+            .CancellableThrough(cancellationToken)
+            .ProcessAsynchronously(cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        Assert.True(created.Success);
+        return outputPath;
     }
 
     public static async Task<string> CreateVideoOnlyMp4Async(string outputPath, CancellationToken cancellationToken)
@@ -362,17 +370,5 @@ internal static class FfmpegTestHelpers
             mp3Bytes.AsSpan(offset + 8, 4),
             claimedFrames);
         return true;
-    }
-
-    public static HashSet<string> SnapshotSoundChangerTempWavs() =>
-        Directory.GetFiles(Path.GetTempPath(), "soundchanger-*.wav")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-    public static void AssertNoNewTempWavs(HashSet<string> before)
-    {
-        var created = Directory.GetFiles(Path.GetTempPath(), "soundchanger-*.wav")
-            .Where(path => !before.Contains(path))
-            .ToList();
-        Assert.Empty(created);
     }
 }

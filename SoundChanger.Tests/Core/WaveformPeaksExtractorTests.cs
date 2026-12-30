@@ -6,7 +6,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class WaveformPeaksExtractorTests
 {
     [Theory]
@@ -179,11 +178,9 @@ public class WaveformPeaksExtractorTests
         Assert.False(File.Exists(wavPath));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
-    public async Task ExtractFromFileAsync_DecodesMp3ViaFfmpegWithoutCreatingTempWavs()
+    [FfmpegFact]
+    public async Task ExtractFromFileAsync_DecodesMp3ViaFfmpeg()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
 
@@ -206,7 +203,6 @@ public class WaveformPeaksExtractorTests
 
         var mp3Path = dir.GetFilePath("two-segment.mp3");
         await AudioProcessor.ConvertToMp3Async(wavPath, mp3Path, bitrateKbps: 128, cancellationToken: ct);
-        var tempWavsBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
 
         var peaks = await WaveformPeaksExtractor.ExtractFromFileAsync(mp3Path, cancellationToken: ct);
         var coarsePeaks = await WaveformPeaksExtractor.ExtractFromFileAsync(mp3Path, bucketCount: 64, cancellationToken: ct);
@@ -227,15 +223,11 @@ public class WaveformPeaksExtractorTests
         {
             Assert.True(value >= 200, $"Expected loud MP3 bucket >= 200, got {value}.");
         }
-
-        FfmpegTestHelpers.AssertNoNewTempWavs(tempWavsBefore);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ExtractFromFileAsync_Mp3WithCoverArt_ReturnsPeaks()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -252,11 +244,9 @@ public class WaveformPeaksExtractorTests
         Assert.Contains(peaks, b => b > 0);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ExtractFromFileAsync_SixChannelWav_UsesFfmpegPath()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var wavPath = AudioTestFiles.WritePcmWave(

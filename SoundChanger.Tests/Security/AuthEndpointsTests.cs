@@ -1,9 +1,7 @@
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Endpoints;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class AuthEndpointsTests
 {
     [Theory]

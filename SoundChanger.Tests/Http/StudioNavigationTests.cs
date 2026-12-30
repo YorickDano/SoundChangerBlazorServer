@@ -3,22 +3,22 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using NSubstitute;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Utils;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Integration)]
 public class StudioNavigationTests
 {
     [Fact]
@@ -26,7 +26,7 @@ public class StudioNavigationTests
     {
         await using var harness = AppServices("/");
         var ct = TestContext.Current.CancellationToken;
-        var workspace = harness.Workspace.UserWorkspace;
+        var workspace = (UserWorkspace)harness.Workspace;
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.Downloader.OnDownload = async (id, dir, token) =>
@@ -37,7 +37,7 @@ public class StudioNavigationTests
             return (new YoutubeTrack { Id = id, Title = "Pending" }, path);
         };
 
-        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var renderer = harness.Get<HtmlRenderer>();
         var download = workspace.AudioService.LoadYoutubeVideoAsync("abcdefghijk", ct);
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -83,7 +83,7 @@ public class StudioNavigationTests
         harness.Downloader.WithDownloadResult(
             new YoutubeTrack { Id = videoId, Title = "Studio link" },
             AudioTestFiles.WriteWave(harness.Workspace.RootPath, "track.wav", seconds: 0.5));
-        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var renderer = harness.Get<HtmlRenderer>();
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             var app = await renderer.RenderComponentAsync<App>();
@@ -100,7 +100,7 @@ public class StudioNavigationTests
         if (!direct)
         {
             var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (harness.Workspace.UserWorkspace.HasActiveJobs && DateTime.UtcNow < deadline)
+            while (((UserWorkspace)harness.Workspace).HasActiveJobs && DateTime.UtcNow < deadline)
             {
                 await Task.Delay(20, TestContext.Current.CancellationToken);
             }
@@ -114,7 +114,7 @@ public class StudioNavigationTests
     {
         var provider = FakeAuthStateProvider.ForPrincipal(TestUsers.Authenticated());
         await using var harness = AppServices("/youtubemusic", provider);
-        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var renderer = harness.Get<HtmlRenderer>();
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
@@ -141,7 +141,7 @@ public class StudioNavigationTests
     {
         await using var harness = AppServices("/");
         var track = harness.Workspace.AddWaveTrack("source.wav", seconds: 0.6);
-        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var renderer = harness.Get<HtmlRenderer>();
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -149,7 +149,7 @@ public class StudioNavigationTests
             Assert.DoesNotContain("jobs-pill", app.ToHtmlString());
 
             var handle = harness.JobQueue.EnqueueApplyEffects(
-                harness.Workspace.UserWorkspace,
+                (UserWorkspace)harness.Workspace,
                 track,
                 AudioEffectsSettings.Default with { OutputFormat = AudioOutputFormat.Wav });
             await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -164,8 +164,8 @@ public class StudioNavigationTests
     {
         await using var harness = AppServices("/");
         var track = harness.Workspace.AddWaveTrack("groove.wav", seconds: 1.0);
-        var dock = harness.GetRequiredService<PlayerDockState>();
-        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var dock = harness.Get<PlayerDockState>();
+        var renderer = harness.Get<HtmlRenderer>();
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -201,7 +201,7 @@ public class StudioNavigationTests
         await using var harness = AppServices("/cutter");
         var first = harness.Workspace.AddWaveTrack("first-cut.wav", seconds: 1.0, populateDuration: true);
         var second = harness.Workspace.AddWaveTrack("second-cut.wav", seconds: 1.0, populateDuration: true);
-        var renderer = harness.GetRequiredService<HtmlRenderer>();
+        var renderer = harness.Get<HtmlRenderer>();
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -218,18 +218,15 @@ public class StudioNavigationTests
     {
         var harness = new TestServiceContainer();
         harness.Navigation.NavigateTo(path);
+        var guestKey = harness.User.Current.WorkspaceKey;
         return harness.ConfigureServices(services =>
         {
-            services.AddRouting();
             services.AddSupplyValueFromQueryProvider();
             services.AddSingleton(Substitute.For<INavigationInterception>());
             services.AddSingleton(Substitute.For<IScrollToLocationHash>());
-            services.AddSingleton<AuthenticationStateProvider>(
-                provider ?? FakeAuthStateProvider.ForPrincipal(TestUsers.Guest(harness.Workspace.WorkspaceKey)));
-            services.AddScoped<CircuitUserContext>();
-            services.AddScoped<IUserContext>(sp => sp.GetRequiredService<CircuitUserContext>());
-            services.AddScoped<CircuitAdmission>();
-            services.AddScoped<CircuitNavigationState>();
+            services.Replace(ServiceDescriptor.Scoped<AuthenticationStateProvider>(_ =>
+                provider ?? FakeAuthStateProvider.ForPrincipal(TestUsers.Guest(guestKey))));
+            services.Replace(ServiceDescriptor.Scoped<IUserContext>(sp => sp.GetRequiredService<CircuitUserContext>()));
             services.AddScoped<HtmlRenderer>();
         });
     }

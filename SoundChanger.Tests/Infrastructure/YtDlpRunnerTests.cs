@@ -2,12 +2,10 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class YtDlpRunnerTests
 {
     [Fact]

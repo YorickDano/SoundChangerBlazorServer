@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
@@ -18,6 +19,7 @@ using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChanger.Tests.Testing.Hosting;
 
@@ -173,6 +175,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();
+        JsRuntimeExtensions.ConfigureLoggerFactory(NullLoggerFactory.Instance);
         TestSqliteDatabase.ClearPool(_databasePath);
         _tempDirectory.Dispose();
     }
@@ -182,6 +185,7 @@ internal sealed class SoundChangerWebAppFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (disposing)
         {
+            JsRuntimeExtensions.ConfigureLoggerFactory(NullLoggerFactory.Instance);
             TestSqliteDatabase.ClearPool(_databasePath);
             _tempDirectory.Dispose();
         }

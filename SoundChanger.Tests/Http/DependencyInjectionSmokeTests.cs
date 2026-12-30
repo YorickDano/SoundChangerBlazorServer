@@ -20,7 +20,6 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -30,9 +29,8 @@ using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.OAuth;
 using SoundChangerBlazorServer.ViewModels;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Integration)]
 public class DependencyInjectionSmokeTests
 {
     [Theory]
@@ -269,10 +267,7 @@ public class DependencyInjectionSmokeTests
             })
             .Build();
 
-        var env = Substitute.For<IWebHostEnvironment>();
-        env.ContentRootPath.Returns(dir.RootPath);
-        env.EnvironmentName.Returns(Environments.Development);
-        env.ContentRootFileProvider.Returns(new NullFileProvider());
+        var env = TestHost.CreateEnvironment(dir.RootPath, Environments.Development);
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -306,10 +301,7 @@ public class DependencyInjectionSmokeTests
             .AddInMemoryCollection(values)
             .Build();
 
-        var env = Substitute.For<IWebHostEnvironment>();
-        env.ContentRootPath.Returns(dir.RootPath);
-        env.EnvironmentName.Returns(Environments.Development);
-        env.ContentRootFileProvider.Returns(new NullFileProvider());
+        var env = TestHost.CreateEnvironment(dir.RootPath, Environments.Development);
 
         var services = new ServiceCollection();
         services.AddLogging();

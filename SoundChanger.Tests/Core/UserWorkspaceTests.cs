@@ -1,12 +1,10 @@
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class UserWorkspaceTests
 {
     [Fact]

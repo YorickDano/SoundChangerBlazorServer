@@ -4,14 +4,12 @@ using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class WorkspaceStorageTests
 {
     [Fact]
@@ -567,18 +565,27 @@ public class WorkspaceStorageTests
     [Fact]
     public async Task RunJobAsync_EnforcesConfiguredTimeout()
     {
-        using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.ProcessingTimeoutSeconds = 1));
+        var clock = TestClock.Create();
+        using var testWs = new TestWorkspace(
+            clock: clock,
+            limits: TestOptions.AudioLimits(o => o.ProcessingTimeoutSeconds = 1));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
 
-        var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
-            testWs.UserWorkspace.RunJobAsync(
-                AudioJobKind.Processing,
-                async ct =>
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
-                    return true;
-                },
-                TestContext.Current.CancellationToken));
+        var jobTask = testWs.UserWorkspace.RunJobAsync(
+            AudioJobKind.Processing,
+            async token =>
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return true;
+            },
+            ct);
 
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        var ex = await Assert.ThrowsAsync<UserFacingException>(() => jobTask);
         Assert.Contains("timed out", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 

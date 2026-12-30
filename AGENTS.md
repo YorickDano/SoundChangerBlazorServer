@@ -67,8 +67,8 @@ Features & config: `README.md`.
 ```powershell
 # Build & tests (ffmpeg tests skip without ffmpeg)
 dotnet build SoundChangerBlazorServer.slnx -c Release
-dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-not-trait Category=Perf
-dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-trait Category=Perf
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --explicit only
 
 # Docker integration
 dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
@@ -83,7 +83,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 ## 8. Tests & CI
 
-- Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `*TestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
+- Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `GoogleSignInTestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
 - `ci-tests.yml`: NuGet vulns, Release build, non-Perf tests, multi-arch `docker buildx`, hardening, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
 - `ai_pr_review.py` reads first `10_000` chars of `AGENTS.md` - keep `<= 10,000`.
 

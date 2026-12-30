@@ -13,7 +13,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class WritePipelineTests
 {
     private static void AssertStagingEmpty(string rootPath)
@@ -69,11 +68,9 @@ public class WritePipelineTests
         Assert.False(writer.HasReservedPaths);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Transcode_DoesNotReserveDiskTwiceForUploadedSource()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var bytes = AudioTestFiles.GetAiffBytes(1);
         var free = bytes.Length + 48 * 1024L;
         using var manager = new TestWorkspaceManager(
@@ -178,11 +175,9 @@ public class WritePipelineTests
         Assert.Equal(0, workspace.ReservedBytes);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Upload_StagingBytesStayReservedUntilRegistration()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var manager = new TestWorkspaceManager(limits: new() { MaxConcurrentProcessingJobs = 1 });
         var blocker = manager.CreateGuestWorkspace(out _);
@@ -232,11 +227,9 @@ public class WritePipelineTests
         Assert.Equal(0, workspace.ReservedBytes);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Download_ConcurrentUploadFitsAndUsageShowsOnlyRegisteredTracks()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         var bytes = AudioTestFiles.GetWaveBytes(0.5);
         using var manager = new TestWorkspaceManager(limits: new()
@@ -326,11 +319,9 @@ public class WritePipelineTests
         Assert.Empty(ws.UserWorkspace.GetReservedPaths());
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Upload_Success_RegistersFileAndLeavesNoStaging()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
         var bytes = AudioTestFiles.GetWaveBytes(0.5);

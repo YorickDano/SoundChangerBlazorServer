@@ -2,12 +2,10 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Services;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Endpoints;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Unit)]
 public class MediaEndpointsUploadFailureTests
 {
     [Fact]

@@ -1,11 +1,9 @@
 using System.Net;
 using Microsoft.AspNetCore.HttpOverrides;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class ReverseProxyOptionsTests
 {
     [Fact]

@@ -1,7 +1,6 @@
 using System.Net;
 using Google.Apis.Auth.OAuth2.Flows;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChanger.Tests.Testing.Http;
@@ -9,15 +8,14 @@ using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class GoogleAccessTokenProviderTests
 {
     [Fact]
     public async Task NoTokens_ThrowsReauthorizationRequired()
     {
         using var flow = StubGoogleAuthFlowFactory.Create(_ => throw new InvalidOperationException("Should not call HTTP"));
-        using var container = CreateContainer(flow);
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        var provider = host.Get<GoogleAccessTokenProvider>();
 
         var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
             () => provider.GetAccessTokenAsync("google:u1", TestContext.Current.CancellationToken));
@@ -28,17 +26,18 @@ public class GoogleAccessTokenProviderTests
     [Fact]
     public async Task GetAccessTokenAsync_ReturnsStillValidCachedToken()
     {
+        var ct = TestContext.Current.CancellationToken;
         var refreshCalls = 0;
         using var flow = StubGoogleAuthFlowFactory.Create(_ =>
         {
             Interlocked.Increment(ref refreshCalls);
             return HttpTestResponses.Json("""{"access_token":"unexpected","expires_in":3600}""");
         });
-        using var container = CreateContainer(flow);
-        container.OAuthTokenStore.Seed("google:u1", "cached-access", "refresh", container.Clock.GetUtcNow().AddHours(1));
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "cached-access", "refresh", host.Clock.GetUtcNow().AddHours(1), cancellationToken: ct);
+        var provider = host.Get<GoogleAccessTokenProvider>();
 
-        var token = await provider.GetAccessTokenAsync("google:u1", TestContext.Current.CancellationToken);
+        var token = await provider.GetAccessTokenAsync("google:u1", ct);
 
         Assert.Equal("cached-access", token);
         Assert.Equal(0, refreshCalls);
@@ -62,12 +61,13 @@ public class GoogleAccessTokenProviderTests
             }
             """);
         });
-        using var container = CreateContainer(flow);
-        container.OAuthTokenStore.Seed("google:u1", "expired", "refresh-1", container.Clock.GetUtcNow().AddMinutes(-1));
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "expired", "refresh-1", host.Clock.GetUtcNow().AddMinutes(-1), cancellationToken: ct);
+        var provider = host.Get<GoogleAccessTokenProvider>();
+        var tokenStore = host.Get<IOAuthTokenStore>();
 
         var token = await provider.GetAccessTokenAsync("google:u1", ct);
-        var stored = await container.OAuthTokenStore.GetTokensAsync("google:u1", ct);
+        var stored = await tokenStore.GetTokensAsync("google:u1", ct);
 
         Assert.Equal("refreshed-access", token);
         Assert.Equal(1, refreshCalls);
@@ -75,9 +75,7 @@ public class GoogleAccessTokenProviderTests
         Assert.NotNull(stored);
         Assert.Equal("refreshed-access", stored.AccessToken);
         Assert.Equal("refresh-1", stored.RefreshToken);
-        Assert.Equal(1, container.OAuthTokenStore.UpdateCalls);
-        Assert.Equal(0, container.OAuthTokenStore.StoreCalls);
-        Assert.True(stored.ExpiresAtUtc > container.Clock.GetUtcNow());
+        Assert.True(stored.ExpiresAtUtc > host.Clock.GetUtcNow());
     }
 
     [Fact]
@@ -90,15 +88,15 @@ public class GoogleAccessTokenProviderTests
             await connectionService!.DisconnectAsync("google:u1", token);
             return HttpTestResponses.Json("""{"access_token":"late","expires_in":3600}""");
         });
-        using var container = CreateContainer(flow);
-        container.OAuthTokenStore.Seed("google:u1", "expired", "refresh", container.Clock.GetUtcNow().AddMinutes(-1));
-        connectionService = container.GetRequiredService<YoutubeConnectionService>();
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "expired", "refresh", host.Clock.GetUtcNow().AddMinutes(-1), cancellationToken: ct);
+        connectionService = host.Get<YoutubeConnectionService>();
+        var provider = host.Get<GoogleAccessTokenProvider>();
 
         var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
             () => provider.GetAccessTokenAsync("google:u1", ct));
         Assert.Equal(YoutubeReauthorizationRequiredException.ReasonNoTokens, ex.Reason);
-        Assert.False(await container.OAuthTokenStore.HasTokensAsync("google:u1", ct));
+        Assert.False(await host.Get<IOAuthTokenStore>().HasTokensAsync("google:u1", ct));
     }
 
     [Fact]
@@ -122,9 +120,9 @@ public class GoogleAccessTokenProviderTests
             return HttpTestResponses.Json("""{"access_token":"fresh-2","expires_in":3600}""");
         });
 
-        using var container = CreateContainer(flow);
-        container.OAuthTokenStore.Seed("google:u1", "expired", "refresh-u1", container.Clock.GetUtcNow().AddMinutes(-5));
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "expired", "refresh-u1", host.Clock.GetUtcNow().AddMinutes(-5), cancellationToken: ct);
+        var provider = host.Get<GoogleAccessTokenProvider>();
 
         var first = provider.GetAccessTokenAsync("google:u1", ct);
         await refreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -140,7 +138,7 @@ public class GoogleAccessTokenProviderTests
         Assert.Equal(1, refreshCalls);
 
         // Once completed, the single-flight entry is removed so a future expiry refreshes again.
-        container.Clock.Advance(TimeSpan.FromHours(2));
+        host.Clock.Advance(TimeSpan.FromHours(2));
         var secondToken = await provider.GetAccessTokenAsync("google:u1", ct);
         Assert.Equal("fresh-2", secondToken);
         Assert.Equal(2, refreshCalls);
@@ -166,12 +164,11 @@ public class GoogleAccessTokenProviderTests
             return HttpTestResponses.Json("""{"access_token":"fresh-b","expires_in":3600}""");
         });
 
-        using var container = CreateContainer(flow);
-        var expiredAt = container.Clock.GetUtcNow().AddMinutes(-5);
-        container.OAuthTokenStore
-            .Seed("google:user-a", "expired-a", "refresh-a", expiredAt)
-            .Seed("google:user-b", "expired-b", "refresh-b", expiredAt);
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        var expiredAt = host.Clock.GetUtcNow().AddMinutes(-5);
+        await host.SeedOAuthTokensAsync("google:user-a", "expired-a", "refresh-a", expiredAt, cancellationToken: ct);
+        await host.SeedOAuthTokensAsync("google:user-b", "expired-b", "refresh-b", expiredAt, cancellationToken: ct);
+        var provider = host.Get<GoogleAccessTokenProvider>();
 
         var taskA = provider.GetAccessTokenAsync("google:user-a", ct);
         await userAStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -194,16 +191,17 @@ public class GoogleAccessTokenProviderTests
                 """{"error":"invalid_grant","error_description":"Token has been expired or revoked."}""",
                 HttpStatusCode.BadRequest));
 
-        using var container = CreateContainer(flow);
-        container.OAuthTokenStore.Seed("google:u1", "expired", "revoked-refresh", container.Clock.GetUtcNow().AddMinutes(-5));
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "expired", "revoked-refresh", host.Clock.GetUtcNow().AddMinutes(-5), cancellationToken: ct);
+        var provider = host.Get<GoogleAccessTokenProvider>();
+        var tokenStore = host.Get<IOAuthTokenStore>();
 
         var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
             () => provider.GetAccessTokenAsync("google:u1", ct));
 
         Assert.Equal(YoutubeReauthorizationRequiredException.ReasonInvalidGrant, ex.Reason);
-        Assert.Null(await container.OAuthTokenStore.GetTokensAsync("google:u1", ct));
-        Assert.Equal(1, container.OAuthTokenStore.ClearCalls);
+        Assert.Null(await tokenStore.GetTokensAsync("google:u1", ct));
+        Assert.False(await tokenStore.HasTokensAsync("google:u1", ct));
     }
 
     [Fact]
@@ -213,21 +211,15 @@ public class GoogleAccessTokenProviderTests
         using var flow = StubGoogleAuthFlowFactory.Create(_ =>
             HttpTestResponses.Json("""{"access_token":"new-access","expires_in":3600}"""));
 
-        using var container = CreateContainer(flow);
-        container.OAuthTokenStore.Seed("google:u1", null, "refresh", container.Clock.GetUtcNow().AddMinutes(-1));
-        var provider = container.GetRequiredService<GoogleAccessTokenProvider>();
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "expired-access", "refresh", host.Clock.GetUtcNow().AddMinutes(-1), cancellationToken: ct);
+        var provider = host.Get<GoogleAccessTokenProvider>();
 
         await provider.GetAccessTokenAsync("google:u1", ct);
-        var stored = await container.OAuthTokenStore.GetTokensAsync("google:u1", ct);
+        var stored = await host.Get<IOAuthTokenStore>().GetTokensAsync("google:u1", ct);
 
         Assert.NotNull(stored);
+        Assert.Equal("new-access", stored.AccessToken);
         Assert.Equal("refresh", stored.RefreshToken);
-    }
-
-    private static TestServiceContainer CreateContainer(IAuthorizationCodeFlow flow)
-    {
-        var container = new TestServiceContainer();
-        container.Replace(flow);
-        return container;
     }
 }

@@ -14,17 +14,18 @@ public static class AsyncTimeout
         TimeSpan timeout,
         Func<CancellationToken, Task<T>> action,
         Func<TimeSpan, Exception> onTimeout,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(action);
         ArgumentNullException.ThrowIfNull(onTimeout);
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(timeout);
+        using var timeoutCts = new CancellationTokenSource(timeout, timeProvider ?? TimeProvider.System);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
         try
         {
-            return await action(timeoutCts.Token).ConfigureAwait(false);
+            return await action(linked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
@@ -36,7 +37,8 @@ public static class AsyncTimeout
         AudioJobKind kind,
         AudioLimitsOptions limits,
         Func<CancellationToken, Task<T>> action,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(limits);
 
@@ -44,6 +46,6 @@ public static class AsyncTimeout
             ? (limits.DownloadTimeout, (Func<TimeSpan, Exception>)UserFacingException.DownloadTimedOut)
             : (limits.ProcessingTimeout, UserFacingException.ProcessingTimedOut);
 
-        return RunAsync(timeout, action, onTimeout, cancellationToken);
+        return RunAsync(timeout, action, onTimeout, cancellationToken, timeProvider);
     }
 }

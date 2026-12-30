@@ -1,5 +1,4 @@
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
@@ -7,7 +6,6 @@ using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Services;
 
-[TestCategory(TestCategory.Unit)]
 public class PlayerDockStateTests
 {
     [Fact]
@@ -75,28 +73,28 @@ public class PlayerDockStateTests
     [Fact]
     public async Task RequestDownloadAsync_ReturnsImmediateMp3AndRateLimitsWavConversion()
     {
-        using var harness = new SoundChanger.Tests.Testing.Harnesses.TestServiceContainer()
-            .WithRateLimit(o => o.Process = new SoundChangerBlazorServer.Security.RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
+        using var harness = new TestServiceContainer()
+            .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
         var mp3 = harness.Workspace.AddMp3StubTrack("ready.mp3");
         var wav = harness.Workspace.AddWaveTrack("need-mp3.wav", seconds: 0.5);
-        harness.ExhaustRateLimit(SoundChangerBlazorServer.Security.RateLimitedAction.Process);
+        harness.ExhaustRateLimit(RateLimitedAction.Process);
 
-        var dock = harness.GetRequiredService<PlayerDockState>();
+        var dock = harness.Get<PlayerDockState>();
 
         // Already MP3 -> returns immediately without hitting Process rate limit.
-        var immediate = await dock.RequestDownloadAsync(harness.Workspace.UserWorkspace, mp3.Id, TestContext.Current.CancellationToken);
+        var immediate = await dock.RequestDownloadAsync(harness.Workspace, mp3.Id, TestContext.Current.CancellationToken);
         Assert.NotNull(immediate);
         Assert.Equal(mp3.Id, immediate.Id);
         Assert.Null(dock.ErrorMessage);
 
         var version = await harness.Workspace.AudioService.ApplyEffectsAsync(wav.Id,
             new AudioEffectsSettings { OutputFormat = AudioOutputFormat.Wav }, TestContext.Current.CancellationToken);
-        var ready = await dock.RequestDownloadAsync(harness.Workspace.UserWorkspace, version.Id, TestContext.Current.CancellationToken);
+        var ready = await dock.RequestDownloadAsync(harness.Workspace, version.Id, TestContext.Current.CancellationToken);
         Assert.Equal(version, ready);
         Assert.Null(dock.LastSubmittedDownloadJob);
 
         // Original WAV needs conversion -> hits Process rate limit and sets ErrorMessage.
-        var queued = await dock.RequestDownloadAsync(harness.Workspace.UserWorkspace, wav.Id, TestContext.Current.CancellationToken);
+        var queued = await dock.RequestDownloadAsync(harness.Workspace, wav.Id, TestContext.Current.CancellationToken);
         Assert.Null(queued);
         Assert.NotNull(dock.ErrorMessage);
         Assert.StartsWith("Too many requests", dock.ErrorMessage, StringComparison.Ordinal);

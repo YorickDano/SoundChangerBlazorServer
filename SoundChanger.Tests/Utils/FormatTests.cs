@@ -1,11 +1,9 @@
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChanger.Tests.Utils;
 
-[TestCategory(TestCategory.Unit)]
 public class FormatTests
 {
     [Theory]

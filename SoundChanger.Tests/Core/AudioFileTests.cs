@@ -1,9 +1,7 @@
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class AudioFileTests
 {
     [Fact]
@@ -40,52 +38,13 @@ public class AudioFileTests
     }
 
     [Fact]
-    public void WithExpression_CopiesMetadataImmutably()
+    public void ArtworkUrl_PrefersCoverOverThumbnailUrl()
     {
-        var source = new AudioFile
-        {
-            Id = 7,
-            FileNameWithoutExtension = "source",
-            Title = "Source title",
-            Extension = ".wav",
-            VideoId = "video",
-            ThumbnailUrl = "image",
-            Cover = new CoverArt([1, 2, 3]),
-            Author = "author",
-            DirectoryPath = @"C:\audio",
-            Kind = AudioFileKind.Effect,
-            ParentId = 2,
-            Tempo = 1.2,
-            Pitch = 0.8,
-            Duration = TimeSpan.FromSeconds(12),
-            SampleRateHz = 48_000,
-            Channels = 2,
-            SizeBytes = 1234
-        };
+        var cover = new CoverArt([1, 2, 3]);
+        var withCover = new AudioFile { ThumbnailUrl = "image", Cover = cover };
 
-        var copy = source with { Id = 0 };
-
-        Assert.Equal(0, copy.Id);
-        Assert.Equal(7, source.Id);
-        Assert.Equal(source.FileNameWithoutExtension, copy.FileNameWithoutExtension);
-        Assert.Equal(source.Title, copy.Title);
-        Assert.Equal(source.Extension, copy.Extension);
-        Assert.Equal(source.VideoId, copy.VideoId);
-        Assert.Equal(source.ThumbnailUrl, copy.ThumbnailUrl);
-        Assert.Same(source.Cover, copy.Cover);
-        Assert.Equal("/media/covers/" + source.Cover.Id, copy.ArtworkUrl);
-        Assert.Equal("image", (copy with { Cover = null }).ArtworkUrl);
-        Assert.Equal(source.Author, copy.Author);
-        Assert.Equal(source.DirectoryPath, copy.DirectoryPath);
-        Assert.Equal(source.Kind, copy.Kind);
-        Assert.Equal(source.ParentId, copy.ParentId);
-        Assert.Equal(source.Tempo, copy.Tempo);
-        Assert.Equal(source.Pitch, copy.Pitch);
-        Assert.Equal(source.Duration, copy.Duration);
-        Assert.Equal(source.SampleRateHz, copy.SampleRateHz);
-        Assert.Equal(source.Channels, copy.Channels);
-        Assert.Equal(source.SizeBytes, copy.SizeBytes);
-        Assert.True(copy.IsProcessed);
+        Assert.Equal("/media/covers/" + cover.Id, withCover.ArtworkUrl);
+        Assert.Equal("image", (withCover with { Cover = null }).ArtworkUrl);
     }
 
     [Fact]

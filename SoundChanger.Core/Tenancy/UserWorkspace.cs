@@ -256,7 +256,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         MarkActive();
 
         Func<CancellationToken, Task<T>> timedJob = ct =>
-            AsyncTimeout.RunJobAsync(kind, Limits, job, ct);
+            AsyncTimeout.RunJobAsync(kind, Limits, job, ct, _timeProvider);
 
         try
         {

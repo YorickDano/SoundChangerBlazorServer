@@ -2,12 +2,10 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Hosting;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Integration)]
 public partial class StaticAssetsIntegrationTests(DefaultWebAppFixture fixture)
     : IClassFixture<DefaultWebAppFixture>
 {

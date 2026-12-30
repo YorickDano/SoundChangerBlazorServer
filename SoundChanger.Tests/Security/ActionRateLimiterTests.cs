@@ -2,13 +2,11 @@ using System.ComponentModel.DataAnnotations;
 using System.Net;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Services;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class ActionRateLimiterTests
 {
     private static ActionRateLimiter CreateLimiter(int permitLimit, bool enabled = true) =>

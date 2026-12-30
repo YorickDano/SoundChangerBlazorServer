@@ -1,11 +1,9 @@
 using System.Net;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Hosting;
 using SoundChangerBlazorServer.Security;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Integration)]
 public class YoutubeOAuthEndpointsTests(DefaultWebAppFixture defaultFixture)
     : IClassFixture<DefaultWebAppFixture>
 {

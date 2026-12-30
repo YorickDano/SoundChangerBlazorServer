@@ -1,10 +1,8 @@
 using Microsoft.JSInterop;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChanger.Tests.Utils;
 
-[TestCategory(TestCategory.Unit)]
 public class JsRuntimeExtensionsTests
 {
     [Fact]

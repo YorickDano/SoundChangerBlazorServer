@@ -1,7 +1,6 @@
 using System.Net;
 using Google.Apis.Auth.OAuth2.Flows;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
@@ -10,7 +9,6 @@ using SoundChangerBlazorServer.Services.OAuth;
 
 namespace SoundChanger.Tests.Services;
 
-[TestCategory(TestCategory.Unit)]
 public class YoutubeConnectionServiceTests
 {
     [Fact]
@@ -27,10 +25,10 @@ public class YoutubeConnectionServiceTests
         });
 
         using var container = CreateSqliteContainer(db, flow);
-        var tokens = container.GetRequiredService<IOAuthTokenStore>();
+        var tokens = container.Get<IOAuthTokenStore>();
         await tokens.StoreTokensAsync("google:alice", "access", "refresh", container.Clock.GetUtcNow(), null, ct);
 
-        var service = container.GetRequiredService<YoutubeConnectionService>();
+        var service = container.Get<YoutubeConnectionService>();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.DisconnectAsync("google:alice", request.Token));
         Assert.False(await tokens.HasTokensAsync("google:alice", ct));
     }
@@ -52,13 +50,13 @@ public class YoutubeConnectionServiceTests
         });
 
         using var container = CreateSqliteContainer(db, flow);
-        var tokens = container.GetRequiredService<IOAuthTokenStore>();
+        var tokens = container.Get<IOAuthTokenStore>();
 
         var expiry = container.Clock.GetUtcNow().AddHours(1);
         await tokens.StoreTokensAsync("google:alice", "access-a", "refresh-a", expiry, null, ct);
         await tokens.StoreTokensAsync("google:bob", "access-b", "refresh-b", expiry, null, ct);
 
-        var service = container.GetRequiredService<YoutubeConnectionService>();
+        var service = container.Get<YoutubeConnectionService>();
         await service.DisconnectAsync("google:alice", ct);
 
         Assert.Equal(1, revokeCalls);

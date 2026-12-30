@@ -1,10 +1,8 @@
 using Microsoft.Extensions.Caching.Memory;
 using SoundChanger.Infrastructure.Caching;
-using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class SingleFlightCacheTests
 {
     private static MemoryCacheEntryOptions CacheResult(string _) => new();

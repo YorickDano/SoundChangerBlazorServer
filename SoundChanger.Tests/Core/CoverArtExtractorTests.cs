@@ -1,13 +1,12 @@
+using SoundChanger.Tests.Testing.Attributes;
 using System.Diagnostics;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class CoverArtExtractorTests
 {
     [Fact]
@@ -79,13 +78,11 @@ public class CoverArtExtractorTests
             CoverArtExtractor.TryExtractAsync("unused", 1, new CancellationToken(true)));
     }
 
-    [Theory]
-    [RequiresFfmpeg]
+    [FfmpegTheory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task WaitForCleanupAsync_ReturnsWhenProcessOrStderrStalls(bool processStalls)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         var guard = TimeSpan.FromSeconds(5);
         using var process = Process.Start(new ProcessStartInfo("ffmpeg", "-v quiet -f s16le -i pipe:0 -f null -")

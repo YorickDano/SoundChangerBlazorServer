@@ -18,9 +18,8 @@ using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
 using SoundChangerBlazorServer.Services.OAuth;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Integration)]
 public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixture)
     : IClassFixture<DefaultWebAppFixture>
 {
@@ -242,11 +241,9 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal("nosniff", corruptResp.Headers.GetValues("X-Content-Type-Options").Single());
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task MediaPeaksEndpoint_ScalesMp3PeaksByDuration_AndIgnoresClientBucketCount()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var factory = defaultFixture.Factory;

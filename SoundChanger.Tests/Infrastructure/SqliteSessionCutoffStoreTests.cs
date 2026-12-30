@@ -1,12 +1,10 @@
 using Microsoft.AspNetCore.DataProtection;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class SqliteSessionCutoffStoreTests
 {
     [Fact]

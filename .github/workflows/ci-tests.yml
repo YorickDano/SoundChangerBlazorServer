@@ -50,7 +50,7 @@ jobs:
         run: dotnet build SoundChangerBlazorServer.slnx --configuration Release --no-restore
 
       - name: Run tests
-        run: dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build --output Detailed -- --filter-not-trait Category=Perf
+        run: dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj --configuration Release --no-build --output Detailed
 
   docker-integration-tests:
     name: Docker Integration Tests

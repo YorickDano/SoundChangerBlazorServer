@@ -1,9 +1,7 @@
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.ViewModels;
 
-[TestCategory(TestCategory.Unit)]
 public class BusyGateTests
 {
     [Fact]

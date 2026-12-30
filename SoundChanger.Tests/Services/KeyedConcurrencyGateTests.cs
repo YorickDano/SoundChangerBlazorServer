@@ -1,9 +1,7 @@
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Services;
 
-[TestCategory(TestCategory.Unit)]
 public class KeyedConcurrencyGateTests
 {
     [Fact]

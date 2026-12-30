@@ -1,12 +1,10 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class AudioCutSampleProviderTests
 {
     private static readonly WaveFormat Mono1000Hz = WaveFormat.CreateIeeeFloatWaveFormat(1000, 1);
@@ -31,7 +29,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.KeepSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 137);
+        var output = provider.ReadAll(137);
 
         Assert.Equal(1500, output.Length);
         Assert.All(output[..1000], s => Assert.Equal(0.2f, s, precision: 5));
@@ -55,7 +53,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.KeepSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 256);
+        var output = provider.ReadAll(256);
 
         Assert.Equal(2000, output.Length);
         Assert.InRange(output[0], 0.0f, 0.001f);
@@ -82,7 +80,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.KeepSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 128);
+        var output = provider.ReadAll(128);
 
         Assert.Equal(1000, output.Length);
         Assert.All(output, s => Assert.True(float.IsFinite(s)));
@@ -112,7 +110,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 300);
+        var output = provider.ReadAll(300);
 
         Assert.Equal(2000 * 2, output.Length);
         Assert.Equal(0.2f, output[0], precision: 5);
@@ -141,7 +139,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 111);
+        var output = provider.ReadAll(111);
 
         Assert.Equal(1800, output.Length);
         Assert.Equal(1.0f, output[799], precision: 5);
@@ -161,7 +159,7 @@ public class AudioCutSampleProviderTests
             TimeSpan.FromSeconds(2),
             new AudioCutSettings { StartSeconds = 0.0, EndSeconds = 1.0, Mode = AudioCutMode.RemoveSelection });
 
-        var headResult = ReadAll(trimHead);
+        var headResult = trimHead.ReadAll(256);
         Assert.Equal(1000, headResult.Length);
         Assert.All(headResult, s => Assert.Equal(0.7f, s, precision: 5));
 
@@ -170,7 +168,7 @@ public class AudioCutSampleProviderTests
             TimeSpan.FromSeconds(2),
             new AudioCutSettings { StartSeconds = 1.0, EndSeconds = 2.0, Mode = AudioCutMode.RemoveSelection });
 
-        var tailResult = ReadAll(trimTail);
+        var tailResult = trimTail.ReadAll(256);
         Assert.Equal(1000, tailResult.Length);
         Assert.All(tailResult, s => Assert.Equal(0.3f, s, precision: 5));
     }
@@ -214,7 +212,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.KeepSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 64);
+        var output = provider.ReadAll(64);
 
         Assert.Equal(1000 * 2, output.Length);
         for (var f = 0; f < 1000; f++)
@@ -244,7 +242,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 128);
+        var output = provider.ReadAll(128);
 
         Assert.Equal(1000, output.Length);
         Assert.All(output, s => Assert.True(float.IsFinite(s)));
@@ -277,7 +275,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 1024);
+        var output = provider.ReadAll(1024);
 
         var cfFrames = (int)Math.Round(0.25 * sampleRate);
         var startFrame = sampleRate;
@@ -327,7 +325,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 1024);
+        var output = provider.ReadAll(1024);
 
         Assert.All(output, sample => Assert.InRange(sample, -1.0f, 1.0f));
 
@@ -353,7 +351,7 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 137);
+        var output = provider.ReadAll(137);
 
         // Planned output: 10.0 - 2.0 = 8.0 s = 8000 frames (no 400-frame silence tail).
         Assert.Equal(8_000, output.Length);
@@ -378,34 +376,13 @@ public class AudioCutSampleProviderTests
                 Mode = AudioCutMode.RemoveSelection
             });
 
-        var output = ReadAll(provider, chunkSize: 137);
+        var output = provider.ReadAll(137);
 
         // Without fade-out, streams the full actual tail: 10.4 - 2.0 = 8.4 s = 8400 frames.
         Assert.Equal(8_400, output.Length);
         Assert.Equal(0.8f, output[^1], precision: 5);
     }
 
-    private static float[] ReadAll(ISampleProvider provider, int chunkSize = 256)
-    {
-        var result = new List<float>();
-        var buffer = new float[chunkSize];
-
-        while (true)
-        {
-            var read = provider.Read(buffer);
-            if (read <= 0)
-            {
-                break;
-            }
-
-            for (var i = 0; i < read; i++)
-            {
-                result.Add(buffer[i]);
-            }
-        }
-
-        return [.. result];
-    }
 
     private sealed class MaxChunkSampleProvider(float[] samples, WaveFormat format, int maxSamplesPerRead) : ISampleProvider
     {

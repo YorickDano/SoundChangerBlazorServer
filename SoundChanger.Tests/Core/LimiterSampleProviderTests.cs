@@ -1,11 +1,9 @@
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class LimiterSampleProviderTests
 {
     [Fact]
@@ -21,7 +19,7 @@ public class LimiterSampleProviderTests
         }
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
-        var limited = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+        var limited = new LimiterSampleProvider(new ArraySampleProvider(input, format)).ReadAll(1024);
         var hardClipped = HardClip(input);
 
         Assert.Equal(input.Length, limited.Length);
@@ -49,7 +47,7 @@ public class LimiterSampleProviderTests
         }
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
-        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+        var output = new LimiterSampleProvider(new ArraySampleProvider(input, format)).ReadAll(1024);
 
         Assert.Equal(input.Length, output.Length);
         Assert.Equal(input, output);
@@ -70,7 +68,7 @@ public class LimiterSampleProviderTests
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
         var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
-        var output = ReadAll(limiter);
+        var output = limiter.ReadAll(1024);
 
         Assert.Equal(input.Length, output.Length);
         Assert.Equal(0, limiter.SafetyClampCount);
@@ -96,7 +94,7 @@ public class LimiterSampleProviderTests
         }
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
-        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+        var output = new LimiterSampleProvider(new ArraySampleProvider(input, format)).ReadAll(1024);
 
         // Inspect steady-state region (skip first/last 50 ms).
         var steadyStart = sampleRate / 20;
@@ -148,7 +146,7 @@ public class LimiterSampleProviderTests
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
         var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
-        var output = ReadAll(limiter);
+        var output = limiter.ReadAll(1024);
 
         Assert.Equal(input.Length, output.Length);
         Assert.Equal(0, limiter.SafetyClampCount);
@@ -169,7 +167,7 @@ public class LimiterSampleProviderTests
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 1);
         var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
-        var output = ReadAll(limiter);
+        var output = limiter.ReadAll(1024);
 
         Assert.Equal(0, limiter.SafetyClampCount);
         AudioAssertions.AssertNoFlatTopRuns(output);
@@ -191,7 +189,7 @@ public class LimiterSampleProviderTests
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
         var limiter = new LimiterSampleProvider(new ArraySampleProvider(input, format));
-        var output = ReadAll(limiter);
+        var output = limiter.ReadAll(1024);
 
         Assert.Equal(input.Length, output.Length);
         Assert.Equal(0, limiter.SafetyClampCount);
@@ -228,7 +226,7 @@ public class LimiterSampleProviderTests
         }
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
-        var output = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+        var output = new LimiterSampleProvider(new ArraySampleProvider(input, format)).ReadAll(1024);
 
         Assert.Equal(input.Length, output.Length);
 
@@ -266,7 +264,7 @@ public class LimiterSampleProviderTests
         }
 
         var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels: 2);
-        var baseline = ReadAll(new LimiterSampleProvider(new ArraySampleProvider(input, format)));
+        var baseline = new LimiterSampleProvider(new ArraySampleProvider(input, format)).ReadAll(1024);
 
         // Feed odd 3-sample chunks (1.5 stereo frames at a time) and pull small 14-sample (7-frame) reads.
         var chunkedLimiter = new LimiterSampleProvider(new ChunkedSampleProvider(input, format, maxSamplesPerRead: 3));
@@ -337,21 +335,6 @@ public class LimiterSampleProviderTests
         return fundamentalPower > 0 ? Math.Sqrt(harmonicPower / fundamentalPower) : double.PositiveInfinity;
     }
 
-    private static float[] ReadAll(ISampleProvider provider)
-    {
-        var result = new List<float>();
-        var chunk = new float[1024];
-        int read;
-        while ((read = provider.Read(chunk.AsSpan())) > 0)
-        {
-            for (var i = 0; i < read; i++)
-            {
-                result.Add(chunk[i]);
-            }
-        }
-
-        return [.. result];
-    }
 
     private static float[] HardClip(float[] input)
     {

@@ -1,14 +1,14 @@
 using System.Net;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
+using SoundChanger.Tests.Testing.Hosting;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class ClientNetworkFilterMiddlewareTests
 {
     [Theory]
@@ -101,15 +101,14 @@ public class ClientNetworkFilterMiddlewareTests
         Assert.Equal(StatusCodes.Status403Forbidden, externalHealth.Response.StatusCode);
     }
 
-    private static ClientNetworkFilterMiddleware CreateMiddleware(string[] allowedNetworks, Action onNext) =>
-        new(
-            _ =>
-            {
-                onNext();
-                return Task.CompletedTask;
-            },
-            Options.Create(TestOptions.Access(o => o.AllowedNetworks = allowedNetworks)),
-            NullLogger<ClientNetworkFilterMiddleware>.Instance);
+    private static ClientNetworkFilterMiddleware CreateMiddleware(string[] allowedNetworks, Action onNext)
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(Options.Create(TestOptions.Access(o => o.AllowedNetworks = allowedNetworks)))
+            .AddSingleton<Microsoft.Extensions.Logging.ILogger<ClientNetworkFilterMiddleware>>(NullLogger<ClientNetworkFilterMiddleware>.Instance)
+            .BuildServiceProvider();
+        return MiddlewareTestHelpers.CreateMiddleware<ClientNetworkFilterMiddleware>(services, onNext);
+    }
 
     private static DefaultHttpContext CreateContext(IPAddress remoteIp, string path = "/")
     {

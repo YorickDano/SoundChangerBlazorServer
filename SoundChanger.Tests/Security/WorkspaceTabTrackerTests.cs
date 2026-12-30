@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -11,7 +10,6 @@ using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class WorkspaceTabTrackerTests
 {
     [Fact]
@@ -65,7 +63,7 @@ public class WorkspaceTabTrackerTests
         var limits = TestOptions.AudioLimits(o => o.MaxGuestCircuitsPerIp = 2);
         using var workspaces = new TestWorkspaceManager(limits: limits);
         using var services = TrackerServices(workspaces, limits);
-        var limiter = services.GetRequiredService<CircuitLimiter>();
+        var limiter = services.Get<CircuitLimiter>();
         var admission = new CircuitAdmission();
         var ct = TestContext.Current.CancellationToken;
 
@@ -111,7 +109,7 @@ public class WorkspaceTabTrackerTests
         using var manager = new TestWorkspaceManager();
         var limits = new AudioLimitsOptions();
         using var services = TrackerServices(manager, limits);
-        var limiter = services.GetRequiredService<CircuitLimiter>();
+        var limiter = services.Get<CircuitLimiter>();
         var guestKey = WorkspaceKey.CreateGuest();
         var opened = new List<WorkspaceTabTracker>();
         try
@@ -144,7 +142,7 @@ public class WorkspaceTabTrackerTests
         using var tab = manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "192.0.2.1").OpenTab();
         var ctx = new CircuitUserContext(FakeAuthStateProvider.ForPrincipal(TestUsers.Guest(clientIp: "192.0.2.1")));
         using var services = TrackerServices(manager, limits);
-        var limiter = services.GetRequiredService<CircuitLimiter>();
+        var limiter = services.Get<CircuitLimiter>();
         var admission = new CircuitAdmission();
         using var tracker = CreateTracker(services, ctx, admission);
         await tracker.OnCircuitOpenedAsync(null!, TestContext.Current.CancellationToken);
@@ -208,41 +206,57 @@ public class WorkspaceTabTrackerTests
     {
         using var services = new TestServiceContainer();
         using var context = new CircuitUserContext(FakeAuthStateProvider.Anonymous());
-        var workspace = services.GetRequiredService<IUserWorkspace>();
+        var workspace = services.Get<IUserWorkspace>();
         using var tracker = new WorkspaceTabTracker(context, services.Services, new CircuitLimiter(),
             new CircuitAdmission(), workspace.Limits);
 
         await tracker.OnCircuitOpenedAsync(null!, TestContext.Current.CancellationToken);
 
-        Assert.Equal(1, services.Workspace.UserWorkspace.ActiveTabs);
+        Assert.Equal(1, ((UserWorkspace)services.Workspace).ActiveTabs);
     }
 
     private static TrackerHost TrackerServices(TestWorkspaceManager manager, AudioLimitsOptions? limits = null) =>
         new(manager, limits);
 
-    private sealed class TrackerHost : TestServiceContainer
+    private sealed class TrackerHost : IDisposable
     {
         private readonly TestWorkspaceManager _manager;
+        private readonly TestServiceContainer _container;
+        private readonly DisposableBag _disposables = new();
 
-        public TrackerHost(TestWorkspaceManager manager, AudioLimitsOptions? limits) : base(manager.Clock, limits)
+        public TrackerHost(TestWorkspaceManager manager, AudioLimitsOptions? limits)
         {
             _manager = manager;
-            Replace(new CircuitLimiter());
+            _container = new TestServiceContainer(manager.Clock);
+            if (limits is not null)
+            {
+                _container.Replace(limits);
+            }
+
+            _container.Replace(new CircuitLimiter());
         }
+
+        public T Get<T>() where T : notnull => _container.Get<T>();
 
         public IServiceProvider CreateCircuit(CircuitUserContext context)
         {
-            var provider = Track(new ServiceCollection()
+            var provider = _disposables.Track(new ServiceCollection()
                 .AddScoped<IUserWorkspace>(_ => _manager.Instance.GetOrCreate(context.Current.WorkspaceKey, context.Current.ClientIp))
                 .BuildServiceProvider());
-            return Track(provider.CreateScope()).ServiceProvider;
+            return _disposables.Track(provider.CreateScope()).ServiceProvider;
+        }
+
+        public void Dispose()
+        {
+            _disposables.Dispose();
+            _container.Dispose();
         }
     }
 
     private static WorkspaceTabTracker CreateTracker(
         TrackerHost services, CircuitUserContext context, CircuitAdmission? admission = null) =>
-        new(context, services.CreateCircuit(context), services.GetRequiredService<CircuitLimiter>(),
-            admission ?? new CircuitAdmission(), services.GetRequiredService<AudioLimitsOptions>());
+        new(context, services.CreateCircuit(context), services.Get<CircuitLimiter>(),
+            admission ?? new CircuitAdmission(), services.Get<AudioLimitsOptions>());
 
     private sealed class DeferredAuthStateProvider(Task<AuthenticationState> task) : AuthenticationStateProvider
     {

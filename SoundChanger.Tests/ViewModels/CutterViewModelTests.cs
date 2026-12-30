@@ -1,18 +1,18 @@
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
-using SoundChanger.Tests.Testing.Attributes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
+using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.ViewModels;
 
-[TestCategory(TestCategory.Unit)]
 public class CutterViewModelTests
 {
     [Fact]
     public async Task InitializeAsync_WithNoLoadedTrack_SetsLoadError()
     {
-        using var harness = new CutterTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<CutterViewModel>();
 
         await vm.InitializeAsync();
 
@@ -24,9 +24,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task InitializeAsync_IgnoresUploadedFilesContainingWordCutterInTitle()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("Pizza Cutter.wav", seconds: 1.5, populateDuration: true);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
 
         await vm.InitializeAsync();
 
@@ -38,9 +38,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_WithInvalidRange_SetsActionErrorAndKeepsCutterReady()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("song.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
 
         await vm.InitializeAsync();
         Assert.True(vm.IsReady);
@@ -58,9 +58,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_KeepSelection_CreatesCutAndPrependsToList()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("track.wav", seconds: 3.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var ct = TestContext.Current.CancellationToken;
 
         await vm.InitializeAsync();
@@ -82,9 +82,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_RemoveSelection_WithCrossfade_StitchesAudio()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("track.wav", seconds: 3.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var ct = TestContext.Current.CancellationToken;
 
         await vm.InitializeAsync();
@@ -104,9 +104,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_RemoveSelection_EntireTrack_SetsActionError()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("track.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
 
         await vm.InitializeAsync();
         vm.SetMode(AudioCutMode.RemoveSelection);
@@ -125,8 +125,8 @@ public class CutterViewModelTests
     [InlineData(AudioOutputFormat.Flac, false)]
     public void ShowBitrate_OnlyEnabledForLossyFormats(AudioOutputFormat format, bool expected)
     {
-        using var harness = new CutterTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<CutterViewModel>();
 
         vm.SetOutputFormat(format);
 
@@ -136,9 +136,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task LoadCutAsSourceAndDelete_ProtectsActiveSourceAndAllowsDeletingOthers()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         var original = harness.Workspace.AddWaveTrack("source.wav", seconds: 3.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var ct = TestContext.Current.CancellationToken;
 
         await vm.InitializeAsync();
@@ -175,9 +175,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task OpenCutInStudio_NavigatesWithTrackIdWithoutDuplicatingLibraryEntry()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var ct = TestContext.Current.CancellationToken;
 
         await vm.InitializeAsync();
@@ -197,11 +197,11 @@ public class CutterViewModelTests
     [Fact]
     public async Task SelectTrackAsync_InCutterDoesNotMutateStudioCurrentTrackInAnotherTab()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 2.0);
         var second = harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
-        var studioVm = harness.ViewModel;
-        using var cutterVm = harness.GetRequiredService<SoundChangerBlazorServer.ViewModels.CutterViewModel>();
+        var studioVm = harness.Create<SoundChangerBlazorServer.ViewModels.StudioViewModel>();
+        var cutterVm = harness.Create<SoundChangerBlazorServer.ViewModels.CutterViewModel>();
 
         await studioVm.InitializeAsync(null);
         await cutterVm.InitializeAsync();
@@ -217,10 +217,10 @@ public class CutterViewModelTests
     [Fact]
     public async Task SelectTrackAsync_AndOpenCutInStudio_HandleDeletedTracksWithoutThrowing()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 2.0);
         harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var ct = TestContext.Current.CancellationToken;
 
         await vm.InitializeAsync();
@@ -245,9 +245,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task SyncFromLibrary_ClearsCurrentFileAndSetsLoadErrorWhenActiveTrackDeletedExternally()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         var source = harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var stateNotifications = 0;
         vm.StateChanged += () => Interlocked.Increment(ref stateNotifications);
 
@@ -270,10 +270,10 @@ public class CutterViewModelTests
     [Fact]
     public async Task ReportWaveformUnavailable_SetsFlagAndError_AndResetsOnTrackSwitchOrInit()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 2.0);
         harness.Workspace.AddWaveTrack("second.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
 
         await vm.InitializeAsync();
         Assert.False(vm.IsWaveformUnavailable);
@@ -309,9 +309,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task SyncRangeFromTimeline_ClampsToDurationAndMinSelection()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("ten-seconds.wav", seconds: 10.0, populateDuration: true);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
 
         await vm.InitializeAsync();
 
@@ -331,8 +331,8 @@ public class CutterViewModelTests
     [Fact]
     public void SetFade_RoundsAndClamps()
     {
-        using var harness = new CutterTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<CutterViewModel>();
 
         vm.SetFadeIn(99);
         Assert.Equal(AudioRanges.MaxFadeSeconds, vm.FadeInSeconds);
@@ -350,9 +350,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task CutAsync_SurvivesViewModelDisposalAndSavesCutToWorkspace()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("source.wav", seconds: 2.0);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var ct = TestContext.Current.CancellationToken;
 
         await vm.InitializeAsync();
@@ -373,9 +373,9 @@ public class CutterViewModelTests
     [Fact]
     public async Task Dispose_DuringInitialize_LeavesNoError()
     {
-        using var harness = new CutterTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("source.wav", seconds: 1.0, populateDuration: false);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<CutterViewModel>();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         vm.EnsureDurationFunc = async (_, ct) =>
         {

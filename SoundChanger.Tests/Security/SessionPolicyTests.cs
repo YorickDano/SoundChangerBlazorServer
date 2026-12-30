@@ -1,12 +1,10 @@
 using System.Security.Claims;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class SessionPolicyTests
 {
     private static readonly DateTimeOffset BaseNow = new(2026, 12, 25, 12, 0, 0, TimeSpan.Zero);
