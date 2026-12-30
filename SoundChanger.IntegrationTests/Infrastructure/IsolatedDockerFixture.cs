@@ -6,10 +6,6 @@ namespace SoundChanger.IntegrationTests.Infrastructure;
 /// </summary>
 public sealed class IsolatedDockerFixture
 {
-    private readonly TestEnvironmentConfig _config = TestEnvironmentConfig.FromEnvironment();
-
-    public bool SupportsContainerControl => !_config.IsExternalMode;
-
     public Task<string> GetAppImageNameAsync(CancellationToken cancellationToken = default) =>
-        DockerImageProvider.EnsureImageAsync(_config, cancellationToken);
+        DockerImageProvider.EnsureImageAsync(cancellationToken);
 }

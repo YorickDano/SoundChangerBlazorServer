@@ -151,6 +151,43 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
     }
 
     [Fact]
+    public async Task AuthDeniedPage_Returns403()
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        var ct = TestContext.Current.CancellationToken;
+
+        using var response = await client.GetAsync("/auth/denied", ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        Assert.Contains("Access restricted", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AuthErrorPage_Failed_Returns401()
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        var ct = TestContext.Current.CancellationToken;
+
+        using var response = await client.GetAsync("/auth/error?reason=failed", ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        Assert.Contains("Sign-in failed", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task YoutubeConnect_Anonymous_IsChallenged()
+    {
+        using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        var ct = TestContext.Current.CancellationToken;
+
+        using var response = await client.PostAsync("/auth/youtube/connect", new FormUrlEncodedContent([]), ct);
+
+        Assert.True(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
     public async Task RequireSignIn_Challenge_DoesNotSetGuestCookie()
     {
         using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);

@@ -9,16 +9,12 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
     [Fact]
     public async Task PersistedVolumes_PreserveDataProtectionKeysAndAppDataWhileClearingEphemeralAudioOnRestart()
     {
-        Assert.SkipUnless(
-            env.SupportsContainerControl,
-            "Container lifecycle persistence test requires Testcontainers mode.");
-
         var ct = TestContext.Current.CancellationToken;
         var imageName = await env.GetAppImageNameAsync(ct);
         await using var volumes = await ContainerVolumePair.CreateAsync(ct);
 
         // Reuse the same test PFX across instances so the second host must decrypt the first key ring.
-        var builder = new SoundChangerContainerBuilder(imageName)
+        using var builder = new SoundChangerContainerBuilder(imageName)
             .WithVolumes(volumes)
             .WithGoogleOAuth("test-id", "test-secret", "https://example.invalid/auth", "https://example.invalid/token");
         string rawCookiePair = string.Empty;
@@ -37,10 +33,9 @@ public sealed class ContainerPersistenceTests(IsolatedDockerFixture env)
                 rawCookiePair = $"{HttpCookieAssertions.WorkspaceCookieName}={cookieValue}";
 
                 var keyCheck = await firstContainer.ExecAsync(
-                    ["sh", "-c", "ls /app/DataProtectionKeys/key-*.xml"],
+                    ["sh", "-c", "for key in /app/DataProtectionKeys/key-*.xml; do test -f \"$key\" && grep -q '<encryptedSecret' \"$key\" || exit 1; done"],
                     ct);
                 Assert.Equal(0, keyCheck.ExitCode);
-                Assert.False(string.IsNullOrWhiteSpace(keyCheck.Stdout));
 
                 var seedResult = await firstContainer.ExecAsync(
                     [

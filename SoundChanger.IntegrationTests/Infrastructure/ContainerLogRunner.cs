@@ -17,6 +17,14 @@ public static class ContainerLogRunner
             () => env.GetAppContainerLogsAsync(cancellationToken));
 
     public static Task RunWithFailureLogsAsync(
+        this SoundChangerDockerFixture env,
+        Func<CancellationToken, Task> testBody)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        return env.RunWithFailureLogsAsync(() => testBody(ct), ct);
+    }
+
+    public static Task RunWithFailureLogsAsync(
         this IContainer container,
         Func<Task> testBody,
         CancellationToken cancellationToken = default) =>
@@ -36,7 +44,7 @@ public static class ContainerLogRunner
         {
             await testBody();
         }
-        catch (Exception ex) when (!string.Equals(ex.GetType().Name, "SkipException", StringComparison.Ordinal))
+        catch (Exception ex) when (ex is not Xunit.Sdk.SkipException)
         {
             var output = TestContext.Current.TestOutputHelper;
             if (output is not null)

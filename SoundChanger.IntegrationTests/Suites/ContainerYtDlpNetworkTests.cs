@@ -9,7 +9,7 @@ public sealed class ContainerYtDlpNetworkTests(SoundChangerDockerFixture env)
 
     [Fact(Explicit = true)]
     public Task YtDlp_SimulatesPublicVideo() =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(
                 ["yt-dlp", "--ignore-config", "--no-plugin-dirs", "--simulate", "--", PublicSmokeVideoUrl],
@@ -22,7 +22,7 @@ public sealed class ContainerYtDlpNetworkTests(SoundChangerDockerFixture env)
 
     [Fact(Explicit = true)]
     public Task YtDlp_DownloadsSmallAudio() =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(
                 [
@@ -36,17 +36,4 @@ public sealed class ContainerYtDlpNetworkTests(SoundChangerDockerFixture env)
                 result.ExitCode == 0,
                 $"Expected yt-dlp smoke download to produce a non-empty file, got exit {result.ExitCode}. STDOUT: {result.Stdout} STDERR: {result.Stderr}");
         });
-
-    private Task RunContainerExecTestAsync(Func<CancellationToken, Task> testBody)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        return env.RunWithFailureLogsAsync(async () =>
-        {
-            Assert.SkipUnless(
-                env.SupportsContainerControl,
-                "Container exec requires Testcontainers mode (Docker socket access).");
-
-            await testBody(ct);
-        }, ct);
-    }
 }

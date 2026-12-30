@@ -39,4 +39,22 @@ public class YoutubeOAuthEndpointsTests(DefaultWebAppFixture defaultFixture)
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
+
+    [Fact]
+    public async Task Connect_PostAnonymousWithAntiforgery_RedirectsToGoogleLogin()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var client = defaultFixture.Factory.CreateNoRedirectClient();
+        using var home = await client.GetAsync("/", ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+
+        var afToken = HttpClientTestExtensions.GenerateAntiforgeryRequestToken(defaultFixture.Factory, home);
+        using var response = await client.PostAsync(
+            "/auth/youtube/connect",
+            new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)]),
+            ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/auth/google/login?returnUrl=%2Fyoutubemusic", response.Headers.Location?.ToString());
+    }
 }

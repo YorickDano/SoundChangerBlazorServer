@@ -228,7 +228,7 @@ The v7 image preserves `UserOAuthTokens` and `UserSessionCutoffs` (leaving the u
 
 ### Bumping the pinned `yt-dlp` version
 
-`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for the onedir archives `yt-dlp_linux.zip` (`amd64`) and `yt-dlp_linux_aarch64.zip` (`arm64`) in a throwaway build stage. The build verifies the downloaded archive directly against its pinned `ARG` digest (`SHA2-256SUMS` is used only by humans when updating the pinned hashes):
+`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for the onedir archives `yt-dlp_linux.zip` (`amd64`) and `yt-dlp_linux_aarch64.zip` (`arm64`) in a throwaway build stage. The weekly `.github/workflows/ytdlp-release-check.yml` workflow checks for newer releases and opens or updates a GitHub issue with the exact `ARG` values ready to copy into `SoundChangerBlazorServer/Dockerfile`. To check manually:
 
 1. Check the latest `yt-dlp` release tag on <https://github.com/yt-dlp/yt-dlp/releases> and fetch its `SHA2-256SUMS`:
    ```bash
@@ -244,7 +244,7 @@ The v7 image preserves `UserOAuthTokens` and `UserSessionCutoffs` (leaving the u
 - `SoundChanger.Infrastructure` – YouTube Data API / `yt-dlp` integration, Google OAuth token refresh/revoke (`GoogleAuthorizationCodeFlow`, `GoogleAccessTokenProvider`), and SQLite v8 persistence (`SqliteDatabase`, `SqliteOAuthTokenStore`, `SqliteSessionCutoffStore`, `SqliteAudioPresetStore`).
 - `SoundChangerBlazorServer` – ASP.NET Core host, security middleware (`ClientNetworkFilterMiddleware`, `WorkspaceIdentityMiddleware`), Google OAuth middleware (`/signin-google`, `/oauthcallback`), Minimal API endpoints (`/media`, `/auth/*`), scoped `CircuitUserContext`/`WorkspaceTabTracker`, thin Razor pages, ViewModels, and browser JS interop.
 - `SoundChanger.Tests` – xUnit v3 unit, component, and `WebApplicationFactory` HTTP integration tests.
-- `SoundChanger.IntegrationTests` – Docker black-box integration tests (Testcontainers, WireMock, `docker-compose.test.yml`; requires Docker), plus `SoundChanger.IntegrationTests/Probe/HardenedPipelineProbe.csproj` (referenced by integration tests, not in `SoundChangerBlazorServer.slnx`).
+- `SoundChanger.IntegrationTests` – Docker black-box integration tests (Testcontainers against a hardened SUT by default; requires Docker), plus `SoundChanger.IntegrationTests/Probe/HardenedPipelineProbe.csproj` (referenced by integration tests, not in `SoundChangerBlazorServer.slnx`).
 
 ## Build and tests
 
@@ -265,9 +265,8 @@ dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --explicit
 # Run Docker integration tests via Testcontainers (requires Docker)
 dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
 
-# Run Docker Compose black-box test stack
-docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
-docker compose -f docker-compose.test.yml down -v --remove-orphans
+# Run explicit yt-dlp network smoke tests inside the container (requires Docker + internet)
+dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj -- --explicit only
 ```
 
-CI (`.github/workflows/ci-tests.yml`) runs NuGet Audit, Release build, non-Perf tests, multi-arch `docker buildx` verification, hardened container runtime assertions, Trivy `CRITICAL` image scans, Testcontainers integration tests, and the `docker-compose.test.yml` stack.
+CI (`.github/workflows/ci-tests.yml`) runs NuGet Audit, Release build, unit/HTTP tests, JS worklet smoke test, AI PR review script tests, a single GHA-cached `linux/amd64` Docker build, Trivy `HIGH,CRITICAL` SARIF upload + blocking `CRITICAL` gate (`.trivyignore`), Testcontainers integration tests, and TRX artifact uploads on failure. On a weekly schedule (and `workflow_dispatch`), it also runs a fresh `--pull --no-cache` build + explicit perf benchmarks and `yt-dlp` smoke tests (`weekly-amd64`) and a native `ubuntu-24.04-arm` build (`weekly-arm64`).
