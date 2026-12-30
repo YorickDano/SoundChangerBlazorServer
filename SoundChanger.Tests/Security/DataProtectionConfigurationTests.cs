@@ -90,6 +90,7 @@ public class DataProtectionConfigurationTests
         Assert.Throws<InvalidOperationException>(() =>
             prodServices.AddSoundChanger(config, TestHost.CreateEnvironment(dir.RootPath, Environments.Production)));
 
+        // Explicit Development: asserts RequireCertificate=true is allowed without a certificate in Development.
         var devServices = new ServiceCollection();
         devServices.AddLogging();
         devServices.AddSoundChanger(config, TestHost.CreateEnvironment(dir.RootPath, Environments.Development));

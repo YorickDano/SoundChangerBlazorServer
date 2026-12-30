@@ -423,7 +423,7 @@ public class WorkspaceStorageTests
             await deleting.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             second = Task.Run(() =>
             {
-                manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "198.51.100.1");
+                manager.Instance.GetOrCreate(WorkspaceKey.CreateGuest(), "192.0.2.2");
                 writer.ReserveWrite(1).Dispose();
             }, ct);
             await second.WaitAsync(TimeSpan.FromSeconds(5), ct);

@@ -12,6 +12,7 @@ namespace SoundChanger.Tests.Testing.Fixtures;
 
 internal sealed class TestWorkspaceManager : IDisposable
 {
+    private int _guestIpCounter;
     public TestWorkspaceManager(
         FakeTimeProvider? clock = null,
         FakeYoutubeDownloader? downloader = null,
@@ -48,10 +49,19 @@ internal sealed class TestWorkspaceManager : IDisposable
 
     public WorkspaceManager Instance { get; }
 
-    public UserWorkspace CreateGuestWorkspace(out string workspaceKey)
+    public UserWorkspace CreateGuestWorkspace(out string workspaceKey, string? clientIp = null)
     {
         workspaceKey = WorkspaceKey.CreateGuest();
-        return (UserWorkspace)Instance.GetOrCreate(workspaceKey);
+        var effectiveIp = clientIp ?? NextGuestIp();
+        return (UserWorkspace)Instance.GetOrCreate(workspaceKey, effectiveIp);
+    }
+
+    private string NextGuestIp()
+    {
+        var n = Interlocked.Increment(ref _guestIpCounter);
+        var octet3 = 100 + ((n - 1) / 254);
+        var octet4 = ((n - 1) % 254) + 1;
+        return $"198.51.{octet3}.{octet4}";
     }
 
     public UserWorkspace CreateUserWorkspace(string userId, out string workspaceKey)

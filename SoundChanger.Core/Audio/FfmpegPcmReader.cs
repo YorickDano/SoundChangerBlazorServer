@@ -36,6 +36,7 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
     private long _decodedFrames;
     private bool _eof;
     private bool _disposed;
+    private bool _processExited;
 
     private FfmpegPcmReader(
         Process process,
@@ -70,6 +71,8 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
     public TimeSpan TotalTime { get; }
 
     public TimeSpan ActualStartOffset { get; }
+
+    internal bool ProcessHasExited => _disposed ? _processExited : _process.HasExited;
 
     public static FfmpegPcmReader Start(
         string path,
@@ -306,6 +309,15 @@ internal sealed class FfmpegPcmReader : ISampleProvider, IDisposable
         catch
         {
             // Ignore stderr drain cancellation.
+        }
+
+        try
+        {
+            _processExited = _process.HasExited;
+        }
+        catch (InvalidOperationException)
+        {
+            _processExited = true;
         }
 
         _process.Dispose();

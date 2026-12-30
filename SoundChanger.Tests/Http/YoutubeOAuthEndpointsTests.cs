@@ -23,7 +23,7 @@ public class YoutubeOAuthEndpointsTests(DefaultWebAppFixture defaultFixture)
         {
             Assert.DoesNotContain(
                 setCookies,
-                cookie => cookie.StartsWith(AuthConstants.YoutubeCorrelationCookieName, StringComparison.Ordinal));
+                cookie => cookie.StartsWith(AuthConstants.GetYoutubeCorrelationCookieName(defaultFixture.Factory.IsDevelopment), StringComparison.Ordinal));
         }
     }
 
