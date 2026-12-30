@@ -12,7 +12,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class AudioJobQueueTests
 {
     private static async Task<(AudioJobQueue Queue, CancellationTokenSource Cts, Task Worker)> StartQueueAsync(
@@ -45,11 +44,9 @@ public class AudioJobQueueTests
         }
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyCutApply_PublishesReadyFilesAndReplaysOriginalWithoutMp3Loss()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
         var (queue, cts, worker) = await StartQueueAsync();

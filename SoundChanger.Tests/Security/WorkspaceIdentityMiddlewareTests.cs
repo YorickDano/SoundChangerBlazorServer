@@ -2,22 +2,20 @@ using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
+using SoundChanger.Tests.Testing.Hosting;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class WorkspaceIdentityMiddlewareTests
 {
     [Fact]
@@ -49,7 +47,7 @@ public class WorkspaceIdentityMiddlewareTests
         Assert.True(workspaces.Instance.IsGuestKeyRevoked(guestKey));
 
         using var container = CreateContainer(workspaces);
-        var dp = container.GetRequiredService<IDataProtectionProvider>()
+        var dp = container.Get<IDataProtectionProvider>()
             .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
             .ToTimeLimitedDataProtector();
         var protectedKey = dp.Protect(guestKey, TimeSpan.FromDays(7));
@@ -71,12 +69,11 @@ public class WorkspaceIdentityMiddlewareTests
     {
         using var workspaces = new TestWorkspaceManager();
         using var container = CreateContainer(workspaces);
-        var dp = container.GetRequiredService<IDataProtectionProvider>()
+        var dp = container.Get<IDataProtectionProvider>()
             .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
             .ToTimeLimitedDataProtector();
         var staleKey = WorkspaceKey.CreateGuest();
-        var expiredCookie = dp.Protect(staleKey, TimeSpan.FromMilliseconds(1));
-        await Task.Delay(TimeSpan.FromMilliseconds(25), TestContext.Current.CancellationToken);
+        var expiredCookie = dp.Protect(staleKey, DateTimeOffset.UtcNow.AddMinutes(-1));
 
         var middleware = CreateMiddleware(container);
         var context = new DefaultHttpContext();
@@ -94,8 +91,8 @@ public class WorkspaceIdentityMiddlewareTests
     {
         using var workspaces = new TestWorkspaceManager();
         var clock = TestClock.Create(DateTimeOffset.UtcNow.AddDays(4));
-        using var container = CreateContainer(workspaces, timeProvider: clock);
-        var dp = container.GetRequiredService<IDataProtectionProvider>()
+        using var container = CreateContainer(workspaces, clock: clock);
+        var dp = container.Get<IDataProtectionProvider>()
             .CreateProtector(AuthConstants.GuestWorkspaceCookieProtectorPurpose)
             .ToTimeLimitedDataProtector();
         var guestKey = WorkspaceKey.CreateGuest();
@@ -232,26 +229,13 @@ public class WorkspaceIdentityMiddlewareTests
         bool reverseProxyEnabled = false,
         bool? rejectUnconfiguredForwardedHeaders = null,
         string environmentName = "Production",
-        TimeProvider? timeProvider = null)
+        FakeTimeProvider? clock = null)
     {
-        var env = Substitute.For<IHostEnvironment>();
-        env.EnvironmentName.Returns(environmentName);
-
-        var container = new TestServiceContainer()
-            .ConfigureServices(services =>
-            {
-                services.AddSingleton<IUserWorkspaceManager>(workspaces.Instance);
-                services.AddSingleton(env);
-                services.AddSingleton(Options.Create(new ReverseProxyOptions
-                {
-                    Enabled = reverseProxyEnabled,
-                    RejectUnconfiguredForwardedHeaders = rejectUnconfiguredForwardedHeaders
-                }));
-                if (timeProvider is not null)
-                {
-                    services.AddSingleton(timeProvider);
-                }
-            });
+        var container = new TestServiceContainer(clock)
+            .WithEnvironment(environmentName)
+            .WithConfig("ReverseProxy:Enabled", reverseProxyEnabled.ToString())
+            .WithConfig("ReverseProxy:RejectUnconfiguredForwardedHeaders", rejectUnconfiguredForwardedHeaders?.ToString())
+            .Replace<IUserWorkspaceManager>(workspaces.Instance);
 
         if (logger is not null)
         {
@@ -262,7 +246,5 @@ public class WorkspaceIdentityMiddlewareTests
     }
 
     private static WorkspaceIdentityMiddleware CreateMiddleware(TestServiceContainer container) =>
-        ActivatorUtilities.CreateInstance<WorkspaceIdentityMiddleware>(
-            container.Services,
-            (RequestDelegate)(_ => Task.CompletedTask));
+        MiddlewareTestHelpers.CreateMiddleware<WorkspaceIdentityMiddleware>(container.Services);
 }

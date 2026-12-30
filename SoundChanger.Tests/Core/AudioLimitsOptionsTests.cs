@@ -2,11 +2,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using SoundChanger.Core.Options;
-using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class AudioLimitsOptionsTests
 {
     [Theory]

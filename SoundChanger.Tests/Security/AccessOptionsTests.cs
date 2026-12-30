@@ -1,9 +1,7 @@
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class AccessOptionsTests
 {
     [Theory]

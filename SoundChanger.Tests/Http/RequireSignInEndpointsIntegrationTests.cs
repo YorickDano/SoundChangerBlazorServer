@@ -1,10 +1,8 @@
 using System.Net;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Hosting;
 
-namespace SoundChanger.Tests.Integration;
+namespace SoundChanger.Tests.Http;
 
-[TestCategory(TestCategory.Integration)]
 public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture fixture)
     : IClassFixture<RequireSignInWebAppFixture>
 {

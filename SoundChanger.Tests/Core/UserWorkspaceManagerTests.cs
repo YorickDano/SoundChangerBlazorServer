@@ -2,13 +2,11 @@ using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Tests.Testing.Audio;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class UserWorkspaceManagerTests
 {
     [Fact]

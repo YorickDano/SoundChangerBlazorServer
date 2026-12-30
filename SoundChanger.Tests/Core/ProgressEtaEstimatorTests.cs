@@ -1,11 +1,9 @@
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class ProgressEtaEstimatorTests
 {
     [Fact]

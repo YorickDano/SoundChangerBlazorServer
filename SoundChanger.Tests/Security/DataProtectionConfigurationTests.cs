@@ -1,20 +1,14 @@
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
-using NSubstitute;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChanger.Tests.Testing.Hosting;
 using SoundChangerBlazorServer.DependencyInjection;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class DataProtectionConfigurationTests
 {
     [Fact]
@@ -31,7 +25,7 @@ public class DataProtectionConfigurationTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath));
+        services.AddSoundChanger(config, TestHost.CreateEnvironment(dir.RootPath));
 
         using var provider = services.BuildServiceProvider();
         var protector = provider.GetRequiredService<IDataProtectionProvider>()
@@ -64,7 +58,7 @@ public class DataProtectionConfigurationTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath));
+        services.AddSoundChanger(config, TestHost.CreateEnvironment(dir.RootPath));
 
         using var provider = services.BuildServiceProvider();
         var protector = provider.GetRequiredService<IDataProtectionProvider>()
@@ -94,11 +88,11 @@ public class DataProtectionConfigurationTests
         var prodServices = new ServiceCollection();
         prodServices.AddLogging();
         Assert.Throws<InvalidOperationException>(() =>
-            prodServices.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath, Environments.Production)));
+            prodServices.AddSoundChanger(config, TestHost.CreateEnvironment(dir.RootPath, Environments.Production)));
 
         var devServices = new ServiceCollection();
         devServices.AddLogging();
-        devServices.AddSoundChanger(config, CreateHostEnvironment(dir.RootPath, Environments.Development));
+        devServices.AddSoundChanger(config, TestHost.CreateEnvironment(dir.RootPath, Environments.Development));
     }
 
     [Theory]
@@ -124,7 +118,7 @@ public class DataProtectionConfigurationTests
         var services = new ServiceCollection();
         services.AddLogging();
         var config = BuildConfig(values);
-        var host = CreateHostEnvironment(dir.RootPath, environment);
+        var host = TestHost.CreateEnvironment(dir.RootPath, environment);
         if (shouldFail)
         {
             var error = Assert.Throws<InvalidOperationException>(() => services.AddSoundChanger(config, host));
@@ -153,18 +147,4 @@ public class DataProtectionConfigurationTests
 
     private static IConfiguration BuildConfig(Dictionary<string, string?> values) =>
         new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-
-    private static IWebHostEnvironment CreateHostEnvironment(
-        string contentRootPath,
-        string environmentName = "Production")
-    {
-        var env = Substitute.For<IWebHostEnvironment>();
-        env.ApplicationName.Returns("SoundChangerBlazorServer");
-        env.EnvironmentName.Returns(environmentName);
-        env.ContentRootPath.Returns(contentRootPath);
-        env.WebRootPath.Returns(Path.Combine(contentRootPath, "wwwroot"));
-        env.ContentRootFileProvider.Returns(new NullFileProvider());
-        env.WebRootFileProvider.Returns(new NullFileProvider());
-        return env;
-    }
 }

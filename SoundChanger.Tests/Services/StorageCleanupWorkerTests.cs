@@ -4,7 +4,6 @@ using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -13,7 +12,6 @@ using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Services;
 
-[TestCategory(TestCategory.Unit)]
 public class StorageCleanupWorkerTests
 {
     [Fact]
@@ -58,7 +56,7 @@ public class StorageCleanupWorkerTests
         File.SetLastWriteTimeUtc(staleWorkspaceFile, clock.GetUtcNow().UtcDateTime - TimeSpan.FromHours(2));
 
         using var services = WorkerServices(manager.Directory, manager.Instance, clock, limits);
-        var worker = services.GetRequiredService<StorageCleanupWorker>();
+        var worker = services.Get<StorageCleanupWorker>();
 
         await worker.RunCleanupAsync(TestContext.Current.CancellationToken);
 
@@ -74,7 +72,7 @@ public class StorageCleanupWorkerTests
             workspaceOptions: new WorkspaceOptions { GuestIdleTimeoutMinutes = 5 });
         var stale = manager.Directory.SubDirectory(WorkspaceKey.CreateGuest());
         using var services = WorkerServices(manager.Directory, manager.Instance, clock, limits);
-        var worker = services.GetRequiredService<StorageCleanupWorker>();
+        var worker = services.Get<StorageCleanupWorker>();
         var ct = TestContext.Current.CancellationToken;
 
         await worker.StartAsync(ct);
@@ -100,7 +98,7 @@ public class StorageCleanupWorkerTests
             .ThrowsAsync(new IOException("disk busy"));
 
         using var services = WorkerServices(rootDir, workspaceManager);
-        var worker = services.GetRequiredService<StorageCleanupWorker>();
+        var worker = services.Get<StorageCleanupWorker>();
 
         var exception = await Record.ExceptionAsync(() =>
             worker.RunCleanupAsync(TestContext.Current.CancellationToken));
@@ -117,7 +115,7 @@ public class StorageCleanupWorkerTests
         var ct = TestContext.Current.CancellationToken;
 
         using var services = WorkerServices(rootDir, workspaceManager);
-        var first = services.GetRequiredService<StorageCleanupWorker>();
+        var first = services.Get<StorageCleanupWorker>();
 
         await first.StartAsync(ct);
 
@@ -125,7 +123,7 @@ public class StorageCleanupWorkerTests
         var liveTrackPath = Path.Combine(liveWorkspaceDir, "active.mp3");
         File.WriteAllText(liveTrackPath, "live-audio");
 
-        var second = services.GetRequiredService<StorageCleanupWorker>();
+        var second = services.Get<StorageCleanupWorker>();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => second.StartAsync(ct));
         Assert.Contains("already used by another SoundChanger instance", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -147,7 +145,7 @@ public class StorageCleanupWorkerTests
         var path = root.WriteText(Path.Combine(directory, "old.wav"), "old");
         using var services = WorkerServices(root, manager.Instance);
         var ct = TestContext.Current.CancellationToken;
-        var first = services.GetRequiredService<StorageCleanupWorker>();
+        var first = services.Get<StorageCleanupWorker>();
 
         using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
         {
@@ -165,7 +163,7 @@ public class StorageCleanupWorkerTests
             }
         }
 
-        var retry = services.GetRequiredService<StorageCleanupWorker>();
+        var retry = services.Get<StorageCleanupWorker>();
         await retry.StartAsync(ct);
         Assert.False(File.Exists(path));
         await retry.StopAsync(ct);
@@ -177,7 +175,12 @@ public class StorageCleanupWorkerTests
         FakeTimeProvider? clock = null,
         AudioLimitsOptions? limits = null)
     {
-        var services = new TestServiceContainer(clock, limits);
+        var services = new TestServiceContainer(clock);
+        if (limits is not null)
+        {
+            services.Replace(limits);
+        }
+
         services.Replace(manager);
         services.Replace(new AudioStorageOptions { RootPath = root.RootPath });
 

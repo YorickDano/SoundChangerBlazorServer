@@ -63,16 +63,7 @@ internal static class AudioTestFiles
             ? new WaveFormatExtensible(sampleRate, bitsPerSample, channels)
             : new WaveFormat(sampleRate, bitsPerSample, channels);
 
-        var frameCount = (int)(sampleRate * seconds);
-        var samples = new float[frameCount * channels];
-        for (var frame = 0; frame < frameCount; frame++)
-        {
-            var value = (float)(0.25 * Math.Sin(2 * Math.PI * 440 * frame / sampleRate));
-            for (var ch = 0; ch < channels; ch++)
-            {
-                samples[frame * channels + ch] = value;
-            }
-        }
+        var samples = Signals.Sine(sampleRate, channels, seconds, amplitude: 0.25f);
 
         using var writer = new WaveFileWriter(path, format);
         writer.WriteSamples(samples, 0, samples.Length);
@@ -104,13 +95,7 @@ internal static class AudioTestFiles
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(seconds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
 
-        var sampleCount = (int)(sampleRate * seconds);
-        var samples = new float[sampleCount];
-
-        for (var i = 0; i < sampleCount; i++)
-        {
-            samples[i] = (float)(0.1 * Math.Sin(2 * Math.PI * 440 * i / sampleRate));
-        }
+        var samples = Signals.Sine(sampleRate, channels: 1, seconds, amplitude: 0.1f);
 
         using var memory = new MemoryStream();
         using (var writer = new WaveFileWriter(memory, WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1)))

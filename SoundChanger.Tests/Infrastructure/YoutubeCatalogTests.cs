@@ -9,13 +9,11 @@ using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Harnesses;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class YoutubeCatalogTests
 {
     [Theory]
@@ -43,8 +41,8 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 100);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
-        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
+        var catalog = container.Create<YoutubeCatalog>();
+        var budget = container.Get<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var (first, nextPage) = await catalog.SearchAsync("youtu.be/dQw4w9WgXcQ?t=10", scope, ct: ct);
@@ -73,7 +71,7 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var longQuery = new string('a', YoutubeApiOptions.MaxSearchQueryLength + 1);
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
@@ -103,7 +101,7 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var videoResults = await catalog.SearchAsync("synthwave", YoutubeSearchScope.Video, ct: ct);
@@ -130,7 +128,7 @@ public class YoutubeCatalogTests
                   """
                 : """{ "items": [] }"""));
         using var container = CreateContainer(youtube, dailyBudgetUnits: 500);
-        var page = await container.GetRequiredService<YoutubeCatalog>()
+        var page = await container.Create<YoutubeCatalog>()
             .SearchAsync("test", YoutubeSearchScope.Music, ct: TestContext.Current.CancellationToken);
         Assert.Equal("vid11111111", Assert.Single(page.Tracks).Id);
     }
@@ -170,8 +168,8 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
-        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
+        var catalog = container.Create<YoutubeCatalog>();
+        var budget = container.Get<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await catalog.SearchAsync("  LoFi   Beats ", YoutubeSearchScope.Music, pageToken: null, ct);
@@ -205,8 +203,8 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
-        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
+        var catalog = container.Create<YoutubeCatalog>();
+        var budget = container.Get<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await catalog.SearchAsync("nothing-matches-here", YoutubeSearchScope.Video, ct: ct);
@@ -250,7 +248,7 @@ public class YoutubeCatalogTests
             dailyBudgetUnits: 500,
             cache: new YoutubeSearchCache(emptyDuration: TimeSpan.Zero));
 
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await catalog.SearchAsync("degraded query", YoutubeSearchScope.Music, ct: ct);
@@ -275,7 +273,7 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await Assert.ThrowsAsync<UserFacingException>(() =>
@@ -299,7 +297,7 @@ public class YoutubeCatalogTests
                 HttpStatusCode.BadRequest));
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
             catalog.SearchAsync("rock", YoutubeSearchScope.Music, ct: TestContext.Current.CancellationToken));
@@ -330,7 +328,7 @@ public class YoutubeCatalogTests
             ytService,
             dailyBudgetUnits: 500,
             cache: new YoutubeSearchCache(duration: TimeSpan.FromMinutes(30), emptyDuration: TimeSpan.Zero));
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await catalog.GetVideoAsync("dQw4w9WgXcQ", ct);
@@ -370,7 +368,7 @@ public class YoutubeCatalogTests
             ytService,
             dailyBudgetUnits: 500,
             limits: new AudioLimitsOptions { MaxPlaylistItems = 120 });
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var tracks = await catalog.GetPlaylistTracksAsync("https://www.youtube.com/playlist?list=PL1234567890", ct);
@@ -424,7 +422,7 @@ public class YoutubeCatalogTests
             """));
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
 
         var tracks = await catalog.GetPlaylistTracksAsync(
             "https://www.youtube.com/playlist?list=PLvalid12345",
@@ -446,7 +444,7 @@ public class YoutubeCatalogTests
                 HttpStatusCode.NotFound));
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
             catalog.GetPlaylistTracksAsync("list=PLmissing123", TestContext.Current.CancellationToken));
@@ -480,7 +478,7 @@ public class YoutubeCatalogTests
                 string.Empty)));
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500, ytDlp: ytDlp);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var first = await catalog.GetPlaylistTracksAsync("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ", ct);
@@ -510,7 +508,7 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
         var longQuery = new string('p', YoutubeApiOptions.MaxSearchQueryLength + 1);
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
@@ -548,7 +546,7 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        var catalog = container.Create<YoutubeCatalog>();
 
         var tracks = await catalog.GetPlaylistTracksAsync("list=PLdup1234567", TestContext.Current.CancellationToken);
 
@@ -571,8 +569,8 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
-        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
+        var catalog = container.Create<YoutubeCatalog>();
+        var budget = container.Get<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         await Assert.ThrowsAsync<UserFacingException>(() => catalog.GetPlaylistTracksAsync("no-such-playlist-xyz", ct));
@@ -663,8 +661,8 @@ public class YoutubeCatalogTests
         });
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 100);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
-        var budget = container.GetRequiredService<YoutubeQuotaBudget>();
+        var catalog = container.Create<YoutubeCatalog>();
+        var budget = container.Get<YoutubeQuotaBudget>();
         var ct = TestContext.Current.CancellationToken;
 
         var tracks = await catalog.GetChannelTracksAsync("UC_TEST_CHANNEL", maxResults: 10, ct);
@@ -689,8 +687,8 @@ public class YoutubeCatalogTests
               { "id": "vid11111111", "snippet": { "categoryId": "10" } }
             ] }
             """));
-        using var container = CreateAuthenticatedContainer(youtube);
-        var page = await container.GetRequiredService<YoutubeCatalog>()
+        using var container = await CreateAuthenticatedContainerAsync(youtube, TestContext.Current.CancellationToken);
+        var page = await container.Create<YoutubeCatalog>()
             .GetLikedTracksAsync("google:u1", ct: TestContext.Current.CancellationToken);
         Assert.Equal("vid11111111", Assert.Single(page.Tracks).Id);
     }
@@ -718,8 +716,8 @@ public class YoutubeCatalogTests
                 ] }
                 """);
         });
-        using var container = CreateAuthenticatedContainer(youtube);
-        var page = await container.GetRequiredService<YoutubeCatalog>()
+        using var container = await CreateAuthenticatedContainerAsync(youtube, TestContext.Current.CancellationToken);
+        var page = await container.Create<YoutubeCatalog>()
             .GetLikedTracksAsync("google:u1", maxResults: 2, ct: TestContext.Current.CancellationToken);
 
         Assert.Equal(2, requests);
@@ -756,8 +754,8 @@ public class YoutubeCatalogTests
             return StubYoutubeApiHttpFactory.JsonResponse($$"""{ "nextPageToken": "PAGE_3", "items": [{{items}}] }""");
         });
 
-        using var container = CreateAuthenticatedContainer(ytService);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        var catalog = container.Create<YoutubeCatalog>();
 
         var (tracks, nextPageToken) = await catalog.GetLikedTracksAsync(
             "google:u1",
@@ -791,8 +789,8 @@ public class YoutubeCatalogTests
             """);
         });
 
-        using var container = CreateAuthenticatedContainer(ytService);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        var catalog = container.Create<YoutubeCatalog>();
 
         var (tracks, nextPageToken) = await catalog.GetLikedTracksAsync(
             "google:u1",
@@ -820,8 +818,8 @@ public class YoutubeCatalogTests
             """);
         });
 
-        using var container = CreateAuthenticatedContainer(ytService);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        var catalog = container.Create<YoutubeCatalog>();
 
         var (tracks, nextPageToken) = await catalog.GetLikedTracksAsync(
             "google:u1",
@@ -842,8 +840,8 @@ public class YoutubeCatalogTests
             captured = req;
             return StubYoutubeApiHttpFactory.JsonResponse("""{ "items": [] }""");
         });
-        using var container = CreateAuthenticatedContainer(ytService);
-        await container.GetRequiredService<YoutubeCatalog>()
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        await container.Create<YoutubeCatalog>()
             .GetLikedTracksAsync("google:u1", ct: TestContext.Current.CancellationToken);
 
         Assert.NotNull(captured);
@@ -861,8 +859,8 @@ public class YoutubeCatalogTests
             return StubYoutubeApiHttpFactory.JsonResponse("""{ "items": [] }""");
         });
 
-        using var container = CreateAuthenticatedContainer(ytService);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        var catalog = container.Create<YoutubeCatalog>();
 
         _ = await catalog.GetLikedTracksAsync("google:u1", ct: TestContext.Current.CancellationToken);
 
@@ -879,16 +877,15 @@ public class YoutubeCatalogTests
                 """{"error":{"code":401,"message":"Invalid Credentials","errors":[{"reason":"authError"}]}}""",
                 HttpStatusCode.Unauthorized));
 
-        using var container = CreateAuthenticatedContainer(ytService);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        var catalog = container.Create<YoutubeCatalog>();
         var ct = TestContext.Current.CancellationToken;
 
         var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
             () => catalog.GetLikedTracksAsync("google:u1", ct: ct));
 
         Assert.Equal(YoutubeReauthorizationRequiredException.ReasonRevoked, ex.Reason);
-        Assert.Equal(1, container.OAuthTokenStore.ClearCalls);
-        Assert.False(await container.OAuthTokenStore.HasTokensAsync("google:u1", ct));
+        Assert.False(await container.Get<IOAuthTokenStore>().HasTokensAsync("google:u1", ct));
     }
 
     [Fact]
@@ -899,15 +896,14 @@ public class YoutubeCatalogTests
                 """{"error":{"code":403,"message":"Request had insufficient authentication scopes.","errors":[{"reason":"insufficientPermissions"}]}}""",
                 HttpStatusCode.Forbidden));
 
-        using var container = CreateAuthenticatedContainer(ytService);
-        var catalog = container.GetRequiredService<YoutubeCatalog>();
+        using var container = await CreateAuthenticatedContainerAsync(ytService, TestContext.Current.CancellationToken);
+        var catalog = container.Create<YoutubeCatalog>();
 
         var ex = await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
             () => catalog.GetLikedTracksAsync("google:u1", ct: TestContext.Current.CancellationToken));
 
         Assert.Equal(YoutubeReauthorizationRequiredException.ReasonScope, ex.Reason);
-        Assert.Equal(1, container.OAuthTokenStore.ClearCalls);
-        Assert.False(await container.OAuthTokenStore.HasTokensAsync("google:u1", TestContext.Current.CancellationToken));
+        Assert.False(await container.Get<IOAuthTokenStore>().HasTokensAsync("google:u1", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -1026,15 +1022,17 @@ public class YoutubeCatalogTests
         Assert.Equal("https://i.ytimg.com/vi/vid3/mqdefault.jpg", mediumOnly.LargeThumbnailUrl);
     }
 
-    private static TestServiceContainer CreateAuthenticatedContainer(
-        Google.Apis.YouTube.v3.YouTubeService ytService)
+    private static async Task<TestServiceContainer> CreateAuthenticatedContainerAsync(
+        Google.Apis.YouTube.v3.YouTubeService ytService,
+        CancellationToken ct)
     {
         var container = CreateContainer(ytService, dailyBudgetUnits: 100)
             .WithUser(FakeUserContext.Authenticated("google:u1"));
-        container.OAuthTokenStore.Seed(
+        await container.SeedOAuthTokensAsync(
             "google:u1",
             "tok",
-            expiresAtUtc: container.Clock.GetUtcNow().AddHours(1));
+            expiresAtUtc: container.Clock.GetUtcNow().AddHours(1),
+            cancellationToken: ct);
         return container;
     }
 
@@ -1043,26 +1041,24 @@ public class YoutubeCatalogTests
         int dailyBudgetUnits,
         YoutubeSearchCache? cache = null,
         AudioLimitsOptions? limits = null,
-        IYtDlpRunner? ytDlp = null) =>
-        new TestServiceContainer(audioLimits: limits).ConfigureServices(services =>
-        {
-            services.AddSingleton(Options.Create(new YoutubeApiOptions
-            {
-                ApiKey = "test-api-key",
-                DailySearchQuotaUnits = dailyBudgetUnits
-            }));
-            services.AddSingleton(ytDlp ?? Substitute.For<IYtDlpRunner>());
-            services.AddSingleton(ytService);
-            if (cache is not null)
-            {
-                services.AddSingleton(cache);
-            }
-            else
-            {
-                services.AddSingleton<YoutubeSearchCache>();
-            }
+        IYtDlpRunner? ytDlp = null)
+    {
+        var container = new TestServiceContainer()
+            .WithConfig("YoutubeApiSettings:ApiKey", "test-api-key")
+            .WithConfig("YoutubeApiSettings:DailySearchQuotaUnits", dailyBudgetUnits.ToString())
+            .Replace(ytDlp ?? Substitute.For<IYtDlpRunner>())
+            .Replace(ytService);
 
-            services.AddSingleton<YoutubeQuotaBudget>();
-            services.AddSingleton<YoutubeCatalog>();
-        });
+        if (limits is not null)
+        {
+            container.Replace(limits);
+        }
+
+        if (cache is not null)
+        {
+            container.Replace(cache);
+        }
+
+        return container;
+    }
 }

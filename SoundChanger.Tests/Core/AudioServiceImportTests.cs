@@ -14,7 +14,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class AudioServiceImportTests
 {
     private static async Task<AudioFile> SaveAsync(
@@ -84,11 +83,9 @@ public class AudioServiceImportTests
         Assert.Single(testWs.Files);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_RejectsAndDeletesTracksLongerThanLimit()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.MaxTrackDurationMinutes = 0.01));
 
         await Assert.ThrowsAsync<UserFacingException>(() =>
@@ -97,11 +94,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_AcceptsFileWithinLimitsAndRecordsDuration()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
 
         var stored = await SaveAsync(
@@ -115,11 +110,9 @@ public class AudioServiceImportTests
         Assert.True(stored.Channels > 0);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_RejectsUnreadableAudioAndDeletesFile()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
 
         var ex = await Assert.ThrowsAsync<UserFacingException>(() =>
@@ -129,11 +122,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_NonMp3Wav_RejectsTooLongTrackBeforeQueueingConversion()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         var scheduler = new AudioJobScheduler(new AudioLimitsOptions
         {
@@ -162,11 +153,9 @@ public class AudioServiceImportTests
         }
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_RejectsM3u8PlaylistAndLeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
 
         var playlist = FakeBrowserFile.FromText(
@@ -180,11 +169,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_RejectsFfconcatAndLeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
 
         var ffconcat = FakeBrowserFile.FromText(
@@ -198,11 +185,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_RejectsTextFileNamedMp3AndLeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var testWs = new TestWorkspace();
 
         var fakeMp3 = FakeBrowserFile.FromText("song.mp3", "hello world, not audio", "audio/mpeg");
@@ -213,11 +198,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_RejectsVideoOnlyMp4WithoutQueueingAndLeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var mp4Path = await FfmpegTestHelpers.CreateVideoOnlyMp4Async(tempDir.GetFilePath("video-only.mp4"), ct);
@@ -247,14 +230,12 @@ public class AudioServiceImportTests
         }
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("mkv", "webm")]
     [InlineData("mov", "m4a")]
-    [RequiresFfmpeg]
     public async Task ImportUploadAsync_AmbiguousDemuxer_UsesPlaybackCopyForNonBrowserContainer(
         string container, string misleadingExtension)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         using var ws = new TestWorkspace();
@@ -268,13 +249,11 @@ public class AudioServiceImportTests
         Assert.Equal("mp3", (await MediaProbe.AnalyseAsync(stored.FullPath, ct)).AudioCodecName);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("ogg")]
     [InlineData("webm")]
-    [RequiresFfmpeg]
     public async Task ImportUploadAsync_VorbisOrOpus_PreservesContainerAndAudio(string format)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         using var ws = new TestWorkspace();
@@ -287,11 +266,9 @@ public class AudioServiceImportTests
         Assert.Single(ws.Files);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_MislabelledFlacAsMp3_KeepsOriginal()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var flacPath = await FfmpegTestHelpers.CreateFlacFromWaveAsync(tempDir.RootPath, "source.flac", seconds: 0.8, ct);
@@ -314,11 +291,9 @@ public class AudioServiceImportTests
         Assert.Equal(MediaUploadDisposition.KeepAsFlac, inspection.Disposition);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_ValidMp3_KeepsDirectlyWithoutReencoding()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(tempDir.RootPath, "source.mp3", seconds: 0.8, ct);
@@ -336,11 +311,9 @@ public class AudioServiceImportTests
         Assert.Equal(mp3Bytes, await File.ReadAllBytesAsync(stored.FullPath, ct));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_ForgedXingHeaderMp3_RejectsDurationSpoofingAndLeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(tempDir.RootPath, "real4s.mp3", seconds: 4.0, ct);
@@ -355,11 +328,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task GuestAdoption_RenamesSourcePairAndPreservesEditHistory()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var manager = new TestWorkspaceManager();
         var guest = manager.CreateGuestWorkspace(out var guestKey);
@@ -382,11 +353,9 @@ public class AudioServiceImportTests
         Assert.Equal(await File.ReadAllBytesAsync(migrated.FullPath, ct), await File.ReadAllBytesAsync(version.FullPath, ct));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_AlawWav_RetainsNativeInputAlongsideBrowserCopy()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var alawPath = await FfmpegTestHelpers.CreateEncodedWavFromWaveAsync(
@@ -421,11 +390,9 @@ public class AudioServiceImportTests
         AssertNoFilesOrStaging(testWs);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_Mp3WithCoverArt_KeepsDirectlyWithoutReencoding()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -451,11 +418,9 @@ public class AudioServiceImportTests
         Assert.Single(testWs.Files);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_FlacWithCoverArt_KeepsOriginal()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var tempDir = new TestDirectory();
         var flacPath = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -482,17 +447,15 @@ public class AudioServiceImportTests
         Assert.Single(testWs.Files);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("mp3", "mjpeg", "libmp3lame")]
     [InlineData("mp3", "png", "libmp3lame")]
     [InlineData("flac", "png", "flac")]
     [InlineData("m4a", "mjpeg", "aac")]
     [InlineData("mp3", "gif", "libmp3lame")]
     [InlineData("mp3", "webp", "libmp3lame")]
-    [RequiresFfmpeg]
     public async Task ImportUploadAsync_WithCoverArt_StoresJpegCover(string format, string image, string codec)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         var path = image is "gif" or "webp"
@@ -511,14 +474,12 @@ public class AudioServiceImportTests
         }
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("oversized")]
     [InlineData("svg")]
     [InlineData("budget")]
-    [RequiresFfmpeg]
     public async Task ImportUploadAsync_UnusableCover_StillStoresAudio(string reason)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         using var ws = new TestWorkspace();
@@ -539,11 +500,9 @@ public class AudioServiceImportTests
         Assert.Single(ws.Files);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task NativeM4a_WithinQuota_PreservesEmbeddedPicture()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(dir.RootPath, "track.m4a", "aac", "mjpeg", null, ct);
@@ -557,11 +516,9 @@ public class AudioServiceImportTests
         Assert.True(stored.SizeBytes <= ws.UserWorkspace.QuotaBytes);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Mp3Output_WithCover_EmbedsPictureAndReuploads()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         using var ws = new TestWorkspace();
@@ -589,11 +546,9 @@ public class AudioServiceImportTests
         }
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ImportUploadAsync_TranscodeNearQuota_DoesNotDoubleCountUploadBytes()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         var aiffBytes = AudioTestFiles.GetAiffBytes(2.0);
         var estimatedMp3Bytes = AudioSizeEstimator.EstimateBytes(TimeSpan.FromSeconds(2.0), AudioOutputFormat.Mp3);

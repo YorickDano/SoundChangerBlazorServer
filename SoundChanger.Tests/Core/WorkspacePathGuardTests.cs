@@ -1,10 +1,8 @@
 using SoundChanger.Core.Utils;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class WorkspacePathGuardTests
 {
     [Fact]

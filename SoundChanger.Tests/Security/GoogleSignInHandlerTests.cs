@@ -5,15 +5,14 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http;
 using NSubstitute;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class GoogleSignInHandlerTests
 {
     [Fact]
@@ -386,8 +385,10 @@ public class GoogleSignInHandlerTests
     public async Task PlainSignIn_DoesNotTouchYoutubeTokens()
     {
         var clock = TestClock.Create();
-        var tokenStore = new FakeOAuthTokenStore()
-            .Seed("google:888", "existing-yt-access", "existing-yt-refresh", clock.GetUtcNow().AddHours(1));
+        var ct = TestContext.Current.CancellationToken;
+        using var db = new TestSqliteDatabase("plain-signin.db");
+        var tokenStore = db.CreateOAuthTokenStore(clock: clock);
+        await tokenStore.StoreTokensAsync("google:888", "existing-yt-access", "existing-yt-refresh", clock.GetUtcNow().AddHours(1), null, ct);
         using var harness = new GoogleSignInTestHarness(clock: clock, tokenStore: tokenStore);
         var httpContext = harness.CreateHttpContext();
         var identity = new ClaimsIdentity(
@@ -405,11 +406,10 @@ public class GoogleSignInHandlerTests
         await harness.GoogleAuthEvents.CreatingTicket(context);
 
         Assert.Null(context.Result);
-        Assert.Equal(0, tokenStore.StoreCalls);
-        Assert.Equal(0, tokenStore.ClearCalls);
-        var stored = await tokenStore.GetTokensAsync("google:888", TestContext.Current.CancellationToken);
+        var stored = await tokenStore.GetTokensAsync("google:888", ct);
         Assert.NotNull(stored);
         Assert.Equal("existing-yt-access", stored.AccessToken);
+        Assert.Equal("existing-yt-refresh", stored.RefreshToken);
     }
 
     private sealed class RecordingLogger(List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> entries)

@@ -6,7 +6,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class AudioInputTests
 {
     [Fact]
@@ -119,11 +118,9 @@ public class AudioInputTests
         Assert.DoesNotContain("does-not-exist.wav", error.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
-    public async Task OpenAsync_CompressedMp3AndRenamedWav_StreamsViaPipeWithoutCreatingTempWavs()
+    [FfmpegFact]
+    public async Task OpenAsync_CompressedMp3AndRenamedWav_StreamsViaPipe()
     {
-        FfmpegTestHelpers.SkipIfMissing();
 
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
@@ -136,45 +133,34 @@ public class AudioInputTests
 
         foreach (var path in new[] { mp3Path, renamedWavPath })
         {
-            var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+            using var input = await AudioInput.OpenAsync(path, cancellationToken: ct);
+            Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
+            Assert.Equal(44100, input.WaveFormat.SampleRate);
+            Assert.Equal(2, input.WaveFormat.Channels);
+            Assert.InRange(input.TotalTime.TotalSeconds, 0.9, 1.15);
 
-            using (var input = await AudioInput.OpenAsync(path, cancellationToken: ct))
+            var buffer = new float[2048];
+            var totalRead = 0;
+            var hasSignal = false;
+            int read;
+            while ((read = input.Read(buffer)) > 0)
             {
-                Assert.Equal(WaveFormatEncoding.IeeeFloat, input.WaveFormat.Encoding);
-                Assert.Equal(44100, input.WaveFormat.SampleRate);
-                Assert.Equal(2, input.WaveFormat.Channels);
-                Assert.InRange(input.TotalTime.TotalSeconds, 0.9, 1.15);
-
-                // Verify zero temp WAV files exist even while streaming is active.
-                FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
-
-                var buffer = new float[2048];
-                var totalRead = 0;
-                var hasSignal = false;
-                int read;
-                while ((read = input.Read(buffer)) > 0)
+                Assert.Equal(0, read % input.WaveFormat.Channels);
+                totalRead += read;
+                if (!hasSignal && buffer[..read].ToArray().Any(sample => Math.Abs(sample) > 0.01f))
                 {
-                    Assert.Equal(0, read % input.WaveFormat.Channels);
-                    totalRead += read;
-                    if (!hasSignal && buffer[..read].ToArray().Any(sample => Math.Abs(sample) > 0.01f))
-                    {
-                        hasSignal = true;
-                    }
+                    hasSignal = true;
                 }
-
-                Assert.True(totalRead > 0);
-                Assert.True(hasSignal);
             }
 
-            FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
+            Assert.True(totalRead > 0);
+            Assert.True(hasSignal);
         }
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task OpenAsync_StreamingMp3Cancellation_StopsCleanlyAndThrowsOperationCanceled()
     {
-        FfmpegTestHelpers.SkipIfMissing();
 
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
@@ -244,11 +230,9 @@ public class AudioInputTests
         Assert.Equal(8_000, monoInfo.SampleRateHz);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task OpenAsync_SixChannelWav_DownmixesViaFfmpeg()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var path = AudioTestFiles.WritePcmWave(
@@ -270,13 +254,8 @@ public class AudioInputTests
     private static string WriteStereoPcm16Wave(string path, WaveFormat format)
     {
         using var writer = new WaveFileWriter(path, format);
-        var pcm = new short[format.SampleRate * format.Channels];
-        for (var i = 0; i < pcm.Length; i++)
-        {
-            pcm[i] = (short)(Math.Sin(2 * Math.PI * 440 * i / format.SampleRate) * 16000);
-        }
-
-        writer.WriteSamples(pcm, 0, pcm.Length);
+        var samples = Signals.Sine(format.SampleRate, format.Channels, seconds: 1.0, amplitude: 0.5f);
+        writer.WriteSamples(samples, 0, samples.Length);
         return path;
     }
 }

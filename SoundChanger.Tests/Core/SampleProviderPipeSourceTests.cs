@@ -1,12 +1,10 @@
 using System.Buffers.Binary;
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class SampleProviderPipeSourceTests
 {
     [Fact]

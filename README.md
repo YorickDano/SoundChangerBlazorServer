@@ -256,11 +256,11 @@ Restore audits direct and transitive dependencies. Warnings fail the CI build. T
 # Build Release solution
 dotnet build SoundChangerBlazorServer.slnx -c Release
 
-# Run unit, component, and in-process integration tests (excludes slow Perf benchmarks; ffmpeg-dependent tests skip without ffmpeg)
-dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-not-trait Category=Perf
+# Run unit, component, and in-process integration tests (excludes explicit Perf benchmarks; ffmpeg-dependent tests skip without ffmpeg)
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
 
 # Run audio pipeline performance benchmarks
-dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --filter-trait Category=Perf
+dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --explicit only
 
 # Run Docker integration tests via Testcontainers (requires Docker)
 dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj

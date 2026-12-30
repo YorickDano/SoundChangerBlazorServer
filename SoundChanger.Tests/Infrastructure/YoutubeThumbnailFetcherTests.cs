@@ -8,7 +8,6 @@ using SoundChanger.Tests.Testing.Http;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class YoutubeThumbnailFetcherTests
 {
     [Theory]
@@ -111,13 +110,11 @@ public class YoutubeThumbnailFetcherTests
         Assert.Empty(handler.RecordedRequests);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("png")]
     [InlineData("jpeg")]
-    [RequiresFfmpeg]
     public async Task TryFetchAsync_SanitizesValidThumbnailImageIntoJpegCoverArt(string kind)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         var (imageBytes, contentType, url) = kind == "png"
             ? (FfmpegTestHelpers.CreateZeroPng(640, 480), "image/png", "https://i.ytimg.com/vi/test/hqdefault.png")

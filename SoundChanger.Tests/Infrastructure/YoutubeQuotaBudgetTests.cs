@@ -1,11 +1,9 @@
 using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class YoutubeQuotaBudgetTests
 {
     [Fact]

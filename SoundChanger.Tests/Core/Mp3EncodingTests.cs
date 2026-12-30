@@ -1,9 +1,7 @@
 using SoundChanger.Core.Audio;
-using SoundChanger.Tests.Testing.Attributes;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class Mp3EncodingTests
 {
     [Theory]

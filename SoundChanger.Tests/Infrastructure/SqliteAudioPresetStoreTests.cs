@@ -1,12 +1,10 @@
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Persistence)]
 public class SqliteAudioPresetStoreTests
 {
     [Fact]

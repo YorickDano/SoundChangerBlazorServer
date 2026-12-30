@@ -1,13 +1,11 @@
 using Microsoft.AspNetCore.Components.Authorization;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class CircuitUserContextTests
 {
     [Fact]

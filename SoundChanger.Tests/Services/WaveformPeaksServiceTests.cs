@@ -3,14 +3,12 @@ using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Services;
 
-[TestCategory(TestCategory.Unit)]
 public class WaveformPeaksServiceTests
 {
     private static AudioJobScheduler CreateScheduler(AudioLimitsOptions? limits = null) =>

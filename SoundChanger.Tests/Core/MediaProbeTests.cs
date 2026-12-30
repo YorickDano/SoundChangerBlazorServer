@@ -1,3 +1,4 @@
+using SoundChanger.Tests.Testing.Attributes;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
@@ -5,13 +6,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.AudioDsp)]
 public class MediaProbeTests
 {
     [Fact]
@@ -63,11 +62,9 @@ public class MediaProbeTests
         Assert.Equal(expectedCap, cap, precision: 6);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Decode_LongerThanMax_ThrowsTrackTooLongAtEof()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "five-seconds.mp3", seconds: 5.0, ct);
@@ -89,11 +86,9 @@ public class MediaProbeTests
         Assert.Contains("tracks up to", ex.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task RunToCompletionAsync_Cancelled_KillsProcess()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         var startInfo = new ProcessStartInfo
         {
@@ -199,13 +194,11 @@ public class MediaProbeTests
         Assert.Equal(expected, result.CoverStreamIndex);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("gif")]
     [InlineData("webp")]
-    [RequiresFfmpeg]
     public async Task InspectUploadAsync_GifOrWebpCover_KeepsAsMp3(string codec)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var path = await FfmpegTestHelpers.CreateMp3WithPictureAsync(dir.RootPath, codec, ct);
@@ -264,13 +257,11 @@ public class MediaProbeTests
         Assert.Equal(expected, disposition);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("playlist.m3u8")]
     [InlineData("disguised.mp3")]
-    [RequiresFfmpeg]
     public async Task InspectUploadAsync_RejectsHlsPlaylist(string fileName)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var path = dir.WriteText(fileName, FfmpegTestHelpers.SampleHlsPlaylist);
 
@@ -278,13 +269,11 @@ public class MediaProbeTests
             MediaProbe.InspectUploadAsync(path, TestContext.Current.CancellationToken));
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("concat.txt", "http://127.0.0.1:9999/secret.wav")]
     [InlineData("concat.mp3", "/etc/passwd")]
-    [RequiresFfmpeg]
     public async Task InspectUploadAsync_RejectsFfconcat(string fileName, string target)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var path = dir.WriteText(fileName, FfmpegTestHelpers.BuildFfconcatPayload(target));
 
@@ -292,11 +281,9 @@ public class MediaProbeTests
             MediaProbe.InspectUploadAsync(path, TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_RejectsPlainTextFileNamedMp3()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var path = dir.WriteText("song.mp3", "not actually an audio file");
 
@@ -304,11 +291,9 @@ public class MediaProbeTests
             MediaProbe.InspectUploadAsync(path, TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_RejectsVideoOnlyMp4()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp4Path = await FfmpegTestHelpers.CreateVideoOnlyMp4Async(dir.GetFilePath("video-only.mp4"), ct);
@@ -316,11 +301,9 @@ public class MediaProbeTests
         await Assert.ThrowsAsync<UserFacingException>(() => MediaProbe.InspectUploadAsync(mp4Path, ct));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_IdentifiesValidMp3AsKeepAsMp3()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "valid.mp3", seconds: 0.5, ct);
@@ -333,11 +316,9 @@ public class MediaProbeTests
         Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_IdentifiesValidPcmWavAsKeepAsWav()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var wavPath = AudioTestFiles.WriteWave(dir.RootPath, "valid.upload", seconds: 0.5);
@@ -348,11 +329,9 @@ public class MediaProbeTests
         Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_IdentifiesAlawAndFloat64WavAsTranscodeToMp3()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
 
@@ -372,11 +351,9 @@ public class MediaProbeTests
         }
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_IdentifiesMislabelledFlacAsNativeFlac()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var flacAsMp3Path = await FfmpegTestHelpers.CreateFlacFromWaveAsync(
@@ -391,11 +368,9 @@ public class MediaProbeTests
         Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task VerifyMp3DurationAsync_AndStreamingDecode_RejectForgedXingDuration()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
 
@@ -426,13 +401,11 @@ public class MediaProbeTests
         });
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("png")]
     [InlineData("mjpeg")]
-    [RequiresFfmpeg]
     public async Task InspectUploadAsync_Mp3WithCoverArt_KeepsAsMp3(string imageCodec)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -449,11 +422,9 @@ public class MediaProbeTests
         Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_OversizedCoverArt_KeepsAudioMetadata()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var coverPath = dir.GetFilePath("oversized.png");
@@ -473,11 +444,9 @@ public class MediaProbeTests
         Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_HugeTextTag_KeepsAsMp3()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var baseMp3Path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "base.mp3", seconds: 1.0, ct);
@@ -490,17 +459,15 @@ public class MediaProbeTests
         Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("mp3")]
     [InlineData("m4a")]
     [InlineData("flac")]
     [InlineData("ogg")]
     [InlineData("mkv")]
     [InlineData("wav")]
-    [RequiresFfmpeg]
     public async Task AnalyseAsync_ReadsDurationAcrossContainers(string container)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var path = await FfmpegTestHelpers.CreateContainerAudioAsync(dir.RootPath, container, seconds: 1.0, ct);
@@ -514,11 +481,9 @@ public class MediaProbeTests
         Assert.True(probe.Info.Channels > 0);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_FlacWithCoverArt_KeepsOriginal()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var flacPath = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -535,11 +500,9 @@ public class MediaProbeTests
         Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUploadAsync_M4aWithCoverArt_KeepsOriginal()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var m4aPath = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -556,11 +519,9 @@ public class MediaProbeTests
         Assert.InRange(result.MediaInfo.Duration.TotalSeconds, 0.85, 1.15);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ProbeAsync_Mp3WithCoverArt_ReturnsInfo()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -579,11 +540,9 @@ public class MediaProbeTests
         Assert.True(info.Value.Channels > 0);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task VerifyMp3DurationAsync_Mp3WithCoverArt_Passes()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var ct = TestContext.Current.CancellationToken;
         var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtAsync(
@@ -665,12 +624,10 @@ public class MediaProbeTests
                 cts.Token));
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task AnalyseAsync_BlockedInput_TimesOutAndKillsFfprobe()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "FIFO blocking test requires Linux.");
-        FfmpegTestHelpers.SkipIfMissing();
 
         using var dir = new TestDirectory();
         var fifoPath = dir.GetFilePath("blocked.mp3");
@@ -818,14 +775,11 @@ public class MediaProbeTests
     }
 }
 
-[TestCategory(TestCategory.AudioDsp)]
 public class MediaProbeDiagnosticTests
 {
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task InspectUpload_Corrupt_ThrowsUnreadableWithCause()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         using var dir = new TestDirectory();
         var path = dir.WriteText("private-recording.upload", "corrupt file");
 

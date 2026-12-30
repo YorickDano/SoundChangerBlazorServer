@@ -1,13 +1,11 @@
 using NSubstitute;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Unit)]
 public class SignInNavigationTests
 {
     [Fact]
@@ -33,7 +31,7 @@ public class SignInNavigationTests
         services.Replace(workspace);
         var navigation = services.Navigation;
         var js = services.JsRuntime;
-        var signIn = services.GetRequiredService<SignInNavigation>();
+        var signIn = services.Get<SignInNavigation>();
         await signIn.SignInAsync("/youtubemusic");
         Assert.Equal(prompt ? 1 : 0, js.Invocations.Count(i => i.Identifier == "soundChanger.confirmSignIn"));
         if (prompt)

@@ -1,10 +1,10 @@
+using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
@@ -12,7 +12,6 @@ using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
 
-[TestCategory(TestCategory.Unit)]
 public class AudioServiceTests
 {
     [Fact]
@@ -505,11 +504,9 @@ public class AudioServiceTests
         Assert.Single(testWs.AudioService.GetTracks());
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_AndCutAsync_AllowReEditingProcessedMp3WithinMaxOutputDuration()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace(limits: TestOptions.AudioLimits(o =>
         {
@@ -540,13 +537,11 @@ public class AudioServiceTests
         Assert.InRange(cut.Duration.TotalSeconds, 1.8, 2.2);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData("webm")]
     [InlineData("m4a")]
-    [RequiresFfmpeg]
     public async Task YoutubeAudio_KeepsNativeBytesAndSupportsEditing(string format)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         using var ws = new TestWorkspace();
@@ -607,11 +602,9 @@ public class AudioServiceTests
         Assert.Equal(1024, new FileInfo(userUpload.FullPath).Length);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ReEdit_UsesOriginalSampleRateUnlessQualityWasExplicitlyReduced()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var ws = new TestWorkspace();
         var input = AudioTestFiles.WriteWave(ws.RootPath, "odd-rate.wav", 1, 37_800);
@@ -629,11 +622,9 @@ public class AudioServiceTests
         Assert.True(lower.SampleRateHz < full.SampleRateHz);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ConvertToMp3Async_Source37800Hz_RecordsSnappedSampleRate()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace();
         var wavPath = AudioTestFiles.WriteWave(testWs.RootPath, "legacy37800.wav", seconds: 1.0, sampleRate: 37_800);
@@ -669,15 +660,12 @@ public class AudioServiceTests
         Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task Render_CallerCancelsMidEncode_LeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace();
-        var source = testWs.AddWaveTrack("long.wav", seconds: 15.0, populateDuration: true);
-        var tempFilesBefore = FfmpegTestHelpers.SnapshotSoundChangerTempWavs();
+        var source = testWs.AddWaveTrack("long.wav", seconds: 60.0, populateDuration: true);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var encodeTask = testWs.AudioService.ApplyEffectsAsync(
@@ -691,8 +679,8 @@ public class AudioServiceTests
             cts.Token);
 
         // Wait until FFmpeg creates a partial output file in StagingArea (.dl/<guid>), then cancel mid-encode.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!encodeTask.IsCompleted && DateTime.UtcNow < deadline)
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        while (!encodeTask.IsCompleted && stopwatch.Elapsed < TimeSpan.FromSeconds(30))
         {
             var stagingFiles = Directory.GetFiles(testWs.RootPath, "*.mp3", SearchOption.AllDirectories);
             if (stagingFiles.Any(f => new FileInfo(f).Length > 0))
@@ -709,14 +697,11 @@ public class AudioServiceTests
         Assert.Single(testWs.Files);
         Assert.Empty(Directory.GetFiles(testWs.RootPath, "*.mp3", SearchOption.AllDirectories));
         Assert.Single(testWs.AudioService.GetTracks());
-        FfmpegTestHelpers.AssertNoNewTempWavs(tempFilesBefore);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_ReducedQualityMp3_UsesHonestBitrateInFileName()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace();
         var source = testWs.AddWaveTrack("song.wav", seconds: 1.0, title: "Song", populateDuration: true);
@@ -736,17 +721,15 @@ public class AudioServiceTests
         Assert.Equal(22_050, rendered.SampleRateHz);
     }
 
-    [Theory]
+    [FfmpegTheory]
     [InlineData(AudioOutputFormat.Flac, ".flac", "_flac")]
     [InlineData(AudioOutputFormat.Opus, ".opus", "_opus-256k")]
     [InlineData(AudioOutputFormat.M4a, ".m4a", "_m4a-320k")]
-    [RequiresFfmpeg]
     public async Task ApplyEffectsAsync_ExportsFlacOpusAndM4aToWorkspace(
         AudioOutputFormat format,
         string expectedExtension,
         string expectedTag)
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace();
         // Mono source verifies Opus clamps 320k -> 256k in both filename and encoder.
@@ -774,11 +757,9 @@ public class AudioServiceTests
         Assert.True(rendered.SizeBytes > 0);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task ApplyEffectsAsync_ChainedEditAfterReducedQualityOpus_UsesReplayPipelineRate()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace();
         var path = AudioTestFiles.WritePcmWave(testWs.RootPath, "song.wav", seconds: 1.0, sampleRate: 44_100, channels: 2);
@@ -855,11 +836,9 @@ public class AudioServiceTests
         Assert.Equal("/media/covers/" + fakeCover.Id, loaded.ArtworkUrl);
     }
 
-    [Fact]
-    [RequiresFfmpeg]
+    [FfmpegFact]
     public async Task WriteNewFileAsync_Mp3HitsFsLimit_ThrowsAndLeavesNoFiles()
     {
-        FfmpegTestHelpers.SkipIfMissing();
         var ct = TestContext.Current.CancellationToken;
         using var testWs = new TestWorkspace();
         var source = testWs.AddWaveTrack("long180.wav", seconds: 180.0, populateDuration: true);

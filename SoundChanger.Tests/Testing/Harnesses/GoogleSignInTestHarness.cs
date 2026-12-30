@@ -50,7 +50,7 @@ internal sealed class GoogleSignInTestHarness : IDisposable
             .AddSingleton<TimeProvider>(clock ?? TimeProvider.System)
             .AddSingleton(SessionCutoffStore)
             .AddSingleton<IUserWorkspaceManager>(workspaceManager ?? WorkspaceManager.Instance)
-            .AddSingleton<IOAuthTokenStore>(tokenStore ?? new FakeOAuthTokenStore())
+            .AddSingleton<IOAuthTokenStore>(tokenStore ?? Track(new TestSqliteDatabase("google-signin.db")).CreateOAuthTokenStore(clock: clock))
             .AddScoped<GoogleAuthEvents>()
             .AddScoped<AuthCookieEvents>()
             .AddScoped<YoutubeConsentEvents>();

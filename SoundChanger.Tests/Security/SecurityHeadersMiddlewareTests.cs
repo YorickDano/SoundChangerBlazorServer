@@ -5,12 +5,10 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NSubstitute;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Hosting;
 
 namespace SoundChanger.Tests.Security;
 
-[TestCategory(TestCategory.Integration)]
 public class SecurityHeadersMiddlewareTests
 {
     [Fact]

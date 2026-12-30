@@ -5,7 +5,6 @@ using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
@@ -13,7 +12,6 @@ using SoundChangerBlazorServer.Services;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Persistence)]
 public class SqliteOAuthTokenStoreTests
 {
     [Fact]
@@ -35,7 +33,7 @@ public class SqliteOAuthTokenStoreTests
             collection.AddSingleton<IDataProtectionProvider>(dp);
             collection.AddSingleton<SqliteOAuthTokenStore>();
         });
-        var store2 = services.GetRequiredService<SqliteOAuthTokenStore>();
+        var store2 = services.Get<SqliteOAuthTokenStore>();
 
         var tokensA = await store2.GetTokensAsync("google:a", ct);
         var tokensB = await store2.GetTokensAsync("google:b", ct);
@@ -220,7 +218,7 @@ public class SqliteOAuthTokenStoreTests
             collection.AddSingleton(logger);
             collection.AddSingleton<OAuthTokenMaintenanceService>();
         });
-        var worker = services.GetRequiredService<OAuthTokenMaintenanceService>();
+        var worker = services.Get<OAuthTokenMaintenanceService>();
         await worker.StartAsync(ct);
         await worker.StopAsync(ct);
 
@@ -289,7 +287,7 @@ public class SqliteOAuthTokenStoreTests
             collection.AddSingleton(store);
             collection.AddSingleton<OAuthTokenMaintenanceService>();
         });
-        var worker = services.GetRequiredService<OAuthTokenMaintenanceService>();
+        var worker = services.Get<OAuthTokenMaintenanceService>();
         var ct = TestContext.Current.CancellationToken;
         await store.StoreTokensAsync("old", "access", null, clock.GetUtcNow(), null, ct);
         clock.Advance(TimeSpan.FromDays(1));

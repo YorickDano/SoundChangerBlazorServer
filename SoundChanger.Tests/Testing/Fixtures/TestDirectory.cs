@@ -58,20 +58,16 @@ internal sealed class TestDirectory : IDisposable
                 Directory.Delete(RootPath, recursive: true);
                 return;
             }
-            catch (IOException) when (attempt < 2)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Thread.Sleep(25);
-            }
-            catch (UnauthorizedAccessException) when (attempt < 2)
-            {
-                Thread.Sleep(25);
-            }
-            catch (IOException)
-            {
-                return;
-            }
-            catch (UnauthorizedAccessException)
-            {
+                if (attempt < 2)
+                {
+                    Thread.Sleep(25);
+                    continue;
+                }
+
+                TestContext.Current?.SendDiagnosticMessage(
+                    $"TestDirectory failed to delete '{RootPath}': {ex.GetType().Name}: {ex.Message}");
                 return;
             }
         }

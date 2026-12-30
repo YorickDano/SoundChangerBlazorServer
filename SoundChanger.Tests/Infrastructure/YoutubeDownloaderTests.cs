@@ -4,14 +4,12 @@ using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class YoutubeDownloaderTests
 {
     [Fact]

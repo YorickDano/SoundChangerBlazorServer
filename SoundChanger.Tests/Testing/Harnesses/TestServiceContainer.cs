@@ -1,10 +1,10 @@
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Jobs;
@@ -12,78 +12,126 @@ using SoundChanger.Core.Options;
 using SoundChanger.Core.Services.Interfaces;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Infrastructure.OAuth;
-using SoundChanger.Infrastructure.Options;
+using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Infrastructure.YouTube;
-using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChanger.Tests.Testing.Hosting;
+using SoundChangerBlazorServer.DependencyInjection;
 using SoundChangerBlazorServer.Security;
-using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.Services.OAuth;
-using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.Testing.Harnesses;
 
 /// <summary>
-/// Lightweight DI-backed test container pre-populated with safe, deterministic test defaults.
-/// Resolving services and ViewModels through DI prevents constructor changes from cascading
-/// across unit tests and guarantees deterministic disposal of all owned resources.
+/// Lazy DI test host built on the real <see cref="ServiceCollectionExtensions.AddSoundChanger"/>
+/// composition so unit and ViewModel tests exercise production lifetimes, options validation,
+/// single-scheduler semantics, and <see cref="SqliteOAuthTokenStore"/>.
 /// </summary>
-internal class TestServiceContainer : IDisposable, IAsyncDisposable
+internal sealed class TestServiceContainer : IAsyncDisposable, IDisposable
 {
-    private readonly ServiceCollection _services = new();
-    private readonly DisposableBag _ownedDisposables = new();
-    private ServiceProvider? _provider;
-    private IServiceScope? _scope;
+    private readonly TestDirectory _dir = new();
+    private readonly string _databasePath;
+    private readonly Dictionary<string, string?> _config;
+    private readonly List<Action<IServiceCollection>> _mutations = [];
+    private readonly List<object> _created = [];
+    private string _environmentName = Environments.Production;
+    private ServiceProvider? _root;
+    private AsyncServiceScope _scope;
+    private bool _hasScope;
     private CancellationTokenSource? _jobWorkerCts;
     private Task? _jobWorkerTask;
 
-    public TestServiceContainer(
-        FakeTimeProvider? clock = null,
-        AudioLimitsOptions? audioLimits = null,
-        FakeYoutubeDownloader? downloader = null)
+    public TestServiceContainer(FakeTimeProvider? clock = null)
     {
         Clock = clock ?? TestClock.Create();
-        Downloader = downloader ?? new FakeYoutubeDownloader();
-        Workspace = Track(new TestWorkspace(
-            limits: audioLimits,
-            downloader: Downloader,
-            clock: Clock));
-        UserContext = FakeUserContext.Guest(Workspace.WorkspaceKey);
-        Navigation = new FakeNavigationManager();
-        JsRuntime = new FakeJsRuntime();
-        Catalog = new FakeYoutubeCatalog();
-        OAuthTokenStore = new FakeOAuthTokenStore();
-        PresetStore = new FakeAudioPresetStore();
-        AntiforgeryToken = new CircuitAntiforgeryToken();
-        DataProtection = new EphemeralDataProtectionProvider();
-
-        RegisterDefaults();
+        _databasePath = _dir.GetFilePath("test-cache.db");
+        _config = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Storage:AudioPath"] = _dir.SubDirectory("audio"),
+            ["Storage:DatabasePath"] = _databasePath,
+            ["DataProtection:KeysPath"] = _dir.SubDirectory("dp-keys"),
+            ["DataProtection:RequireCertificate"] = "false",
+            ["RateLimits:Enabled"] = "false",
+            ["Google:ClientId"] = "test-client-id",
+            ["Google:ClientSecret"] = "test-client-secret"
+        };
     }
 
     public FakeTimeProvider Clock { get; }
-    public FakeYoutubeDownloader Downloader { get; }
-    public TestWorkspace Workspace { get; }
-    public FakeUserContext UserContext { get; private set; }
-    public FakeNavigationManager Navigation { get; }
-    public FakeJsRuntime JsRuntime { get; }
-    public FakeYoutubeCatalog Catalog { get; }
-    public FakeOAuthTokenStore OAuthTokenStore { get; }
-    public FakeAudioPresetStore PresetStore { get; }
-    public CircuitAntiforgeryToken AntiforgeryToken { get; }
-    public IDataProtectionProvider DataProtection { get; }
+    public FakeUserContext User { get; private set; } = FakeUserContext.Guest();
+    public FakeYoutubeDownloader Downloader { get; } = new();
+    public FakeYoutubeCatalog Catalog { get; } = new();
+    public FakeAudioPresetStore PresetStore { get; } = new();
+    public FakeNavigationManager Navigation { get; } = new();
+    public FakeJsRuntime JsRuntime { get; } = new();
+    public IDataProtectionProvider DataProtection { get; } = new EphemeralDataProtectionProvider();
 
-    public IServiceProvider Services => EnsureScope().ServiceProvider;
+    public IUserWorkspace Workspace => Get<IUserWorkspace>();
+    public AudioJobQueue JobQueue => Get<AudioJobQueue>();
+    public ActionRateLimiter RateLimiter => Get<ActionRateLimiter>();
+    public IServiceProvider Services => Scope;
 
-    public ActionRateLimiter RateLimiter => GetRequiredService<ActionRateLimiter>();
+    public T Get<T>() where T : notnull => Scope.GetRequiredService<T>();
 
-    public T GetRequiredService<T>() where T : notnull =>
-        Services.GetRequiredService<T>();
+    public T Create<T>(params object[] args) where T : class
+    {
+        var instance = ActivatorUtilities.CreateInstance<T>(Scope, args);
+        _created.Add(instance);
+        return instance;
+    }
 
-    public void Replace<TService>(TService instance) where TService : class
+    public AsyncServiceScope CreateScope()
+    {
+        _root ??= Build();
+        return _root.CreateAsyncScope();
+    }
+
+    public TestServiceContainer WithEnvironment(string environmentName)
     {
         ThrowIfBuilt();
-        _services.Replace(ServiceDescriptor.Singleton(instance));
+        _environmentName = environmentName;
+        return this;
+    }
+
+    public TestServiceContainer WithUser(FakeUserContext user)
+    {
+        ThrowIfBuilt();
+        User = user ?? throw new ArgumentNullException(nameof(user));
+        return this;
+    }
+
+    public TestServiceContainer WithConfig(string key, string? value)
+    {
+        ThrowIfBuilt();
+        _config[key] = value;
+        return this;
+    }
+
+    public TestServiceContainer Configure<TOptions>(Action<TOptions> configure) where TOptions : class
+    {
+        ThrowIfBuilt();
+        _mutations.Add(s => s.PostConfigure(configure));
+        return this;
+    }
+
+    public TestServiceContainer WithRateLimit(Action<RateLimitOptions> configure) =>
+        WithConfig("RateLimits:Enabled", "true").Configure(configure);
+
+    public TestServiceContainer WithUnconfiguredGoogleOAuth() =>
+        WithConfig("Google:ClientId", null).WithConfig("Google:ClientSecret", null);
+
+    public TestServiceContainer Replace<TService>(TService instance) where TService : class
+    {
+        ThrowIfBuilt();
+        _mutations.Add(s => s.Replace(ServiceDescriptor.Singleton(instance)));
+        return this;
+    }
+
+    public TestServiceContainer ConfigureServices(Action<IServiceCollection> configure)
+    {
+        ThrowIfBuilt();
+        _mutations.Add(configure);
+        return this;
     }
 
     public void ExhaustRateLimit(RateLimitedAction action, int permits = 1)
@@ -91,145 +139,189 @@ internal class TestServiceContainer : IDisposable, IAsyncDisposable
         var limiter = RateLimiter;
         for (var i = 0; i < permits; i++)
         {
-            limiter.EnsureAllowed(action, UserContext.Current);
+            limiter.EnsureAllowed(action, User.Current);
         }
     }
 
-    internal void ApplyConfigureServices(Action<IServiceCollection> configure)
+    public Task SeedOAuthTokensAsync(
+        string userId,
+        string accessToken,
+        string? refreshToken = null,
+        DateTimeOffset? expiresAtUtc = null,
+        string? scopes = null,
+        CancellationToken cancellationToken = default) =>
+        Get<IOAuthTokenStore>().StoreTokensAsync(
+            userId,
+            accessToken,
+            refreshToken,
+            expiresAtUtc ?? Clock.GetUtcNow().AddHours(1),
+            scopes,
+            cancellationToken);
+
+    private IServiceProvider Scope
     {
-        ThrowIfBuilt();
-        configure(_services);
+        get
+        {
+            _root ??= Build();
+            return _scope.ServiceProvider;
+        }
     }
 
-    internal void ApplyUser(FakeUserContext userContext)
+    private ServiceProvider Build()
     {
-        ThrowIfBuilt();
-        UserContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
-        _services.Replace(ServiceDescriptor.Singleton<IUserContext>(userContext));
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(_config).Build();
+        var env = TestHost.CreateEnvironment(_dir.RootPath, _environmentName);
+        var s = new ServiceCollection().AddLogging().AddRouting();
+        s.AddSingleton<IHostEnvironment>(env);
+        s.AddSoundChanger(cfg, env);
+        s.RemoveAll<IHostedService>();
+
+        s.Replace(ServiceDescriptor.Singleton<TimeProvider>(Clock));
+        s.Replace(ServiceDescriptor.Singleton(DataProtection));
+        s.Replace(ServiceDescriptor.Singleton<IYoutubeDownloader>(Downloader));
+        s.Replace(ServiceDescriptor.Singleton<IYoutubeCatalog>(Catalog));
+        s.Replace(ServiceDescriptor.Singleton<IAudioPresetStore>(PresetStore));
+
+        s.Replace(ServiceDescriptor.Scoped<IUserContext>(_ => User));
+        s.Replace(ServiceDescriptor.Scoped<AuthenticationStateProvider>(_ => FakeAuthStateProvider.Anonymous()));
+        s.Replace(ServiceDescriptor.Scoped<NavigationManager>(_ => Navigation));
+        s.Replace(ServiceDescriptor.Scoped<IJSRuntime>(_ => JsRuntime));
+
+        foreach (var mutation in _mutations)
+        {
+            mutation(s);
+        }
+
+        var root = s.BuildServiceProvider(new ServiceProviderOptions
+        {
+            ValidateScopes = true,
+            ValidateOnBuild = true
+        });
+
+        try
+        {
+            _scope = root.CreateAsyncScope();
+            _hasScope = true;
+
+            var jobQueue = root.GetRequiredService<AudioJobQueue>();
+            _jobWorkerCts = new CancellationTokenSource();
+            _jobWorkerTask = Task.Run(() => jobQueue.RunAsync(_jobWorkerCts.Token));
+        }
+        catch
+        {
+            if (_hasScope)
+            {
+                _scope.Dispose();
+                _hasScope = false;
+            }
+
+            root.Dispose();
+            throw;
+        }
+
+        return root;
     }
 
-    internal void ApplyRateLimit(Action<RateLimitOptions> configure)
+    private void ThrowIfBuilt()
     {
-        ThrowIfBuilt();
-        var options = TestOptions.RateLimits(configure);
-        _services.Replace(ServiceDescriptor.Singleton(Options.Create(options)));
-    }
-
-    internal void ApplyUnconfiguredGoogleOAuth()
-    {
-        ThrowIfBuilt();
-        _services.Replace(ServiceDescriptor.Singleton(Options.Create(new GoogleOAuthOptions())));
-    }
-
-    protected T Track<T>(T disposable) where T : IDisposable => _ownedDisposables.Track(disposable);
-
-    protected void ThrowIfBuilt()
-    {
-        if (_provider is not null)
+        if (_root is not null)
         {
             throw new InvalidOperationException(
                 "Cannot modify test services after the container has already been built.");
         }
     }
 
-    private void RegisterDefaults()
+    public void Dispose()
     {
-        _services.AddSingleton<TimeProvider>(Clock);
-        _services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
-        _services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-        _services.AddSingleton(DataProtection);
+        try
+        {
+            StopJobWorker();
+            for (var i = _created.Count - 1; i >= 0; i--)
+            {
+                if (_created[i] is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+                else if (_created[i] is IAsyncDisposable asyncDisposable)
+                {
+                    asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+            }
+        }
+        finally
+        {
+            _created.Clear();
+            CloseWorkspaces();
 
-        _services.AddSingleton(Options.Create(TestOptions.GoogleOAuth()));
-        _services.AddSingleton(Options.Create(TestOptions.DisabledRateLimits()));
-        _services.AddSingleton(Options.Create(TestOptions.Access()));
-        _services.AddSingleton(Options.Create(TestOptions.Workspace()));
-        _services.AddSingleton(Workspace.UserWorkspace.Limits);
-        _services.AddSingleton<AudioJobScheduler>();
-        _services.AddSingleton(sp => new AudioJobQueue(
-            sp.GetRequiredService<AudioLimitsOptions>(),
-            sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<AudioJobQueue>>()));
+            if (_hasScope)
+            {
+                _scope.Dispose();
+                _hasScope = false;
+            }
 
-        _services.AddSingleton<ActionRateLimiter>();
-
-        _services.AddSingleton<IYoutubeCatalog>(Catalog);
-        _services.AddSingleton<IYoutubeDownloader>(Downloader);
-        _services.AddSingleton<IOAuthTokenStore>(OAuthTokenStore);
-        _services.AddSingleton<IAudioPresetStore>(PresetStore);
-
-        _services.AddSingleton<IUserContext>(UserContext);
-        _services.AddSingleton<IUserWorkspace>(Workspace.UserWorkspace);
-        _services.AddSingleton(Workspace.AudioService);
-        _services.AddSingleton(AntiforgeryToken);
-        _services.AddSingleton<NavigationManager>(Navigation);
-        _services.AddSingleton<IJSRuntime>(JsRuntime);
-
-        _services.AddSingleton<GoogleAccessTokenProvider>();
-        _services.AddSingleton<WaveformPeaksService>();
-        _services.AddSingleton<YoutubeConnectionService>();
-
-        _services.AddTransient<StudioViewModel>();
-        _services.AddTransient<CutterViewModel>();
-        _services.AddScoped<SignInNavigation>();
-        _services.AddScoped<StudioPresetService>();
-        _services.AddScoped<PlayerDockState>();
-        _services.AddTransient<YoutubeMusicViewModel>();
+            _root?.Dispose();
+            _root = null;
+            TestSqliteDatabase.ClearPool(_databasePath);
+            _dir.Dispose();
+        }
     }
 
-    private IServiceScope EnsureScope()
+    public async ValueTask DisposeAsync()
     {
-        if (_scope is not null)
+        try
         {
-            return _scope;
+            await StopJobWorkerAsync();
+            for (var i = _created.Count - 1; i >= 0; i--)
+            {
+                if (_created[i] is IAsyncDisposable asyncDisposable)
+                {
+                    await asyncDisposable.DisposeAsync();
+                }
+                else if (_created[i] is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+            }
         }
-
-        _provider = _services.BuildServiceProvider(new ServiceProviderOptions
+        finally
         {
-            ValidateScopes = true,
-            ValidateOnBuild = true
-        });
-        _scope = _provider.CreateScope();
+            _created.Clear();
+            CloseWorkspaces();
 
-        var jobQueue = _provider.GetRequiredService<AudioJobQueue>();
-        _jobWorkerCts = new CancellationTokenSource();
-        _jobWorkerTask = Task.Run(() => jobQueue.RunAsync(_jobWorkerCts.Token));
+            if (_hasScope)
+            {
+                await _scope.DisposeAsync();
+                _hasScope = false;
+            }
 
-        return _scope;
+            if (_root is not null)
+            {
+                await _root.DisposeAsync();
+                _root = null;
+            }
+
+            TestSqliteDatabase.ClearPool(_databasePath);
+            _dir.Dispose();
+        }
     }
 
-    public AudioJobQueue JobQueue => GetRequiredService<AudioJobQueue>();
-
-    public virtual void Dispose()
+    private void CloseWorkspaces()
     {
-        StopJobWorker();
-        _scope?.Dispose();
-        _scope = null;
-        _provider?.Dispose();
-        _provider = null;
-        _ownedDisposables.Dispose();
-    }
-
-    public virtual async ValueTask DisposeAsync()
-    {
-        await StopJobWorkerAsync();
-        if (_scope is IAsyncDisposable asyncScope)
+        if (_root?.GetService<IUserWorkspaceManager>() is not WorkspaceManager manager)
         {
-            await asyncScope.DisposeAsync();
-        }
-        else
-        {
-            _scope?.Dispose();
+            return;
         }
 
-        _scope = null;
-
-        if (_provider is not null)
+        List<UserWorkspace> snapshot;
+        lock (manager.RegistryLock)
         {
-            await _provider.DisposeAsync();
-            _provider = null;
+            snapshot = [.. manager.All];
         }
 
-        _ownedDisposables.Dispose();
+        foreach (var workspace in snapshot)
+        {
+            workspace.Close(WorkspaceCloseReason.Shutdown);
+        }
     }
 
     private void StopJobWorker()

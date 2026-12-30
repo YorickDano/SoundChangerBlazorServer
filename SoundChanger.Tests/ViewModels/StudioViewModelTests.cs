@@ -3,9 +3,9 @@ using SoundChanger.Core.Audio;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Options;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
+using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Harnesses;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
@@ -13,14 +13,13 @@ using SoundChangerBlazorServer.ViewModels;
 
 namespace SoundChanger.Tests.ViewModels;
 
-[TestCategory(TestCategory.Unit)]
 public class StudioViewModelTests
 {
     [Fact]
     public void ResetEffects_RestoresEffectDefaultsAndKeepsOutputFormat()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         vm.SetTempo(1.5);
         vm.SetPitch(0.8);
@@ -47,8 +46,8 @@ public class StudioViewModelTests
     [InlineData(AudioOutputFormat.Flac, false)]
     public void ShowBitrate_OnlyEnabledForLossyFormats(AudioOutputFormat format, bool expected)
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         vm.OutputFormat = format;
 
@@ -58,8 +57,8 @@ public class StudioViewModelTests
     [Fact]
     public void ToggleLivePreview_TogglesState()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         Assert.False(vm.IsLivePreviewEnabled);
 
@@ -73,9 +72,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task ApplyEffectsAsync_ResetsLivePreviewEffectsAfterExport()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("source.wav", seconds: 1.5);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
         await vm.InitializeAsync(null);
 
         vm.SetTempo(1.2);
@@ -99,8 +98,8 @@ public class StudioViewModelTests
     [Fact]
     public async Task SearchYoutubeAsync_EmptyQuery_SetsContextualSearchErrorAndClearsOnInput()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         vm.YoutubeSearchQuery = "   ";
         await vm.SearchYoutubeAsync();
@@ -115,10 +114,10 @@ public class StudioViewModelTests
     [Fact]
     public async Task InitializeAsync_FailedYoutubeDownload_LeavesSearchInputValid()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Downloader.OnDownload = (_, _, _) =>
             throw new SoundChanger.Core.Services.UserFacingException("YouTube download blocked.");
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.InitializeAsync("dQw4w9WgXcQ");
         await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -136,8 +135,8 @@ public class StudioViewModelTests
     [Fact]
     public async Task MissingTrackVersion_OperationErrorCanBeDismissedWithoutClearingSearchError()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
         await vm.SearchYoutubeAsync();
         var validation = vm.YoutubeSearchError;
         Assert.NotNull(validation);
@@ -154,9 +153,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task OpenTrackVersion_SetsPendingScrollToEditorOnce()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var file = harness.Workspace.AddMetadataTrack("song");
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
         await vm.InitializeAsync(null);
 
         Assert.False(vm.ConsumePendingScrollToEditor());
@@ -171,9 +170,9 @@ public class StudioViewModelTests
     public async Task SearchYoutubeAsync_IgnoresConcurrentInvocationsWhileBusy()
     {
         var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>();
-        using var harness = new StudioTestHarness()
-            .WithCatalog(c => c.OnSearch = (_, _, _, _) => gate.Task);
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        harness.Catalog.OnSearch = (_, _, _, _) => gate.Task;
+        var vm = harness.Create<StudioViewModel>();
 
         vm.YoutubeSearchQuery = "synthwave";
 
@@ -194,10 +193,10 @@ public class StudioViewModelTests
     [Fact]
     public async Task InitializeAsync_TracksCurrentTrackAndPreviousNavigationState()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var first = harness.Workspace.AddMetadataTrack("a");
         var second = harness.Workspace.AddMetadataTrack("b");
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.InitializeAsync(null);
 
@@ -214,13 +213,13 @@ public class StudioViewModelTests
     [Fact]
     public async Task SearchYoutubeAsync_ShowsInlineErrorWhenRateLimited()
     {
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithRateLimit(o =>
             {
                 o.Search = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
                 o.GuestSearch = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
             });
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         vm.YoutubeSearchQuery = "synthwave";
         await vm.SearchYoutubeAsync();
@@ -236,24 +235,25 @@ public class StudioViewModelTests
     [Fact]
     public async Task LoadYoutubeTrackAsync_DoesNotConsumeDownloadPermitWhenTrackAlreadyLoaded()
     {
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithRateLimit(o => o.Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
         harness.Workspace.AddWaveTrack("cached.wav", seconds: 0.5, videoId: "dQw4w9WgXcQ");
         harness.ExhaustRateLimit(RateLimitedAction.Download);
+        var vm = harness.Create<StudioViewModel>();
 
-        await harness.ViewModel.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
+        await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
 
-        Assert.Null(harness.ViewModel.YoutubeSearchError);
-        Assert.True(harness.ViewModel.PendingScrollToEditor);
+        Assert.Null(vm.YoutubeSearchError);
+        Assert.True(vm.PendingScrollToEditor);
     }
 
     [Fact]
     public async Task SearchYoutubeAsync_DoesNotLeakRawInvalidOperationExceptionMessages()
     {
-        using var harness = new StudioTestHarness()
-            .WithCatalog(c => c.OnSearch = (_, _, _, _) => Task.FromException<(IReadOnlyList<YoutubeTrack>, string?)>(
-                new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey.")));
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        harness.Catalog.OnSearch = (_, _, _, _) => Task.FromException<(IReadOnlyList<YoutubeTrack>, string?)>(
+            new InvalidOperationException("YouTube is not configured. Set YoutubeApiSettings:ApiKey."));
+        var vm = harness.Create<StudioViewModel>();
 
         vm.YoutubeSearchQuery = "synthwave";
         await vm.SearchYoutubeAsync();
@@ -270,22 +270,22 @@ public class StudioViewModelTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var wasCanceled = false;
 
-        using var harness = new StudioTestHarness()
-            .WithCatalog(c => c.OnSearch = async (_, _, _, ct) =>
+        using var harness = new TestServiceContainer();
+        harness.Catalog.OnSearch = async (_, _, _, ct) =>
+        {
+            started.TrySetResult();
+            try
             {
-                started.TrySetResult();
-                try
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
-                    return ([], null);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    wasCanceled = true;
-                    throw;
-                }
-            });
-        var vm = harness.ViewModel;
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                return ([], null);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                wasCanceled = true;
+                throw;
+            }
+        };
+        var vm = harness.Create<StudioViewModel>();
 
         vm.YoutubeSearchQuery = "ambient";
         var searchTask = vm.SearchYoutubeAsync();
@@ -302,8 +302,8 @@ public class StudioViewModelTests
     [Fact]
     public void PreviewClampHints_ShowOnlyWhenLivePreviewEnabledAndBelowMinimum()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         vm.SetTempo(0.15);
         vm.SetPitch(0.20);
@@ -322,12 +322,12 @@ public class StudioViewModelTests
     [Fact]
     public async Task UploadSelectedFileAsync_InvokesHttpUploadHelperAndReportsError()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         harness.JsRuntime.OnInvoke = (id, _) =>
             id == "soundChanger.uploadSelectedFile"
                 ? new StudioViewModel.UploadResult("error", null, "File type rejected.")
                 : null;
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.UploadSelectedFileAsync();
 
@@ -341,8 +341,8 @@ public class StudioViewModelTests
     [Fact]
     public async Task UploadSelectedFileAsync_ReportsFallbackErrorOnInteropNull_AndIgnoresEmptyOrAborted()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         // JS interop failure returns null -> fallback error shown inline.
         harness.JsRuntime.OnInvoke = (_, _) => null;
@@ -362,13 +362,13 @@ public class StudioViewModelTests
     [Fact]
     public async Task UploadSelectedFileAsync_OnSuccess_SelectsUploadedTrackAndQueuesScroll()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var track = harness.Workspace.AddWaveTrack("uploaded.wav", seconds: 0.5);
         harness.JsRuntime.OnInvoke = (id, _) =>
             id == "soundChanger.uploadSelectedFile"
                 ? new StudioViewModel.UploadResult("ok", track.Id, null)
                 : null;
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.UploadSelectedFileAsync();
 
@@ -380,13 +380,14 @@ public class StudioViewModelTests
     [Fact]
     public async Task InitializeAsync_WithTrackId_ReplacesHistoryEntryWithRoot()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var track = harness.Workspace.AddWaveTrack("cut.wav", seconds: 0.5);
+        var vm = harness.Create<StudioViewModel>();
 
-        var handled = await harness.ViewModel.InitializeAsync(null, track.Id);
+        var handled = await vm.InitializeAsync(null, track.Id);
 
         Assert.True(handled);
-        Assert.Equal(track.Id, harness.ViewModel.CurrentTrack?.Id);
+        Assert.Equal(track.Id, vm.CurrentTrack?.Id);
         Assert.Equal("/", harness.Navigation.LastNavigatedUri);
         Assert.True(harness.Navigation.LastReplace);
         Assert.False(harness.Navigation.LastForceLoad);
@@ -395,13 +396,14 @@ public class StudioViewModelTests
     [Fact]
     public async Task InitializeAsync_WithExistingVideoId_ReplacesHistoryEntryWithRoot()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var track = harness.Workspace.AddWaveTrack("cached.wav", seconds: 0.5, videoId: "dQw4w9WgXcQ");
+        var vm = harness.Create<StudioViewModel>();
 
-        var handled = await harness.ViewModel.InitializeAsync("dQw4w9WgXcQ");
+        var handled = await vm.InitializeAsync("dQw4w9WgXcQ");
 
         Assert.True(handled);
-        Assert.Equal(track.Id, harness.ViewModel.CurrentTrack?.Id);
+        Assert.Equal(track.Id, vm.CurrentTrack?.Id);
         Assert.Equal(0, harness.Downloader.DownloadCalls);
         Assert.Equal("/", harness.Navigation.LastNavigatedUri);
         Assert.True(harness.Navigation.LastReplace);
@@ -412,9 +414,9 @@ public class StudioViewModelTests
     public async Task InitializeAsync_WhenBusyAndTrackNotLoaded_SetsErrorWithoutClearingNavigation()
     {
         var gate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>();
-        using var harness = new StudioTestHarness()
-            .WithCatalog(c => c.OnSearch = (_, _, _, _) => gate.Task);
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        harness.Catalog.OnSearch = (_, _, _, _) => gate.Task;
+        var vm = harness.Create<StudioViewModel>();
         vm.YoutubeSearchQuery = "ambient";
 
         var searchTask = vm.SearchYoutubeAsync();
@@ -434,8 +436,8 @@ public class StudioViewModelTests
     [Fact]
     public async Task InitializeAsync_RequireConfirmation_DoesNotDownload_SetsPending()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         var initialized = await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
 
@@ -448,7 +450,7 @@ public class StudioViewModelTests
     [Fact]
     public async Task ConfirmDeepLink_Downloads()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var downloadedPath = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(
             harness.Workspace.RootPath,
             "deep-link.wav",
@@ -456,7 +458,7 @@ public class StudioViewModelTests
         harness.Downloader.WithDownloadResult(
             new YoutubeTrack { Id = "dQw4w9WgXcQ", Title = "Confirmed Track" },
             downloadedPath);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
         Assert.Equal("dQw4w9WgXcQ", vm.PendingDeepLinkVideoId);
@@ -475,9 +477,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task ExistingTrack_NoConfirmationNeeded()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var added = harness.Workspace.AddWaveTrack("existing.wav", seconds: 0.5, videoId: "dQw4w9WgXcQ");
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
 
@@ -490,8 +492,8 @@ public class StudioViewModelTests
     [Fact]
     public async Task DismissDeepLink_ClearsPendingAndNavigatesHome()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.InitializeAsync("dQw4w9WgXcQ", requireConfirmation: true);
         vm.DismissDeepLink();
@@ -504,7 +506,7 @@ public class StudioViewModelTests
     [Fact]
     public async Task DownloadTrackAsync_RateLimitsProcessActionWhenWavRequiresConversion()
     {
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
         var first = harness.Workspace.AddWaveTrack("one.wav", seconds: 0.5);
         var second = harness.Workspace.AddWaveTrack("two.wav", seconds: 0.5);
@@ -513,35 +515,37 @@ public class StudioViewModelTests
         Assert.True(harness.Workspace.AudioService.NeedsMp3Conversion(first.Id));
         Assert.True(harness.Workspace.AudioService.NeedsMp3Conversion(second.Id));
 
-        await harness.ViewModel.DownloadTrackAsync(second.Id);
+        var vm = harness.Create<StudioViewModel>();
+        await vm.DownloadTrackAsync(second.Id);
 
-        Assert.NotNull(harness.ViewModel.OperationError);
-        Assert.StartsWith("Too many requests", harness.ViewModel.OperationError, StringComparison.Ordinal);
+        Assert.NotNull(vm.OperationError);
+        Assert.StartsWith("Too many requests", vm.OperationError, StringComparison.Ordinal);
         Assert.Equal(0, harness.JsRuntime.DownloadCalls);
-        Assert.False(harness.ViewModel.IsDownloading);
+        Assert.False(vm.IsDownloading);
     }
 
     [Fact]
     public async Task DownloadTrackAsync_SkipsProcessRateLimitWhenFileIsAlreadyMp3()
     {
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
         var track = harness.Workspace.AddMp3StubTrack("ready.mp3");
         harness.ExhaustRateLimit(RateLimitedAction.Process);
+        var vm = harness.Create<StudioViewModel>();
 
         Assert.False(harness.Workspace.AudioService.NeedsMp3Conversion(track.Id));
 
-        await harness.ViewModel.DownloadTrackAsync(track.Id);
+        await vm.DownloadTrackAsync(track.Id);
 
-        Assert.Null(harness.ViewModel.OperationError);
+        Assert.Null(vm.OperationError);
         Assert.Equal(1, harness.JsRuntime.DownloadCalls);
     }
 
     [Fact]
     public async Task Dispose_BeforeOrDuringAsyncOperation_ExitsCleanlyWithoutError()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
         vm.Dispose();
 
         vm.YoutubeSearchQuery = "test query";
@@ -557,8 +561,8 @@ public class StudioViewModelTests
     [Fact]
     public void ApplyPreset_UpdatesEffectsPreservesFormatAndHighlightsActivePreset()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
         vm.OutputFormat = AudioOutputFormat.Wav;
         vm.Mp3BitrateKbps = 320;
 
@@ -582,8 +586,8 @@ public class StudioViewModelTests
     [Fact]
     public void PitchSemitoneMode_ConvertsSemitonesToRatioAndFlagsBelowRangePitch()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         Assert.Equal(PitchDisplayMode.Ratio, vm.PitchMode);
         Assert.False(vm.IsSemitonePitchMode);
@@ -622,7 +626,7 @@ public class StudioViewModelTests
     [Fact]
     public async Task GuestPresets_LoadSanitizedFromLocalStorage_SaveAndDeleteAtomically()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var storedPayload = new List<StudioPresetService.GuestPresetDto>
         {
             new("../bad", "  Chill   Vibe ", 0.85, 0.9439, 1.0, 3.5, 1.0),
@@ -660,7 +664,7 @@ public class StudioViewModelTests
             return null;
         };
 
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
         Assert.False(vm.IsPresetStorageSynced);
         Assert.True(await vm.LoadUserPresetsAsync());
 
@@ -689,7 +693,7 @@ public class StudioViewModelTests
     [Fact]
     public async Task GuestPresets_TransientLoadFailureRetries_AndStorageErrorsSurfaceInline()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var loadAttempts = 0;
         harness.JsRuntime.OnInvoke = (id, _) => id switch
         {
@@ -699,7 +703,7 @@ public class StudioViewModelTests
             "soundChanger.presets.upsert" => new StudioPresetService.GuestPresetMutationResult("limit", null),
             _ => null
         };
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         // First load fails transiently -> should not lock out retry.
         Assert.False(await vm.LoadUserPresetsAsync());
@@ -722,9 +726,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task AuthenticatedPresets_UsePresetStoreInsteadOfLocalStorage()
     {
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithUser(FakeUserContext.Authenticated(userId: "google:preset-user"));
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         Assert.True(vm.IsPresetStorageSynced);
 
@@ -755,9 +759,9 @@ public class StudioViewModelTests
     [Fact]
     public async Task ApplyEffectsAsync_SurvivesViewModelDisposalAndRegistersTrackInWorkspace()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         harness.Workspace.AddWaveTrack("source.wav", seconds: 1.5);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
         await vm.InitializeAsync(null);
         vm.OutputFormat = AudioOutputFormat.Wav;
         vm.SetTempo(1.15);
@@ -778,18 +782,18 @@ public class StudioViewModelTests
     public async Task LoadYoutubeTrackAsync_DeduplicatesActiveDownloadWithoutChargingRateLimitTwice()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithRateLimit(o =>
             {
                 o.Download = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 };
-            })
-            .WithDownloader(d => d.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
-            {
-                await gate.Task.WaitAsync(ct);
-                var file = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
-                return (new YoutubeTrack { Id = videoId, Title = "Dup Track" }, file);
             });
-        var vm = harness.ViewModel;
+        harness.Downloader.OnDownloadWithProgress = async (videoId, dir, _, ct) =>
+        {
+            await gate.Task.WaitAsync(ct);
+            var file = SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+            return (new YoutubeTrack { Id = videoId, Title = "Dup Track" }, file);
+        };
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ", "Dup Track");
         Assert.NotNull(vm.LastSubmittedJob);
@@ -812,11 +816,11 @@ public class StudioViewModelTests
     [Fact]
     public async Task StudioViewModel_ReturningToStudio_HydratesTrackAndLivePreviewFromPlayerDock()
     {
-        using var harness = new StudioTestHarness();
+        using var harness = new TestServiceContainer();
         var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 0.6);
         _ = harness.Workspace.AddWaveTrack("second.wav", seconds: 0.6);
 
-        var firstVm = harness.ViewModel;
+        var firstVm = harness.Create<StudioViewModel>();
         await firstVm.InitializeAsync(null);
         firstVm.OpenTrackVersion(first.Id);
         firstVm.SetTempo(1.25);
@@ -825,7 +829,7 @@ public class StudioViewModelTests
         // Simulate leaving Studio (disposing page VM) and coming back with a new StudioViewModel.
         firstVm.Dispose();
 
-        using var returnedVm = harness.GetRequiredService<StudioViewModel>();
+        var returnedVm = harness.Create<StudioViewModel>();
         await returnedVm.InitializeAsync(null);
 
         Assert.Equal(first.Id, returnedVm.CurrentTrack?.Id);
@@ -836,8 +840,8 @@ public class StudioViewModelTests
     [Fact]
     public void SetTempo_OutOfRange_StoresClamped()
     {
-        using var harness = new StudioTestHarness();
-        var vm = harness.ViewModel;
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
 
         vm.SetTempo(99.0);
         Assert.Equal(AudioRanges.MaxTempo, vm.Settings.Tempo);
@@ -852,13 +856,13 @@ public class StudioViewModelTests
         var uploadGate = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var searchGate = new TaskCompletionSource<(IReadOnlyList<YoutubeTrack>, string?)>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        using var harness = new StudioTestHarness()
-            .WithCatalog(c => c.OnSearch = (_, _, _, _) => searchGate.Task);
+        using var harness = new TestServiceContainer();
+        harness.Catalog.OnSearch = (_, _, _, _) => searchGate.Task;
         harness.JsRuntime.OnInvokeAsync = (id, _, _) =>
             id == "soundChanger.uploadSelectedFile"
                 ? uploadGate.Task
                 : Task.FromResult<object?>(null);
-        var vm = harness.ViewModel;
+        var vm = harness.Create<StudioViewModel>();
 
         Assert.Equal(StudioOperation.None, vm.ActiveOperation);
 
@@ -889,13 +893,13 @@ public class StudioViewModelTests
     [Fact]
     public async Task ChangingCurrentTrack_ClearsDownloadError_RefreshDoesNot()
     {
-        using var harness = new StudioTestHarness()
+        using var harness = new TestServiceContainer()
             .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
         var first = harness.Workspace.AddWaveTrack("first.wav", seconds: 0.5);
         var second = harness.Workspace.AddWaveTrack("second.wav", seconds: 0.5);
         harness.ExhaustRateLimit(RateLimitedAction.Process);
-        var dock = harness.GetRequiredService<PlayerDockState>();
-        var vm = harness.ViewModel;
+        var dock = harness.Get<PlayerDockState>();
+        var vm = harness.Create<StudioViewModel>();
 
         await vm.InitializeAsync(null);
         Assert.Equal(second.Id, vm.CurrentTrack?.Id);

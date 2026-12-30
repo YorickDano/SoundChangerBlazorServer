@@ -2,13 +2,11 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using SoundChanger.Infrastructure.Options;
-using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChangerBlazorServer.Services;
 
-namespace SoundChanger.Tests.Core;
+namespace SoundChanger.Tests.Infrastructure;
 
-[TestCategory(TestCategory.Unit)]
 public class ExternalToolsOptionsTests
 {
     private static string PlatformName(string tool) =>
