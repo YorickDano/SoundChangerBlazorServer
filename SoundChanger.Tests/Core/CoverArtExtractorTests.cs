@@ -14,6 +14,7 @@ public class CoverArtExtractorTests
     {
         var args = string.Join(' ', CoverArtExtractor.BuildStartInfo("test file", 3).ArgumentList);
         Assert.Contains("-max_alloc 67108864", args);
+        Assert.Contains("-max_streams 8", args);
         Assert.Contains("-max_pixels 16777216 -threads 1", args);
         Assert.Contains(MediaProbe.SafeInputArgs + ",mjpeg,png,bmp,gif,webp", args);
         Assert.Contains("-map 0:3 -an -sn -dn -frames:v 1", args);
@@ -22,6 +23,7 @@ public class CoverArtExtractorTests
 
         var imageArgs = string.Join(' ', CoverArtExtractor.BuildImageStartInfo("thumb.img", "jpeg_pipe").ArgumentList);
         Assert.Contains("-max_alloc 67108864", imageArgs);
+        Assert.Contains("-max_streams 8", imageArgs);
         Assert.Contains("-protocol_whitelist file", imageArgs);
         Assert.Contains("-format_whitelist jpeg_pipe", imageArgs);
         Assert.Contains("-f jpeg_pipe -i thumb.img", imageArgs);

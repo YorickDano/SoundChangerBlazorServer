@@ -149,11 +149,15 @@ public class MediaProbeTests
             Assert.DoesNotContain(codec, MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
         }
         Assert.Contains("-max_pixels 16777216", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("-max_streams 8", probeArgsJoined, StringComparison.Ordinal);
+        Assert.Contains("-max_alloc 67108864", probeArgsJoined, StringComparison.Ordinal);
 
         Assert.DoesNotContain("mjpeg", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("png", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("bmp", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("-max_pixels", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("-max_streams", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("-max_alloc", MediaProbe.SafeInputArgs, StringComparison.OrdinalIgnoreCase);
 
         Assert.All(MediaProbe.SafeInputArguments, arg =>
         {
@@ -161,6 +165,8 @@ public class MediaProbeTests
             Assert.DoesNotContain("png", arg, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("bmp", arg, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("-max_pixels", arg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("-max_streams", arg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("-max_alloc", arg, StringComparison.OrdinalIgnoreCase);
         });
     }
 
@@ -213,6 +219,10 @@ public class MediaProbeTests
         Assert.Contains("-show_entries", MediaProbe.ProbeArguments);
         Assert.Contains("-max_pixels", MediaProbe.ProbeArguments);
         Assert.Contains("16777216", MediaProbe.ProbeArguments);
+        Assert.Contains("-max_streams", MediaProbe.ProbeArguments);
+        Assert.Contains("8", MediaProbe.ProbeArguments);
+        Assert.Contains("-max_alloc", MediaProbe.ProbeArguments);
+        Assert.Contains("67108864", MediaProbe.ProbeArguments);
 
         Assert.DoesNotContain("-show_format", MediaProbe.ProbeArguments);
         Assert.DoesNotContain("-show_streams", MediaProbe.ProbeArguments);
@@ -437,6 +447,29 @@ public class MediaProbeTests
             coverPath,
             forceFormat: null,
             ct);
+
+        var result = await MediaProbe.InspectUploadAsync(mp3Path, ct);
+
+        Assert.Equal(MediaUploadDisposition.KeepAsMp3, result.Disposition);
+        Assert.True(result.MediaInfo.Duration > TimeSpan.Zero);
+    }
+
+    [FfmpegFact]
+    public async Task InspectUploadAsync_TooManyCovers_IsRejected()
+    {
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateMp3WithPicturesAsync(dir.RootPath, count: 8, ct);
+
+        await Assert.ThrowsAsync<UserFacingException>(() => MediaProbe.InspectUploadAsync(mp3Path, ct));
+    }
+
+    [FfmpegFact]
+    public async Task InspectUploadAsync_SevenCovers_KeepsAudio()
+    {
+        using var dir = new TestDirectory();
+        var ct = TestContext.Current.CancellationToken;
+        var mp3Path = await FfmpegTestHelpers.CreateMp3WithPicturesAsync(dir.RootPath, count: 7, ct);
 
         var result = await MediaProbe.InspectUploadAsync(mp3Path, ct);
 

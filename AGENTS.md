@@ -33,7 +33,7 @@ Features & config: `README.md`.
 - **Media serving:** Never serve `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`).
 - **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`).
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
-- **Untrusted media:** `MediaProbe.SafeInputArgs`/`ProbeArguments`, 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
+- **Untrusted media:** `MediaProbe.SafeInputArgs`, `ProbeArguments` & `CoverArtExtractor` (`-max_streams 8`, `-max_alloc 67108864`), 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
 - **Versions:** Queue Apply/Cut on submit. Replay from original and encode once.
 - **Quotas:** Registered bytes incl. originals + reservations. Read-only preflight. `WriteNewFileAsync` reserves bytes/paths in slot (uploads before streaming), adjusts to `.dl/<guid>` size, registers and releases bytes atomically before notifying. Pin paths. Count transfers once globally. No scans. Disk free minus pending writes and `MinFreeDiskMegabytes` - `WorkspaceStorageTests.cs`.
 - **Job lanes:** Heavy work runs only via `AudioJobScheduler.cs` (`Processing`, `Download`, unscoped `Peaks`); never nest `RunJobAsync` on same lane/workspace - `AudioJobSchedulerTests.cs`.

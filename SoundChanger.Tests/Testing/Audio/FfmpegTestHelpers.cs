@@ -186,32 +186,58 @@ internal static class FfmpegTestHelpers
         }
     }
 
-    public static async Task<string> CreateMp3WithPictureAsync(
+    public static Task<string> CreateMp3WithPictureAsync(
         string directory, string codec, CancellationToken ct, byte[]? image = null)
     {
         // Construct an ID3v2.3 APIC frame directly. Some FFmpeg muxers refuse GIF/WebP.
         image ??= Convert.FromBase64String(codec == "gif"
             ? "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
             : "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
-        var source = await CreateMp3FromWaveAsync(directory, "source.mp3", 1, ct);
-        var path = Path.Combine(directory, "picture.mp3");
+        return WriteMp3WithApicFramesAsync(directory, "picture.mp3", $"image/{codec}", image, count: 1, ct);
+    }
+
+    public static Task<string> CreateMp3WithPicturesAsync(
+        string directory, int count, CancellationToken ct) =>
+        WriteMp3WithApicFramesAsync(directory, $"pictures-{count}.mp3", "image/png", CreateZeroPng(4, 4), count, ct);
+
+    private static async Task<string> WriteMp3WithApicFramesAsync(
+        string directory, string fileName, string mimeType, byte[] image, int count, CancellationToken ct)
+    {
+        var source = await CreateMp3FromWaveAsync(directory, $"source-{Guid.NewGuid():N}.mp3", 1, ct);
+        var path = Path.Combine(directory, fileName);
         var file = await File.ReadAllBytesAsync(source, ct);
         var offset = file.AsSpan().StartsWith("ID3"u8)
             ? 10 + (file[6] << 21) + (file[7] << 14) + (file[8] << 7) + file[9] : 0;
-        var description = System.Text.Encoding.ASCII.GetBytes($"\0image/{codec}\0\u0003\0");
-        var size = 10 + description.Length + image.Length;
-        var tag = new byte[10 + size];
-        "ID3\u0003"u8.CopyTo(tag);
+
+        using var frames = new MemoryStream();
+        Span<byte> frameHeader = stackalloc byte[10];
+        for (var i = 0; i < count; i++)
+        {
+            var desc = count == 1 ? string.Empty : $"c{i}";
+            var meta = System.Text.Encoding.ASCII.GetBytes($"\0{mimeType}\0\u0003{desc}\0");
+            "APIC"u8.CopyTo(frameHeader);
+            BinaryPrimitives.WriteInt32BigEndian(frameHeader.Slice(4, 4), meta.Length + image.Length);
+            frameHeader[8] = 0;
+            frameHeader[9] = 0;
+            frames.Write(frameHeader);
+            frames.Write(meta);
+            frames.Write(image);
+        }
+
+        var tagBodySize = (int)frames.Length;
+        Span<byte> tagHeader = stackalloc byte[10];
+        "ID3\u0003"u8.CopyTo(tagHeader);
+        tagHeader[4] = 0;
+        tagHeader[5] = 0;
         for (var i = 0; i < 4; i++)
         {
-            tag[9 - i] = (byte)((size >> (7 * i)) & 127);
+            tagHeader[9 - i] = (byte)((tagBodySize >> (7 * i)) & 127);
         }
-        "APIC"u8.CopyTo(tag.AsSpan(10));
-        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(tag.AsSpan(14), size - 10);
-        description.CopyTo(tag, 20);
-        image.CopyTo(tag, 20 + description.Length);
+
         await using var target = File.Create(path);
-        await target.WriteAsync(tag, ct);
+        target.Write(tagHeader);
+        frames.Position = 0;
+        await frames.CopyToAsync(target, ct);
         await target.WriteAsync(file.AsMemory(offset), ct);
         return path;
     }
