@@ -85,7 +85,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 - Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `*TestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
 - `ci-tests.yml`: NuGet vulns, Release build, non-Perf tests, multi-arch `docker buildx`, hardening, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
-- `ai_pr_review.py` reads first `10_000` chars of `AGENTS.md` - keep `<= 10,000`.
+- `ai_pr_review.py`: model from repo variable `AI_REVIEW_MODEL` (+ optional `AI_REVIEW_FALLBACK_MODELS`); rules = whole `AGENTS.md` from the base commit; fork PRs only via dispatch with `allow_fork`; Gemini failures never fail the check.
 
 ## 9. Where to look
 
