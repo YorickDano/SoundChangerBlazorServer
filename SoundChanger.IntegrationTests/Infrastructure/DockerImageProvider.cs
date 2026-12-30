@@ -10,13 +10,13 @@ namespace SoundChanger.IntegrationTests.Infrastructure;
 /// </summary>
 internal static class DockerImageProvider
 {
+    public const string PrebuiltImageEnvVar = "SOUNDCHANGER_TEST_IMAGE";
+
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static IFutureDockerImage? _builtImage;
     private static string? _resolvedImageName;
 
-    public static async Task<string> EnsureImageAsync(
-        TestEnvironmentConfig config,
-        CancellationToken cancellationToken = default)
+    public static async Task<string> EnsureImageAsync(CancellationToken cancellationToken = default)
     {
         if (_resolvedImageName is not null)
         {
@@ -31,9 +31,10 @@ internal static class DockerImageProvider
                 return _resolvedImageName;
             }
 
-            if (!string.IsNullOrWhiteSpace(config.PrebuiltImageName))
+            var prebuiltImage = Environment.GetEnvironmentVariable(PrebuiltImageEnvVar);
+            if (!string.IsNullOrWhiteSpace(prebuiltImage))
             {
-                _resolvedImageName = config.PrebuiltImageName;
+                _resolvedImageName = prebuiltImage.Trim();
                 return _resolvedImageName;
             }
 

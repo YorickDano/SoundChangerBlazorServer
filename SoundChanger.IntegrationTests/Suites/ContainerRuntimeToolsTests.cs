@@ -11,7 +11,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
     [InlineData("yt-dlp", "--version")]
     [InlineData("deno", "--version")]
     public Task LinuxContainer_HasRequiredAudioCliToolsInstalledOnPath(string binary, string versionFlag) =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync([binary, versionFlag], ct);
 
@@ -23,7 +23,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
 
     [Fact]
     public Task LinuxContainer_RunsAsNonRootUser() =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(["id", "-u"], ct);
 
@@ -37,7 +37,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
     [InlineData("curl")]
     [InlineData("python3")]
     public Task LinuxContainer_OmitsRemovedBuildAndScriptingTools(string binary) =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(["/bin/sh", "-c", $"command -v {binary}"], ct);
 
@@ -46,7 +46,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
 
     [Fact]
     public Task LinuxContainer_HealthcheckProbe_Succeeds() =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(["/usr/local/bin/healthcheck"], ct);
 
@@ -57,7 +57,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
 
     [Fact]
     public Task LinuxContainer_PublishesOnlyTargetRidNativeAssets() =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(
                 ["/bin/sh", "-c", "test \"$(find /app -name libe_sqlite3.so | wc -l)\" -eq 1"],
@@ -70,7 +70,7 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
 
     [Fact]
     public Task Pid1_IsInit() =>
-        RunContainerExecTestAsync(async ct =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
             var result = await env.ExecInAppContainerAsync(["cat", "/proc/1/comm"], ct);
 
@@ -79,44 +79,19 @@ public sealed class ContainerRuntimeToolsTests(SoundChangerDockerFixture env)
         });
 
     [Fact]
-    public async Task YtDlp_RunsWithNoexecTmp()
-    {
-        Assert.SkipUnless(
-            env.SupportsContainerControl,
-            "Hardened runtime container tests require Testcontainers mode.");
-
-        var ct = TestContext.Current.CancellationToken;
-        var imageName = await env.GetAppImageNameAsync(ct);
-
-        await using var volumes = await ContainerVolumePair.CreateAsync(ct);
-        await using var container = new SoundChangerContainerBuilder(imageName)
-            .WithVolumes(volumes)
-            .WithHardenedRuntime("rw,size=64m,noexec,nosuid,nodev")
-            .WithContainerHealthcheckWait()
-            .Build();
-
-        await container.StartAsync(ct);
-        await container.RunWithFailureLogsAsync(async () =>
+    public Task YtDlp_RunsWithNoexecTmp() =>
+        env.RunWithFailureLogsAsync(async ct =>
         {
-            var result = await container.ExecAsync(["yt-dlp", "--version"], ct);
+            var mount = await env.ExecInAppContainerAsync(
+                ["/bin/sh", "-c", "awk '$2 == \"/tmp\" { print $4 }' /proc/mounts"],
+                ct);
+            Assert.Equal(0, mount.ExitCode);
+            Assert.Contains("noexec", mount.Stdout, StringComparison.Ordinal);
 
+            var result = await env.ExecInAppContainerAsync(["yt-dlp", "--version"], ct);
             Assert.Equal(0, result.ExitCode);
             Assert.False(
                 string.IsNullOrWhiteSpace(result.Stdout),
                 $"Expected version output from 'yt-dlp --version', stderr: {result.Stderr}");
-        }, ct);
-    }
-
-    private Task RunContainerExecTestAsync(Func<CancellationToken, Task> testBody)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        return env.RunWithFailureLogsAsync(async () =>
-        {
-            Assert.SkipUnless(
-                env.SupportsContainerControl,
-                "Container exec requires Testcontainers mode (Docker socket access).");
-
-            await testBody(ct);
-        }, ct);
-    }
+        });
 }

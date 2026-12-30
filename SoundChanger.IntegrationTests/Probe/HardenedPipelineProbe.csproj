@@ -4,4 +4,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\SoundChanger.Core\SoundChanger.Core.csproj" Private="false" />
+  </ItemGroup>
+
 </Project>

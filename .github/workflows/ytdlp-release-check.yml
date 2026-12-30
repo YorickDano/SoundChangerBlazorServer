@@ -1,0 +1,88 @@
+name: Check yt-dlp Release
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ytdlp-release-check
+  cancel-in-progress: false
+
+jobs:
+  check-ytdlp:
+    name: Check latest yt-dlp release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare pinned yt-dlp version and open or update tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          dockerfile="SoundChangerBlazorServer/Dockerfile"
+          current="$(sed -n 's/^ARG YTDLP_VERSION=//p' "$dockerfile" | head -n 1 | tr -d '\r')"
+          if [[ -z "$current" ]]; then
+            echo "Could not read ARG YTDLP_VERSION from $dockerfile" >&2
+            exit 1
+          fi
+
+          latest="$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" | jq -r '.tag_name')"
+
+          if [[ -z "$latest" || "$latest" == "null" ]]; then
+            echo "Could not determine latest yt-dlp release tag" >&2
+            exit 1
+          fi
+
+          echo "Pinned yt-dlp: $current | Latest yt-dlp: $latest"
+          if [[ "$current" == "$latest" ]]; then
+            echo "yt-dlp is up to date."
+            exit 0
+          fi
+
+          sums="$(curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${latest}/SHA2-256SUMS" | tr -d '\r')"
+          amd64_sha="$(awk '$2 == "yt-dlp_linux.zip" { print $1; exit }' <<< "$sums")"
+          arm64_sha="$(awk '$2 == "yt-dlp_linux_aarch64.zip" { print $1; exit }' <<< "$sums")"
+
+          if [[ ! "$amd64_sha" =~ ^[0-9a-f]{64}$ || ! "$arm64_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Failed to parse valid SHA-256 digests from SHA2-256SUMS for $latest" >&2
+            exit 1
+          fi
+
+          title="Bump yt-dlp from ${current} to ${latest}"
+          body="$(cat <<EOF
+          A newer \`yt-dlp\` release is available: **${latest}** (currently pinned to **${current}** in \`SoundChangerBlazorServer/Dockerfile\`).
+
+          Release notes: https://github.com/yt-dlp/yt-dlp/releases/tag/${latest}
+
+          Update the pinned build args in \`SoundChangerBlazorServer/Dockerfile\`:
+
+          \`\`\`dockerfile
+          ARG YTDLP_VERSION=${latest}
+          ARG YTDLP_ZIP_SHA256_AMD64=${amd64_sha}
+          ARG YTDLP_ZIP_SHA256_ARM64=${arm64_sha}
+          \`\`\`
+          EOF
+          )"
+
+          existing_number="$(gh issue list --state open --search "Bump yt-dlp in:title" --json number,title \
+            --jq 'map(select(.title | startswith("Bump yt-dlp "))) | .[0].number // empty')"
+
+          if [[ -n "$existing_number" ]]; then
+            gh issue edit "$existing_number" --title "$title" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

@@ -15,7 +15,7 @@ Features & config: `README.md`.
 - `SoundChanger.Infrastructure` - YouTube API, `yt-dlp`, OAuth, SQLite.
 - `SoundChangerBlazorServer` - Blazor host, security, APIs, VMs, UI, JS/CSS.
 - `SoundChanger.Tests` - xUnit v3 unit, component, HTTP tests.
-- `SoundChanger.IntegrationTests` - Docker (Testcontainers, WireMock, `docker-compose.test.yml`).
+- `SoundChanger.IntegrationTests` - Docker (Testcontainers, hardened SUT by default).
 - `HardenedPipelineProbe.csproj` - probe (`SoundChanger.IntegrationTests/Probe/`, outside `.slnx`).
 
 ## 3. Layering rules
@@ -71,10 +71,9 @@ dotnet build SoundChangerBlazorServer.slnx -c Release
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
 dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj -- --explicit only
 
-# Docker integration
+# Docker integration (hardened SUT via Testcontainers; explicit yt-dlp network smoke)
 dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
-docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
-docker compose -f docker-compose.test.yml down -v --remove-orphans
+dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj -- --explicit only
 
 # Local (http://localhost:5282) & Docker Compose (Prod 127.0.0.1:8080 / Dev)
 dotnet run --project SoundChangerBlazorServer --launch-profile https  # https://localhost:7242
@@ -85,7 +84,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ## 8. Tests & CI
 
 - Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `GoogleSignInTestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
-- `ci-tests.yml`: NuGet vulns, Release build, non-Perf tests, multi-arch `docker buildx`, hardening, Trivy `CRITICAL`, Testcontainers, `docker-compose.test.yml`.
+- `ci-tests.yml`: NuGet Audit, Release build, unit/HTTP tests + JS worklet smoke + AI review tests, cached amd64 Docker build (`GIT_SHA`), Trivy `HIGH,CRITICAL` SARIF + blocking `CRITICAL` (`.trivyignore`), Testcontainers, TRX artifacts on failure; weekly fresh `--pull --no-cache` build + explicit perf/yt-dlp smoke (`weekly-amd64`) and native `ubuntu-24.04-arm` build (`weekly-arm64`).
+- `ytdlp-release-check.yml`: weekly check comparing `Dockerfile` `YTDLP_VERSION` against latest `yt-dlp` release, opening/updating a GitHub issue with both SHA-256 digests.
 - `ai_pr_review.py`: model from repo variable `AI_REVIEW_MODEL` (+ optional `AI_REVIEW_FALLBACK_MODELS`); rules = whole `AGENTS.md` from the base commit; fork PRs only via dispatch with `allow_fork`; Gemini failures never fail the check.
 
 ## 9. Where to look
