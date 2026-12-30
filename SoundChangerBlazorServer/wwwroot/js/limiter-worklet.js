@@ -57,6 +57,7 @@ class LimiterWorkletProcessor extends AudioWorkletProcessor {
     this._dequeCount = 0;
     this._writePos = 0;
     this._stepIndex = 0;
+    this._recalcCountdown = 0;
     this._gain = 1.0;
   }
 
@@ -90,6 +91,7 @@ class LimiterWorkletProcessor extends AudioWorkletProcessor {
     let nonUnityCount = this._nonUnityCount;
     let writePos = this._writePos;
     let stepIndex = this._stepIndex;
+    let recalcCountdown = this._recalcCountdown;
     let gain = this._gain;
 
     for (let i = 0; i < frameCount; i += 1) {
@@ -174,12 +176,15 @@ class LimiterWorkletProcessor extends AudioWorkletProcessor {
         targetGain = 1.0;
       } else {
         avgSum += hold - outgoing;
-        if ((index & (SUM_RECALC_INTERVAL - 1)) === 0) {
+        if (recalcCountdown <= 0) {
           let sum = 0.0;
           for (let k = 0; k < L; k += 1) {
             sum += avgRing[k];
           }
           avgSum = sum;
+          recalcCountdown = SUM_RECALC_INTERVAL;
+        } else {
+          recalcCountdown -= 1;
         }
         targetGain = avgSum / L;
         if (targetGain > 1.0) {
@@ -233,6 +238,7 @@ class LimiterWorkletProcessor extends AudioWorkletProcessor {
     this._nonUnityCount = nonUnityCount;
     this._writePos = writePos;
     this._stepIndex = stepIndex;
+    this._recalcCountdown = recalcCountdown;
     this._gain = gain;
 
     return true;

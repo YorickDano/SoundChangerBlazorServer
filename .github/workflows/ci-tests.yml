@@ -74,8 +74,8 @@ jobs:
 
       - name: Run JS worklet smoke tests
         run: |
-          node --expose-gc SoundChanger.Tests/js/soundtouch-worklet.smoke.mjs
-          node --expose-gc SoundChanger.Tests/js/limiter-worklet.smoke.mjs
+          node --expose-gc --no-concurrent-recompilation SoundChanger.Tests/js/soundtouch-worklet.smoke.mjs
+          node --expose-gc --no-concurrent-recompilation SoundChanger.Tests/js/limiter-worklet.smoke.mjs
 
       - name: Upload unit TRX on failure
         if: failure()
