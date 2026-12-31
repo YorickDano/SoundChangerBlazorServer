@@ -53,6 +53,24 @@ public class SqliteSessionCutoffStoreTests
     }
 
     [Fact]
+    public async Task RevokeAll_WithoutSavedRow_ReportsFailureAndDoesNotAdvanceCache()
+    {
+        using var db = new TestSqliteDatabase();
+        var ct = TestContext.Current.CancellationToken;
+        var clock = TestClock.Create();
+        var store = db.CreateSessionCutoffStore(clock);
+        var now = clock.GetUtcNow();
+        Assert.False(await store.IsRevokedAsync("google:a", now.AddSeconds(-1), ct));
+        await db.ExecuteSqlAsync("""
+            CREATE TRIGGER skip_cutoff BEFORE INSERT ON UserSessionCutoffs
+            BEGIN SELECT RAISE(IGNORE); END;
+            """, ct);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.RevokeAllAsync("google:a", now, ct));
+        Assert.False(await store.IsRevokedAsync("google:a", now.AddSeconds(-1), ct));
+    }
+
+    [Fact]
     public async Task RevokeAll_PersistsAcrossReopen()
     {
         using var db = new TestSqliteDatabase("cutoffs.db");

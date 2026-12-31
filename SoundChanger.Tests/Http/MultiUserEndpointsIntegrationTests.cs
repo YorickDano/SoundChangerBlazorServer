@@ -383,7 +383,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
     }
 
     [Fact]
-    public async Task Logout_CrossSiteAnonymousForm_DoesNotExpireAuthCookie()
+    public async Task Logout_CrossSiteAnonymousForm_DoesNotReplaceWithheldCookies()
     {
         using var client = defaultFixture.Factory.CreateNoRedirectClient(handleCookies: false);
         client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "cross-site");
@@ -392,7 +392,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
         Assert.Equal("/", logout.Headers.Location?.OriginalString);
         Assert.False(logout.Headers.Contains("Clear-Site-Data"));
-        Assert.DoesNotContain(logout.Headers, h => h.Key == "Set-Cookie" && h.Value.Any(c => c.Contains("sc_auth=")));
+        Assert.False(logout.Headers.Contains("Set-Cookie"));
     }
 
     [Fact]

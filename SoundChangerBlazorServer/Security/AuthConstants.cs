@@ -22,6 +22,7 @@ public static class AuthConstants
 
     public const string GuestWorkspaceCookieProtectorPurpose = "SoundChanger.WorkspaceCookie.v1";
     public const string AppAccessPolicyName = "AppAccess";
+    public const string LogoutPath = "/auth/logout";
     public const string UnconfiguredErrorReason = "unconfigured";
     public const string LocalLogoutOnlyReason = "local-logout-only";
 

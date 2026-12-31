@@ -48,7 +48,7 @@ public static class AuthEndpoints
             return Results.Challenge(properties, [GoogleDefaults.AuthenticationScheme]);
         }).AllowAnonymous();
 
-        endpoints.MapPost("/auth/logout", async (
+        endpoints.MapPost(AuthConstants.LogoutPath, async (
             HttpContext httpContext,
             IAntiforgery antiforgery,
             ISessionCutoffStore sessionCutoffStore,

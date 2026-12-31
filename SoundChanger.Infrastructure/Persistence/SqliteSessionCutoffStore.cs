@@ -76,8 +76,8 @@ public sealed class SqliteSessionCutoffStore : ISessionCutoffStore
         command.Parameters.AddWithValue("$userId", userId);
         command.Parameters.AddWithValue("$notBeforeUtc", serialized);
         command.Parameters.AddWithValue("$maxCutoff", maxCutoff.ToString("O", CultureInfo.InvariantCulture));
-        var result = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-        var saved = DateTimeOffset.Parse(result, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        var saved = ParseCutoff(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))
+            ?? throw new InvalidOperationException("The session cutoff write did not return a valid timestamp.");
 
         _cache.AddOrUpdate(
             userId,
@@ -92,17 +92,12 @@ public sealed class SqliteSessionCutoffStore : ISessionCutoffStore
         command.CommandText = "SELECT NotBeforeUtc FROM UserSessionCutoffs WHERE UserId = $userId;";
         command.Parameters.AddWithValue("$userId", userId);
 
-        if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string raw)
-        {
-            return null;
-        }
+        return ParseCutoff(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+    }
 
-        return DateTimeOffset.TryParse(
-            raw,
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.RoundtripKind,
-            out var parsed)
+    private static DateTimeOffset? ParseCutoff(object? value) =>
+        value is string raw
+        && DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
             ? parsed.ToUniversalTime()
             : null;
-    }
 }
