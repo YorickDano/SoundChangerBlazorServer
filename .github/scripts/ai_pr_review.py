@@ -25,6 +25,9 @@ MAX_AGENTS_MD_CHARS = 60_000
 MAX_REVIEW_CHARS = 60_000  # GitHub comment limit is 65,536
 GEMINI_READ_TIMEOUT_SECONDS = 60
 GEMINI_TOTAL_TIMEOUT_SECONDS = 180
+# Share a deadline across models, leaving time for a pending read and the step summary
+# before the review job's 10-minute timeout.
+GEMINI_REVIEW_BUDGET_SECONDS = 8 * 60
 TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503, 504}
 TRANSIENT_RETRY_DELAY_SECONDS = 5
 MAX_RETRY_AFTER_SECONDS = 15
@@ -241,7 +244,7 @@ def sanitize_review(text: str, repo: str) -> str:
         return m.group(0) if is_allowed_url(url) else f"{indent}{label}"
 
     parts: list[str] = []
-    labels: list[int] = []
+    opening_indices: list[int] = []
     for i, segment in enumerate(_CODE_RE.split(text)):
         if i % 2:
             parts.append(segment)
@@ -255,9 +258,9 @@ def sanitize_review(text: str, repo: str) -> str:
             parts.append(segment[start:token.start()])
             marker = token[0]
             if marker in ("[", "!["):
-                labels.append(len(parts))
-            elif marker.startswith("]") and labels:
-                opening = labels.pop()
+                opening_indices.append(len(parts))
+            elif marker.startswith("]") and opening_indices:
+                opening = opening_indices.pop()
                 if token[1] and (parts[opening] == "![" or not is_allowed_url(token[1])):
                     parts[opening] = marker = ""
             parts.append(marker)
@@ -331,7 +334,7 @@ def http_gemini_stream(
             chunks: list[str] = []
             for raw_line in resp:
                 if time.monotonic() > deadline:
-                    return 0, f"Streaming response exceeded {total_timeout}s total timeout", None
+                    return 0, TimeoutError(f"Streaming response exceeded {total_timeout}s total timeout"), None
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -348,15 +351,12 @@ def http_gemini_stream(
                         chunks.append(piece)
             return resp.status, "".join(chunks).strip(), None
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(body)
-        except json.JSONDecodeError:
-            parsed = body[:600]
-        retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
-        return exc.code, parsed, retry_after
-    except (TimeoutError, urllib.error.URLError, OSError) as exc:
-        return 0, f"Network/timeout error: {exc}", None
+        # A stalled error body must not prevent a retry based on the status and headers.
+        with exc:
+            retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
+            return exc.code, None, retry_after
+    except OSError as exc:
+        return 0, exc.reason if isinstance(exc, urllib.error.URLError) else exc, None
 
 
 def call_gemini(
@@ -377,6 +377,7 @@ def call_gemini(
         if candidate and candidate not in candidates:
             candidates.append(candidate)
 
+    deadline = time.monotonic() + GEMINI_REVIEW_BUDGET_SECONDS
     last_error = ""
     for candidate in candidates:
         safe_model = urllib.parse.quote(candidate, safe="")
@@ -405,15 +406,22 @@ def call_gemini(
 
             retry_without_thinking = False
             for attempt in (0, 1):
+                remaining = int(deadline - time.monotonic())
+                if remaining <= 0:
+                    raise RuntimeError("Gemini review time budget exhausted")
                 status, result, retry_after = http_gemini_stream(
                     url,
                     headers=headers,
                     payload=payload,
+                    read_timeout=min(GEMINI_READ_TIMEOUT_SECONDS, remaining),
+                    total_timeout=min(GEMINI_TOTAL_TIMEOUT_SECONDS, remaining),
                 )
                 if status == 200 and isinstance(result, str) and result:
                     return result, candidate
                 # Never copy response bodies into workflow commands or the step summary.
-                reason = "network error or timeout" if status == 0 else f"HTTP {status}"
+                reason = f"HTTP {status}"
+                if status == 0:
+                    reason = "timeout" if isinstance(result, TimeoutError) else "network error"
                 if status == 200:
                     reason = "empty review"
                 last_error = f"Model {safe_model} returned {reason}"
@@ -422,10 +430,12 @@ def call_gemini(
                 if status == 400 and use_thinking_level:
                     retry_without_thinking = True
                     break
-                if attempt == 0 and (status == 0 or status in TRANSIENT_HTTP_STATUSES):
+                if attempt == 0 and (isinstance(result, TimeoutError) or status in TRANSIENT_HTTP_STATUSES):
                     delay = retry_after if retry_after is not None else TRANSIENT_RETRY_DELAY_SECONDS
                     if status == 503:
                         delay = max(TRANSIENT_RETRY_DELAY_SECONDS, min(delay, 10))
+                    if time.monotonic() + delay >= deadline:
+                        raise RuntimeError("Gemini review time budget exhausted")
                     time.sleep(delay)
                     continue
                 break

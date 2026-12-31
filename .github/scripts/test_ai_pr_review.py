@@ -152,18 +152,20 @@ class MainTests(WorkflowTests):
             "AI_REVIEW_MODEL": "test-model",
         }
 
-    def test_all_models_unavailable_writes_summary_without_upserting_comment(self) -> None:
-        pr = {"title": "Test", "body": "", "head": {"sha": "abcdef1234", "repo": {"full_name": "OWNER/REPO"}}}
-        files = [{"filename": "a.cs", "status": "modified", "additions": 1, "deletions": 0, "patch": "+x"}]
+    def _mock_pull_request(self, *skipped: str) -> mock.Mock:
+        pr = {"head": {"sha": "abcdef1234", "repo": {"full_name": "OWNER/REPO"}}}
+        files = [{"filename": "a.cs", "patch": "+x"}, *({"filename": name} for name in skipped)]
+        self.enterContext(mock.patch.dict(os.environ, self._base_env(), clear=True))
+        self.enterContext(mock.patch.object(ai_pr_review, "fetch_pr_info", return_value=pr))
+        self.enterContext(mock.patch.object(ai_pr_review, "fetch_pr_files", return_value=files))
+        return self.enterContext(mock.patch.object(ai_pr_review, "upsert_pr_comment"))
 
+    def test_all_models_unavailable_writes_summary_without_upserting_comment(self) -> None:
+        mock_upsert = self._mock_pull_request()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.dict(os.environ, self._base_env(), clear=True),
-            mock.patch.object(ai_pr_review, "fetch_pr_info", return_value=pr),
-            mock.patch.object(ai_pr_review, "fetch_pr_files", return_value=files),
             mock.patch.object(ai_pr_review, "http_gemini_stream", return_value=(503, "private response", None)) as stream,
             mock.patch.object(ai_pr_review.time, "sleep"),
-            mock.patch.object(ai_pr_review, "upsert_pr_comment") as mock_upsert,
         ):
             summary = Path(tmp) / "summary.md"
             os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
@@ -177,15 +179,8 @@ class MainTests(WorkflowTests):
             self.assertNotIn("private response", message)
 
     def test_comment_names_used_model_and_keeps_skipped_files_inert(self) -> None:
-        pr = {"head": {"sha": "abcdef1234", "repo": {"full_name": "OWNER/REPO"}}}
-        files = [{"filename": "a.cs", "patch": "+x"}, {"filename": "a\n@octocat [x](https://evil.example)\r\x01`"}]
-        with (
-            mock.patch.dict(os.environ, self._base_env(), clear=True),
-            mock.patch.object(ai_pr_review, "fetch_pr_info", return_value=pr),
-            mock.patch.object(ai_pr_review, "fetch_pr_files", return_value=files),
-            mock.patch.object(ai_pr_review, "call_gemini", return_value=("Review", "fallback")),
-            mock.patch.object(ai_pr_review, "upsert_pr_comment") as upsert,
-        ):
+        upsert = self._mock_pull_request("a\n@octocat [x](https://evil.example)\r\x01`")
+        with mock.patch.object(ai_pr_review, "call_gemini", return_value=("Review", "fallback")):
             self.assertEqual(ai_pr_review.main(), 0)
             body = upsert.call_args.args[-1]
             self.assertIn("AI Code Review (`fallback`", body)
@@ -285,53 +280,80 @@ class CallGeminiTests(WorkflowTests):
                 total_timeout=180,
             )
         self.assertEqual(status, 0)
-        self.assertIn("180s total timeout", error)
+        self.assertIsInstance(error, TimeoutError)
+        self.assertIn("180s total timeout", str(error))
 
-    def test_transient_503_retries_once_then_falls_back_to_next_model(self) -> None:
-        calls: list[str] = []
+    def test_503_and_timeout_retry_once_before_fallback(self) -> None:
+        for failure in ((503, None, 2.0), (0, TimeoutError(), None)):
+            with (
+                self.subTest(failure=failure),
+                mock.patch.object(ai_pr_review.time, "sleep") as sleep,
+                mock.patch.object(
+                    ai_pr_review, "http_gemini_stream", side_effect=[failure, failure, (200, "Review", None)]
+                ) as stream,
+            ):
+                result = ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
+                self.assertEqual(result, ("Review", "fallback"))
+                urls = [call.args[0] for call in stream.call_args_list]
+                self.assertEqual(len(urls), 3)
+                self.assertEqual(urls[0], urls[1])
+                self.assertIn("/fallback:", urls[-1])
+                sleep.assert_called_once_with(5)
 
-        def fake_stream(url: str, **kwargs: object) -> tuple[int, object, float | None]:
-            calls.append(url)
-            if "primary" in url:
-                return 503, {"error": "overloaded"}, 2.0
-            return 200, "Looks good.", None
+    def test_connection_refused_moves_to_next_model_without_retry(self) -> None:
+        with (
+            mock.patch.object(ai_pr_review.urllib.request, "urlopen", side_effect=ConnectionRefusedError()) as request,
+            mock.patch.object(ai_pr_review.time, "sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "network error"):
+                ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_not_called()
+
+    def test_http_503_retries_without_reading_stalled_error_body(self) -> None:
+        body = mock.Mock(closed=False)
+        body.read.side_effect = TimeoutError()
+        error = ai_pr_review.urllib.error.HTTPError("https://example.test", 503, "Busy", {}, body)
+        with (
+            mock.patch.object(ai_pr_review.urllib.request, "urlopen", side_effect=[error, TimeoutError()]) as request,
+            mock.patch.object(ai_pr_review.time, "sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "timeout"):
+                ai_pr_review.call_gemini("key", ["primary"], "sys", "usr")
+
+        body.read.assert_not_called()
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(5)
+
+    def test_slow_streams_share_time_budget_before_workflow_timeout(self) -> None:
+        now = 0
+        limits = []
+
+        def advance(seconds: int) -> None:
+            nonlocal now
+            now += seconds
+
+        def timeout(url: str, *, total_timeout: int, **kwargs: object) -> tuple[int, TimeoutError, None]:
+            limits.append(total_timeout)
+            advance(total_timeout)
+            return 0, TimeoutError(), None
 
         with (
-            mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=fake_stream),
-            mock.patch.object(ai_pr_review.time, "sleep") as mock_sleep,
+            mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=timeout),
+            mock.patch.object(ai_pr_review.time, "monotonic", side_effect=lambda: now),
+            mock.patch.object(ai_pr_review.time, "sleep", side_effect=advance),
         ):
-            text, used = ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
+            with self.assertRaisesRegex(RuntimeError, "time budget"):
+                ai_pr_review.call_gemini("key", ["primary", "fallback", "last"], "sys", "usr")
 
-        self.assertEqual(text, "Looks good.")
-        self.assertEqual(used, "fallback")
-        self.assertEqual(len(calls), 3)
-        mock_sleep.assert_called_once_with(5)
-
-    def test_timeout_retries_once_before_fallback(self) -> None:
-        calls: list[str] = []
-
-        def fake_stream(url: str, **kwargs: object) -> tuple[int, object, float | None]:
-            calls.append(url)
-            if "primary" in url:
-                return 0, "Network/timeout error: timed out", None
-            return 200, "Fallback review.", None
-
-        with (
-            mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=fake_stream),
-            mock.patch.object(ai_pr_review.time, "sleep") as mock_sleep,
-        ):
-            text, used = ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
-
-        self.assertEqual(text, "Fallback review.")
-        self.assertEqual(used, "fallback")
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(calls[0], calls[1])
-        mock_sleep.assert_called_once_with(5)
+        self.assertEqual(now, ai_pr_review.GEMINI_REVIEW_BUDGET_SECONDS)
+        self.assertLess(now, 10 * 60)
+        self.assertLess(limits[-1], ai_pr_review.GEMINI_TOTAL_TIMEOUT_SECONDS)
 
     def test_http_400_retries_same_model_without_thinking_config(self) -> None:
         payloads: list[dict[str, object]] = []
 
-        def fake_stream(url: str, *, headers: object, payload: dict[str, object]) -> tuple[int, object, float | None]:
+        def fake_stream(url: str, *, payload: dict[str, object], **kwargs: object) -> tuple[int, object, float | None]:
             payloads.append(payload)
             if "thinkingConfig" in payload["generationConfig"]:  # type: ignore[operator]
                 return 400, {"error": "thinkingLevel unsupported"}, None
