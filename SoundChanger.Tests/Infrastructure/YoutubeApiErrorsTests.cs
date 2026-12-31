@@ -26,6 +26,7 @@ public class YoutubeApiErrorsTests
         var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 0, clock);
         var logger = Substitute.For<ILogger>();
         var apiException = CreateApiException(statusCode, reason);
+        apiException.Error.ErrorResponseContent = """{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}""";
 
         var mapped = YoutubeApiErrors.Map(apiException, budget, logger, userScoped);
 
@@ -102,13 +103,62 @@ public class YoutubeApiErrorsTests
     [InlineData(HttpStatusCode.BadRequest, "keyExpired")]
     [InlineData(HttpStatusCode.Forbidden, "accessNotConfigured")]
     [InlineData(HttpStatusCode.Forbidden, "ipRefererBlocked")]
+    [InlineData(HttpStatusCode.BadRequest, "badRequest", "API_KEY_INVALID")]
+    [InlineData(HttpStatusCode.Forbidden, "forbidden", "API_KEY_SERVICE_BLOCKED")]
+    [InlineData(HttpStatusCode.Forbidden, "forbidden", "API_KEY_HTTP_REFERRER_BLOCKED")]
+    [InlineData(HttpStatusCode.Forbidden, "forbidden", "API_KEY_IP_ADDRESS_BLOCKED")]
+    [InlineData(HttpStatusCode.Forbidden, "forbidden", "SERVICE_DISABLED")]
     public void Map_ServerApiKeyRejected_ReturnsUnavailableAndLogsSingleError(
         HttpStatusCode statusCode,
-        string reason)
+        string reason,
+        string? detail = null)
+    {
+        var apiException = CreateApiException(statusCode, reason);
+        apiException.Error.Message = "Server response containing secret-key";
+        if (detail is not null)
+        {
+            apiException.Error.ErrorResponseContent =
+                $$$"""{"error":{"details":[null,{"reason":123},{"reason":"{{{detail}}}"}]}}""";
+        }
+
+        AssertServerKeyRejected(apiException);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("{broken")]
+    public void Map_MissingOrInvalidJson_UsesKeyMessagePrefix(string? content)
+    {
+        var apiException = CreateApiException(HttpStatusCode.BadRequest, "badRequest");
+        apiException.Error.Message = "API key not valid. Please pass a valid API key. secret-key";
+        apiException.Error.ErrorResponseContent = content;
+        AssertServerKeyRejected(apiException);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, false, """{"error":{"errors":[{"reason":"badRequest"}]}}""")]
+    [InlineData(HttpStatusCode.BadRequest, false, """{"error":{"details":{}}}""")]
+    [InlineData(HttpStatusCode.BadRequest, false, """{"error":{"details":[{"reason":"OTHER"}]}}""")]
+    [InlineData(HttpStatusCode.BadRequest, false, "[]")]
+    [InlineData(HttpStatusCode.BadRequest, true, """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""")]
+    [InlineData(HttpStatusCode.InternalServerError, false, """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""")]
+    public void Map_UnrelatedOrUserScopedErrors_DoNotRejectServerKey(HttpStatusCode status, bool userScoped, string json)
+    {
+        var apiException = CreateApiException(status, "badRequest");
+        apiException.Error.Message = "API key not valid.";
+        apiException.Error.ErrorResponseContent = json;
+        var logger = Substitute.For<ILogger>();
+        var budget = new YoutubeQuotaBudget(0, TimeProvider.System);
+
+        Assert.Null(YoutubeApiErrors.Map(apiException, budget, logger, userScoped));
+        Assert.Empty(logger.ReceivedCalls());
+    }
+
+    private static void AssertServerKeyRejected(GoogleApiException apiException)
     {
         var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 0, TimeProvider.System);
         var logger = Substitute.For<ILogger>();
-        var apiException = CreateApiException(statusCode, reason);
 
         var mapped = YoutubeApiErrors.Map(apiException, budget, logger, userScoped: false);
 
@@ -119,7 +169,21 @@ public class YoutubeApiErrorsTests
             .Select(call => call.GetArguments())
             .Where(args => args.Length == 5 && args[0] is LogLevel.Error)
             .ToList();
-        Assert.Single(errorLogs);
+        var log = Assert.Single(errorLogs);
+        Assert.Contains("rejected the server API key", log[2]!.ToString());
+        Assert.DoesNotContain("secret-key", log[2]!.ToString());
+        Assert.Null(log[3]);
+    }
+
+    [Fact]
+    public void Map_ServerKeyDetailsWithoutLegacyErrors_LogsOnlyOnce()
+    {
+        var apiException = CreateApiException(HttpStatusCode.Forbidden, "forbidden");
+        apiException.Error.Errors = [];
+        apiException.Error.ErrorResponseContent =
+            """{"error":{"details":[{"reason":"API_KEY_INVALID"},{"reason":"SERVICE_DISABLED"}]}}""";
+
+        AssertServerKeyRejected(apiException);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Google;
 using Google.Apis.Requests;
 using Microsoft.Extensions.Logging;
@@ -65,11 +66,67 @@ internal static class YoutubeApiErrors
                     return mapped;
                 }
             }
+        }
 
-            return null;
+        // Prefer legacy quota and permission reasons. Google can report a rejected
+        // server key as a generic badRequest with the actual reason in error.details.
+        if (!userScoped && ex.HttpStatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden &&
+            ex.Error is { } error && ServerKeyRejectionReason(error) is { } reason)
+        {
+            return RejectServerKey(ex, logger, reason);
         }
 
         return MapReason(ex, reason: null, quota, logger, userScoped);
+    }
+
+    private static string? ServerKeyRejectionReason(RequestError error)
+    {
+        if (string.IsNullOrWhiteSpace(error.ErrorResponseContent))
+        {
+            return FromMessage(error);
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(error.ErrorResponseContent);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("error", out var body) || body.ValueKind != JsonValueKind.Object ||
+                !body.TryGetProperty("details", out var details) || details.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var detail in details.EnumerateArray())
+            {
+                if (detail.ValueKind != JsonValueKind.Object || !detail.TryGetProperty("reason", out var value) ||
+                    value.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var reason = value.GetString();
+                if (reason is "API_KEY_INVALID" or "API_KEY_SERVICE_BLOCKED" or "API_KEY_HTTP_REFERRER_BLOCKED"
+                    or "API_KEY_IP_ADDRESS_BLOCKED" or "SERVICE_DISABLED")
+                {
+                    return reason;
+                }
+            }
+
+            return null;
+        }
+        catch (JsonException)
+        {
+            return FromMessage(error);
+        }
+
+        static string? FromMessage(RequestError error) =>
+            error.Message?.StartsWith("API key not valid", StringComparison.Ordinal) == true ? "API_KEY_INVALID" : null;
+    }
+
+    private static UserFacingException RejectServerKey(GoogleApiException ex, ILogger logger, string reason)
+    {
+        logger.LogError("YouTube Data API rejected the server API key ({Reason}).", reason);
+        return new UserFacingException(UnavailableMessage, ex);
     }
 
     private static Exception? MapReason(
@@ -105,8 +162,7 @@ internal static class YoutubeApiErrors
 
             case (HttpStatusCode.BadRequest or HttpStatusCode.Forbidden,
                 "keyInvalid" or "keyExpired" or "accessNotConfigured" or "ipRefererBlocked") when !userScoped:
-                logger.LogError(ex, "YouTube Data API rejected the server API key ({Reason}).", reason);
-                return new UserFacingException(UnavailableMessage, ex);
+                return RejectServerKey(ex, logger, reason);
 
             default:
                 return null;
