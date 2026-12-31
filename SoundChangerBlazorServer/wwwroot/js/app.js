@@ -88,9 +88,21 @@
       setTimeout(() => window.Blazor.pauseCircuit().catch(() => {}), 0);
     },
 
+    hasActiveUpload() {
+      return activeUploadController !== null;
+    },
+
     confirmSignIn() {
       const dialog = document.getElementById('sign-in-confirmation');
       if (!dialog || dialog.open) return false;
+      const uploading = activeUploadController !== null;
+      const defaultWarning = document.getElementById('sign-in-warning');
+      const uploadWarning = document.getElementById('sign-in-upload-warning');
+      if (defaultWarning && uploadWarning) {
+        defaultWarning.hidden = uploading;
+        uploadWarning.hidden = !uploading;
+        dialog.setAttribute('aria-describedby', uploading ? 'sign-in-upload-warning' : 'sign-in-warning');
+      }
       dialog.returnValue = 'wait';
       dialog.showModal();
       return new Promise(resolve => {

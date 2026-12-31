@@ -587,4 +587,38 @@ public class AudioServiceImportTests
         Assert.Equal(UserFacingException.WorkspaceMoving().Message, ex.Message);
         AssertNoFilesOrStaging(testWs);
     }
+
+    [FfmpegTheory]
+    [InlineData("wav", ".wav")]
+    [InlineData("mp3", ".mp3")]
+    [InlineData("aiff", ".mp3")]
+    public async Task ImportUploadAsync_SealedMidTransfer_StoresTrack(string format, string expectedExtension)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var tempDir = new TestDirectory();
+        var bytes = format switch
+        {
+            "wav" => AudioTestFiles.GetWaveBytes(seconds: 0.5),
+            "aiff" => AudioTestFiles.GetAiffBytes(seconds: 0.5),
+            "mp3" => await File.ReadAllBytesAsync(
+                await FfmpegTestHelpers.CreateMp3FromWaveAsync(tempDir.RootPath, "source.mp3", seconds: 0.5, ct),
+                ct),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), format, null)
+        };
+
+        using var testWs = new TestWorkspace();
+        var sealedMidTransfer = false;
+        await using var stream = new FirstReadHookStream(bytes, () =>
+        {
+            testWs.UserWorkspace.SealForAdoption();
+            sealedMidTransfer = true;
+        });
+
+        var stored = await testWs.AudioService.ImportUploadAsync($"track.{format}", bytes.Length, stream, ct);
+
+        Assert.True(sealedMidTransfer);
+        Assert.Equal(expectedExtension, stored.Extension);
+        Assert.True(File.Exists(stored.FullPath));
+        Assert.Single(testWs.AudioService.GetTracks());
+    }
 }

@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
+using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
@@ -1386,5 +1387,55 @@ public class UserWorkspaceManagerTests
             .ToArray();
 
         Assert.Equal(["second.wav", "edit.wav", "first.wav"], ordered);
+    }
+
+    [FfmpegFact]
+    public async Task MoveGuestWorkspaceToUserAsync_InFlightUploadFinishesAfterSignIn_MovesTrackToUser()
+    {
+        var clock = TestClock.Create();
+        var ct = TestContext.Current.CancellationToken;
+        using var workspaces = new TestWorkspaceManager(clock);
+
+        var guest = workspaces.CreateGuestWorkspace(out var guestKey);
+        var userKey = WorkspaceKey.ForUser("google:mid-upload");
+        var wavBytes = AudioTestFiles.GetWaveBytes(seconds: 0.5);
+
+        var uploadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseUpload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var stream = new FirstReadHookStream(wavBytes, async token =>
+        {
+            uploadStarted.TrySetResult();
+            await releaseUpload.Task.WaitAsync(token).ConfigureAwait(false);
+        });
+        var uploadTask = guest.AudioService.ImportUploadAsync("upload.wav", wavBytes.Length, stream, ct);
+        Task? pending = null;
+        try
+        {
+            await uploadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            var deferred = await workspaces.Instance.MoveGuestWorkspaceToUserAsync(guestKey, userKey, ct);
+            Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
+            pending = workspaces.Instance.Transfer.GetPendingAdoptionTask(guestKey);
+            Assert.NotNull(pending);
+        }
+        finally
+        {
+            releaseUpload.TrySetResult();
+        }
+
+        var uploaded = await uploadTask.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(".wav", uploaded.Extension);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await pending!.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        var userWs = workspaces.Instance.GetOrCreate(userKey);
+        var adopted = Assert.Single(userWs.AudioService.GetTracks());
+        Assert.Equal(".wav", adopted.Extension);
+        Assert.True(File.Exists(adopted.FullPath));
+        Assert.Equal(GuestAdoptionStatus.Completed, userWs.AdoptionNotice?.Status);
+        Assert.Equal(1, userWs.AdoptionNotice?.FilesMoved);
+        Assert.Equal(0, userWs.AdoptionNotice?.FilesFailed);
     }
 }
