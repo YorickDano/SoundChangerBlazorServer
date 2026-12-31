@@ -1982,8 +1982,9 @@ function updateVolumeUi() {
   if (els.muteBtn) {
     const muted = isEffectivelyMuted();
     els.muteBtn.classList.toggle('is-muted', muted);
-    els.muteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
-    els.muteBtn.firstChild.nodeValue = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
+    const label = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
+    els.muteBtn.setAttribute('aria-label', `${label}, ${muted ? 'unmute' : 'mute'}`);
+    els.muteBtn.firstChild.nodeValue = label;
   }
   if (els.volSlider && !state.muted && document.activeElement !== els.volSlider) {
     els.volSlider.value = String(state.baseVolume);

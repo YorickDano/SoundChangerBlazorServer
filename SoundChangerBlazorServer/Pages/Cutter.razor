@@ -89,13 +89,13 @@
                     <div class="cutter-segmented" role="group" aria-label="Cut mode">
                         <button type="button"
                                 class="cutter-seg-btn @(ViewModel.Mode == AudioCutMode.KeepSelection ? "is-active-keep" : string.Empty)"
-                                aria-pressed="@(ViewModel.Mode == AudioCutMode.KeepSelection)"
+                                aria-pressed="@Aria.Bool(ViewModel.Mode == AudioCutMode.KeepSelection)"
                                 @onclick="() => SetModeAsync(AudioCutMode.KeepSelection)">
                             Keep segment
                         </button>
                         <button type="button"
                                 class="cutter-seg-btn @(ViewModel.Mode == AudioCutMode.RemoveSelection ? "is-active-remove" : string.Empty)"
-                                aria-pressed="@(ViewModel.Mode == AudioCutMode.RemoveSelection)"
+                                aria-pressed="@Aria.Bool(ViewModel.Mode == AudioCutMode.RemoveSelection)"
                                 @onclick="() => SetModeAsync(AudioCutMode.RemoveSelection)">
                             Remove segment
                         </button>
@@ -105,7 +105,7 @@
                         <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom out (-)" aria-label="Zoom out" data-cutter-action="zoom-out">−</button>
                         <span id="cutterZoomLabel" class="cutter-zoom-value">1.0x</span>
                         <button type="button" class="btn btn-secondary btn-sm cutter-icon-btn" title="Zoom in (+)" aria-label="Zoom in" data-cutter-action="zoom-in">+</button>
-                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" aria-label="Fit selection" data-cutter-action="zoom-fit">Fit sel</button>
+                        <button type="button" class="btn btn-secondary btn-sm" title="Zoom to selection" data-cutter-action="zoom-fit">Fit selection</button>
                         <button type="button" class="btn btn-secondary btn-sm" title="Reset zoom (0)" aria-label="Reset zoom to 1:1" data-cutter-action="zoom-reset">1:1</button>
                     </div>
                 </div>

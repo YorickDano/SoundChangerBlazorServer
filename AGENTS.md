@@ -59,6 +59,7 @@ Features & config: `README.md`.
 
 ## 6. UI conventions
 
+- Render dynamic boolean `aria-*` attributes via `Aria.Bool(value)` to emit literal `"true"` and `"false"`.
 - Inline errors (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**); `@key` on `@foreach` items, never only child roots.
 - Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated` (JS owns `#cutterWaveUnavailable` overlay and time badges); `AudioPlayerBar` delegates globally + `sc.volume`.
 - DOM ownership: JS either owns a node completely (Razor renders a static literal without `@`) or mutates `firstChild.nodeValue` in place; never assign `textContent =` on a node containing a Razor expression.
