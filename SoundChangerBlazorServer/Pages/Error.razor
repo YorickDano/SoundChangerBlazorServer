@@ -1,0 +1,32 @@
+@page "/Error"
+@layout StatusPageLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [RequireAntiforgeryToken(required: false)]
+@using System.Diagnostics
+@using Microsoft.AspNetCore.Antiforgery
+@using Microsoft.AspNetCore.Authorization
+
+<PageTitle>Error · SoundChanger</PageTitle>
+
+<span class="eyebrow">Error</span>
+<h1>Something went off-key.</h1>
+<p>An error occurred while processing your request.</p>
+@if (!string.IsNullOrEmpty(_requestId))
+{
+    <p><strong>Request ID:</strong> <code>@_requestId</code></p>
+}
+<a class="btn btn-primary" href="/">Back to the studio</a>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    private string? _requestId;
+
+    protected override void OnInitialized()
+    {
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        _requestId = Activity.Current?.Id ?? HttpContext.TraceIdentifier;
+    }
+}

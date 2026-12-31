@@ -3777,10 +3777,18 @@ audio {
     }
 }
 
-.auth-status-main {
+.status-page {
     max-width: 560px;
     margin: 4rem auto;
     padding: 0 1.5rem;
+}
+
+.status-page code {
+    padding: 0.14rem 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.82em;
+    background: var(--white-08);
+    border-radius: var(--radius-pill);
 }
 
 /* ---------- Framework error UI ---------- */
@@ -3829,6 +3837,11 @@ audio {
 #blazor-error-ui .dismiss {
     float: right;
     margin-left: 0.75rem;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    background: none;
+    border: 0;
     cursor: pointer;
 }
 
@@ -3836,62 +3849,6 @@ audio {
     margin-left: 0.75rem;
     color: #fff;
     text-decoration: underline;
-}
-
-/* ---------- Standalone error page ---------- */
-.error-page {
-    display: grid;
-    place-items: center;
-    min-height: 100vh;
-    padding: 2rem;
-}
-
-.error-shell {
-    width: 100%;
-    max-width: 660px;
-    padding: 2.6rem;
-    background: var(--gradient-surface-crimson);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-xl);
-    box-shadow: var(--shadow-card);
-}
-
-.error-shell h1 {
-    font-size: 2.2rem;
-    line-height: 1.1;
-    letter-spacing: -0.04em;
-    color: var(--ink-bright);
-}
-
-.error-shell h2 {
-    margin-top: 0.65rem;
-    font-size: 1rem;
-    font-weight: 500;
-    color: var(--text-muted);
-}
-
-.error-shell h3 {
-    margin-top: 1.5rem;
-    font-size: 0.95rem;
-    color: var(--ink-bright);
-}
-
-.error-shell p {
-    margin-top: 0.65rem;
-    font-size: 0.88rem;
-    color: var(--text-muted);
-}
-
-.error-shell code {
-    padding: 0.14rem 0.5rem;
-    font-family: var(--font-mono);
-    font-size: 0.82em;
-    background: var(--white-08);
-    border-radius: var(--radius-pill);
-}
-
-.error-shell .btn {
-    margin-top: 1.5rem;
 }
 
 /* ---------- Scrollbars ---------- */

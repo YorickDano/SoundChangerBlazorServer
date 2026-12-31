@@ -128,7 +128,7 @@ public static class WebApplicationExtensions
 
         if (!app.Environment.IsDevelopment())
         {
-            app.UseExceptionHandler("/Error");
+            app.UseExceptionHandler("/Error", createScopeForErrors: true);
             app.UseHsts();
         }
 
@@ -174,9 +174,11 @@ public static class WebApplicationExtensions
         app.MapAuthEndpoints();
         app.MapYoutubeOAuthEndpoints();
         app.MapMediaEndpoints();
-        app.MapRazorPages().WithStaticAssets();
-        app.MapBlazorHub();
-        app.MapFallbackToPage("/_Host");
+        app.MapRazorComponents<App>()
+            .AddInteractiveServerRenderMode(options =>
+                // SecurityHeadersMiddleware already sends frame-ancestors 'none' and X-Frame-Options: DENY.
+                options.ContentSecurityFrameAncestorsPolicy = null)
+            .WithStaticAssets();
 
         return app;
     }

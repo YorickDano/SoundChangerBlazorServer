@@ -38,8 +38,8 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration,
         IWebHostEnvironment environment)
     {
-        services.AddRazorPages();
-        services.AddServerSideBlazor();
+        services.AddRazorComponents()
+            .AddInteractiveServerComponents();
         services.AddScoped<AuthenticationStateProvider, SessionRevalidatingAuthStateProvider>();
         services.AddScoped<IHostEnvironmentAuthenticationStateProvider>(sp =>
             (IHostEnvironmentAuthenticationStateProvider)sp.GetRequiredService<AuthenticationStateProvider>());

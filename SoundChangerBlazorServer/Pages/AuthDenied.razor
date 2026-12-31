@@ -1,0 +1,21 @@
+@page "/auth/denied"
+@layout StatusPageLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@using Microsoft.AspNetCore.Authorization
+
+<PageTitle>Access restricted · SoundChanger</PageTitle>
+
+<h1>Access restricted</h1>
+<p>This Google account is not on the allowed list for this SoundChanger instance.</p>
+<a class="btn btn-primary" href="/">Return to SoundChanger</a>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    protected override void OnInitialized()
+    {
+        HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+    }
+}

@@ -1,27 +1,65 @@
-﻿@inject SoundChangerBlazorServer.Security.CircuitAntiforgeryToken AntiforgeryState
+﻿@using Microsoft.AspNetCore.Antiforgery
+@inject IAntiforgery Antiforgery
+@inject IHostEnvironment HostEnvironment
 
-@* Subscribe before Router can synchronously render the first internal destination. *@
-@inject SoundChangerBlazorServer.Security.CircuitNavigationState NavigationState
-
-<Router AppAssembly="@typeof(App).Assembly">
-    <Found Context="routeData">
-        <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)" />
-        <FocusOnNavigate RouteData="@routeData" Selector="h1, h2, h3" />
-    </Found>
-    <NotFound>
-        <PageTitle>Not found</PageTitle>
-        <LayoutView Layout="@typeof(MainLayout)">
-            <p role="alert">Sorry, there's nothing at this address.</p>
-        </LayoutView>
-    </NotFound>
-</Router>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <meta name="theme-color" content="#060608" />
+    <link rel="stylesheet" href="@Assets["css/main.css"]" />
+    <link rel="icon" type="image/svg+xml" href="@Assets["favicon.svg"]" />
+    <link rel="icon" type="image/png" sizes="64x64" href="@Assets["favicon.png"]" />
+    <HeadOutlet @rendermode="PageRenderMode" />
+</head>
+<body>
+    <AppRoutes @rendermode="PageRenderMode" AntiforgeryToken="@_antiforgeryToken" />
+    @if (PageRenderMode is not null)
+    {
+        <div id="components-reconnect-modal" role="status" aria-live="polite">
+            <div class="panel">
+                <p class="reconnect-pending">Connection lost. Reconnecting…</p>
+                <p class="reconnect-paused">Your session is paused.</p>
+                <p class="reconnect-failed">Unable to reconnect. Reload to start a new session.</p>
+                <button type="button" class="btn btn-primary" id="reconnect-reload">Reload</button>
+            </div>
+        </div>
+        <div id="blazor-error-ui">
+            @(HostEnvironment.IsDevelopment()
+                ? "An unhandled exception has occurred. See browser dev tools for details."
+                : "An error has occurred. This application may no longer respond until reloaded.")
+            <a href="" class="reload">Reload</a>
+            <button type="button" class="dismiss" aria-label="Dismiss">×</button>
+        </div>
+        <script src="@Assets["js/app.js"]"></script>
+        <script src="@Assets["js/audio-player.interop.js"]"></script>
+        <script src="@Assets["_framework/blazor.web.js"]"></script>
+    }
+</body>
+</html>
 
 @code {
-    [Parameter]
-    public string? AntiforgeryToken { get; set; }
+    // Interactive Server without prerendering, matching the former render-mode="Server" hosting.
+    private static readonly IComponentRenderMode InteractiveNoPrerender =
+        new InteractiveServerRenderMode(prerender: false);
 
-    protected override void OnParametersSet()
+    private string? _antiforgeryToken;
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    // Status pages ([ExcludeFromInteractiveRouting]) stay static SSR: no circuit and no blazor.web.js.
+    private IComponentRenderMode? PageRenderMode =>
+        HttpContext.AcceptsInteractiveRouting() ? InteractiveNoPrerender : null;
+
+    protected override void OnInitialized()
     {
-        AntiforgeryState.Initialize(AntiforgeryToken);
+        // Issues the sc_af cookie on interactive page GET and passes the request token to the circuit.
+        if (PageRenderMode is not null)
+        {
+            _antiforgeryToken = Antiforgery.GetAndStoreTokens(HttpContext).RequestToken;
+        }
     }
 }

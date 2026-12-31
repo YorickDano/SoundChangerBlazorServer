@@ -30,7 +30,7 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
 
     [Theory]
     [InlineData("/css/main.css")]
-    [InlineData("/_framework/blazor.server.js")]
+    [InlineData("/_framework/blazor.web.js")]
     public async Task StaticAssets_AreServedAnonymouslyWhenRequireSignInIsEnabled(string path)
     {
         using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);

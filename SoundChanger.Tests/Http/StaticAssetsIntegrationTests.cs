@@ -82,10 +82,10 @@ public partial class StaticAssetsIntegrationTests(DefaultWebAppFixture fixture)
     }
 
     [Fact]
-    public async Task BlazorServerScript_IsServed()
+    public async Task BlazorWebScript_IsServed()
     {
         using var client = fixture.Factory.CreateNoRedirectClient(handleCookies: false);
-        using var response = await client.GetAsync("/_framework/blazor.server.js", TestContext.Current.CancellationToken);
+        using var response = await client.GetAsync("/_framework/blazor.web.js", TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("javascript", response.Content.Headers.ContentType?.MediaType ?? string.Empty, StringComparison.OrdinalIgnoreCase);
