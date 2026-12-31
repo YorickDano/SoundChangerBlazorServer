@@ -293,7 +293,17 @@ public class YoutubeCatalogTests
     {
         using var ytService = StubYoutubeApiHttpFactory.CreateService(_ =>
             StubYoutubeApiHttpFactory.JsonResponse(
-                """{"error":{"code":400,"message":"API key not valid.","errors":[{"reason":"keyInvalid"}]}}""",
+                """
+                {
+                  "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "errors": [{"message":"API key not valid. Please pass a valid API key.","domain":"global","reason":"badRequest"}],
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]
+                  }
+                }
+                """,
                 HttpStatusCode.BadRequest));
 
         using var container = CreateContainer(ytService, dailyBudgetUnits: 500);
