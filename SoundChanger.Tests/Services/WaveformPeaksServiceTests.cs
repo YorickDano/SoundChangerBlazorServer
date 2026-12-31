@@ -107,7 +107,8 @@ public class WaveformPeaksServiceTests
 
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstTokenCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
 
         var scheduler = CreateScheduler();
@@ -124,8 +125,16 @@ public class WaveformPeaksServiceTests
                     return Enumerable.Repeat((byte)11, buckets).ToArray();
                 }
 
-                using var reg = innerCt.Register(() => firstTokenCancelled.TrySetResult());
-                await Task.Delay(Timeout.Infinite, innerCt);
+                if (callNum == 2)
+                {
+                    // Await the registration itself. A separate cancellable delay can unwind
+                    // this scope and dispose the registration before its callback runs.
+                    using var reg = innerCt.Register(() => secondCancelled.TrySetResult());
+                    secondStarted.SetResult();
+                    await secondCancelled.Task;
+                    innerCt.ThrowIfCancellationRequested();
+                }
+
                 return new byte[buckets];
             });
 
@@ -146,10 +155,15 @@ public class WaveformPeaksServiceTests
         // Cancelling ALL waiters on a fresh bucket count cancels the underlying extractor token and skips caching.
         using var ctsOnly = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var onlyCaller = service.GetPeaksAsync(filePath, "ws-a", 12, ctsOnly.Token);
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await ctsOnly.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => onlyCaller);
-        await firstTokenCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await secondCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(2, calls);
+
+        var retry = await service.GetPeaksAsync(filePath, "ws-a", 12, ct);
+        Assert.Equal(12, retry.Length);
+        Assert.Equal(3, calls);
     }
 
     [Fact]

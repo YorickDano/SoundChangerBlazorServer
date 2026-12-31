@@ -23,6 +23,9 @@ public sealed class CutterViewModel : PageViewModel
     private readonly AudioService _audioService;
     private readonly NavigationManager _navigationManager;
     private readonly HashSet<Guid> _submittedCutJobIds = [];
+    private long _selectionVersion;
+
+    private enum SourceKind { Initial, LibraryTrack, SavedCut }
 
     public CutterViewModel(
         IUserWorkspace workspace,
@@ -131,49 +134,11 @@ public sealed class CutterViewModel : PageViewModel
             ? LibraryTracks.FirstOrDefault(t => t.Id == trackId.Value) ?? LibraryTracks.LastOrDefault()
             : LibraryTracks.LastOrDefault();
 
-        if (initial is null || string.IsNullOrEmpty(initial.FullPath) || !File.Exists(initial.FullPath))
-        {
-            CurrentFile = null;
-            LoadError = "Open an audio file in Studio before using the cutter.";
-            return;
-        }
-
-        var ready = await TryEnsureDurationAsync(initial);
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        if (ready is null)
-        {
-            CurrentFile = null;
-            LoadError = "Could not read the current audio file.";
-            return;
-        }
-
-        CurrentFile = ready;
-        InitializeDefaultsForCurrentFile(ready);
+        await LoadSourceAsync(initial, SourceKind.Initial);
     }
 
-    public async Task<bool> SelectTrackAsync(int trackId)
-    {
-        if (IsBusy)
-        {
-            return false;
-        }
-
-        var target = _audioService.TryGetById(trackId);
-        if (target is null)
-        {
-            ActionError = "The selected track could not be found in the library.";
-            return false;
-        }
-
-        return await LoadSourceAsync(
-            target,
-            failureMessage: "Could not load the selected track into the cutter.",
-            statusMessage: null);
-    }
+    public Task<bool> SelectTrackAsync(int trackId) =>
+        LoadSourceAsync(_audioService.TryGetById(trackId), SourceKind.LibraryTrack);
 
     public void SyncRangeFromTimeline(double startSeconds, double endSeconds)
     {
@@ -295,25 +260,8 @@ public sealed class CutterViewModel : PageViewModel
         _navigationManager.NavigateTo(Routes.StudioTrack(cut.Id), forceLoad: false);
     }
 
-    public async Task<bool> LoadCutAsSourceAsync(int cutId)
-    {
-        if (IsBusy)
-        {
-            return false;
-        }
-
-        var cut = _audioService.TryGetById(cutId);
-        if (cut is null)
-        {
-            ActionError = "The selected cut could not be found.";
-            return false;
-        }
-
-        return await LoadSourceAsync(
-            cut,
-            failureMessage: "Could not load the selected cut into the cutter.",
-            statusMessage: $"Loaded \"{cut.Title}\" for further cutting.");
-    }
+    public Task<bool> LoadCutAsSourceAsync(int cutId) =>
+        LoadSourceAsync(_audioService.TryGetById(cutId), SourceKind.SavedCut);
 
     public void DeleteCut(int cutId)
     {
@@ -439,31 +387,56 @@ public sealed class CutterViewModel : PageViewModel
         }
     }
 
-    private async Task<bool> LoadSourceAsync(
-        AudioFile source,
-        string failureMessage,
-        string? statusMessage)
+    private async Task<bool> LoadSourceAsync(AudioFile? source, SourceKind kind)
     {
-        if (IsDisposed)
+        if (IsBusy || IsDisposed)
         {
             return false;
         }
 
-        var ready = await TryEnsureDurationAsync(source);
-        if (IsDisposed)
+        // Even a missing target supersedes an earlier probe still in flight.
+        var version = ++_selectionVersion;
+        if (kind == SourceKind.LibraryTrack && IsReady && source?.Id == CurrentFile?.Id)
+        {
+            // Jobs can navigate back to the current track while another selection is pending.
+            return false;
+        }
+
+        var ready = source is null ? null : await TryEnsureDurationAsync(source);
+        if (IsDisposed || version != _selectionVersion)
         {
             return false;
         }
 
         if (ready is null)
         {
-            ActionError = failureMessage;
+            switch (kind)
+            {
+                case SourceKind.Initial:
+                    CurrentFile = null;
+                    LoadError = source is null || !File.Exists(source.FullPath)
+                        ? "Open an audio file in Studio before using the cutter."
+                        : "Could not read the current audio file.";
+                    break;
+                case SourceKind.SavedCut:
+                    ActionError = source is null
+                        ? "The selected cut could not be found."
+                        : "Could not load the selected cut into the cutter.";
+                    break;
+                default:
+                    ActionError = source is null
+                        ? "The selected track could not be found in the library."
+                        : "Could not load the selected track into the cutter.";
+                    break;
+            }
+
             return false;
         }
 
         CurrentFile = ready;
+        LoadError = null;
         ActionError = null;
-        StatusMessage = statusMessage;
+        StatusMessage = kind == SourceKind.SavedCut ? $"Loaded \"{ready.Title}\" for further cutting." : null;
         InitializeDefaultsForCurrentFile(ready);
         return true;
     }

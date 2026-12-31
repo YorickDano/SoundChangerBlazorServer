@@ -83,7 +83,7 @@
                 }
             </div>
 
-            <div id="cutterRoot" class="cutter-source">
+            <div @ref="_editor" id="cutterRoot" class="cutter-source">
                 <!-- Mode switch & zoom toolbar -->
                 <div class="cutter-toolbar">
                     <div class="cutter-segmented" role="group" aria-label="Cut mode">
@@ -444,6 +444,7 @@
 </div>
 
 @code {
+    private ElementReference _editor;
     private DotNetObjectReference<Cutter>? _dotNetReference;
     private IJSObjectReference? _cutterModule;
     private bool _importFailed;
@@ -470,12 +471,9 @@
         }
 
         _lastTrackId = TrackId;
-        if (TrackId is > 0 && ViewModel.CurrentFile?.Id != TrackId.Value)
+        if (TrackId is > 0 && await ViewModel.SelectTrackAsync(TrackId.Value))
         {
-            if (await ViewModel.SelectTrackAsync(TrackId.Value) && _jsInitialized)
-            {
-                await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
-            }
+            await LoadTrackInPlayerAsync();
         }
     }
 
@@ -528,26 +526,40 @@
             }
 
             _dotNetReference ??= DotNetObjectReference.Create(this);
-            var initialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
-            if (!initialized)
+            int initialTrackId;
+            string editorId;
+            do
             {
-                if (!IsDisposed)
+                editorId = _editor.Id;
+                initialTrackId = ViewModel.CurrentFile!.Id;
+                if (!await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig()))
                 {
-                    _importFailed = true;
-                    ViewModel.ReportInteropError();
-                    StateHasChanged();
+                    if (!IsDisposed)
+                    {
+                        _importFailed = true;
+                        ViewModel.ReportInteropError();
+                        StateHasChanged();
+                    }
+
+                    return;
                 }
 
-                return;
-            }
-
-            if (IsDisposed || !ViewModel.IsReady)
-            {
-                await _cutterModule.TryInvokeVoidAsync("dispose");
-                return;
-            }
+                if (IsDisposed || !ViewModel.IsReady)
+                {
+                    await _cutterModule.TryInvokeVoidAsync("dispose");
+                    if (IsDisposed || !ViewModel.IsReady)
+                    {
+                        return;
+                    }
+                }
+                // Removing a source during init can replace the editor and its event targets.
+            } while (_editor.Id != editorId);
 
             _jsInitialized = true;
+            if (ViewModel.CurrentFile?.Id != initialTrackId)
+            {
+                await LoadTrackInPlayerAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -598,6 +610,14 @@
         crossfade = ViewModel.CrossfadeSeconds
     };
 
+    private async Task LoadTrackInPlayerAsync()
+    {
+        if (_jsInitialized)
+        {
+            await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
+        }
+    }
+
     private async Task OnTrackSelectedAsync(ChangeEventArgs e)
     {
         if (!int.TryParse(e.Value?.ToString(), out var trackId))
@@ -605,17 +625,17 @@
             return;
         }
 
-        if (await ViewModel.SelectTrackAsync(trackId) && _jsInitialized)
+        if (await ViewModel.SelectTrackAsync(trackId))
         {
-            await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
+            await LoadTrackInPlayerAsync();
         }
     }
 
     private async Task LoadCutAsSourceAsync(int cutId)
     {
-        if (await ViewModel.LoadCutAsSourceAsync(cutId) && _jsInitialized)
+        if (await ViewModel.LoadCutAsSourceAsync(cutId))
         {
-            await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
+            await LoadTrackInPlayerAsync();
         }
     }
 

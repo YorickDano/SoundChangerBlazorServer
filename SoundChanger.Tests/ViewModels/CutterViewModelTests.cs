@@ -243,6 +243,85 @@ public class CutterViewModelTests
     }
 
     [Fact]
+    public async Task SelectTrack_AfterRemovedTrack_ClearsLoadError()
+    {
+        using var harness = new TestServiceContainer();
+        var source = harness.Workspace.AddWaveTrack("source.wav");
+        var vm = harness.Create<CutterViewModel>();
+        await vm.InitializeAsync(source.Id);
+
+        harness.Workspace.AudioService.DeleteTrack(source.Id);
+        vm.SyncFromLibrary();
+        Assert.NotNull(vm.LoadError);
+
+        var clip = harness.Workspace.AddWaveTrack("clip.wav");
+        Assert.True(await vm.SelectTrackAsync(clip.Id));
+        Assert.Null(vm.LoadError);
+        Assert.True(vm.IsReady);
+        Assert.Equal(clip.Id, vm.CurrentFile?.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SelectTrack_SlowEarlierSelection_DoesNotOverwriteLater(bool probeSucceeded)
+    {
+        using var harness = new TestServiceContainer();
+        var first = harness.Workspace.AddWaveTrack("first.wav", populateDuration: false);
+        var clip = harness.Workspace.AddWaveTrack("clip.wav", seconds: 10, populateDuration: true);
+        var vm = harness.Create<CutterViewModel>();
+        var (probe, earlier) = StartSlowSelection(vm, first);
+        Assert.False(earlier.IsCompleted);
+        Assert.True(await vm.LoadCutAsSourceAsync(clip.Id));
+        vm.SyncRangeFromTimeline(2, 5);
+        probe.SetResult(probeSucceeded ? first : null);
+
+        Assert.False(await earlier);
+        Assert.Equal(clip.Id, vm.CurrentFile?.Id);
+        Assert.Equal(2, vm.StartSeconds);
+        Assert.Equal(5, vm.EndSeconds);
+        Assert.Contains(clip.Title, vm.StatusMessage);
+        Assert.Null(vm.ActionError);
+    }
+
+    [Fact]
+    public async Task SelectTrack_MissingLaterTrack_PreservesItsErrorWhenEarlierProbeCompletes()
+    {
+        using var harness = new TestServiceContainer();
+        var first = harness.Workspace.AddWaveTrack("first.wav");
+        var vm = harness.Create<CutterViewModel>();
+        var (probe, earlier) = StartSlowSelection(vm, first);
+        Assert.False(await vm.SelectTrackAsync(9999));
+        var error = vm.ActionError;
+        Assert.NotNull(error);
+        probe.SetResult(first);
+
+        Assert.False(await earlier);
+        Assert.Equal(error, vm.ActionError);
+        Assert.Null(vm.CurrentFile);
+    }
+
+    [Fact]
+    public async Task SelectTrack_ReturnToCurrentTrack_SupersedesPendingSelectionAndKeepsRange()
+    {
+        using var harness = new TestServiceContainer();
+        var first = harness.Workspace.AddWaveTrack("first.wav");
+        var current = harness.Workspace.AddWaveTrack("current.wav", seconds: 10, populateDuration: true);
+        var vm = harness.Create<CutterViewModel>();
+        await vm.InitializeAsync(current.Id);
+        vm.SyncRangeFromTimeline(2, 5);
+
+        var (probe, earlier) = StartSlowSelection(vm, first);
+        await vm.SelectTrackAsync(current.Id);
+        probe.SetResult(first);
+
+        Assert.False(await earlier);
+        Assert.Equal(current.Id, vm.CurrentFile?.Id);
+        Assert.Equal(2, vm.StartSeconds);
+        Assert.Equal(5, vm.EndSeconds);
+    }
+
+    [Fact]
     public async Task SyncFromLibrary_ClearsCurrentFileAndSetsLoadErrorWhenActiveTrackDeletedExternally()
     {
         using var harness = new TestServiceContainer();
@@ -388,6 +467,14 @@ public class CutterViewModelTests
         Assert.Null(vm.LoadError);
         Assert.Null(vm.ActionError);
         Assert.Null(vm.CurrentFile);
+    }
+
+    private static (TaskCompletionSource<AudioFile?> Probe, Task<bool> Selection) StartSlowSelection(
+        CutterViewModel vm, AudioFile first)
+    {
+        var probe = new TaskCompletionSource<AudioFile?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.EnsureDurationFunc = (track, _) => track.Id == first.Id ? probe.Task : Task.FromResult<AudioFile?>(track);
+        return (probe, vm.SelectTrackAsync(first.Id));
     }
 
     private static async Task WaitForLastJobAsync(
