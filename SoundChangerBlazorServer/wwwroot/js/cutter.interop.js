@@ -1946,14 +1946,15 @@ function nudgeHandle(which, deltaSec) {
 
 function setVolume(vol) {
   state.baseVolume = clamp(Number(vol) || 0, 0, 1);
-  state.muted = state.baseVolume === 0;
+  if (state.baseVolume > 0) state.muted = false;
   window.soundChangerVolume?.set(state.baseVolume);
   applyVolumeGain();
   updateVolumeUi();
 }
 
 function toggleMute() {
-  state.muted = !state.muted;
+  const wasMuted = state.muted || state.baseVolume === 0;
+  state.muted = !wasMuted;
   if (!state.muted && state.baseVolume <= 0.001) {
     state.baseVolume = 0.6;
     window.soundChangerVolume?.set(state.baseVolume);
@@ -2055,6 +2056,7 @@ function notifyRangeChanged() {
 // ---------- Keyboard Shortcuts ----------
 
 function onKeyDown(e) {
+  if (e.defaultPrevented) return;
   const t = e.target instanceof Element ? e.target : null;
   const isTextEntry = t && (t.isContentEditable || t.closest(
     'input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]:not([contenteditable="false"])'));
@@ -2228,6 +2230,8 @@ export function init(reference, config) {
   }, { signal });
 
   els.audio.addEventListener('pause', () => {
+    // At EOF the browser fires pause before ended. Keep the loop transport running.
+    if (els.audio.ended && state.loop) return;
     if (state.isPlaying) {
       pausePlayback();
     } else {
@@ -2245,7 +2249,7 @@ export function init(reference, config) {
       scheduleFadeEnvelope(state.playhead);
       els.audio.play().then(() => {
         scheduleFadeEnvelope(els.audio.currentTime);
-      }).catch(() => {});
+      }).catch(() => pausePlayback());
     } else {
       pausePlayback();
     }
