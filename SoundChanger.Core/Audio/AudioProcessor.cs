@@ -111,8 +111,11 @@ public static class AudioProcessor
         var expectedDuration = processingOptions.ExpectedOutputDuration
             ?? (processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } knownDuration ? knownDuration.Duration : (TimeSpan?)null);
 
+        var input = Path.GetExtension(inputPath).ToLowerInvariant() is ".ogg" or ".opus" or ".webm"
+            ? Mp3Input.FileWithAudioStreamTags
+            : Mp3Input.File;
         var encoding = new Mp3Encoding(effectiveBitrate, normalizedChannels, mp3SampleRate,
-            effectiveMaxDuration, effectiveMaxBytes, MapFirstAudio: true);
+            effectiveMaxDuration, effectiveMaxBytes, input);
         using var coverFile = Mp3CoverFile.TryCreate(processingOptions.Cover, processingOptions.Logger);
         using var metadataFile = AudioMetadataFile.TryCreate(processingOptions.Metadata, opusCover: null, processingOptions.Logger);
         var processor = BuildConvertToMp3Arguments(inputPath, outputPath, encoding, coverFile?.Path, metadataFile?.Path);
@@ -349,7 +352,7 @@ public static class AudioProcessor
         if (spec.Format == AudioOutputFormat.Mp3)
         {
             var encoding = new Mp3Encoding(spec.BitrateKbps, spec.Channels, spec.SampleRateHz,
-                spec.MaxDuration, spec.MaxBytes, MapFirstAudio: false);
+                spec.MaxDuration, spec.MaxBytes, Mp3Input.PcmPipe);
             return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath, metadataPath);
         }
 
