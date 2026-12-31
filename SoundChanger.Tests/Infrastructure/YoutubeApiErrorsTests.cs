@@ -8,6 +8,7 @@ using SoundChanger.Core.Services;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Options;
 using SoundChanger.Infrastructure.YouTube;
+using SoundChanger.Tests.Testing.Fakes;
 
 namespace SoundChanger.Tests.Infrastructure;
 
@@ -128,6 +129,7 @@ public class YoutubeApiErrorsTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("{broken")]
+    [InlineData("""{"error":{"details":[{"reason":"\uD800"}]}}""")]
     public void Map_MissingOrInvalidJson_UsesKeyMessagePrefix(string? content)
     {
         var apiException = CreateApiException(HttpStatusCode.BadRequest, "badRequest");
@@ -158,21 +160,19 @@ public class YoutubeApiErrorsTests
     private static void AssertServerKeyRejected(GoogleApiException apiException)
     {
         var budget = new YoutubeQuotaBudget(dailyBudgetUnits: 0, TimeProvider.System);
-        var logger = Substitute.For<ILogger>();
+        using var logs = new CapturingLoggerFactory();
+        var logger = logs.CreateLogger(nameof(YoutubeApiErrors));
 
         var mapped = YoutubeApiErrors.Map(apiException, budget, logger, userScoped: false);
 
         var userFacing = Assert.IsType<UserFacingException>(mapped);
         Assert.Equal(YoutubeApiErrors.UnavailableMessage, userFacing.Message);
 
-        var errorLogs = logger.ReceivedCalls()
-            .Select(call => call.GetArguments())
-            .Where(args => args.Length == 5 && args[0] is LogLevel.Error)
-            .ToList();
-        var log = Assert.Single(errorLogs);
-        Assert.Contains("rejected the server API key", log[2]!.ToString());
-        Assert.DoesNotContain("secret-key", log[2]!.ToString());
-        Assert.Null(log[3]);
+        var log = Assert.Single(logs.Entries);
+        Assert.Equal(LogLevel.Error, log.Level);
+        Assert.Contains("rejected the server API key", log.Message);
+        Assert.DoesNotContain("secret-key", log.Message);
+        Assert.Null(log.Exception);
     }
 
     [Fact]

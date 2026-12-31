@@ -56,10 +56,16 @@ internal static class YoutubeApiErrors
         ArgumentNullException.ThrowIfNull(quota);
         ArgumentNullException.ThrowIfNull(logger);
 
+        var checkServerKey = !userScoped && ex.HttpStatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden;
         if (ex.Error?.Errors is { Count: > 0 } errors)
         {
             foreach (var entry in errors)
             {
+                if (checkServerKey && entry?.Reason is "keyInvalid" or "keyExpired" or "accessNotConfigured" or "ipRefererBlocked")
+                {
+                    return RejectServerKey(ex, logger, entry.Reason);
+                }
+
                 var mapped = MapReason(ex, entry?.Reason, quota, logger, userScoped);
                 if (mapped is not null)
                 {
@@ -70,8 +76,7 @@ internal static class YoutubeApiErrors
 
         // Prefer legacy quota and permission reasons. Google can report a rejected
         // server key as a generic badRequest with the actual reason in error.details.
-        if (!userScoped && ex.HttpStatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden &&
-            ex.Error is { } error && ServerKeyRejectionReason(error) is { } reason)
+        if (checkServerKey && ex.Error is { } error && ServerKeyRejectionReason(error) is { } reason)
         {
             return RejectServerKey(ex, logger, reason);
         }
@@ -114,8 +119,9 @@ internal static class YoutubeApiErrors
 
             return null;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
+            // JsonDocument defers decoding malformed UTF-16 escapes until GetString().
             return FromMessage(error);
         }
 
@@ -159,10 +165,6 @@ internal static class YoutubeApiErrors
 
             case (HttpStatusCode.Forbidden, "insufficientPermissions") when userScoped:
                 return new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonScope, ex);
-
-            case (HttpStatusCode.BadRequest or HttpStatusCode.Forbidden,
-                "keyInvalid" or "keyExpired" or "accessNotConfigured" or "ipRefererBlocked") when !userScoped:
-                return RejectServerKey(ex, logger, reason);
 
             default:
                 return null;
