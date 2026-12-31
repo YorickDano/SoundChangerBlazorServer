@@ -598,13 +598,14 @@ public sealed class AudioService
             new WriteRequest(
                 template,
                 EstimatedBytes: 0,
-                AudioJobKind.Processing,
+                JobKind: null,
                 async (area, ct) =>
                 {
-                    var verified = await MediaProbe.VerifyAudioDurationAsync(
+                    var verified = await MediaProbe.VerifyUploadDurationAsync(
                         stagingPath,
                         inspection.MediaInfo.Duration,
-                        _workspace.Limits.MaxTrackDuration,
+                        _workspace.Limits,
+                        _workspace.Clock,
                         ct).ConfigureAwait(false);
 
                     var outputPath = area.GetPath("out" + extension);

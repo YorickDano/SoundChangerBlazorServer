@@ -27,6 +27,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
     private int _closed;
     private int _sealedForAdoption;
     private int _processingJobState;
+    private int _waitingUploads;
     private int _downloadJobState;
     private GuestAdoptionResult? _adoptionNotice;
 
@@ -81,6 +82,8 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
     internal AudioLibrary Library => _library;
 
+    internal TimeProvider Clock => _timeProvider;
+
     public AudioService AudioService => _audioService;
 
     public bool IsGuest { get; }
@@ -112,6 +115,8 @@ public sealed partial class UserWorkspace : IUserWorkspace
     public AudioLimitsOptions Limits { get; }
 
     public AudioJobState JobState => ComputeCombinedJobState();
+
+    public bool HasWaitingUpload => Volatile.Read(ref _waitingUploads) > 0;
 
     public int QueuedJobCount
     {
@@ -359,9 +364,13 @@ public sealed partial class UserWorkspace : IUserWorkspace
                 return produced;
             }
 
-            var result = request.JobKind is { } kind
-                ? await RunJobAsync(kind, Body, cancellationToken).ConfigureAwait(false)
-                : await Body(cancellationToken).ConfigureAwait(false);
+            var result = request.JobKind switch
+            {
+                AudioJobKind.Processing when request.Staging is not null =>
+                    await RunUploadTranscodeAsync(Body, cancellationToken).ConfigureAwait(false),
+                { } kind => await RunJobAsync(kind, Body, cancellationToken).ConfigureAwait(false),
+                null => await Body(cancellationToken).ConfigureAwait(false)
+            };
 
             // Post-job probe, validation, and registration use CancellationToken.None so a caller
             // navigating away right after a finished job never loses or orphans the output (CORE-13).
@@ -384,6 +393,49 @@ public sealed partial class UserWorkspace : IUserWorkspace
             staging?.Dispose();
         }
     }
+
+    // Retry admission here, before WriteNewFileAsync disposes the uploaded bytes.
+    // The two-minute budget applies to waiting only. Once admitted, the normal job timeout applies.
+    private Task<ProducedFile> RunUploadTranscodeAsync(
+        Func<CancellationToken, Task<ProducedFile>> produce,
+        CancellationToken cancellationToken) =>
+        AsyncTimeout.RunAsync(
+            TimeSpan.FromMinutes(2),
+            async waitToken =>
+            {
+                while (true)
+                {
+                    var idle = WaitForLaneIdleAsync(AudioJobKind.Processing, waitToken);
+                    if (!idle.IsCompletedSuccessfully)
+                    {
+                        Interlocked.Increment(ref _waitingUploads);
+                        try
+                        {
+                            RaiseChanged();
+                            await idle.ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref _waitingUploads);
+                            RaiseChanged();
+                        }
+                    }
+
+                    waitToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        return await RunJobAsync(AudioJobKind.Processing, produce, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (UserFacingException ex) when (ex.IsWorkspaceBusy)
+                    {
+                        // Idle is signalled just before the scheduler releases its workspace slot.
+                        await Task.Delay(TimeSpan.FromMilliseconds(10), waitToken).ConfigureAwait(false);
+                    }
+                }
+            },
+            static _ => UserFacingException.WorkspaceBusy(),
+            cancellationToken,
+            _timeProvider);
 
     private AudioFile RegisterWrite(AudioFile track, WriteReservation reservation)
     {

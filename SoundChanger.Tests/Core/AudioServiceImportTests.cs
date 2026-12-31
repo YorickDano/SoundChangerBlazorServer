@@ -312,6 +312,91 @@ public class AudioServiceImportTests
     }
 
     [FfmpegFact]
+    public async Task ImportUploadAsync_NativeFormat_DoesNotWaitForBusyProcessingLane()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        var path = await FfmpegTestHelpers.CreateMp3FromWaveAsync(dir.RootPath, "track.mp3", 0.5, ct);
+        var file = FakeBrowserFile.FromBytes("track.mp3", await File.ReadAllBytesAsync(path, ct));
+        using var ws = new TestWorkspace();
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var render = ws.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => release.Task, ct);
+        try
+        {
+            var stored = await SaveAsync(ws.UserWorkspace, file, ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal(file.Size, stored.SizeBytes);
+            Assert.Equal(AudioJobState.Running, ws.UserWorkspace.JobState);
+            Assert.False(ws.UserWorkspace.HasWaitingUpload);
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            await render;
+        }
+    }
+
+    [FfmpegTheory]
+    [InlineData("release")]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    public async Task ImportUploadAsync_Transcode_WaitsForLaneAndCleansStaging(string outcome)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TestWorkspace();
+        using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ws.UserWorkspace.Changed += () =>
+        {
+            if (ws.UserWorkspace.HasWaitingUpload)
+            {
+                waiting.TrySetResult();
+            }
+        };
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var render = ws.UserWorkspace.RunJobAsync(AudioJobKind.Processing, _ => release.Task, ct);
+        try
+        {
+            var upload = SaveAsync(ws.UserWorkspace, FakeBrowserFile.FromAiff("track.aiff", 0.5), uploadCts.Token);
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            ws.Clock.Advance(TimeSpan.FromSeconds(119));
+            Assert.False(upload.IsCompleted);
+
+            if (outcome == "release")
+            {
+                release.SetResult(true);
+                var stored = await upload.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.Equal(".mp3", stored.Extension);
+                Assert.True(File.Exists(stored.RetainedSourcePath));
+            }
+            else
+            {
+                if (outcome == "timeout")
+                {
+                    ws.Clock.Advance(TimeSpan.FromSeconds(1));
+                    var error = await Assert.ThrowsAsync<UserFacingException>(() => upload.WaitAsync(TimeSpan.FromSeconds(5), ct));
+                    Assert.True(error.IsWorkspaceBusy);
+                }
+                else
+                {
+                    await uploadCts.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => upload.WaitAsync(TimeSpan.FromSeconds(5), ct));
+                }
+
+                AssertNoFilesOrStaging(ws);
+                Assert.Equal(AudioJobState.Running, ws.UserWorkspace.JobState);
+            }
+
+            Assert.False(ws.UserWorkspace.HasWaitingUpload);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(ws.RootPath, UserWorkspace.StagingFolderName)));
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            await render;
+        }
+    }
+
+    [FfmpegFact]
     public async Task ImportUploadAsync_ForgedXingHeaderMp3_RejectsDurationSpoofingAndLeavesNoFiles()
     {
         var ct = TestContext.Current.CancellationToken;

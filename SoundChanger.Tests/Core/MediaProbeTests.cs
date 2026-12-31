@@ -7,6 +7,7 @@ using SoundChanger.Core.Audio;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Core;
@@ -657,13 +658,16 @@ public class MediaProbeTests
                 cts.Token));
     }
 
-    [FfmpegFact]
-    public async Task AnalyseAsync_BlockedInput_TimesOutAndKillsFfprobe()
+    [FfmpegTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadProbe_BlockedInput_TimesOutAndKillsProcess(bool verifyDuration)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "FIFO blocking test requires Linux.");
 
-        using var dir = new TestDirectory();
-        var fifoPath = dir.GetFilePath("blocked.mp3");
+        using var ws = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.ProcessingTimeoutSeconds = 1));
+        using var staging = ws.UserWorkspace.OpenStaging(1);
+        var fifoPath = staging.GetPath("blocked.mp3");
         var ct = TestContext.Current.CancellationToken;
 
         using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", fifoPath)
@@ -681,9 +685,19 @@ public class MediaProbeTests
         {
             using var guardCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             guardCts.CancelAfter(TimeSpan.FromSeconds(5));
-            var probeTask = MediaProbe.AnalyseAsync(fifoPath, TimeSpan.FromMilliseconds(500), ct);
-            var timeoutEx = await Assert.ThrowsAsync<TimeoutException>(() => probeTask.WaitAsync(guardCts.Token));
-            Assert.Contains("ffprobe", timeoutEx.Message, StringComparison.Ordinal);
+            if (verifyDuration)
+            {
+                var scan = MediaProbe.VerifyUploadDurationAsync(
+                    fifoPath, TimeSpan.FromSeconds(1), ws.UserWorkspace.Limits, TimeProvider.System, guardCts.Token);
+                var error = await Assert.ThrowsAsync<UserFacingException>(() => scan);
+                Assert.Equal(504, error.StatusCode);
+            }
+            else
+            {
+                var probeTask = MediaProbe.AnalyseAsync(fifoPath, TimeSpan.FromMilliseconds(500), ct);
+                var timeoutEx = await Assert.ThrowsAsync<TimeoutException>(() => probeTask.WaitAsync(guardCts.Token));
+                Assert.Contains("ffprobe", timeoutEx.Message, StringComparison.Ordinal);
+            }
 
             var deadline = DateTime.UtcNow.AddSeconds(2);
             List<int> survivors;
@@ -699,6 +713,8 @@ public class MediaProbeTests
             }
 
             Assert.Empty(survivors);
+            staging.Dispose();
+            Assert.False(Directory.Exists(staging.DirectoryPath));
         }
         finally
         {
@@ -711,7 +727,7 @@ public class MediaProbeTests
                 }
                 catch
                 {
-                    // Best-effort cleanup of any surviving ffprobe process.
+                    // Best-effort cleanup of any surviving probe or scan.
                 }
             }
         }

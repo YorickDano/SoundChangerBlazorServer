@@ -4,7 +4,9 @@ using System.Text;
 using System.Text.Json;
 using FFMpegCore;
 using Microsoft.Extensions.Logging;
+using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
+using SoundChanger.Core.Options;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
 
@@ -330,6 +332,24 @@ public static class MediaProbe
         TimeSpan maxDuration,
         CancellationToken cancellationToken = default) =>
         VerifyAudioDurationAsync(path, expectedDuration, maxDuration, cancellationToken);
+
+    /// <summary>Packet scans share the upload probe limit and retain the processing timeout.</summary>
+    internal static Task<TimeSpan> VerifyUploadDurationAsync(
+        string path,
+        TimeSpan expectedDuration,
+        AudioLimitsOptions limits,
+        TimeProvider clock,
+        CancellationToken cancellationToken) =>
+        RunGatedAsync(
+            UploadProbeGate,
+            UploadProbeQueueTimeout,
+            ct => AsyncTimeout.RunJobAsync(
+                AudioJobKind.Processing,
+                limits,
+                token => VerifyAudioDurationAsync(path, expectedDuration, limits.MaxTrackDuration, token),
+                ct,
+                clock),
+            cancellationToken);
 
     /// <summary>Verify a compressed audio stream before retaining its native container.</summary>
     public static async Task<TimeSpan> VerifyAudioDurationAsync(

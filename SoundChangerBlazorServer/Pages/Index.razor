@@ -112,7 +112,9 @@
                         <MusicNoteIcon />
                     </span>
                     <span class="dropzone-title">@(ViewModel.IsUploading ? "Uploading audio…" : "Drop your file here")</span>
-                    <span class="dropzone-hint">@(ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
+                    <span class="dropzone-hint">@(ViewModel.IsWaitingForUploadProcessing
+                        ? "Waiting for the current job to finish"
+                        : ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
                     <span class="dropzone-meta">MP3, WAV, FLAC or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
                     @if (ViewModel.IsUploading)
                     {

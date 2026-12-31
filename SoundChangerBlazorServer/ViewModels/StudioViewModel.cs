@@ -188,6 +188,8 @@ public sealed class StudioViewModel : PageViewModel
 
     public bool IsUploading => ActiveOperation == StudioOperation.Uploading;
 
+    public bool IsWaitingForUploadProcessing => IsUploading && _workspace.HasWaitingUpload;
+
     public IReadOnlyList<AudioJobSnapshot> WorkspaceJobs { get; private set; } = [];
 
     public IReadOnlyList<AudioJobSnapshot> ActiveEffectsJobs =>
