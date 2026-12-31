@@ -167,6 +167,7 @@ public class YoutubeApiErrorsTests
 
         var userFacing = Assert.IsType<UserFacingException>(mapped);
         Assert.Equal(YoutubeApiErrors.UnavailableMessage, userFacing.Message);
+        Assert.DoesNotContain("secret-key", userFacing.ToString());
 
         var log = Assert.Single(logs.Entries);
         Assert.Equal(LogLevel.Error, log.Level);

@@ -64,7 +64,7 @@ internal static class YoutubeApiErrors
             {
                 if (checkServerKey && entry?.Reason is "keyInvalid" or "keyExpired" or "accessNotConfigured" or "ipRefererBlocked")
                 {
-                    return RejectServerKey(ex, logger, entry.Reason);
+                    return RejectServerKey(logger, entry.Reason);
                 }
 
                 var mapped = MapReason(ex, entry?.Reason, quota, logger, userScoped);
@@ -79,7 +79,7 @@ internal static class YoutubeApiErrors
         // server key as a generic badRequest with the actual reason in error.details.
         if (checkServerKey && ex.Error is { } error && ServerKeyRejectionReason(error) is { } reason)
         {
-            return RejectServerKey(ex, logger, reason);
+            return RejectServerKey(logger, reason);
         }
 
         return MapReason(ex, reason: null, quota, logger, userScoped);
@@ -131,10 +131,11 @@ internal static class YoutubeApiErrors
             error.Message?.StartsWith("API key not valid", StringComparison.Ordinal) == true ? "API_KEY_INVALID" : null;
     }
 
-    private static UserFacingException RejectServerKey(GoogleApiException ex, ILogger logger, string reason)
+    private static UserFacingException RejectServerKey(ILogger logger, string reason)
     {
+        // The upstream exception can include the key when formatted by a caller.
         logger.LogError("YouTube Data API rejected the server API key ({Reason}).", reason);
-        return new UserFacingException(UnavailableMessage, ex);
+        return new UserFacingException(UnavailableMessage);
     }
 
     private static Exception? MapReason(
