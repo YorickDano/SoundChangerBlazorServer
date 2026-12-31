@@ -171,5 +171,146 @@ class MainTests(unittest.TestCase):
             mock_gemini.assert_not_called()
 
 
+class CallGeminiTests(unittest.TestCase):
+    def test_sse_stream_assembles_chunks_and_skips_thought_parts(self) -> None:
+        class FakeStreamResponse:
+            status = 200
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def __init__(self, lines: list[bytes]) -> None:
+                self._lines = lines
+
+            def __enter__(self) -> FakeStreamResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def __iter__(self):
+                return iter(self._lines)
+
+        lines = [
+            b'data: {"candidates":[{"content":{"parts":[{"text":"internal","thought":true}]}}]}\n',
+            b"\n",
+            b'data: {"candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}\n',
+            b'data: {"candidates":[{"content":{"parts":[{"text":"world!"}]}}]}\n',
+            b"data: [DONE]\n",
+        ]
+        with mock.patch.object(ai_pr_review.urllib.request, "urlopen", return_value=FakeStreamResponse(lines)):
+            status, text, retry_after = ai_pr_review.http_gemini_stream(
+                "https://example.test/stream",
+                headers={},
+                payload={},
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(text, "Hello world!")
+        self.assertIsNone(retry_after)
+
+    def test_sse_stream_enforces_total_timeout(self) -> None:
+        class FakeStreamResponse:
+            status = 200
+            headers = {"Content-Type": "text/event-stream"}
+
+            def __enter__(self) -> FakeStreamResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def __iter__(self):
+                return iter([
+                    b'data: {"candidates":[{"content":{"parts":[{"text":"part1"}]}}]}\n',
+                    b'data: {"candidates":[{"content":{"parts":[{"text":"part2"}]}}]}\n',
+                ])
+
+        with (
+            mock.patch.object(ai_pr_review.urllib.request, "urlopen", return_value=FakeStreamResponse()),
+            mock.patch.object(ai_pr_review.time, "monotonic", side_effect=[0.0, 1.0, 200.0]),
+        ):
+            status, error, _ = ai_pr_review.http_gemini_stream(
+                "https://example.test/stream",
+                headers={},
+                payload={},
+                total_timeout=180,
+            )
+        self.assertEqual(status, 0)
+        self.assertIn("180s total timeout", error)
+
+    def test_transient_503_retries_once_then_falls_back_to_next_model(self) -> None:
+        calls: list[str] = []
+
+        def fake_stream(url: str, **kwargs: object) -> tuple[int, object, float | None]:
+            calls.append(url)
+            if "primary" in url:
+                return 503, {"error": "overloaded"}, 2.0
+            return 200, "Looks good.", None
+
+        with (
+            mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=fake_stream),
+            mock.patch.object(ai_pr_review.time, "sleep") as mock_sleep,
+        ):
+            text, used = ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
+
+        self.assertEqual(text, "Looks good.")
+        self.assertEqual(used, "fallback")
+        self.assertEqual(len(calls), 3)
+        mock_sleep.assert_called_once_with(2.0)
+
+    def test_timeout_moves_directly_to_fallback_without_sleeping(self) -> None:
+        calls: list[str] = []
+
+        def fake_stream(url: str, **kwargs: object) -> tuple[int, object, float | None]:
+            calls.append(url)
+            if "primary" in url:
+                return 0, "Network/timeout error: timed out", None
+            return 200, "Fallback review.", None
+
+        with (
+            mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=fake_stream),
+            mock.patch.object(ai_pr_review.time, "sleep") as mock_sleep,
+        ):
+            text, used = ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
+
+        self.assertEqual(text, "Fallback review.")
+        self.assertEqual(used, "fallback")
+        self.assertEqual(len(calls), 2)
+        mock_sleep.assert_not_called()
+
+    def test_http_400_retries_same_model_without_thinking_config(self) -> None:
+        payloads: list[dict[str, object]] = []
+
+        def fake_stream(url: str, *, headers: object, payload: dict[str, object]) -> tuple[int, object, float | None]:
+            payloads.append(payload)
+            if "thinkingConfig" in payload["generationConfig"]:  # type: ignore[operator]
+                return 400, {"error": "thinkingLevel unsupported"}, None
+            return 200, "Clean review.", None
+
+        with mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=fake_stream):
+            text, used = ai_pr_review.call_gemini("key", ["model-a"], "sys", "usr")
+
+        self.assertEqual(text, "Clean review.")
+        self.assertEqual(used, "model-a")
+        self.assertEqual(len(payloads), 2)
+        self.assertIn("thinkingConfig", payloads[0]["generationConfig"])  # type: ignore[arg-type]
+        self.assertNotIn("thinkingConfig", payloads[1]["generationConfig"])  # type: ignore[arg-type]
+
+    def test_auth_401_aborts_without_trying_fallbacks(self) -> None:
+        calls: list[str] = []
+
+        def fake_stream(url: str, **kwargs: object) -> tuple[int, object, float | None]:
+            calls.append(url)
+            return 401, {"error": "bad key"}, None
+
+        with (
+            mock.patch.object(ai_pr_review, "http_gemini_stream", side_effect=fake_stream),
+            mock.patch.object(ai_pr_review.time, "sleep") as mock_sleep,
+        ):
+            with self.assertRaises(RuntimeError):
+                ai_pr_review.call_gemini("key", ["primary", "fallback"], "sys", "usr")
+
+        self.assertEqual(len(calls), 1)
+        mock_sleep.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
