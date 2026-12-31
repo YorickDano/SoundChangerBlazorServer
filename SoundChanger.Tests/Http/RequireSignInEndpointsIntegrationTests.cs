@@ -148,6 +148,20 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         using var replayResponse = await client.SendAsync(replayRequest, ct);
         Assert.Equal(HttpStatusCode.Redirect, replayResponse.StatusCode);
         Assert.Contains("accounts.google.com", replayResponse.Headers.Location?.ToString() ?? string.Empty);
+
+        // A second tab may still submit the original signed-in form after the cutoff.
+        using var stale = new HttpRequestMessage(HttpMethod.Post, "/auth/logout")
+        {
+            Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)])
+        };
+        stale.Headers.Add("Cookie", $"{authCookie}; {afName}={afValue}");
+        using var response = await client.SendAsync(stale, ct);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/", response.Headers.Location?.OriginalString);
+        Assert.Equal("\"cache\"", Assert.Single(response.Headers.GetValues("Clear-Site-Data")));
+        var cookies = response.Headers.GetValues("Set-Cookie");
+        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_auth=;", StringComparison.Ordinal));
+        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_ws=;", StringComparison.Ordinal));
     }
 
     [Fact]

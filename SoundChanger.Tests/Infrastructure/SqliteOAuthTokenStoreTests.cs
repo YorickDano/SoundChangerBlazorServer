@@ -171,9 +171,11 @@ public class SqliteOAuthTokenStoreTests
         var ct = TestContext.Current.CancellationToken;
         await store.StoreTokensAsync("alice", "old", "refresh", DateTimeOffset.UtcNow, null, ct);
         Assert.True(await store.HasTokensAsync("alice", ct));
+        var expected = await store.GetTokensAsync("alice", ct);
+        Assert.NotNull(expected);
         await store.ClearTokensAsync("alice", ct);
 
-        Assert.False(await store.TryUpdateRefreshedTokensAsync("alice", "new", null, DateTimeOffset.UtcNow, null, ct));
+        Assert.False(await store.TryUpdateRefreshedTokensAsync("alice", expected, "new", null, DateTimeOffset.UtcNow, null, ct));
         Assert.False(await store.HasTokensAsync("alice", ct));
     }
 
@@ -186,7 +188,9 @@ public class SqliteOAuthTokenStoreTests
         var expiry = DateTimeOffset.UtcNow.AddHours(1);
         await store.StoreTokensAsync("alice", "old", "refresh", DateTimeOffset.UtcNow, "yt", ct);
 
-        Assert.True(await store.TryUpdateRefreshedTokensAsync("alice", "new", null, expiry, null, ct));
+        var expected = await store.GetTokensAsync("alice", ct);
+        Assert.NotNull(expected);
+        Assert.True(await store.TryUpdateRefreshedTokensAsync("alice", expected, "new", null, expiry, null, ct));
         Assert.Equal(new StoredOAuthTokens("new", "refresh", expiry), await store.GetTokensAsync("alice", ct));
     }
 
@@ -268,12 +272,39 @@ public class SqliteOAuthTokenStoreTests
         clock.Advance(TimeSpan.FromDays(1));
         await store.StoreTokensAsync("boundary", "access", null, clock.GetUtcNow(), null, ct);
         clock.Advance(TimeSpan.FromDays(180));
-        await store.TryUpdateRefreshedTokensAsync("active", "new", null, clock.GetUtcNow(), null, ct);
+        var expected = await store.GetTokensAsync("active", ct);
+        Assert.NotNull(expected);
+        await store.TryUpdateRefreshedTokensAsync("active", expected, "new", null, clock.GetUtcNow(), null, ct);
 
         Assert.Equal(1, await store.PurgeStaleAsync(clock.GetUtcNow().AddDays(-180), ct));
         Assert.False(await store.HasTokensAsync("old", ct));
         Assert.True(await store.HasTokensAsync("boundary", ct));
         Assert.True(await store.HasTokensAsync("active", ct));
+    }
+
+    [Fact]
+    public async Task MaintenanceWorker_StartupPurgeFailure_IsLoggedAndDoesNotBlockStartup()
+    {
+        using var db = new TestSqliteDatabase();
+        var clock = TestClock.Create();
+        var store = db.CreateOAuthTokenStore(clock: clock);
+        using var logs = new CapturingLoggerFactory();
+        using var worker = new OAuthTokenMaintenanceService(store, clock, logs.CreateLogger<OAuthTokenMaintenanceService>());
+        var ct = TestContext.Current.CancellationToken;
+        await store.StoreTokensAsync("old", "access", null, clock.GetUtcNow(), null, ct);
+        clock.Advance(TimeSpan.FromDays(181));
+        await db.ExecuteSqlAsync("""
+            CREATE TRIGGER fail_purge BEFORE DELETE ON UserOAuthTokens
+            BEGIN SELECT RAISE(FAIL, 'private-db-path'); END;
+            """, ct);
+
+        await worker.StartAsync(ct);
+        await worker.StopAsync(ct);
+
+        var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
+        Assert.Null(error.Exception);
+        Assert.DoesNotContain("private-db-path", error.Message);
+        Assert.True(await store.HasTokensAsync("old", ct));
     }
 
     [Fact]
@@ -289,6 +320,8 @@ public class SqliteOAuthTokenStoreTests
         });
         var worker = services.Get<OAuthTokenMaintenanceService>();
         var ct = TestContext.Current.CancellationToken;
+        await store.StoreTokensAsync("stale", "access", null, clock.GetUtcNow(), null, ct);
+        clock.Advance(TimeSpan.FromDays(1));
         await store.StoreTokensAsync("old", "access", null, clock.GetUtcNow(), null, ct);
         clock.Advance(TimeSpan.FromDays(1));
         await store.StoreTokensAsync("boundary", "access", null, clock.GetUtcNow(), null, ct);
@@ -296,6 +329,7 @@ public class SqliteOAuthTokenStoreTests
 
         await worker.StartAsync(ct);
         await clock.WaitForTimerRegistrationAsync(ct);
+        Assert.False(await store.HasTokensAsync("stale", ct));
         Assert.True(await store.HasTokensAsync("old", ct));
         clock.Advance(TimeSpan.FromDays(1));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

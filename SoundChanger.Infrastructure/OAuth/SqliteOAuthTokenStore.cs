@@ -40,16 +40,20 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         DateTimeOffset expiresAtUtc,
         string? scopes = null,
         CancellationToken cancellationToken = default) =>
-        WriteTokensAsync(userId, accessToken, refreshToken, expiresAtUtc, scopes, refreshOnly: false, cancellationToken);
+        WriteTokensAsync(userId, accessToken, refreshToken, expiresAtUtc, scopes, expectedTokens: null, cancellationToken);
 
     public Task<bool> TryUpdateRefreshedTokensAsync(
         string userId,
+        StoredOAuthTokens expectedTokens,
         string accessToken,
         string? refreshToken,
         DateTimeOffset expiresAtUtc,
         string? scopes = null,
-        CancellationToken cancellationToken = default) =>
-        WriteTokensAsync(userId, accessToken, refreshToken, expiresAtUtc, scopes, refreshOnly: true, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedTokens);
+        return WriteTokensAsync(userId, accessToken, refreshToken, expiresAtUtc, scopes, expectedTokens, cancellationToken);
+    }
 
     private async Task<bool> WriteTokensAsync(
         string userId,
@@ -57,7 +61,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         string? refreshToken,
         DateTimeOffset expiresAtUtc,
         string? scopes,
-        bool refreshOnly,
+        StoredOAuthTokens? expectedTokens,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
@@ -68,7 +72,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        if (!refreshOnly)
+        if (expectedTokens is null)
         {
             var unreadable = encryptedRefresh is null
                 ? await FindUnreadableRefreshAsync(connection, userId, protector, cancellationToken).ConfigureAwait(false)
@@ -78,7 +82,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         }
 
         // Only consent can create a connection. A refresh completing after Disconnect must leave it deleted.
-        command.CommandText = refreshOnly
+        command.CommandText = expectedTokens is not null
             ? """
                 UPDATE UserOAuthTokens SET
                     EncryptedAccessToken = $encryptedAccess,
@@ -107,7 +111,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         command.Parameters.AddWithValue("$expiresAtUtc", ToUtcString(expiresAtUtc));
         command.Parameters.AddWithValue("$scopes", (object?)scopes ?? DBNull.Value);
         command.Parameters.AddWithValue("$updatedAtUtc", ToUtcString(_timeProvider.GetUtcNow()));
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        return await ExecuteIfCurrentAsync(command, userId, expectedTokens, cancellationToken).ConfigureAwait(false);
     }
 
     // Google can omit the refresh token on consent. An unreadable one from an old key ring
@@ -149,14 +153,20 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadTokensAsync(connection, null, userId, cancellationToken).ConfigureAwait(false);
+    }
 
+    private async Task<StoredOAuthTokens?> ReadTokensAsync(
+        SqliteConnection connection, SqliteTransaction? transaction, string userId, CancellationToken cancellationToken)
+    {
         string? encryptedAccess;
         string? encryptedRefresh;
         string expiresAtRaw;
 
-        await using (var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
         await using (var command = connection.CreateCommand())
         {
+            command.Transaction = transaction;
             command.CommandText = """
                 SELECT EncryptedAccessToken, EncryptedRefreshToken, ExpiresAtUtc
                 FROM UserOAuthTokens
@@ -193,15 +203,22 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         }
         catch (CryptographicException ex)
         {
-            _logger.LogWarning(ex, "Cannot decrypt OAuth tokens for {UserSummary}. Check the Data Protection key ring.",
-                LogRedaction.Summarize(userId));
+            _logger.LogWarning("Cannot decrypt OAuth tokens for {UserSummary} ({ErrorType}). Check the Data Protection key ring.",
+                LogRedaction.Summarize(userId), ex.GetType().Name);
             return null;
         }
     }
 
-    public async Task ClearTokensAsync(
-        string userId,
-        CancellationToken cancellationToken = default)
+    public Task ClearTokensAsync(string userId, StoredOAuthTokens expectedTokens, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedTokens);
+        return DeleteTokensAsync(userId, expectedTokens, cancellationToken);
+    }
+
+    public Task ClearTokensAsync(string userId, CancellationToken cancellationToken = default) =>
+        DeleteTokensAsync(userId, null, cancellationToken);
+
+    private async Task DeleteTokensAsync(string userId, StoredOAuthTokens? expectedTokens, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
 
@@ -209,7 +226,30 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM UserOAuthTokens WHERE UserId = $userId;";
         command.Parameters.AddWithValue("$userId", userId);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await ExecuteIfCurrentAsync(command, userId, expectedTokens, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ExecuteIfCurrentAsync(
+        SqliteCommand command, string userId, StoredOAuthTokens? expectedTokens, CancellationToken cancellationToken)
+    {
+        if (expectedTokens is null)
+        {
+            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        }
+
+        // Data Protection randomizes ciphertext. Hold the SQLite writer lock from comparison through mutation.
+        var connection = command.Connection!;
+        using var transaction = connection.BeginTransaction(deferred: false);
+        command.Transaction = transaction;
+        var current = await ReadTokensAsync(connection, transaction, userId, cancellationToken).ConfigureAwait(false);
+        if (current != expectedTokens)
+        {
+            return false;
+        }
+
+        var changed = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        transaction.Commit();
+        return changed == 1;
     }
 
     public async Task<int> PurgeStaleAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)

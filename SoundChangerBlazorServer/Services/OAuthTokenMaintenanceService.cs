@@ -19,6 +19,7 @@ public sealed class OAuthTokenMaintenanceService(
                 undecryptable);
         }
 
+        await PurgeStaleAsync(cancellationToken);
         await base.StartAsync(cancellationToken);
     }
 
@@ -27,18 +28,23 @@ public sealed class OAuthTokenMaintenanceService(
         using var timer = new PeriodicTimer(TimeSpan.FromDays(1), clock);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try
+            await PurgeStaleAsync(stoppingToken);
+        }
+    }
+
+    private async Task PurgeStaleAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var removed = await store.PurgeStaleAsync(clock.GetUtcNow().AddDays(-180), cancellationToken);
+            if (removed > 0)
             {
-                var removed = await store.PurgeStaleAsync(clock.GetUtcNow().AddDays(-180), stoppingToken);
-                if (removed > 0)
-                {
-                    logger.LogInformation("Removed {Count} stale OAuth token rows.", removed);
-                }
+                logger.LogInformation("Removed {Count} stale OAuth token rows.", removed);
             }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "OAuth token cleanup failed. Will retry tomorrow.");
-            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError("OAuth token cleanup failed ({ErrorType}). Will retry tomorrow.", ex.GetType().Name);
         }
     }
 }

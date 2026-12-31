@@ -182,6 +182,32 @@ public class GoogleAccessTokenProviderTests
         Assert.Equal("fresh-a", tokenA);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateRefresh_AfterReconnect_PreservesReplacementTokens(bool invalidGrant)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        IOAuthTokenStore? store = null;
+        using var flow = StubGoogleAuthFlowFactory.Create(async (_, token) =>
+        {
+            await store!.StoreTokensAsync("google:u1", "new", "replacement", DateTimeOffset.UtcNow, cancellationToken: token);
+            return invalidGrant
+                ? HttpTestResponses.Json("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest)
+                : HttpTestResponses.Json("""{"access_token":"late","refresh_token":"rotated","expires_in":3600}""");
+        });
+        using var host = new TestServiceContainer().Replace<IAuthorizationCodeFlow>(flow);
+        await host.SeedOAuthTokensAsync("google:u1", "expired", "old", host.Clock.GetUtcNow(), cancellationToken: ct);
+        store = host.Get<IOAuthTokenStore>();
+
+        await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
+            () => host.Get<GoogleAccessTokenProvider>().GetAccessTokenAsync("google:u1", ct));
+
+        var current = await store.GetTokensAsync("google:u1", ct);
+        Assert.Equal("replacement", current?.RefreshToken);
+        Assert.Equal("new", current?.AccessToken);
+    }
+
     [Fact]
     public async Task InvalidGrant_ClearsTokensAndThrowsReauthorizationRequired()
     {

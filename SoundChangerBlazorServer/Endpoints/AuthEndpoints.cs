@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.HttpResults;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChangerBlazorServer.Security;
 
@@ -51,19 +52,33 @@ public static class AuthEndpoints
             IAntiforgery antiforgery,
             ISessionCutoffStore sessionCutoffStore,
             TimeProvider timeProvider,
+            ILoggerFactory loggerFactory,
             IHostEnvironment environment) =>
         {
-            if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
+            if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false)
+                && (httpContext.User.Identities.Any(identity => identity.IsAuthenticated)
+                    || !IsLocalLogout(httpContext.Request, environment.IsDevelopment())))
             {
                 return Results.BadRequest();
             }
 
+            var redirect = "/";
             if (CurrentUserClaims.TryRead(httpContext.User) is { IsAuthenticated: true, UserId: { } userId })
             {
-                await sessionCutoffStore.RevokeAllAsync(
-                    userId,
-                    timeProvider.GetUtcNow(),
-                    httpContext.RequestAborted).ConfigureAwait(false);
+                try
+                {
+                    await sessionCutoffStore.RevokeAllAsync(
+                        userId,
+                        timeProvider.GetUtcNow(),
+                        httpContext.RequestAborted).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    loggerFactory.CreateLogger(typeof(AuthEndpoints)).LogError(
+                        "Could not revoke other sessions for {UserSummary} ({ErrorType}).",
+                        LogRedaction.Summarize(userId), ex.GetType().Name);
+                    redirect = $"/auth/error?reason={AuthConstants.LocalLogoutOnlyReason}";
+                }
             }
 
             await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -71,10 +86,23 @@ public static class AuthEndpoints
 
             GuestWorkspaceCookie.Delete(httpContext, environment.IsDevelopment());
             httpContext.Response.Headers["Clear-Site-Data"] = "\"cache\"";
-            return Results.Redirect("/");
+            return Results.Redirect(redirect);
         }).AllowAnonymous();
 
         return endpoints;
+    }
+
+    // Cross-site form posts can look anonymous when the browser withholds SameSite cookies.
+    private static bool IsLocalLogout(HttpRequest request, bool isDevelopment)
+    {
+        if (request.Headers.TryGetValue("Sec-Fetch-Site", out var site))
+        {
+            return site == "same-origin";
+        }
+
+        return request.Headers.Origin.Count > 0
+            ? string.Equals(request.Headers.Origin, $"{request.Scheme}://{request.Host}", StringComparison.OrdinalIgnoreCase)
+            : request.Cookies.ContainsKey(AuthConstants.GetAntiforgeryCookieName(isDevelopment));
     }
 
     public static string NormalizeLocalReturnUrl(string? returnUrl) =>

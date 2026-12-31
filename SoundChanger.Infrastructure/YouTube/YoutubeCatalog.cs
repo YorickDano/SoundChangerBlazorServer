@@ -195,8 +195,8 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
 
-        var accessToken = await _tokenProvider.GetAccessTokenAsync(userId, ct).ConfigureAwait(false);
-        var credential = GoogleCredential.FromAccessToken(accessToken);
+        var tokens = await _tokenProvider.GetValidTokensAsync(userId, ct).ConfigureAwait(false);
+        var credential = GoogleCredential.FromAccessToken(tokens.AccessToken!);
         var clampedMaxResults = ClampMaxResults(maxResults);
         var targetMusicCount = Math.Min(MinLikedTracksPerCall, clampedMaxResults);
         var musicTracks = new List<YoutubeTrack>();
@@ -220,7 +220,7 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
             }
             catch (YoutubeReauthorizationRequiredException)
             {
-                await _tokenStore.ClearTokensAsync(userId, ct).ConfigureAwait(false);
+                await _tokenStore.ClearTokensAsync(userId, tokens, ct).ConfigureAwait(false);
                 throw;
             }
 

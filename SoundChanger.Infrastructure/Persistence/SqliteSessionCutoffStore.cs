@@ -1,16 +1,23 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using Microsoft.Extensions.Logging;
+using SoundChanger.Core.Utils;
 
 namespace SoundChanger.Infrastructure.Persistence;
 
 public sealed class SqliteSessionCutoffStore : ISessionCutoffStore
 {
+    private static readonly TimeSpan MaxClockSkew = TimeSpan.FromMinutes(5);
     private readonly SqliteDatabase _database;
+    private readonly TimeProvider _clock;
+    private readonly ILogger<SqliteSessionCutoffStore> _logger;
     private readonly ConcurrentDictionary<string, DateTimeOffset?> _cache = new(StringComparer.Ordinal);
 
-    public SqliteSessionCutoffStore(SqliteDatabase database)
+    public SqliteSessionCutoffStore(SqliteDatabase database, TimeProvider clock, ILogger<SqliteSessionCutoffStore> logger)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async Task<bool> IsRevokedAsync(
@@ -31,7 +38,14 @@ public sealed class SqliteSessionCutoffStore : ISessionCutoffStore
             }
         }
 
-        return cutoff is { } notBeforeUtc && authTime.ToUniversalTime() < notBeforeUtc;
+        if (cutoff > _clock.GetUtcNow() + MaxClockSkew)
+        {
+            _logger.LogWarning("Ignoring session cutoff over five minutes ahead of the clock for {UserSummary}.",
+                LogRedaction.Summarize(userId));
+            return false;
+        }
+
+        return authTime < cutoff;
     }
 
     public async Task RevokeAllAsync(
@@ -42,6 +56,7 @@ public sealed class SqliteSessionCutoffStore : ISessionCutoffStore
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
 
         var cutoffUtc = notBeforeUtc.ToUniversalTime();
+        var maxCutoff = _clock.GetUtcNow() + MaxClockSkew;
         var serialized = cutoffUtc.ToString("O", CultureInfo.InvariantCulture);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -52,18 +67,22 @@ public sealed class SqliteSessionCutoffStore : ISessionCutoffStore
             ON CONFLICT(UserId) DO UPDATE SET
                 NotBeforeUtc = CASE
                     WHEN excluded.NotBeforeUtc > UserSessionCutoffs.NotBeforeUtc
+                        OR UserSessionCutoffs.NotBeforeUtc > $maxCutoff
                     THEN excluded.NotBeforeUtc
                     ELSE UserSessionCutoffs.NotBeforeUtc
-                END;
+                END
+            RETURNING NotBeforeUtc;
             """;
         command.Parameters.AddWithValue("$userId", userId);
         command.Parameters.AddWithValue("$notBeforeUtc", serialized);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        command.Parameters.AddWithValue("$maxCutoff", maxCutoff.ToString("O", CultureInfo.InvariantCulture));
+        var result = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        var saved = DateTimeOffset.Parse(result, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
 
         _cache.AddOrUpdate(
             userId,
-            cutoffUtc,
-            (_, existing) => existing is { } current && current > cutoffUtc ? current : cutoffUtc);
+            saved,
+            (_, existing) => existing > saved && existing <= maxCutoff ? existing : saved);
     }
 
     private async Task<DateTimeOffset?> ReadCutoffAsync(string userId, CancellationToken cancellationToken)

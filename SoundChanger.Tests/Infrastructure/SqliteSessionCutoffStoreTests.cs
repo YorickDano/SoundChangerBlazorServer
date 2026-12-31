@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Logging;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
@@ -8,16 +11,59 @@ namespace SoundChanger.Tests.Infrastructure;
 public class SqliteSessionCutoffStoreTests
 {
     [Fact]
+    public async Task FutureCutoff_IgnoredAndReplacedOnLogout_InCacheAndDatabase()
+    {
+        using var db = new TestSqliteDatabase();
+        var ct = TestContext.Current.CancellationToken;
+        using var logs = new CapturingLoggerFactory();
+        var clock = TestClock.Create();
+        var now = clock.GetUtcNow();
+        var store = new SqliteSessionCutoffStore(db.Database, clock, logs.CreateLogger<SqliteSessionCutoffStore>());
+        await store.RevokeAllAsync("google:a", now.AddHours(1), ct);
+
+        Assert.False(await store.IsRevokedAsync("google:a", now, ct));
+        var warning = Assert.Single(logs.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Contains(LogRedaction.Summarize("google:a"), warning.Message);
+        Assert.DoesNotContain("google:a", warning.Message);
+        await store.RevokeAllAsync("google:a", now, ct);
+        foreach (var reader in new[] { store, db.CreateSessionCutoffStore(clock) })
+        {
+            Assert.True(await reader.IsRevokedAsync("google:a", now.AddSeconds(-1), ct));
+            Assert.False(await reader.IsRevokedAsync("google:a", now, ct));
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(300)]
+    public async Task WithinClockSkew_RejectsOlderSessions_EvenAfterEarlierWriteOnColdCache(int seconds)
+    {
+        using var db = new TestSqliteDatabase();
+        var ct = TestContext.Current.CancellationToken;
+        var clock = TestClock.Create();
+        var now = clock.GetUtcNow();
+        var cutoff = now.AddSeconds(seconds);
+        await db.CreateSessionCutoffStore(clock).RevokeAllAsync("google:a", cutoff, ct);
+
+        var store = db.CreateSessionCutoffStore(clock);
+        await store.RevokeAllAsync("google:a", now, ct);
+        Assert.True(await store.IsRevokedAsync("google:a", now, ct));
+        Assert.False(await store.IsRevokedAsync("google:a", cutoff, ct));
+    }
+
+    [Fact]
     public async Task RevokeAll_PersistsAcrossReopen()
     {
         using var db = new TestSqliteDatabase("cutoffs.db");
         var ct = TestContext.Current.CancellationToken;
         var cutoff = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
 
-        var store = db.CreateSessionCutoffStore();
+        var clock = TestClock.Create(cutoff);
+        var store = db.CreateSessionCutoffStore(clock);
         await store.RevokeAllAsync("google:alice", cutoff, ct);
 
-        var reopened = new SqliteSessionCutoffStore(db.Reopen());
+        var reopened = db.CreateSessionCutoffStore(clock, db.Reopen());
         Assert.True(await reopened.IsRevokedAsync("google:alice", cutoff.AddMilliseconds(-1), ct));
         Assert.False(await reopened.IsRevokedAsync("google:alice", cutoff, ct));
         Assert.False(await reopened.IsRevokedAsync("google:alice", cutoff.AddMilliseconds(1), ct));
@@ -31,7 +77,7 @@ public class SqliteSessionCutoffStoreTests
         var first = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
         var second = first.AddMinutes(5);
 
-        var store = db.CreateSessionCutoffStore();
+        var store = db.CreateSessionCutoffStore(TestClock.Create(second));
         await store.RevokeAllAsync("google:bob", first, ct);
         Assert.False(await store.IsRevokedAsync("google:bob", first.AddMinutes(1), ct));
 
@@ -78,8 +124,8 @@ public class SqliteSessionCutoffStoreTests
             PRAGMA user_version = 5;
             """, ct);
 
-        var cutoffs = db.CreateSessionCutoffStore();
         var now = new DateTimeOffset(2026, 12, 25, 12, 0, 0, TimeSpan.Zero);
+        var cutoffs = db.CreateSessionCutoffStore(TestClock.Create(now));
         await cutoffs.RevokeAllAsync("google:v5", now, ct);
 
         Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await db.GetUserVersionAsync(ct));

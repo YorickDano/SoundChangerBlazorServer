@@ -10,7 +10,11 @@
 
 <h1>@_heading</h1>
 <p>@_message</p>
-@if (!_isUnconfigured)
+@if (_localLogoutOnly)
+{
+    <a class="btn btn-primary" href="/">Continue</a>
+}
+else if (!_isUnconfigured)
 {
     <a class="btn btn-primary" href="/auth/google/login">Try again</a>
 }
@@ -23,6 +27,7 @@
     public string? Reason { get; set; }
 
     private bool _isUnconfigured;
+    private bool _localLogoutOnly;
     private string _title = string.Empty;
     private string _heading = string.Empty;
     private string _message = string.Empty;
@@ -30,7 +35,14 @@
     protected override void OnInitialized()
     {
         _isUnconfigured = string.Equals(Reason, AuthConstants.UnconfiguredErrorReason, StringComparison.OrdinalIgnoreCase);
-        if (_isUnconfigured)
+        _localLogoutOnly = Reason == AuthConstants.LocalLogoutOnlyReason;
+        if (_localLogoutOnly)
+        {
+            _title = "Incomplete sign-out · SoundChanger";
+            _heading = "We couldn't sign you out everywhere";
+            _message = "You may still be signed in on other devices. Sign in again and retry signing out to end those sessions.";
+        }
+        else if (_isUnconfigured)
         {
             HttpContext.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             _title = "Sign-in not configured · SoundChanger";

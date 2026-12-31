@@ -51,8 +51,8 @@ internal sealed class TestSqliteDatabase : IDisposable
             clock ?? TimeProvider.System,
             NullLogger<SqliteOAuthTokenStore>.Instance);
 
-    public SqliteSessionCutoffStore CreateSessionCutoffStore() =>
-        new(Database);
+    public SqliteSessionCutoffStore CreateSessionCutoffStore(TimeProvider? clock = null, SqliteDatabase? database = null) =>
+        new(database ?? Database, clock ?? TimeProvider.System, NullLogger<SqliteSessionCutoffStore>.Instance);
 
     public SqliteAudioPresetStore CreateAudioPresetStore(TimeProvider? clock = null) =>
         new(Database, clock ?? TimeProvider.System);
