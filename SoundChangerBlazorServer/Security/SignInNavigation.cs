@@ -12,7 +12,9 @@ public sealed class SignInNavigation(IUserWorkspace workspace, NavigationManager
 
     public async Task SignInAsync(string? returnUrl = null)
     {
-        if (RequiresConfirmation(workspace)
+        var needsConfirmation = RequiresConfirmation(workspace)
+            || await js.TryInvokeAsync("soundChanger.hasActiveUpload", CancellationToken.None, fallback: false);
+        if (needsConfirmation
             && !await js.TryInvokeAsync("soundChanger.confirmSignIn", CancellationToken.None, fallback: false))
         {
             return;

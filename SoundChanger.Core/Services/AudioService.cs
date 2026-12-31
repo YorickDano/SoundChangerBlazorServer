@@ -552,6 +552,7 @@ public sealed class AudioService
                     })
                 {
                     Staging = staging,
+                    AllowSealedWorkspace = true,
                     ValidateAfterProbe = (_, probed) =>
                     {
                         if (probed is null || probed.Value.Duration <= TimeSpan.Zero)
@@ -587,7 +588,8 @@ public sealed class AudioService
                         return Task.FromResult(new ProducedFile(outputPath, inspection.MediaInfo));
                     })
                 {
-                    Staging = staging
+                    Staging = staging,
+                    AllowSealedWorkspace = true
                 },
                 cancellationToken).ConfigureAwait(false);
         }
@@ -610,7 +612,8 @@ public sealed class AudioService
                     return new ProducedFile(outputPath, inspection.MediaInfo with { Duration = verified });
                 })
             {
-                Staging = staging
+                Staging = staging,
+                AllowSealedWorkspace = true
             },
             cancellationToken).ConfigureAwait(false);
     }
