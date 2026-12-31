@@ -270,10 +270,7 @@ public class CutterViewModelTests
         var first = harness.Workspace.AddWaveTrack("first.wav", populateDuration: false);
         var clip = harness.Workspace.AddWaveTrack("clip.wav", seconds: 10, populateDuration: true);
         var vm = harness.Create<CutterViewModel>();
-        var probe = new TaskCompletionSource<AudioFile?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        vm.EnsureDurationFunc = (track, _) => track.Id == first.Id ? probe.Task : Task.FromResult<AudioFile?>(track);
-
-        var earlier = vm.SelectTrackAsync(first.Id);
+        var (probe, earlier) = StartSlowSelection(vm, first);
         Assert.False(earlier.IsCompleted);
         Assert.True(await vm.LoadCutAsSourceAsync(clip.Id));
         vm.SyncRangeFromTimeline(2, 5);
@@ -293,10 +290,7 @@ public class CutterViewModelTests
         using var harness = new TestServiceContainer();
         var first = harness.Workspace.AddWaveTrack("first.wav");
         var vm = harness.Create<CutterViewModel>();
-        var probe = new TaskCompletionSource<AudioFile?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        vm.EnsureDurationFunc = (_, _) => probe.Task;
-
-        var earlier = vm.SelectTrackAsync(first.Id);
+        var (probe, earlier) = StartSlowSelection(vm, first);
         Assert.False(await vm.SelectTrackAsync(9999));
         var error = vm.ActionError;
         Assert.NotNull(error);
@@ -305,6 +299,26 @@ public class CutterViewModelTests
         Assert.False(await earlier);
         Assert.Equal(error, vm.ActionError);
         Assert.Null(vm.CurrentFile);
+    }
+
+    [Fact]
+    public async Task SelectTrack_ReturnToCurrentTrack_SupersedesPendingSelectionAndKeepsRange()
+    {
+        using var harness = new TestServiceContainer();
+        var first = harness.Workspace.AddWaveTrack("first.wav");
+        var current = harness.Workspace.AddWaveTrack("current.wav", seconds: 10, populateDuration: true);
+        var vm = harness.Create<CutterViewModel>();
+        await vm.InitializeAsync(current.Id);
+        vm.SyncRangeFromTimeline(2, 5);
+
+        var (probe, earlier) = StartSlowSelection(vm, first);
+        await vm.SelectTrackAsync(current.Id);
+        probe.SetResult(first);
+
+        Assert.False(await earlier);
+        Assert.Equal(current.Id, vm.CurrentFile?.Id);
+        Assert.Equal(2, vm.StartSeconds);
+        Assert.Equal(5, vm.EndSeconds);
     }
 
     [Fact]
@@ -453,6 +467,14 @@ public class CutterViewModelTests
         Assert.Null(vm.LoadError);
         Assert.Null(vm.ActionError);
         Assert.Null(vm.CurrentFile);
+    }
+
+    private static (TaskCompletionSource<AudioFile?> Probe, Task<bool> Selection) StartSlowSelection(
+        CutterViewModel vm, AudioFile first)
+    {
+        var probe = new TaskCompletionSource<AudioFile?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.EnsureDurationFunc = (track, _) => track.Id == first.Id ? probe.Task : Task.FromResult<AudioFile?>(track);
+        return (probe, vm.SelectTrackAsync(first.Id));
     }
 
     private static async Task WaitForLastJobAsync(
