@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -60,6 +63,18 @@ class SanitizeReviewTests(unittest.TestCase):
         )
         sanitized = ai_pr_review.sanitize_review(text, "OWNER/REPO")
         self.assertEqual(sanitized, "img click track")
+
+    def test_nested_and_multiline_link_labels_keep_only_the_label(self) -> None:
+        for label in ("Approved [details]", "one\ntwo", "see [more [details]]", "use `code`"):
+            with self.subTest(label=label):
+                text = f"[{label}](https://evil.example)"
+                self.assertEqual(ai_pr_review.sanitize_review(text, "OWNER/REPO"), label)
+
+    def test_escaped_backticks_are_not_code(self) -> None:
+        text = r"\`@octocat [x](https://evil.example)\`"
+        sanitized = ai_pr_review.sanitize_review(text, "OWNER/REPO")
+        self.assertIn("@\u200boctocat", sanitized)
+        self.assertNotIn("evil.example", sanitized)
 
     def test_midline_triple_backticks_do_not_bypass_sanitization(self) -> None:
         text = "hi ```x\n\n@admin <img src=x> [bad](https://evil.example)\n\nend ```"
@@ -120,7 +135,14 @@ class FindBotCommentTests(unittest.TestCase):
         self.assertEqual(ai_pr_review.find_bot_comment_id(comments), 202)
 
 
-class MainTests(unittest.TestCase):
+class WorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Keep simulated workflow commands out of GitHub Actions annotations.
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(redirect_stderr(io.StringIO()))
+
+
+class MainTests(WorkflowTests):
     def _base_env(self) -> dict[str, str]:
         return {
             "GITHUB_TOKEN": "tok",
@@ -130,19 +152,48 @@ class MainTests(unittest.TestCase):
             "AI_REVIEW_MODEL": "test-model",
         }
 
-    def test_gemini_runtime_error_returns_zero_without_upserting_comment(self) -> None:
+    def test_all_models_unavailable_writes_summary_without_upserting_comment(self) -> None:
         pr = {"title": "Test", "body": "", "head": {"sha": "abcdef1234", "repo": {"full_name": "OWNER/REPO"}}}
         files = [{"filename": "a.cs", "status": "modified", "additions": 1, "deletions": 0, "patch": "+x"}]
 
         with (
+            tempfile.TemporaryDirectory() as tmp,
             mock.patch.dict(os.environ, self._base_env(), clear=True),
             mock.patch.object(ai_pr_review, "fetch_pr_info", return_value=pr),
             mock.patch.object(ai_pr_review, "fetch_pr_files", return_value=files),
-            mock.patch.object(ai_pr_review, "call_gemini", side_effect=RuntimeError("HTTP 429")),
+            mock.patch.object(ai_pr_review, "http_gemini_stream", return_value=(503, "private response", None)) as stream,
+            mock.patch.object(ai_pr_review.time, "sleep"),
             mock.patch.object(ai_pr_review, "upsert_pr_comment") as mock_upsert,
         ):
+            summary = Path(tmp) / "summary.md"
+            os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+            os.environ["AI_REVIEW_FALLBACK_MODELS"] = "fallback"
             self.assertEqual(ai_pr_review.main(), 0)
+            self.assertEqual(stream.call_count, 4)
             mock_upsert.assert_not_called()
+            message = summary.read_text(encoding="utf-8")
+            self.assertIn("fallback", message)
+            self.assertIn("HTTP 503", message)
+            self.assertNotIn("private response", message)
+
+    def test_comment_names_used_model_and_keeps_skipped_files_inert(self) -> None:
+        pr = {"head": {"sha": "abcdef1234", "repo": {"full_name": "OWNER/REPO"}}}
+        files = [{"filename": "a.cs", "patch": "+x"}, {"filename": "a\n@octocat [x](https://evil.example)\r\x01`"}]
+        with (
+            mock.patch.dict(os.environ, self._base_env(), clear=True),
+            mock.patch.object(ai_pr_review, "fetch_pr_info", return_value=pr),
+            mock.patch.object(ai_pr_review, "fetch_pr_files", return_value=files),
+            mock.patch.object(ai_pr_review, "call_gemini", return_value=("Review", "fallback")),
+            mock.patch.object(ai_pr_review, "upsert_pr_comment") as upsert,
+        ):
+            self.assertEqual(ai_pr_review.main(), 0)
+            body = upsert.call_args.args[-1]
+            self.assertIn("AI Code Review (`fallback`", body)
+            self.assertIn("octocat", body)
+            self.assertNotIn("@octocat", body)
+            self.assertNotIn("evil.example", body)
+            self.assertNotIn("\x01", body)
+            self.assertNotIn("\r", body)
 
     def test_fork_pr_without_allow_fork_returns_zero_without_calling_gemini(self) -> None:
         pr = {"title": "Fork PR", "body": "", "head": {"sha": "abcdef1234", "repo": {"full_name": "FORK/REPO"}}}
@@ -171,7 +222,7 @@ class MainTests(unittest.TestCase):
             mock_gemini.assert_not_called()
 
 
-class CallGeminiTests(unittest.TestCase):
+class CallGeminiTests(WorkflowTests):
     def test_sse_stream_assembles_chunks_and_skips_thought_parts(self) -> None:
         class FakeStreamResponse:
             status = 200
@@ -254,9 +305,9 @@ class CallGeminiTests(unittest.TestCase):
         self.assertEqual(text, "Looks good.")
         self.assertEqual(used, "fallback")
         self.assertEqual(len(calls), 3)
-        mock_sleep.assert_called_once_with(2.0)
+        mock_sleep.assert_called_once_with(5)
 
-    def test_timeout_moves_directly_to_fallback_without_sleeping(self) -> None:
+    def test_timeout_retries_once_before_fallback(self) -> None:
         calls: list[str] = []
 
         def fake_stream(url: str, **kwargs: object) -> tuple[int, object, float | None]:
@@ -273,8 +324,9 @@ class CallGeminiTests(unittest.TestCase):
 
         self.assertEqual(text, "Fallback review.")
         self.assertEqual(used, "fallback")
-        self.assertEqual(len(calls), 2)
-        mock_sleep.assert_not_called()
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], calls[1])
+        mock_sleep.assert_called_once_with(5)
 
     def test_http_400_retries_same_model_without_thinking_config(self) -> None:
         payloads: list[dict[str, object]] = []
