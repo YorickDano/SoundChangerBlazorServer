@@ -21,6 +21,9 @@ public interface IUserWorkspace
     /// <summary>State of this workspace's current audio job, for UI status.</summary>
     AudioJobState JobState { get; }
 
+    /// <summary>True while this upload waits for the processing lane for transcoding.</summary>
+    bool IsUploadWaiting(Guid uploadId);
+
     /// <summary>
     /// Number of queued jobs waiting in the queue this workspace is currently blocked on,
     /// or 0 when not queued.

@@ -53,6 +53,7 @@ public sealed class StudioViewModel : PageViewModel
     private readonly BusyGate _presetGate = new();
 
     private AudioFile? _currentTrack;
+    private Guid _uploadId;
     private AudioEffectsSettings _settings = AudioEffectsSettings.Default;
     private bool _isLivePreviewEnabled;
     private bool _suppressDockSync;
@@ -187,6 +188,8 @@ public sealed class StudioViewModel : PageViewModel
     };
 
     public bool IsUploading => ActiveOperation == StudioOperation.Uploading;
+
+    public bool IsWaitingForUploadProcessing => IsUploading && _workspace.IsUploadWaiting(_uploadId);
 
     public IReadOnlyList<AudioJobSnapshot> WorkspaceJobs { get; private set; } = [];
 
@@ -386,13 +389,15 @@ public sealed class StudioViewModel : PageViewModel
             {
                 try
                 {
+                    _uploadId = Guid.NewGuid();
                     var result = await _jsRuntime.TryInvokeAsync<UploadResult?>(
                         "soundChanger.uploadSelectedFile",
                         ct,
                         fallback: null,
                         "studio-file-input",
                         _antiforgeryToken.RequestToken ?? string.Empty,
-                        _limits.MaxUploadBytes);
+                        _limits.MaxUploadBytes,
+                        _uploadId);
 
                     if (result is null)
                     {

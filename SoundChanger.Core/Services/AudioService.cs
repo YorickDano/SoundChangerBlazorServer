@@ -16,6 +16,7 @@ namespace SoundChanger.Core.Services;
 public sealed class AudioService
 {
     private const int UploadCopyBufferSize = 81920;
+    internal const string StagedUploadName = "upload.bin";
 
     private readonly AudioLibrary _library;
     private readonly IYoutubeDownloader _youtubeDownloader;
@@ -419,7 +420,8 @@ public sealed class AudioService
         string fileName,
         long declaredSizeBytes,
         Stream contentStream,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? uploadId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         ArgumentNullException.ThrowIfNull(contentStream);
@@ -443,7 +445,7 @@ public sealed class AudioService
         // Open staging and stream upload OUTSIDE any job slot so slow clients cannot
         // occupy CPU lanes while transferring bytes.
         using var staging = _workspace.OpenStaging(declaredSizeBytes);
-        var stagingPath = staging.GetPath("upload.bin");
+        var stagingPath = staging.GetPath(StagedUploadName);
 
         var written = await WriteUploadedFileAsync(
             declaredSizeBytes,
@@ -552,6 +554,7 @@ public sealed class AudioService
                     })
                 {
                     Staging = staging,
+                    UploadId = uploadId ?? Guid.NewGuid(),
                     AllowSealedWorkspace = true,
                     ValidateAfterProbe = (_, probed) =>
                     {
@@ -594,29 +597,39 @@ public sealed class AudioService
                 cancellationToken).ConfigureAwait(false);
         }
 
-        return await _workspace.WriteNewFileAsync(
+        return await StoreNativeUploadAsync(staging, template, inspection.MediaInfo, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    internal Task<AudioFile> StoreNativeUploadAsync(
+        StagingArea staging,
+        AudioFile template,
+        AudioMediaInfo mediaInfo,
+        CancellationToken cancellationToken) =>
+        _workspace.WriteNewFileAsync(
             new WriteRequest(
                 template,
                 EstimatedBytes: 0,
-                AudioJobKind.Processing,
+                JobKind: null,
                 async (area, ct) =>
                 {
-                    var verified = await MediaProbe.VerifyAudioDurationAsync(
+                    var stagingPath = area.GetPath(StagedUploadName);
+                    var verified = await MediaProbe.VerifyUploadDurationAsync(
                         stagingPath,
-                        inspection.MediaInfo.Duration,
-                        _workspace.Limits.MaxTrackDuration,
+                        mediaInfo.Duration,
+                        _workspace.Limits,
+                        _workspace.Clock,
                         ct).ConfigureAwait(false);
 
-                    var outputPath = area.GetPath("out" + extension);
+                    var outputPath = area.GetPath("out" + template.Extension);
                     File.Move(stagingPath, outputPath);
-                    return new ProducedFile(outputPath, inspection.MediaInfo with { Duration = verified });
+                    return new ProducedFile(outputPath, mediaInfo with { Duration = verified });
                 })
             {
                 Staging = staging,
                 AllowSealedWorkspace = true
             },
-            cancellationToken).ConfigureAwait(false);
-    }
+            cancellationToken);
 
     private static async Task<long> WriteUploadedFileAsync(
         long declaredSizeBytes,

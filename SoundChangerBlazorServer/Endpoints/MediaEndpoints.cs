@@ -226,11 +226,15 @@ public static class MediaEndpoints
             try
             {
                 var workspace = workspaceManager.GetOrCreate(user.WorkspaceKey, user.ClientIp);
+                // Used solely for the waiting indicator in the originating Studio tab.
+                var uploadId = Guid.TryParseExact(httpContext.Request.Headers["X-Upload-Id"], "D", out var id)
+                    ? id : (Guid?)null;
                 var stored = await workspace.AudioService.ImportUploadAsync(
                     safeFileName,
                     contentLength,
                     httpContext.Request.Body,
-                    httpContext.RequestAborted).ConfigureAwait(false);
+                    httpContext.RequestAborted,
+                    uploadId).ConfigureAwait(false);
 
                 return Results.Ok(new { trackId = stored.Id });
             }
