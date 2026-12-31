@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Audio;
+using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Utils;
 using SoundChanger.Tests.Testing.Audio;
@@ -659,15 +660,16 @@ public class MediaProbeTests
     }
 
     [FfmpegTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UploadProbe_BlockedInput_TimesOutAndKillsProcess(bool verifyDuration)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task UploadProbe_BlockedInput_KillsProcess(bool verifyDuration, bool abort)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "FIFO blocking test requires Linux.");
 
         using var ws = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.ProcessingTimeoutSeconds = 1));
         using var staging = ws.UserWorkspace.OpenStaging(1);
-        var fifoPath = staging.GetPath("blocked.mp3");
+        var fifoPath = staging.GetPath(AudioService.StagedUploadName);
         var ct = TestContext.Current.CancellationToken;
 
         using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", fifoPath)
@@ -684,13 +686,30 @@ public class MediaProbeTests
         try
         {
             using var guardCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            guardCts.CancelAfter(TimeSpan.FromSeconds(5));
+            guardCts.CancelAfter(TimeSpan.FromSeconds(10));
             if (verifyDuration)
             {
-                var scan = MediaProbe.VerifyUploadDurationAsync(
-                    fifoPath, TimeSpan.FromSeconds(1), ws.UserWorkspace.Limits, TimeProvider.System, guardCts.Token);
-                var error = await Assert.ThrowsAsync<UserFacingException>(() => scan);
-                Assert.Equal(504, error.StatusCode);
+                var scan = ws.AudioService.StoreNativeUploadAsync(
+                    staging, new AudioFile { Extension = ".mp3" },
+                    new AudioMediaInfo(TimeSpan.FromSeconds(1), 44100, 2), guardCts.Token);
+                while (FindProcessesReferencingPath(fifoPath).Count == 0)
+                {
+                    await Task.Delay(20, guardCts.Token);
+                }
+                if (abort)
+                {
+                    await guardCts.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scan);
+                }
+                else
+                {
+                    ws.Clock.Advance(ws.UserWorkspace.Limits.ProcessingTimeout);
+                    var error = await Assert.ThrowsAsync<UserFacingException>(() => scan);
+                    Assert.Equal(504, error.StatusCode);
+                }
+
+                Assert.False(Directory.Exists(staging.DirectoryPath));
+                Assert.Equal(0, ws.UserWorkspace.ReservedBytes);
             }
             else
             {
@@ -713,8 +732,6 @@ public class MediaProbeTests
             }
 
             Assert.Empty(survivors);
-            staging.Dispose();
-            Assert.False(Directory.Exists(staging.DirectoryPath));
         }
         finally
         {

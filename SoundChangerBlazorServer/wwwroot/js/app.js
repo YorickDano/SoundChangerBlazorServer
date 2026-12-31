@@ -134,7 +134,7 @@
       }
     },
 
-    async uploadSelectedFile(inputId, antiforgeryToken, maxUploadBytes) {
+    async uploadSelectedFile(inputId, antiforgeryToken, maxUploadBytes, uploadId) {
       const input = document.getElementById(inputId);
       const files = input?.files ? Array.from(input.files) : [];
       if (input) {
@@ -169,6 +169,7 @@
           headers: {
             'RequestVerificationToken': antiforgeryToken || '',
             'X-File-Name': encodeURIComponent(file.name),
+            'X-Upload-Id': uploadId || '',
             'Content-Type': 'application/octet-stream'
           },
           body: file,

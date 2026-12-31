@@ -16,6 +16,9 @@ public sealed record WriteRequest(
     /// <summary>Optional pre-populated staging directory (e.g., streamed browser uploads).</summary>
     public StagingArea? Staging { get; init; }
 
+    /// <summary>Correlates a waiting transcode with its Studio upload within this workspace.</summary>
+    internal Guid? UploadId { get; init; }
+
     /// <summary>Allows queued jobs that started before adoption sealing to complete.</summary>
     internal bool AllowSealedWorkspace { get; init; }
 

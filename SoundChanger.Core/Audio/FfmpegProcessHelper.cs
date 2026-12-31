@@ -199,11 +199,22 @@ internal static class FfmpegProcessHelper
             var output = await readStdout(process.StandardOutput, cancellationToken).ConfigureAwait(false);
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
             var stderr = await stderrTask.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             return (output, process.ExitCode, stderr);
         }
         catch
         {
             ProcessTree.TryKill(process);
+            // Wait for the input handle to close before the upload staging area is deleted.
+            try
+            {
+                await process.WaitForExitAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Preserve the original cancellation or read failure.
+            }
             throw;
         }
     }

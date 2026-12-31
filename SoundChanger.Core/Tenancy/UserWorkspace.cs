@@ -20,6 +20,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
     private readonly CancellationTokenSource _closeCts = new();
     private readonly Lock _capacityLock;
     private readonly Lock _laneIdleLock = new();
+    private readonly HashSet<Guid> _waitingUploads = [];
     private TaskCompletionSource? _processingIdleWaiter;
     private TaskCompletionSource? _downloadIdleWaiter;
     private long _lastAccessedUtcTicks;
@@ -27,7 +28,6 @@ public sealed partial class UserWorkspace : IUserWorkspace
     private int _closed;
     private int _sealedForAdoption;
     private int _processingJobState;
-    private int _waitingUploads;
     private int _downloadJobState;
     private GuestAdoptionResult? _adoptionNotice;
 
@@ -116,7 +116,13 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
     public AudioJobState JobState => ComputeCombinedJobState();
 
-    public bool HasWaitingUpload => Volatile.Read(ref _waitingUploads) > 0;
+    public bool IsUploadWaiting(Guid uploadId)
+    {
+        lock (_laneIdleLock)
+        {
+            return _waitingUploads.Contains(uploadId);
+        }
+    }
 
     public int QueuedJobCount
     {
@@ -249,7 +255,8 @@ public sealed partial class UserWorkspace : IUserWorkspace
     internal async Task<T> RunJobAsync<T>(
         AudioJobKind kind,
         Func<CancellationToken, Task<T>> job,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? uploadId = null)
     {
         if (kind is not (AudioJobKind.Processing or AudioJobKind.Download))
         {
@@ -266,7 +273,7 @@ public sealed partial class UserWorkspace : IUserWorkspace
         try
         {
             return await _jobScheduler
-                .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state), cancellationToken,
+                .RunAsync(WorkspaceKey, kind, timedJob, state => SetJobState(kind, state, uploadId), cancellationToken,
                     clientKey: IsGuest ? "ip:" + ClientKey.For(OwnerClientIp) : null)
                 .ConfigureAwait(false);
         }
@@ -366,8 +373,8 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
             var result = request.JobKind switch
             {
-                AudioJobKind.Processing when request.Staging is not null =>
-                    await RunUploadTranscodeAsync(Body, cancellationToken).ConfigureAwait(false),
+                AudioJobKind.Processing when request.UploadId is { } uploadId =>
+                    await RunUploadTranscodeAsync(uploadId, Body, cancellationToken).ConfigureAwait(false),
                 { } kind => await RunJobAsync(kind, Body, cancellationToken).ConfigureAwait(false),
                 null => await Body(cancellationToken).ConfigureAwait(false)
             };
@@ -396,46 +403,65 @@ public sealed partial class UserWorkspace : IUserWorkspace
 
     // Retry admission here, before WriteNewFileAsync disposes the uploaded bytes.
     // The two-minute budget applies to waiting only. Once admitted, the normal job timeout applies.
-    private Task<ProducedFile> RunUploadTranscodeAsync(
+    private async Task<ProducedFile> RunUploadTranscodeAsync(
+        Guid uploadId,
         Func<CancellationToken, Task<ProducedFile>> produce,
-        CancellationToken cancellationToken) =>
-        AsyncTimeout.RunAsync(
-            TimeSpan.FromMinutes(2),
-            async waitToken =>
-            {
-                while (true)
-                {
-                    var idle = WaitForLaneIdleAsync(AudioJobKind.Processing, waitToken);
-                    if (!idle.IsCompletedSuccessfully)
-                    {
-                        Interlocked.Increment(ref _waitingUploads);
-                        try
-                        {
-                            RaiseChanged();
-                            await idle.ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            Interlocked.Decrement(ref _waitingUploads);
-                            RaiseChanged();
-                        }
-                    }
+        CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2), _timeProvider);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
+        var waitToken = request.Token;
 
-                    waitToken.ThrowIfCancellationRequested();
-                    try
-                    {
-                        return await RunJobAsync(AudioJobKind.Processing, produce, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (UserFacingException ex) when (ex.IsWorkspaceBusy)
-                    {
-                        // Idle is signalled just before the scheduler releases its workspace slot.
-                        await Task.Delay(TimeSpan.FromMilliseconds(10), waitToken).ConfigureAwait(false);
-                    }
+        Task<ProducedFile> Start(CancellationToken jobToken)
+        {
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+            return produce(jobToken);
+        }
+
+        try
+        {
+            while (true)
+            {
+                var idle = WaitForLaneIdleAsync(AudioJobKind.Processing, waitToken);
+                if (!idle.IsCompletedSuccessfully)
+                {
+                    SetUploadWaiting(uploadId, true);
                 }
-            },
-            static _ => UserFacingException.WorkspaceBusy(),
-            cancellationToken,
-            _timeProvider);
+                await idle.ConfigureAwait(false);
+                waitToken.ThrowIfCancellationRequested();
+                try
+                {
+                    return await RunJobAsync(AudioJobKind.Processing, Start, waitToken, uploadId).ConfigureAwait(false);
+                }
+                catch (UserFacingException ex) when (ex.IsWorkspaceBusy)
+                {
+                    // Idle is signalled just before the scheduler releases its workspace slot.
+                    await Task.Delay(TimeSpan.FromMilliseconds(10), waitToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw UserFacingException.WorkspaceBusy();
+        }
+        finally
+        {
+            SetUploadWaiting(uploadId, false);
+        }
+    }
+
+    private void SetUploadWaiting(Guid id, bool waiting)
+    {
+        bool changed;
+        lock (_laneIdleLock)
+        {
+            changed = waiting ? _waitingUploads.Add(id) : _waitingUploads.Remove(id);
+        }
+        if (changed)
+        {
+            RaiseChanged();
+        }
+    }
 
     private AudioFile RegisterWrite(AudioFile track, WriteReservation reservation)
     {
@@ -759,8 +785,13 @@ public sealed partial class UserWorkspace : IUserWorkspace
         return AudioJobState.Idle;
     }
 
-    private void SetJobState(AudioJobKind kind, AudioJobState state)
+    private void SetJobState(AudioJobKind kind, AudioJobState state, Guid? uploadId)
     {
+        if (uploadId is { } id)
+        {
+            SetUploadWaiting(id, state == AudioJobState.Queued);
+        }
+
         ref var slot = ref GetJobStateSlot(kind);
         if (Interlocked.Exchange(ref slot, (int)state) != (int)state)
         {
