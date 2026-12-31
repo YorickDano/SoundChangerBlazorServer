@@ -3,19 +3,32 @@ using System.Numerics;
 
 namespace SoundChanger.Core.Audio;
 
-/// <summary>Disambiguate shared FFmpeg demuxers before serving native audio to the browser.</summary>
+/// <summary>Identify containers from a bounded prefix, including extensionless staged uploads.</summary>
 internal static class AudioContainerHeader
 {
-    public static bool Matches(string path, MediaUploadDisposition candidate)
+    private const int PrefixLength = 4096;
+
+    private static ReadOnlySpan<byte> ReadPrefix(string path, Span<byte> header)
     {
-        // Only inspect a bounded prefix. Unknown or oversized headers use a playback copy.
-        Span<byte> header = stackalloc byte[4096];
         using var stream = File.OpenRead(path);
         var length = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        return header[..length];
+    }
+
+    public static bool UsesAudioStreamTags(string path)
+    {
+        var header = ReadPrefix(path, stackalloc byte[PrefixLength]);
+        return header.StartsWith("OggS"u8) || IsWebm(header);
+    }
+
+    public static bool Matches(string path, MediaUploadDisposition candidate)
+    {
+        // Unknown or oversized headers use a playback copy.
+        var header = ReadPrefix(path, stackalloc byte[PrefixLength]);
         return candidate switch
         {
-            MediaUploadDisposition.KeepAsWebm => IsWebm(header[..length]),
-            MediaUploadDisposition.KeepAsM4a => IsMp4Audio(header[..length]),
+            MediaUploadDisposition.KeepAsWebm => IsWebm(header),
+            MediaUploadDisposition.KeepAsM4a => IsMp4Audio(header),
             _ => false
         };
     }

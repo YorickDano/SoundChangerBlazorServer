@@ -12,6 +12,55 @@ namespace SoundChanger.Tests.Core;
 
 public class AudioProcessorTests
 {
+    [FfmpegTheory]
+    [InlineData("flac", "flac", true, null)]
+    [InlineData("m4a", "aac", false, null)]
+    [InlineData("opus", "libopus", false, null)]
+    [InlineData("ogg", "libvorbis", false, null)]
+    [InlineData("ogg", "flac", false, null)]
+    [InlineData("webm", "libopus", false, null)]
+    [InlineData("webm", "libopus", false, "Channel artist")]
+    public async Task ConvertToMp3Async_KeepsSourceTags(string extension, string codec, bool includeCover, string? author)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var dir = new TestDirectory();
+        using var ws = new TestWorkspace();
+        var cover = includeCover ? dir.WriteBytes("front.png", FfmpegTestHelpers.CreateZeroPng(32, 32)) : null;
+        var path = await FfmpegTestHelpers.CreateAudioFixtureAsync(
+            dir.RootPath, "original." + extension, codec, cover, forceFormat: null, ct, includeTags: true);
+
+        AudioFile source;
+        if (author is null)
+        {
+            await using var stream = File.OpenRead(path);
+            source = await ws.AudioService.ImportUploadAsync("Studio." + extension, stream.Length, stream, ct);
+        }
+        else
+        {
+            var downloaded = Path.Combine(ws.RootPath, "download." + extension);
+            File.Copy(path, downloaded);
+            source = ws.AudioService.AddTrack(AudioFile.FromFilePath(downloaded) with
+            {
+                Title = "Studio", Author = author, VideoId = "test-video"
+            });
+        }
+
+        var output = await ws.AudioService.ConvertToMp3Async(source.Id, ct);
+        using var doc = System.Text.Json.JsonDocument.Parse(await RunFfprobeJsonAsync(output.FullPath, ct));
+        var tags = doc.RootElement.GetProperty("format").GetProperty("tags").EnumerateObject()
+            .ToDictionary(p => p.Name, p => p.Value.GetString(), StringComparer.OrdinalIgnoreCase);
+        Assert.Equal("Studio", tags["title"]);
+        Assert.Equal(author ?? "Artist", tags["artist"]);
+        Assert.Equal("Album", tags["album"]);
+        Assert.Equal("7", tags["track"]);
+        Assert.Equal("2025", tags["date"]);
+        Assert.DoesNotContain("handler_name", tags.Keys, StringComparer.OrdinalIgnoreCase);
+        if (includeCover)
+        {
+            await FfmpegTestHelpers.AssertHasAttachedPictureStreamAsync(output.FullPath, ct);
+        }
+    }
+
     [Fact]
     public async Task ConvertToMp3Async_MissingInput_ExceptionTextHasNoPath()
     {

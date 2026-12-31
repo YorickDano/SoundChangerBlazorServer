@@ -38,7 +38,7 @@ public class MediaProbeTests
             SampleRateHz: 44_100,
             MaxDuration: TimeSpan.FromSeconds(30),
             MaxBytes: 5_000_000,
-            MapFirstAudio: true);
+            Input: Mp3Input.File);
 
         var processor = AudioProcessor.BuildConvertToMp3Arguments("in.flac", "out.mp3", encoding);
         var args = processor.Arguments;
@@ -440,7 +440,7 @@ public class MediaProbeTests
         var coverPath = dir.GetFilePath("oversized.png");
         await File.WriteAllBytesAsync(coverPath, FfmpegTestHelpers.CreateZeroPng(5000, 5000), ct);
 
-        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtFileAsync(
+        var mp3Path = await FfmpegTestHelpers.CreateAudioFixtureAsync(
             dir.RootPath,
             "oversized-cover.mp3",
             audioCodec: "libmp3lame",

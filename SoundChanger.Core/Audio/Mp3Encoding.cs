@@ -11,13 +11,20 @@ internal readonly record struct EncodedOutputSpec(
     TimeSpan MaxDuration,
     long MaxBytes);
 
+internal enum Mp3Input
+{
+    PcmPipe,
+    File,
+    FileWithAudioStreamTags
+}
+
 internal readonly record struct Mp3Encoding(
     int BitrateKbps,
     int Channels,
     int? SampleRateHz,
     TimeSpan MaxDuration,
     long MaxBytes,
-    bool MapFirstAudio)
+    Mp3Input Input)
 {
     public const string CoverInputArgs = "-protocol_whitelist file -f jpeg_pipe -codec_whitelist mjpeg";
 
@@ -30,7 +37,7 @@ internal readonly record struct Mp3Encoding(
 
     public string BuildOutputArgs(bool includeCover, int? metadataInputIndex = null) =>
         FormatOutputArgs(
-            BuildStreamArgs(AudioOutputFormat.Mp3, includeCover, metadataInputIndex, MapFirstAudio),
+            BuildStreamArgs(AudioOutputFormat.Mp3, includeCover, metadataInputIndex, Input),
             Channels,
             SampleRateHz,
             string.Create(CultureInfo.InvariantCulture, $"-b:a {BitrateKbps}k"),
@@ -45,7 +52,7 @@ internal readonly record struct Mp3Encoding(
         AudioOutputFormat format,
         bool includeCover,
         int? metadataInputIndex,
-        bool mapFirstAudio = false)
+        Mp3Input input = Mp3Input.PcmPipe)
     {
         if (format == AudioOutputFormat.Opus)
         {
@@ -57,6 +64,18 @@ internal readonly record struct Mp3Encoding(
         var metaArg = metadataInputIndex is { } idx
             ? string.Create(CultureInfo.InvariantCulture, $" -map_metadata {idx}")
             : string.Empty;
+
+        // The first mapping wins for each tag. Fill gaps in the app's tags from the file,
+        // including stream-level tags only for containers that store music metadata there.
+        if (format == AudioOutputFormat.Mp3)
+        {
+            metaArg += input switch
+            {
+                Mp3Input.FileWithAudioStreamTags => " -map_metadata 0 -map_metadata:g 0:s:a:0",
+                Mp3Input.File when metadataInputIndex.HasValue => " -map_metadata 0",
+                _ => string.Empty
+            };
+        }
 
         if (includeCover)
         {
@@ -75,7 +94,7 @@ internal readonly record struct Mp3Encoding(
             return $"-vn -sn -dn {FirstAudioStream}{metaArg}{id3Suffix}";
         }
 
-        return mapFirstAudio ? $"-vn -sn -dn {FirstAudioStream}" : "-vn -sn -dn";
+        return input != Mp3Input.PcmPipe ? $"-vn -sn -dn {FirstAudioStream}{metaArg}" : "-vn -sn -dn";
     }
 
     /// <summary>
