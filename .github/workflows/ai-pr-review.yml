@@ -51,6 +51,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'gemini-3.8-flash' }}
-          AI_REVIEW_FALLBACK_MODELS: ${{ vars.AI_REVIEW_FALLBACK_MODELS }}
+          AI_REVIEW_FALLBACK_MODELS: ${{ vars.AI_REVIEW_FALLBACK_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite' }}
           ALLOW_FORK: ${{ inputs.allow_fork }}
         run: python3 .github/scripts/ai_pr_review.py

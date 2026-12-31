@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,6 +23,11 @@ MAX_TOTAL_DIFF_CHARS = 80_000
 MAX_FILE_PATCH_CHARS = 15_000
 MAX_AGENTS_MD_CHARS = 60_000
 MAX_REVIEW_CHARS = 60_000  # GitHub comment limit is 65,536
+GEMINI_READ_TIMEOUT_SECONDS = 60
+GEMINI_TOTAL_TIMEOUT_SECONDS = 180
+TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503, 504}
+TRANSIENT_RETRY_DELAY_SECONDS = 5
+MAX_RETRY_AFTER_SECONDS = 15
 
 _CODE_RE = re.compile(r"(^[ ]{0,3}```[^\n]*\n.*?^[ ]{0,3}```[ \t]*$|`[^`\n]+`)", re.S | re.M)
 _LINK_RE = re.compile(r"(!?)\[([^\]\[\n]*)\]\(\s*([^)\s]+)[^)]*\)")
@@ -253,6 +259,18 @@ def sanitize_review(text: str, repo: str) -> str:
     return text if len(text) <= MAX_REVIEW_CHARS else text[:MAX_REVIEW_CHARS] + "\n\n… [truncated]"
 
 
+def extract_gemini_chunk_text(data: dict[str, Any]) -> str:
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = candidates[0].get("content", {}).get("parts") or []
+    return "".join(
+        p.get("text", "")
+        for p in parts
+        if isinstance(p, dict) and p.get("text") and not p.get("thought")
+    )
+
+
 def extract_gemini_text(data: dict[str, Any]) -> str:
     candidates = data.get("candidates") or []
     if not candidates:
@@ -266,6 +284,73 @@ def extract_gemini_text(data: dict[str, Any]) -> str:
     return "\n".join(texts).strip()
 
 
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    try:
+        seconds = float(header_value.strip())
+    except ValueError:
+        return None
+    if seconds < 0:
+        return 0.0
+    return min(seconds, float(MAX_RETRY_AFTER_SECONDS))
+
+
+def http_gemini_stream(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    read_timeout: int = GEMINI_READ_TIMEOUT_SECONDS,
+    total_timeout: int = GEMINI_TOTAL_TIMEOUT_SECONDS,
+) -> tuple[int, Any, float | None]:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    deadline = time.monotonic() + total_timeout
+    try:
+        with urllib.request.urlopen(req, timeout=read_timeout) as resp:
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            if "text/event-stream" not in content_type:
+                raw = resp.read().decode("utf-8", errors="replace")
+                if not raw.strip():
+                    return resp.status, "", None
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError:
+                    return resp.status, {"_non_json_body": raw[:600]}, None
+                return resp.status, extract_gemini_text(parsed) if isinstance(parsed, dict) else "", None
+
+            chunks: list[str] = []
+            for raw_line in resp:
+                if time.monotonic() > deadline:
+                    return 0, f"Streaming response exceeded {total_timeout}s total timeout", None
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if not data_str or data_str == "[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(chunk, dict):
+                    piece = extract_gemini_chunk_text(chunk)
+                    if piece:
+                        chunks.append(piece)
+            return resp.status, "".join(chunks).strip(), None
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = body[:600]
+        retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
+        return exc.code, parsed, retry_after
+    except (TimeoutError, urllib.error.URLError, OSError) as exc:
+        return 0, f"Network/timeout error: {exc}", None
+
+
 def call_gemini(
     api_key: str,
     models: list[str],
@@ -274,7 +359,7 @@ def call_gemini(
 ) -> tuple[str, str]:
     headers = {
         "x-goog-api-key": api_key,
-        "Accept": "application/json",
+        "Accept": "text/event-stream, application/json",
         "Content-Type": "application/json",
         "User-Agent": "ai-pr-review-workflow",
     }
@@ -287,7 +372,8 @@ def call_gemini(
     last_error = ""
     for candidate in candidates:
         safe_model = urllib.parse.quote(candidate, safe="")
-        url = f"{GEMINI_API_BASE}/{safe_model}:generateContent"
+        url = f"{GEMINI_API_BASE}/{safe_model}:streamGenerateContent?alt=sse"
+        status = 0
         for use_thinking_level in (True, False):
             generation_config: dict[str, Any] = {
                 "temperature": 0.2,
@@ -308,15 +394,29 @@ def call_gemini(
                 ],
                 "generationConfig": generation_config,
             }
-            status, data = http_json(url, method="POST", headers=headers, payload=payload, timeout=120)
-            if status == 200 and isinstance(data, dict):
-                text = extract_gemini_text(data)
-                if text:
-                    return text, candidate
-            last_error = f"Model {candidate} returned HTTP {status}: {data}"
-            print(f"::warning::{last_error}", file=sys.stderr)
-            # Retry the same model without thinkingConfig only if it rejected the parameter with HTTP 400.
-            if status == 400 and use_thinking_level:
+
+            retry_without_thinking = False
+            for attempt in (0, 1):
+                status, result, retry_after = http_gemini_stream(
+                    url,
+                    headers=headers,
+                    payload=payload,
+                )
+                if status == 200 and isinstance(result, str) and result:
+                    return result, candidate
+                last_error = f"Model {candidate} returned HTTP {status}: {result}"
+                print(f"::warning::{last_error}", file=sys.stderr)
+                # Retry the same model without thinkingConfig only if it rejected the parameter with HTTP 400.
+                if status == 400 and use_thinking_level:
+                    retry_without_thinking = True
+                    break
+                if status in TRANSIENT_HTTP_STATUSES and attempt == 0:
+                    delay = retry_after if retry_after is not None else TRANSIENT_RETRY_DELAY_SECONDS
+                    time.sleep(delay)
+                    continue
+                break
+
+            if retry_without_thinking:
                 continue
             break
         # Do not retry other models on invalid API key / auth failure.
