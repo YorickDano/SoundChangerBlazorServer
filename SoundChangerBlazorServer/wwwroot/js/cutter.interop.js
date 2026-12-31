@@ -1952,9 +1952,12 @@ function setVolume(vol) {
   updateVolumeUi();
 }
 
+function isEffectivelyMuted() {
+  return state.muted || state.baseVolume === 0;
+}
+
 function toggleMute() {
-  const wasMuted = state.muted || state.baseVolume === 0;
-  state.muted = !wasMuted;
+  state.muted = !isEffectivelyMuted();
   if (!state.muted && state.baseVolume <= 0.001) {
     state.baseVolume = 0.6;
     window.soundChangerVolume?.set(state.baseVolume);
@@ -1977,7 +1980,7 @@ function updatePlayButton() {
 
 function updateVolumeUi() {
   if (els.muteBtn) {
-    const muted = state.muted || state.baseVolume === 0;
+    const muted = isEffectivelyMuted();
     els.muteBtn.classList.toggle('is-muted', muted);
     els.muteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
     els.muteBtn.firstChild.nodeValue = muted ? 'Muted' : `${Math.round(state.baseVolume * 100)}%`;
@@ -2247,9 +2250,12 @@ export function init(reference, config) {
       els.audio.currentTime = state.playhead;
       resumeAudioGraph();
       scheduleFadeEnvelope(state.playhead);
-      els.audio.play().then(() => {
-        scheduleFadeEnvelope(els.audio.currentTime);
-      }).catch(() => pausePlayback());
+      const audio = els.audio;
+      audio.play().then(() => {
+        if (els.audio === audio) scheduleFadeEnvelope(audio.currentTime);
+      }).catch(() => {
+        if (els.audio === audio && audio.paused) pausePlayback();
+      });
     } else {
       pausePlayback();
     }
