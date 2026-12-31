@@ -886,7 +886,7 @@ public class YoutubeCatalogTests
         IOAuthTokenStore? store = null;
         using var ytService = StubYoutubeApiHttpFactory.CreateService(async (_, token) =>
         {
-            await store!.StoreTokensAsync("google:u1", "replacement", null, DateTimeOffset.UtcNow, cancellationToken: token);
+            await store!.StoreTokensAsync("google:u1", "replacement", null, TestClock.DefaultUtcNow.AddHours(1), cancellationToken: token);
             return StubYoutubeApiHttpFactory.JsonResponse(
                 """{"error":{"code":401,"message":"Invalid Credentials","errors":[{"reason":"authError"}]}}""",
                 HttpStatusCode.Unauthorized);
@@ -895,8 +895,9 @@ public class YoutubeCatalogTests
         await container.SeedOAuthTokensAsync("google:u1", "old", "refresh", cancellationToken: ct);
         store = container.Get<IOAuthTokenStore>();
 
-        await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
+        var error = await Assert.ThrowsAsync<UserFacingException>(
             () => container.Create<YoutubeCatalog>().GetLikedTracksAsync("google:u1", ct: ct));
+        Assert.Contains("try again", error.Message);
 
         var current = await store.GetTokensAsync("google:u1", ct);
         Assert.Equal("replacement", current?.AccessToken);

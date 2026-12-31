@@ -8,6 +8,7 @@ using SoundChanger.Core.Tenancy;
 using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Endpoints;
 
@@ -55,11 +56,19 @@ public static class AuthEndpoints
             ILoggerFactory loggerFactory,
             IHostEnvironment environment) =>
         {
-            if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false)
-                && (httpContext.User.Identities.Any(identity => identity.IsAuthenticated)
-                    || !IsLocalLogout(httpContext.Request, environment.IsDevelopment())))
+            if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
             {
-                return Results.BadRequest();
+                if (httpContext.User.Identities.Any(identity => identity.IsAuthenticated))
+                {
+                    return Results.BadRequest();
+                }
+
+                // Only finish local cleanup for a cookie rejected by the server on this request.
+                // A plain anonymous POST must not discard a guest workspace or expire a withheld auth cookie.
+                if (!httpContext.Items.ContainsKey(AuthCookieEvents.RejectedSessionItemKey))
+                {
+                    return Results.Redirect("/");
+                }
             }
 
             var redirect = "/";
@@ -74,10 +83,11 @@ public static class AuthEndpoints
                 }
                 catch (Exception ex)
                 {
+                    var correlationId = UiErrorFormatting.CreateCorrelationId();
                     loggerFactory.CreateLogger(typeof(AuthEndpoints)).LogError(
-                        "Could not revoke other sessions for {UserSummary} ({ErrorType}).",
-                        LogRedaction.Summarize(userId), ex.GetType().Name);
-                    redirect = $"/auth/error?reason={AuthConstants.LocalLogoutOnlyReason}";
+                        "Could not revoke other sessions for {UserSummary} ({ErrorType}, ref: {CorrelationId}).",
+                        LogRedaction.Summarize(userId), ex.GetType().Name, correlationId);
+                    redirect = $"/auth/error?reason={AuthConstants.LocalLogoutOnlyReason}&ref={correlationId}";
                 }
             }
 
@@ -90,19 +100,6 @@ public static class AuthEndpoints
         }).AllowAnonymous();
 
         return endpoints;
-    }
-
-    // Cross-site form posts can look anonymous when the browser withholds SameSite cookies.
-    private static bool IsLocalLogout(HttpRequest request, bool isDevelopment)
-    {
-        if (request.Headers.TryGetValue("Sec-Fetch-Site", out var site))
-        {
-            return site == "same-origin";
-        }
-
-        return request.Headers.Origin.Count > 0
-            ? string.Equals(request.Headers.Origin, $"{request.Scheme}://{request.Host}", StringComparison.OrdinalIgnoreCase)
-            : request.Cookies.ContainsKey(AuthConstants.GetAntiforgeryCookieName(isDevelopment));
     }
 
     public static string NormalizeLocalReturnUrl(string? returnUrl) =>

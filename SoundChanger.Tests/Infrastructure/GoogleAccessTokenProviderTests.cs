@@ -191,7 +191,7 @@ public class GoogleAccessTokenProviderTests
         IOAuthTokenStore? store = null;
         using var flow = StubGoogleAuthFlowFactory.Create(async (_, token) =>
         {
-            await store!.StoreTokensAsync("google:u1", "new", "replacement", DateTimeOffset.UtcNow, cancellationToken: token);
+            await store!.StoreTokensAsync("google:u1", "new", "replacement", TestClock.DefaultUtcNow.AddHours(1), cancellationToken: token);
             return invalidGrant
                 ? HttpTestResponses.Json("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest)
                 : HttpTestResponses.Json("""{"access_token":"late","refresh_token":"rotated","expires_in":3600}""");
@@ -200,8 +200,8 @@ public class GoogleAccessTokenProviderTests
         await host.SeedOAuthTokensAsync("google:u1", "expired", "old", host.Clock.GetUtcNow(), cancellationToken: ct);
         store = host.Get<IOAuthTokenStore>();
 
-        await Assert.ThrowsAsync<YoutubeReauthorizationRequiredException>(
-            () => host.Get<GoogleAccessTokenProvider>().GetAccessTokenAsync("google:u1", ct));
+        var result = await host.Get<GoogleAccessTokenProvider>().GetAccessTokenAsync("google:u1", ct);
+        Assert.Equal("new", result);
 
         var current = await store.GetTokensAsync("google:u1", ct);
         Assert.Equal("replacement", current?.RefreshToken);

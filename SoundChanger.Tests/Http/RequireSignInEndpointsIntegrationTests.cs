@@ -134,11 +134,17 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
             userId,
             email);
 
-        using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/auth/logout")
+        HttpRequestMessage CreateLogoutRequest()
         {
-            Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)])
-        };
-        logoutRequest.Headers.Add("Cookie", $"{authCookie}; {afName}={afValue}");
+            var request = new HttpRequestMessage(HttpMethod.Post, "/auth/logout")
+            {
+                Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)])
+            };
+            request.Headers.Add("Cookie", $"{authCookie}; {afName}={afValue}");
+            return request;
+        }
+
+        using var logoutRequest = CreateLogoutRequest();
         using var logoutResponse = await client.SendAsync(logoutRequest, ct);
         Assert.Equal(HttpStatusCode.Redirect, logoutResponse.StatusCode);
 
@@ -150,18 +156,11 @@ public class RequireSignInEndpointsIntegrationTests(RequireSignInWebAppFixture f
         Assert.Contains("accounts.google.com", replayResponse.Headers.Location?.ToString() ?? string.Empty);
 
         // A second tab may still submit the original signed-in form after the cutoff.
-        using var stale = new HttpRequestMessage(HttpMethod.Post, "/auth/logout")
-        {
-            Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", afToken)])
-        };
-        stale.Headers.Add("Cookie", $"{authCookie}; {afName}={afValue}");
+        using var stale = CreateLogoutRequest();
         using var response = await client.SendAsync(stale, ct);
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Equal("/", response.Headers.Location?.OriginalString);
-        Assert.Equal("\"cache\"", Assert.Single(response.Headers.GetValues("Clear-Site-Data")));
-        var cookies = response.Headers.GetValues("Set-Cookie");
-        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_auth=;", StringComparison.Ordinal));
-        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_ws=;", StringComparison.Ordinal));
+        response.AssertLocalSignOut();
     }
 
     [Fact]

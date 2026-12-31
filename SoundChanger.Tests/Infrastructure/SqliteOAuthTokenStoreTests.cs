@@ -164,18 +164,36 @@ public class SqliteOAuthTokenStoreTests
     }
 
     [Fact]
-    public async Task TryUpdateRefreshedTokens_AfterClear_ReturnsFalse_AndDoesNotInsert()
+    public async Task ClearTokens_WhenOnlyRefreshTokenChanged_PreservesTheNewGrant()
+    {
+        using var db = new TestSqliteDatabase();
+        var store = db.CreateOAuthTokenStore();
+        var ct = TestContext.Current.CancellationToken;
+        var expiry = TestClock.DefaultUtcNow.AddHours(1);
+        var original = new StoredOAuthTokens("access", "old", expiry);
+        await store.StoreTokensAsync("alice", "access", "old", expiry, cancellationToken: ct);
+        await store.StoreTokensAsync("alice", "access", "replacement", expiry, cancellationToken: ct);
+
+        Assert.False(await store.ClearTokensAsync("alice", original, ct));
+        var current = original with { RefreshToken = "replacement" };
+        Assert.Equal(current, await store.GetTokensAsync("alice", ct));
+        Assert.True(await store.ClearTokensAsync("alice", current, ct));
+        Assert.False(await store.HasTokensAsync("alice", ct));
+    }
+
+    [Fact]
+    public async Task TryUpdateRefreshedTokens_AfterClear_ReturnsNull_AndDoesNotInsert()
     {
         using var db = new TestSqliteDatabase();
         var store = db.CreateOAuthTokenStore();
         var ct = TestContext.Current.CancellationToken;
         await store.StoreTokensAsync("alice", "old", "refresh", DateTimeOffset.UtcNow, null, ct);
         Assert.True(await store.HasTokensAsync("alice", ct));
-        var expected = await store.GetTokensAsync("alice", ct);
-        Assert.NotNull(expected);
+        var expected = Assert.IsType<StoredOAuthTokens>(await store.GetTokensAsync("alice", ct));
         await store.ClearTokensAsync("alice", ct);
 
-        Assert.False(await store.TryUpdateRefreshedTokensAsync("alice", expected, "new", null, DateTimeOffset.UtcNow, null, ct));
+        var refreshed = new StoredOAuthTokens("new", null, DateTimeOffset.UtcNow);
+        Assert.Null(await store.TryUpdateRefreshedTokensAsync("alice", expected, refreshed, null, ct));
         Assert.False(await store.HasTokensAsync("alice", ct));
     }
 
@@ -188,9 +206,9 @@ public class SqliteOAuthTokenStoreTests
         var expiry = DateTimeOffset.UtcNow.AddHours(1);
         await store.StoreTokensAsync("alice", "old", "refresh", DateTimeOffset.UtcNow, "yt", ct);
 
-        var expected = await store.GetTokensAsync("alice", ct);
-        Assert.NotNull(expected);
-        Assert.True(await store.TryUpdateRefreshedTokensAsync("alice", expected, "new", null, expiry, null, ct));
+        var expected = Assert.IsType<StoredOAuthTokens>(await store.GetTokensAsync("alice", ct));
+        var saved = await store.TryUpdateRefreshedTokensAsync("alice", expected, new("new", null, expiry), null, ct);
+        Assert.Equal(new StoredOAuthTokens("new", "refresh", expiry), saved);
         Assert.Equal(new StoredOAuthTokens("new", "refresh", expiry), await store.GetTokensAsync("alice", ct));
     }
 
@@ -272,9 +290,8 @@ public class SqliteOAuthTokenStoreTests
         clock.Advance(TimeSpan.FromDays(1));
         await store.StoreTokensAsync("boundary", "access", null, clock.GetUtcNow(), null, ct);
         clock.Advance(TimeSpan.FromDays(180));
-        var expected = await store.GetTokensAsync("active", ct);
-        Assert.NotNull(expected);
-        await store.TryUpdateRefreshedTokensAsync("active", expected, "new", null, clock.GetUtcNow(), null, ct);
+        var expected = Assert.IsType<StoredOAuthTokens>(await store.GetTokensAsync("active", ct));
+        await store.TryUpdateRefreshedTokensAsync("active", expected, new("new", null, clock.GetUtcNow()), null, ct);
 
         Assert.Equal(1, await store.PurgeStaleAsync(clock.GetUtcNow().AddDays(-180), ct));
         Assert.False(await store.HasTokensAsync("old", ct));

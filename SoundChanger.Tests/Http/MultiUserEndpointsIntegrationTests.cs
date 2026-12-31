@@ -366,10 +366,7 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
             factory, "/auth/logout", home, userId, email, cancellationToken: ct);
 
         Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
-        Assert.Equal("\"cache\"", Assert.Single(logout.Headers.GetValues("Clear-Site-Data")));
-        var cookies = logout.Headers.GetValues("Set-Cookie");
-        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_auth=;", StringComparison.Ordinal));
-        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_ws=;", StringComparison.Ordinal));
+        logout.AssertLocalSignOut();
         var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(LogRedaction.Summarize(userId)));
         Assert.Null(error.Exception);
         Assert.DoesNotContain(userId, error.Message);
@@ -377,7 +374,12 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
 
         using var anonymous = factory.CreateNoRedirectClient();
         using var warning = await anonymous.GetAsync(logout.Headers.Location, ct);
-        Assert.Contains("other devices", await warning.Content.ReadAsStringAsync(ct), StringComparison.OrdinalIgnoreCase);
+        var body = await warning.Content.ReadAsStringAsync(ct);
+        Assert.Contains("other devices", body, StringComparison.OrdinalIgnoreCase);
+        var reference = QueryHelpers.ParseQuery(warning.RequestMessage!.RequestUri!.Query)["ref"].ToString();
+        Assert.Matches("^[0-9a-f]{8}$", reference);
+        Assert.Contains(reference, error.Message);
+        Assert.Contains(reference, body);
     }
 
     [Fact]
@@ -387,9 +389,25 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "cross-site");
         using var logout = await client.PostAsync("/auth/logout", new FormUrlEncodedContent([]), TestContext.Current.CancellationToken);
 
-        Assert.Equal(HttpStatusCode.BadRequest, logout.StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("/", logout.Headers.Location?.OriginalString);
         Assert.False(logout.Headers.Contains("Clear-Site-Data"));
         Assert.DoesNotContain(logout.Headers, h => h.Key == "Set-Cookie" && h.Value.Any(c => c.Contains("sc_auth=")));
+    }
+
+    [Fact]
+    public async Task Logout_AnonymousMismatchedForm_RedirectsAndPreservesGuestWorkspace()
+    {
+        var factory = defaultFixture.Factory;
+        using var client = factory.CreateNoRedirectClient();
+        var ct = TestContext.Current.CancellationToken;
+        using var home = await client.GetAsync("/", ct);
+        using var logout = await client.PostWithAntiforgeryAsync(
+            factory, "/auth/logout", home, "google:previous", "previous@example.com", cancellationToken: ct);
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("/", logout.Headers.Location?.OriginalString);
+        Assert.False(logout.Headers.Contains("Clear-Site-Data"));
+        Assert.False(logout.Headers.Contains("Set-Cookie"));
     }
 
     [Fact]

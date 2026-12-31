@@ -42,17 +42,24 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         CancellationToken cancellationToken = default) =>
         WriteTokensAsync(userId, accessToken, refreshToken, expiresAtUtc, scopes, expectedTokens: null, cancellationToken);
 
-    public Task<bool> TryUpdateRefreshedTokensAsync(
+    public async Task<StoredOAuthTokens?> TryUpdateRefreshedTokensAsync(
         string userId,
         StoredOAuthTokens expectedTokens,
-        string accessToken,
-        string? refreshToken,
-        DateTimeOffset expiresAtUtc,
+        StoredOAuthTokens refreshed,
         string? scopes = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expectedTokens);
-        return WriteTokensAsync(userId, accessToken, refreshToken, expiresAtUtc, scopes, expectedTokens, cancellationToken);
+        ArgumentNullException.ThrowIfNull(refreshed);
+        ArgumentException.ThrowIfNullOrWhiteSpace(refreshed.AccessToken);
+        if (string.IsNullOrWhiteSpace(refreshed.RefreshToken))
+        {
+            refreshed = refreshed with { RefreshToken = expectedTokens.RefreshToken };
+        }
+
+        var saved = await WriteTokensAsync(userId, refreshed.AccessToken, refreshed.RefreshToken, refreshed.ExpiresAtUtc,
+            scopes, expectedTokens, cancellationToken).ConfigureAwait(false);
+        return saved ? refreshed : null;
     }
 
     private async Task<bool> WriteTokensAsync(
@@ -86,7 +93,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
             ? """
                 UPDATE UserOAuthTokens SET
                     EncryptedAccessToken = $encryptedAccess,
-                    EncryptedRefreshToken = COALESCE($encryptedRefresh, EncryptedRefreshToken),
+                    EncryptedRefreshToken = $encryptedRefresh,
                     ExpiresAtUtc = $expiresAtUtc,
                     Scopes = COALESCE($scopes, Scopes),
                     UpdatedAtUtc = $updatedAtUtc
@@ -209,7 +216,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         }
     }
 
-    public Task ClearTokensAsync(string userId, StoredOAuthTokens expectedTokens, CancellationToken cancellationToken = default)
+    public Task<bool> ClearTokensAsync(string userId, StoredOAuthTokens expectedTokens, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expectedTokens);
         return DeleteTokensAsync(userId, expectedTokens, cancellationToken);
@@ -218,7 +225,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
     public Task ClearTokensAsync(string userId, CancellationToken cancellationToken = default) =>
         DeleteTokensAsync(userId, null, cancellationToken);
 
-    private async Task DeleteTokensAsync(string userId, StoredOAuthTokens? expectedTokens, CancellationToken cancellationToken)
+    private async Task<bool> DeleteTokensAsync(string userId, StoredOAuthTokens? expectedTokens, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
 
@@ -226,7 +233,7 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM UserOAuthTokens WHERE UserId = $userId;";
         command.Parameters.AddWithValue("$userId", userId);
-        await ExecuteIfCurrentAsync(command, userId, expectedTokens, cancellationToken).ConfigureAwait(false);
+        return await ExecuteIfCurrentAsync(command, userId, expectedTokens, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> ExecuteIfCurrentAsync(

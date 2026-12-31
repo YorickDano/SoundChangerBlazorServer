@@ -8,6 +8,14 @@ namespace SoundChanger.Tests.Testing.Hosting;
 
 internal static class HttpClientTestExtensions
 {
+    public static void AssertLocalSignOut(this HttpResponseMessage response)
+    {
+        Assert.Equal("\"cache\"", Assert.Single(response.Headers.GetValues("Clear-Site-Data")));
+        var cookies = response.Headers.GetValues("Set-Cookie");
+        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_auth=;", StringComparison.Ordinal));
+        Assert.Contains(cookies, c => c.StartsWith("__Host-sc_ws=;", StringComparison.Ordinal));
+    }
+
     public static HttpClient WithTestUser(this HttpClient client, string userId, string email)
     {
         client.DefaultRequestHeaders.Remove(TestHeaderAuthHandler.UserIdHeader);

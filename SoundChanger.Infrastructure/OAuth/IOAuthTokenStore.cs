@@ -10,13 +10,11 @@ public interface IOAuthTokenStore
         string? scopes = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Returns false if the connection changed or was disconnected during refresh.</summary>
-    Task<bool> TryUpdateRefreshedTokensAsync(
+    /// <summary>Returns the saved credentials, or null if the connection changed during refresh.</summary>
+    Task<StoredOAuthTokens?> TryUpdateRefreshedTokensAsync(
         string userId,
         StoredOAuthTokens expectedTokens,
-        string accessToken,
-        string? refreshToken,
-        DateTimeOffset expiresAtUtc,
+        StoredOAuthTokens refreshed,
         string? scopes = null,
         CancellationToken cancellationToken = default);
 
@@ -33,7 +31,7 @@ public interface IOAuthTokenStore
         CancellationToken cancellationToken = default);
 
     /// <summary>Clears only the credentials used by the failed request, including its refresh token.</summary>
-    Task ClearTokensAsync(
+    Task<bool> ClearTokensAsync(
         string userId,
         StoredOAuthTokens expectedTokens,
         CancellationToken cancellationToken = default);

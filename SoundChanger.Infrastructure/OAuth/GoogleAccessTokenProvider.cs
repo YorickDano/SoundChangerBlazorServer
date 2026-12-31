@@ -34,7 +34,7 @@ public sealed class GoogleAccessTokenProvider
 
         var stored = await ReadTokensAsync(userId, cancellationToken)
             .ConfigureAwait(false);
-        if (IsTokenValid(stored.AccessToken, stored.ExpiresAtUtc))
+        if (IsTokenValid(stored))
         {
             return stored;
         }
@@ -48,7 +48,7 @@ public sealed class GoogleAccessTokenProvider
     {
         var stored = await ReadTokensAsync(userId, cancellationToken)
             .ConfigureAwait(false);
-        if (IsTokenValid(stored.AccessToken, stored.ExpiresAtUtc))
+        if (IsTokenValid(stored))
         {
             return stored;
         }
@@ -79,38 +79,42 @@ public sealed class GoogleAccessTokenProvider
                 : DefaultExpiresInSeconds;
             var expiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(expiresInSeconds);
 
-            var updated = await _tokenStore.TryUpdateRefreshedTokensAsync(
-                userId,
-                stored,
-                token.AccessToken,
-                token.RefreshToken,
-                expiresAtUtc,
-                token.Scope,
-                cancellationToken)
-                .ConfigureAwait(false);
-
-            if (!updated)
-            {
-                throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
-            }
-
-            return new StoredOAuthTokens(
-                token.AccessToken,
-                string.IsNullOrWhiteSpace(token.RefreshToken) ? stored.RefreshToken : token.RefreshToken,
-                expiresAtUtc);
+            var refreshed = new StoredOAuthTokens(token.AccessToken, token.RefreshToken, expiresAtUtc);
+            return await _tokenStore.TryUpdateRefreshedTokensAsync(userId, stored, refreshed, token.Scope, cancellationToken)
+                .ConfigureAwait(false)
+                ?? await ReadValidReplacementAsync(userId, cancellationToken).ConfigureAwait(false)
+                ?? throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
         }
         catch (TokenResponseException ex) when (string.Equals(ex.Error?.Error, "invalid_grant", StringComparison.OrdinalIgnoreCase))
         {
-            await _tokenStore.ClearTokensAsync(userId, stored, cancellationToken).ConfigureAwait(false);
-            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonInvalidGrant, ex);
+            return await ClearRejectedTokensAsync(userId, stored, cancellationToken).ConfigureAwait(false)
+                ?? throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonInvalidGrant, ex);
         }
+    }
+
+    // A concurrent reconnect can replace the grant while the request is in flight.
+    internal async Task<StoredOAuthTokens?> ClearRejectedTokensAsync(
+        string userId, StoredOAuthTokens rejected, CancellationToken cancellationToken)
+    {
+        if (await _tokenStore.ClearTokensAsync(userId, rejected, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return await ReadValidReplacementAsync(userId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<StoredOAuthTokens?> ReadValidReplacementAsync(string userId, CancellationToken cancellationToken)
+    {
+        var current = await _tokenStore.GetTokensAsync(userId, cancellationToken).ConfigureAwait(false);
+        return current is not null && IsTokenValid(current) ? current : null;
     }
 
     private async Task<StoredOAuthTokens> ReadTokensAsync(string userId, CancellationToken cancellationToken) =>
         await _tokenStore.GetTokensAsync(userId, cancellationToken).ConfigureAwait(false)
             ?? throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
 
-    private bool IsTokenValid(string? accessToken, DateTimeOffset expiresAtUtc) =>
-        !string.IsNullOrEmpty(accessToken)
-        && expiresAtUtc > _timeProvider.GetUtcNow().Add(ExpiryBuffer);
+    private bool IsTokenValid(StoredOAuthTokens tokens) =>
+        !string.IsNullOrEmpty(tokens.AccessToken)
+        && tokens.ExpiresAtUtc > _timeProvider.GetUtcNow().Add(ExpiryBuffer);
 }
