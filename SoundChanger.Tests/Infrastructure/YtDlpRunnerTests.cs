@@ -48,6 +48,15 @@ public class YtDlpRunnerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
 
         Assert.True(IsDeadOrZombieLinux(parentPid), $"Parent process {parentPid} is still alive after cancel.");
+
+        // WaitForExitAsync observes the parent only. Linux can finish delivering the
+        // tree kill to the child after the parent's exit has already been reported.
+        var elapsed = Stopwatch.StartNew();
+        while (!IsDeadOrZombieLinux(childPid) && elapsed.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
         Assert.True(IsDeadOrZombieLinux(childPid), $"Child process {childPid} is still alive after cancel.");
     }
 
