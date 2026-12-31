@@ -25,12 +25,15 @@ MAX_AGENTS_MD_CHARS = 60_000
 MAX_REVIEW_CHARS = 60_000  # GitHub comment limit is 65,536
 GEMINI_READ_TIMEOUT_SECONDS = 60
 GEMINI_TOTAL_TIMEOUT_SECONDS = 180
+# Share a deadline across models, leaving time for a pending read and the step summary
+# before the review job's 10-minute timeout.
+GEMINI_REVIEW_BUDGET_SECONDS = 8 * 60
 TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503, 504}
 TRANSIENT_RETRY_DELAY_SECONDS = 5
 MAX_RETRY_AFTER_SECONDS = 15
 
-_CODE_RE = re.compile(r"(^[ ]{0,3}```[^\n]*\n.*?^[ ]{0,3}```[ \t]*$|`[^`\n]+`)", re.S | re.M)
-_LINK_RE = re.compile(r"(!?)\[([^\]\[\n]*)\]\(\s*([^)\s]+)[^)]*\)")
+_CODE_RE = re.compile(r"(^[ ]{0,3}```[^\n]*\n.*?^[ ]{0,3}```[ \t]*$|(?<![\\`])`[^`\n]+`(?!`))", re.S | re.M)
+_LINK_TOKEN_RE = re.compile(r"\\[\\\[\]]|!?\[|\](?:\(\s*([^)\s]+)[^)]*\))?")
 _REF_DEF_RE = re.compile(r"(?m)^([ ]{0,3})\[([^\]]+)\]:[ \t]*(\S+)(.*)$")
 _MENTION_RE = re.compile(r"(?<![\w@])@(?=[A-Za-z0-9])")
 _CLOSING_UNTRUSTED_RE = re.compile(r"</untrusted_pr_content", re.IGNORECASE)
@@ -236,25 +239,33 @@ def sanitize_review(text: str, repo: str) -> str:
         lower = url.lower()
         return lower.startswith(allowed) and "/../" not in lower and not lower.endswith("/..")
 
-    def link(m: re.Match[str]) -> str:
-        bang, label, url = m.groups()
-        return m.group(0) if not bang and is_allowed_url(url) else label
-
     def ref_def(m: re.Match[str]) -> str:
         indent, label, url, rest = m.groups()
         return m.group(0) if is_allowed_url(url) else f"{indent}{label}"
 
-    parts = _CODE_RE.split(text)
-    for i in range(0, len(parts), 2):  # odd indices are code: GitHub does not render HTML or mentions inside them
-        segment = parts[i].replace("<", "&lt;")
-        segment = _REF_DEF_RE.sub(ref_def, segment)
-        # Iterate so nested patterns like [![img](url1)](url2) collapse completely.
-        while True:
-            updated = _LINK_RE.sub(link, segment)
-            if updated == segment:
-                break
-            segment = updated
-        parts[i] = _MENTION_RE.sub("@\u200b", segment)
+    parts: list[str] = []
+    opening_indices: list[int] = []
+    for i, segment in enumerate(_CODE_RE.split(text)):
+        if i % 2:
+            parts.append(segment)
+            continue
+        segment = _REF_DEF_RE.sub(ref_def, segment.replace("<", "&lt;"))
+        segment = _MENTION_RE.sub("@\u200b", segment)
+        # Match brackets across nested labels, newlines and inline code. Keep the
+        # label text when removing an image or an external link destination.
+        start = 0
+        for token in _LINK_TOKEN_RE.finditer(segment):
+            parts.append(segment[start:token.start()])
+            marker = token[0]
+            if marker in ("[", "!["):
+                opening_indices.append(len(parts))
+            elif marker.startswith("]") and opening_indices:
+                opening = opening_indices.pop()
+                if token[1] and (parts[opening] == "![" or not is_allowed_url(token[1])):
+                    parts[opening] = marker = ""
+            parts.append(marker)
+            start = token.end()
+        parts.append(segment[start:])
     text = "".join(parts)
     return text if len(text) <= MAX_REVIEW_CHARS else text[:MAX_REVIEW_CHARS] + "\n\n… [truncated]"
 
@@ -323,7 +334,7 @@ def http_gemini_stream(
             chunks: list[str] = []
             for raw_line in resp:
                 if time.monotonic() > deadline:
-                    return 0, f"Streaming response exceeded {total_timeout}s total timeout", None
+                    return 0, TimeoutError(f"Streaming response exceeded {total_timeout}s total timeout"), None
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -340,15 +351,12 @@ def http_gemini_stream(
                         chunks.append(piece)
             return resp.status, "".join(chunks).strip(), None
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(body)
-        except json.JSONDecodeError:
-            parsed = body[:600]
-        retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
-        return exc.code, parsed, retry_after
-    except (TimeoutError, urllib.error.URLError, OSError) as exc:
-        return 0, f"Network/timeout error: {exc}", None
+        # A stalled error body must not prevent a retry based on the status and headers.
+        with exc:
+            retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
+            return exc.code, None, retry_after
+    except OSError as exc:
+        return 0, exc.reason if isinstance(exc, urllib.error.URLError) else exc, None
 
 
 def call_gemini(
@@ -369,6 +377,7 @@ def call_gemini(
         if candidate and candidate not in candidates:
             candidates.append(candidate)
 
+    deadline = time.monotonic() + GEMINI_REVIEW_BUDGET_SECONDS
     last_error = ""
     for candidate in candidates:
         safe_model = urllib.parse.quote(candidate, safe="")
@@ -397,21 +406,36 @@ def call_gemini(
 
             retry_without_thinking = False
             for attempt in (0, 1):
+                remaining = int(deadline - time.monotonic())
+                if remaining <= 0:
+                    raise RuntimeError("Gemini review time budget exhausted")
                 status, result, retry_after = http_gemini_stream(
                     url,
                     headers=headers,
                     payload=payload,
+                    read_timeout=min(GEMINI_READ_TIMEOUT_SECONDS, remaining),
+                    total_timeout=min(GEMINI_TOTAL_TIMEOUT_SECONDS, remaining),
                 )
                 if status == 200 and isinstance(result, str) and result:
                     return result, candidate
-                last_error = f"Model {candidate} returned HTTP {status}: {result}"
+                # Never copy response bodies into workflow commands or the step summary.
+                reason = f"HTTP {status}"
+                if status == 0:
+                    reason = "timeout" if isinstance(result, TimeoutError) else "network error"
+                if status == 200:
+                    reason = "empty review"
+                last_error = f"Model {safe_model} returned {reason}"
                 print(f"::warning::{last_error}", file=sys.stderr)
                 # Retry the same model without thinkingConfig only if it rejected the parameter with HTTP 400.
                 if status == 400 and use_thinking_level:
                     retry_without_thinking = True
                     break
-                if status in TRANSIENT_HTTP_STATUSES and attempt == 0:
+                if attempt == 0 and (isinstance(result, TimeoutError) or status in TRANSIENT_HTTP_STATUSES):
                     delay = retry_after if retry_after is not None else TRANSIENT_RETRY_DELAY_SECONDS
+                    if status == 503:
+                        delay = max(TRANSIENT_RETRY_DELAY_SECONDS, min(delay, 10))
+                    if time.monotonic() + delay >= deadline:
+                        raise RuntimeError("Gemini review time budget exhausted")
                     time.sleep(delay)
                     continue
                 break
@@ -473,6 +497,23 @@ def upsert_pr_comment(repo: str, pr_number: int, token: str, body: str) -> None:
         print(f"Posted new AI review comment #{resp.get('id')}.")
 
 
+def skipped_filename(name: str, repo: str) -> str:
+    # Keep one code span per file even when a path contains line breaks or backticks.
+    printable = "".join(c if c.isprintable() else " " for c in name).strip()
+    return sanitize_review(printable.replace("`", "'"), repo) or "?"
+
+
+def skip_review(reason: str, *, warning: bool = True) -> int:
+    print(("::warning::" if warning else "") + reason)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        try:
+            with open(summary, "a", encoding="utf-8") as output:
+                output.write(f"### AI review skipped\n\n{reason}\n")
+        except OSError:
+            print("::warning::Could not write AI review step summary.", file=sys.stderr)
+    return 0
+
+
 def main() -> int:
     github_token = os.environ.get("GITHUB_TOKEN", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -490,15 +531,13 @@ def main() -> int:
         return 1
 
     if not gemini_key:
-        print(
-            "::warning::GEMINI_API_KEY secret is not configured. "
+        return skip_review(
+            "GEMINI_API_KEY secret is not configured. "
             "Add it in Settings -> Secrets and variables -> Actions to enable AI PR review."
         )
-        return 0
 
     if not model:
-        print("::warning::AI_REVIEW_MODEL is not configured; skipping AI PR review.")
-        return 0
+        return skip_review("AI_REVIEW_MODEL is not configured.")
 
     models = [model, *fallback_models]
 
@@ -506,15 +545,13 @@ def main() -> int:
     pr = fetch_pr_info(repo, pr_number, github_token)
     head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")  # None if the fork was deleted
     if head_repo != repo and os.environ.get("ALLOW_FORK", "").lower() != "true":
-        print("::warning::Fork PR; re-run with allow_fork=true to review untrusted content.")
-        return 0
+        return skip_review("Fork PR. Re-run with allow_fork=true to review untrusted content.")
 
     files = fetch_pr_files(repo, pr_number, github_token)
 
     diff_blocks, skipped = build_diff_bundle(files)
     if not diff_blocks:
-        print("No reviewable text diffs found in this PR; skipping AI review.")
-        return 0
+        return skip_review("No reviewable text diffs found in this PR.", warning=False)
 
     project_rules = load_project_rules()
     system_prompt = (
@@ -549,8 +586,7 @@ def main() -> int:
     try:
         review_text, used_model = call_gemini(gemini_key, models, system_prompt, user_prompt)
     except RuntimeError as exc:
-        print(f"::warning::AI review unavailable: {exc}")
-        return 0
+        return skip_review(f"AI review unavailable: {exc}")
 
     review_text = sanitize_review(review_text, repo)
 
@@ -564,8 +600,7 @@ def main() -> int:
     ]
 
     if skipped:
-        escaped_skipped = (name.replace("`", "'") for name in skipped[:15])
-        preview = ", ".join(f"`{name}`" for name in escaped_skipped)
+        preview = ", ".join(f"`{skipped_filename(name, repo)}`" for name in skipped[:15])
         extra = f" (+{len(skipped) - 15} more)" if len(skipped) > 15 else ""
         body_parts.extend([
             "",
