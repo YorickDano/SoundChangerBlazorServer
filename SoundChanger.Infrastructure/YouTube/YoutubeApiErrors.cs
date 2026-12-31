@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Google;
 using Google.Apis.Requests;
@@ -119,9 +120,10 @@ internal static class YoutubeApiErrors
 
             return null;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException
+            or ArgumentException { InnerException: EncoderFallbackException })
         {
-            // JsonDocument defers decoding malformed UTF-16 escapes until GetString().
+            // Invalid UTF-16 fails during Parse for raw text and during GetString for escapes.
             return FromMessage(error);
         }
 

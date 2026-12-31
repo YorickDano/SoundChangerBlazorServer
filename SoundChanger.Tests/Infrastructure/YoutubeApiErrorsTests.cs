@@ -176,6 +176,16 @@ public class YoutubeApiErrorsTests
     }
 
     [Fact]
+    public void Map_InvalidUtf16InRawResponse_UsesKeyMessagePrefix()
+    {
+        var apiException = CreateApiException(HttpStatusCode.BadRequest, "badRequest");
+        apiException.Error.Message = "API key not valid.";
+        apiException.Error.ErrorResponseContent = "{\"error\":\"\uD800\"}";
+
+        AssertServerKeyRejected(apiException);
+    }
+
+    [Fact]
     public void Map_ServerKeyDetailsWithoutLegacyErrors_LogsOnlyOnce()
     {
         var apiException = CreateApiException(HttpStatusCode.Forbidden, "forbidden");
