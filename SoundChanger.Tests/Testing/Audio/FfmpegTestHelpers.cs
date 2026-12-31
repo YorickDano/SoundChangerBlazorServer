@@ -270,7 +270,7 @@ internal static class FfmpegTestHelpers
                 .ProcessAsynchronously(cancellationToken: cancellationToken);
             Assert.True(coverCreated.Success);
 
-            return await CreateAudioWithCoverArtFileAsync(
+            return await CreateAudioFixtureAsync(
                 directory,
                 fileName,
                 audioCodec,
@@ -287,29 +287,40 @@ internal static class FfmpegTestHelpers
         }
     }
 
-    public static async Task<string> CreateAudioWithCoverArtFileAsync(
+    public static async Task<string> CreateAudioFixtureAsync(
         string directory,
         string fileName,
         string audioCodec,
-        string coverPath,
+        string? coverPath,
         string? forceFormat,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeTags = false)
     {
         Directory.CreateDirectory(directory);
         var outputPath = Path.Combine(directory, fileName);
 
-        var customArgs = "-map 0:a -map 1:v -c:v copy -disposition:v attached_pic";
-        if (string.Equals(audioCodec, "libmp3lame", StringComparison.OrdinalIgnoreCase))
+        var input = FFMpegArguments.FromFileInput("sine=d=1", verifyExists: false, o => o.WithCustomArgument("-f lavfi"));
+        if (coverPath is not null)
         {
-            customArgs += " -id3v2_version 3";
+            input = input.AddFileInput(coverPath);
         }
 
-        var muxed = await FFMpegArguments
-            .FromFileInput("sine=d=1", verifyExists: false, o => o.WithCustomArgument("-f lavfi"))
-            .AddFileInput(coverPath)
+        var muxed = await input
             .OutputToFile(outputPath, overwrite: true, o =>
             {
-                o.WithAudioCodec(audioCodec).WithCustomArgument(customArgs);
+                o.WithAudioCodec(audioCodec);
+                if (coverPath is not null)
+                {
+                    o.WithCustomArgument("-map 0:a -map 1:v -c:v copy -disposition:v attached_pic");
+                }
+                if (string.Equals(audioCodec, "libmp3lame", StringComparison.OrdinalIgnoreCase))
+                {
+                    o.WithCustomArgument("-id3v2_version 3");
+                }
+                if (includeTags)
+                {
+                    o.WithCustomArgument("-metadata title=Original -metadata artist=Artist -metadata album=Album -metadata track=7 -metadata date=2025");
+                }
                 if (!string.IsNullOrWhiteSpace(forceFormat))
                 {
                     o.ForceFormat(forceFormat);
@@ -319,7 +330,10 @@ internal static class FfmpegTestHelpers
             .ProcessAsynchronously(cancellationToken: cancellationToken);
         Assert.True(muxed.Success);
 
-        await AssertHasAttachedPictureStreamAsync(outputPath, cancellationToken);
+        if (coverPath is not null)
+        {
+            await AssertHasAttachedPictureStreamAsync(outputPath, cancellationToken);
+        }
         return outputPath;
     }
 

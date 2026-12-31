@@ -1,4 +1,3 @@
-using FFMpegCore;
 using NAudio.Wave;
 using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
@@ -18,6 +17,7 @@ public class AudioProcessorTests
     [InlineData("m4a", "aac", false, null)]
     [InlineData("opus", "libopus", false, null)]
     [InlineData("ogg", "libvorbis", false, null)]
+    [InlineData("ogg", "flac", false, null)]
     [InlineData("webm", "libopus", false, null)]
     [InlineData("webm", "libopus", false, "Channel artist")]
     public async Task ConvertToMp3Async_KeepsSourceTags(string extension, string codec, bool includeCover, string? author)
@@ -25,23 +25,9 @@ public class AudioProcessorTests
         var ct = TestContext.Current.CancellationToken;
         using var dir = new TestDirectory();
         using var ws = new TestWorkspace();
-        var path = dir.GetFilePath("original." + extension);
-        var input = FFMpegArguments.FromFileInput("sine=d=1", verifyExists: false, o => o.WithCustomArgument("-f lavfi"));
-        if (includeCover)
-        {
-            input = input.AddFileInput(dir.WriteBytes("front.png", FfmpegTestHelpers.CreateZeroPng(32, 32)));
-        }
-
-        var encoded = await input.OutputToFile(path, overwrite: true, o =>
-        {
-            o.WithAudioCodec(codec)
-                .WithCustomArgument("-metadata title=Original -metadata artist=Artist -metadata album=Album -metadata track=7 -metadata date=2025");
-            if (includeCover)
-            {
-                o.WithCustomArgument("-map 0:a -map 1:v -c:v copy -disposition:v attached_pic");
-            }
-        }).CancellableThrough(ct).ProcessAsynchronously(cancellationToken: ct);
-        Assert.True(encoded.Success);
+        var cover = includeCover ? dir.WriteBytes("front.png", FfmpegTestHelpers.CreateZeroPng(32, 32)) : null;
+        var path = await FfmpegTestHelpers.CreateAudioFixtureAsync(
+            dir.RootPath, "original." + extension, codec, cover, forceFormat: null, ct, includeTags: true);
 
         AudioFile source;
         if (author is null)

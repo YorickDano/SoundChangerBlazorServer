@@ -440,7 +440,7 @@ public class MediaProbeTests
         var coverPath = dir.GetFilePath("oversized.png");
         await File.WriteAllBytesAsync(coverPath, FfmpegTestHelpers.CreateZeroPng(5000, 5000), ct);
 
-        var mp3Path = await FfmpegTestHelpers.CreateAudioWithCoverArtFileAsync(
+        var mp3Path = await FfmpegTestHelpers.CreateAudioFixtureAsync(
             dir.RootPath,
             "oversized-cover.mp3",
             audioCodec: "libmp3lame",

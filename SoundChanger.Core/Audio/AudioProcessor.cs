@@ -111,7 +111,7 @@ public static class AudioProcessor
         var expectedDuration = processingOptions.ExpectedOutputDuration
             ?? (processingOptions.KnownSourceInfo is { Duration.Ticks: > 0 } knownDuration ? knownDuration.Duration : (TimeSpan?)null);
 
-        var input = Path.GetExtension(inputPath).ToLowerInvariant() is ".ogg" or ".opus" or ".webm"
+        var input = AudioContainerHeader.UsesAudioStreamTags(inputPath)
             ? Mp3Input.FileWithAudioStreamTags
             : Mp3Input.File;
         var encoding = new Mp3Encoding(effectiveBitrate, normalizedChannels, mp3SampleRate,
