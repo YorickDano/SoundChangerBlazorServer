@@ -12,6 +12,9 @@ namespace SoundChanger.Tests.Testing.Fakes;
 internal static class StubYoutubeApiHttpFactory
 {
     public static YouTubeService CreateService(Func<HttpRequestMessage, HttpResponseMessage> responder) =>
+        CreateService((request, _) => Task.FromResult(responder(request)));
+
+    public static YouTubeService CreateService(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) =>
         new(new BaseClientService.Initializer
         {
             ApiKey = "test-api-key",
@@ -25,13 +28,13 @@ internal static class StubYoutubeApiHttpFactory
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
 
-    private sealed class DelegatingStubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
+    private sealed class DelegatingStubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
         : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken) =>
-            Task.FromResult(responder(request));
+            responder(request, cancellationToken);
     }
 
     private sealed class SingleHandlerFactory(HttpMessageHandler handler) : Google.Apis.Http.IHttpClientFactory

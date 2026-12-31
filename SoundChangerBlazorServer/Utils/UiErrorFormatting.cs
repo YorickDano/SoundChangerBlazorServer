@@ -8,17 +8,14 @@ namespace SoundChangerBlazorServer.Utils;
 /// </summary>
 public static class UiErrorFormatting
 {
+    public static string CreateCorrelationId() =>
+        Activity.Current is { TraceId: var traceId } && traceId != default
+            ? traceId.ToString()[..8]
+            : Guid.NewGuid().ToString("N")[..8];
+
     public static string WithCorrelationId(string genericMessage, out string correlationId)
     {
-        if (Activity.Current is { TraceId: var traceId } && traceId != default)
-        {
-            correlationId = traceId.ToString()[..8];
-        }
-        else
-        {
-            correlationId = Guid.NewGuid().ToString("N")[..8];
-        }
-
+        correlationId = CreateCorrelationId();
         return $"{genericMessage} (ref: {correlationId})";
     }
 }

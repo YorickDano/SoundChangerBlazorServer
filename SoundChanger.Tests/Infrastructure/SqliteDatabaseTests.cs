@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Infrastructure.OAuth;
 using SoundChanger.Infrastructure.Persistence;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 
 namespace SoundChanger.Tests.Infrastructure;
@@ -44,7 +45,7 @@ public class SqliteDatabaseTests
         Assert.NotNull(tokens);
         Assert.Equal("v7-access", tokens.AccessToken);
 
-        var cutoffs = db.CreateSessionCutoffStore();
+        var cutoffs = db.CreateSessionCutoffStore(TestClock.Create(cutoff));
         Assert.True(await cutoffs.IsRevokedAsync("google:v7", cutoff.AddSeconds(-1), ct));
 
         var saved = await db.CreateAudioPresetStore().SaveAsync("google:v7", "After V8", SoundChanger.Core.Models.AudioEffectsSettings.Default, ct);
@@ -101,7 +102,7 @@ public class SqliteDatabaseTests
         Assert.Equal("v6-refresh", tokens.RefreshToken);
         Assert.Equal(expiresAt, tokens.ExpiresAtUtc);
 
-        var cutoffs = db.CreateSessionCutoffStore();
+        var cutoffs = db.CreateSessionCutoffStore(TestClock.Create(cutoff));
         Assert.True(await cutoffs.IsRevokedAsync("google:v6", cutoff.AddSeconds(-1), ct));
         Assert.False(await cutoffs.IsRevokedAsync("google:v6", cutoff.AddSeconds(1), ct));
     }
@@ -233,7 +234,8 @@ public class SqliteDatabaseTests
 
         var tokenStore = db.CreateOAuthTokenStore(dp);
         await tokenStore.StoreTokensAsync("google:u1", "access-1", "refresh-1", expiry, "yt", ct);
-        await db.CreateSessionCutoffStore().RevokeAllAsync("google:u1", cutoff, ct);
+        var clock = TestClock.Create(cutoff);
+        await db.CreateSessionCutoffStore(clock).RevokeAllAsync("google:u1", cutoff, ct);
 
         // Simulate the rollback recipe: lower user_version to 5, then re-open with a fresh initializer.
         await db.ExecuteSqlAsync("PRAGMA user_version = 5;", ct);
@@ -250,6 +252,6 @@ public class SqliteDatabaseTests
         Assert.NotNull(loadedTokens);
         Assert.Equal("access-1", loadedTokens.AccessToken);
         Assert.Equal("refresh-1", loadedTokens.RefreshToken);
-        Assert.True(await new SqliteSessionCutoffStore(reopened).IsRevokedAsync("google:u1", cutoff.AddSeconds(-1), ct));
+        Assert.True(await db.CreateSessionCutoffStore(clock, reopened).IsRevokedAsync("google:u1", cutoff.AddSeconds(-1), ct));
     }
 }

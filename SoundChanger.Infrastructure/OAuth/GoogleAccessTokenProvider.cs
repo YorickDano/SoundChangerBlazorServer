@@ -13,7 +13,7 @@ public sealed class GoogleAccessTokenProvider
     private readonly IOAuthTokenStore _tokenStore;
     private readonly TimeProvider _timeProvider;
     private readonly IAuthorizationCodeFlow? _oauthFlow;
-    private readonly ConcurrentDictionary<string, CancellableFlight<string>> _refreshes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CancellableFlight<StoredOAuthTokens>> _refreshes = new(StringComparer.Ordinal);
 
     public GoogleAccessTokenProvider(
         IOAuthTokenStore tokenStore,
@@ -25,29 +25,37 @@ public sealed class GoogleAccessTokenProvider
         _oauthFlow = oauthFlow;
     }
 
-    public async Task<string> GetAccessTokenAsync(string userId, CancellationToken cancellationToken = default)
+    public async Task<string> GetAccessTokenAsync(string userId, CancellationToken cancellationToken = default) =>
+        (await GetValidTokensAsync(userId, cancellationToken).ConfigureAwait(false)).AccessToken!;
+
+    internal async Task<StoredOAuthTokens> GetValidTokensAsync(string userId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
 
-        var (validAccessToken, _) = await ReadValidOrRefreshableTokensAsync(userId, cancellationToken)
+        var stored = await ReadTokensAsync(userId, cancellationToken)
             .ConfigureAwait(false);
-        if (validAccessToken is not null)
+        if (IsTokenValid(stored))
         {
-            return validAccessToken;
+            return stored;
         }
 
-        return await CancellableFlight<string>
+        return await CancellableFlight<StoredOAuthTokens>
             .RunAsync(_refreshes, userId, ct => RefreshAsync(userId, ct), cancelWhenAbandoned: true, cancellationToken)
             .ConfigureAwait(false);
     }
 
-    private async Task<string> RefreshAsync(string userId, CancellationToken cancellationToken)
+    private async Task<StoredOAuthTokens> RefreshAsync(string userId, CancellationToken cancellationToken)
     {
-        var (validAccessToken, refreshToken) = await ReadValidOrRefreshableTokensAsync(userId, cancellationToken)
+        var stored = await ReadTokensAsync(userId, cancellationToken)
             .ConfigureAwait(false);
-        if (validAccessToken is not null)
+        if (IsTokenValid(stored))
         {
-            return validAccessToken;
+            return stored;
+        }
+
+        if (string.IsNullOrEmpty(stored.RefreshToken))
+        {
+            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
         }
 
         if (_oauthFlow is null)
@@ -58,7 +66,7 @@ public sealed class GoogleAccessTokenProvider
         try
         {
             var token = await _oauthFlow
-                .RefreshTokenAsync(userId, refreshToken!, cancellationToken)
+                .RefreshTokenAsync(userId, stored.RefreshToken, cancellationToken)
                 .ConfigureAwait(false);
 
             if (string.IsNullOrWhiteSpace(token.AccessToken))
@@ -71,49 +79,42 @@ public sealed class GoogleAccessTokenProvider
                 : DefaultExpiresInSeconds;
             var expiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(expiresInSeconds);
 
-            var updated = await _tokenStore.TryUpdateRefreshedTokensAsync(
-                userId,
-                token.AccessToken,
-                token.RefreshToken,
-                expiresAtUtc,
-                token.Scope,
-                cancellationToken)
-                .ConfigureAwait(false);
-
-            if (!updated)
-            {
-                throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
-            }
-
-            return token.AccessToken;
+            var refreshed = new StoredOAuthTokens(token.AccessToken, token.RefreshToken, expiresAtUtc);
+            return await _tokenStore.TryUpdateRefreshedTokensAsync(userId, stored, refreshed, token.Scope, cancellationToken)
+                .ConfigureAwait(false)
+                ?? await ReadValidReplacementAsync(userId, cancellationToken).ConfigureAwait(false)
+                ?? throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
         }
         catch (TokenResponseException ex) when (string.Equals(ex.Error?.Error, "invalid_grant", StringComparison.OrdinalIgnoreCase))
         {
-            await _tokenStore.ClearTokensAsync(userId, cancellationToken).ConfigureAwait(false);
-            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonInvalidGrant, ex);
+            return await ClearRejectedTokensAsync(userId, stored, cancellationToken).ConfigureAwait(false)
+                ?? throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonInvalidGrant, ex);
         }
     }
 
-    private async Task<(string? ValidAccessToken, string? RefreshToken)> ReadValidOrRefreshableTokensAsync(
-        string userId,
-        CancellationToken cancellationToken)
+    // A concurrent reconnect can replace the grant while the request is in flight.
+    internal async Task<StoredOAuthTokens?> ClearRejectedTokensAsync(
+        string userId, StoredOAuthTokens rejected, CancellationToken cancellationToken)
     {
-        var stored = await _tokenStore.GetTokensAsync(userId, cancellationToken).ConfigureAwait(false);
-
-        if (stored is not null && IsTokenValid(stored.AccessToken, stored.ExpiresAtUtc))
+        if (await _tokenStore.ClearTokensAsync(userId, rejected, cancellationToken).ConfigureAwait(false))
         {
-            return (stored.AccessToken, stored.RefreshToken);
+            return null;
         }
 
-        if (string.IsNullOrEmpty(stored?.RefreshToken))
-        {
-            throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
-        }
-
-        return (null, stored.RefreshToken);
+        return await ReadValidReplacementAsync(userId, cancellationToken).ConfigureAwait(false);
     }
 
-    private bool IsTokenValid(string? accessToken, DateTimeOffset expiresAtUtc) =>
-        !string.IsNullOrEmpty(accessToken)
-        && expiresAtUtc > _timeProvider.GetUtcNow().Add(ExpiryBuffer);
+    private async Task<StoredOAuthTokens?> ReadValidReplacementAsync(string userId, CancellationToken cancellationToken)
+    {
+        var current = await _tokenStore.GetTokensAsync(userId, cancellationToken).ConfigureAwait(false);
+        return current is not null && IsTokenValid(current) ? current : null;
+    }
+
+    private async Task<StoredOAuthTokens> ReadTokensAsync(string userId, CancellationToken cancellationToken) =>
+        await _tokenStore.GetTokensAsync(userId, cancellationToken).ConfigureAwait(false)
+            ?? throw new YoutubeReauthorizationRequiredException(YoutubeReauthorizationRequiredException.ReasonNoTokens);
+
+    private bool IsTokenValid(StoredOAuthTokens tokens) =>
+        !string.IsNullOrEmpty(tokens.AccessToken)
+        && tokens.ExpiresAtUtc > _timeProvider.GetUtcNow().Add(ExpiryBuffer);
 }

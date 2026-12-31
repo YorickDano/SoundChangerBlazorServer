@@ -41,7 +41,7 @@ Features & config: `README.md`.
 - **Rate limits:** `ActionRateLimiter.cs` (`AutoReplenishment = false`, timer-replenished) gates heavy actions and `POST /media/upload` - `ActionRateLimiterTests.cs`.
 - **Requests:** Security headers first (CSP blocks inline styles). Safe GETs, antiforgery on POSTs, CIDR filter. Validate `WebSockets:AllowedOrigins` at startup. Run `WebSocketOriginMiddleware` after `UseWebSockets`.
 - **Cookies:** Outside Dev always set `Secure` and `__Host-`/`__Secure-` (including `__Host-sc_af`). Guest `sc_ws` uses `ITimeLimitedDataProtector` (`GuestWorkspaceCookie.cs`).
-- **Session revocation:** Logout writes per-user cutoff (`SqliteSessionCutoffStore.cs`), enforced per request and 2-min circuit check (`SessionRevalidatingAuthStateProvider.cs`).
+- **Session revocation:** Logout clears local cookies even if saving the user cutoff fails. Check per request and every 2 min per circuit. Ignore cutoffs >5 min ahead (`SqliteSessionCutoffStore.cs`).
 - **Healthcheck:** `GET /health` (`ExternalToolsHealthCheck`) is anonymous, short-circuited, HTTP 200 (`ok`/`degraded`), loopback-allowed, host-independent (`WebApplicationExtensions.cs`, `healthcheck.sh`).
 - **Errors & logs:** UI shows `UserFacingException.Message` or correlation ID. Warning+ must omit raw keys, user IDs, paths and stderr (incl. exceptions). Use `LogRedaction`.
 - **OAuth & YouTube:** Single `IYoutubeCatalog` (Data API; `yt-dlp` for `RD...` Mixes), download-only `IYoutubeDownloader`, immutable `YoutubeTrack`, `ExternalTools:BinaryFolder`. No user Bearer tokens in public calls/`YoutubeSearchCache.cs`; protect per user in `SqliteOAuthTokenStore.cs` (v2); verify subject/scope in `YoutubeConsentEvents.cs`.

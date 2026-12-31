@@ -42,7 +42,6 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
     private readonly AudioLimitsOptions _limits;
     private readonly AudioJobScheduler _jobScheduler;
     private readonly GoogleAccessTokenProvider _tokenProvider;
-    private readonly IOAuthTokenStore _tokenStore;
     private readonly IYtDlpRunner _ytDlp;
     private readonly ILogger<YoutubeCatalog> _logger;
 
@@ -55,7 +54,6 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
         AudioJobScheduler jobScheduler,
         IYtDlpRunner ytDlp,
         GoogleAccessTokenProvider tokenProvider,
-        IOAuthTokenStore tokenStore,
         ILogger<YoutubeCatalog> logger)
     {
         ArgumentNullException.ThrowIfNull(youtubeApiOptions);
@@ -68,7 +66,6 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
         _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
         _ytDlp = ytDlp ?? throw new ArgumentNullException(nameof(ytDlp));
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
-        _tokenStore = tokenStore ?? throw new ArgumentNullException(nameof(tokenStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -195,8 +192,8 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
 
-        var accessToken = await _tokenProvider.GetAccessTokenAsync(userId, ct).ConfigureAwait(false);
-        var credential = GoogleCredential.FromAccessToken(accessToken);
+        var tokens = await _tokenProvider.GetValidTokensAsync(userId, ct).ConfigureAwait(false);
+        var credential = GoogleCredential.FromAccessToken(tokens.AccessToken!);
         var clampedMaxResults = ClampMaxResults(maxResults);
         var targetMusicCount = Math.Min(MinLikedTracksPerCall, clampedMaxResults);
         var musicTracks = new List<YoutubeTrack>();
@@ -220,7 +217,11 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
             }
             catch (YoutubeReauthorizationRequiredException)
             {
-                await _tokenStore.ClearTokensAsync(userId, ct).ConfigureAwait(false);
+                if (await _tokenProvider.ClearRejectedTokensAsync(userId, tokens, ct).ConfigureAwait(false) is not null)
+                {
+                    throw new UserFacingException("Your YouTube connection changed. Please try again.");
+                }
+
                 throw;
             }
 

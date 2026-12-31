@@ -230,6 +230,7 @@ public sealed class AuthCookieEvents(
     TimeProvider timeProvider,
     ILogger<AuthCookieEvents> logger) : CookieAuthenticationEvents
 {
+    internal static readonly object RejectedSessionItemKey = new();
     private readonly AccessOptions _accessOptions = accessOptions?.Value ?? throw new ArgumentNullException(nameof(accessOptions));
     private readonly ISessionCutoffStore _sessionCutoffStore = sessionCutoffStore ?? throw new ArgumentNullException(nameof(sessionCutoffStore));
     private readonly WorkspaceOptions _workspaceOptions = workspaceOptions?.Value ?? throw new ArgumentNullException(nameof(workspaceOptions));
@@ -263,6 +264,7 @@ public sealed class AuthCookieEvents(
             reason,
             LogRedaction.Summarize(email));
 
+        context.HttpContext.Items[RejectedSessionItemKey] = true;
         context.RejectPrincipal();
         await context.HttpContext
             .SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)

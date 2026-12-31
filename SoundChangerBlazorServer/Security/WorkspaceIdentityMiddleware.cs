@@ -94,7 +94,10 @@ public sealed class WorkspaceIdentityMiddleware
             }
 
             var cookiesUnavailable = false;
-            var canSetCookie = !context.Response.HasStarted && !context.WebSockets.IsWebSocketRequest;
+            // Logout owns cookie cleanup. Minting a guest cookie here could replace a
+            // workspace cookie withheld by the browser on an invalid cross-site POST.
+            var canSetCookie = !context.Response.HasStarted && !context.WebSockets.IsWebSocketRequest
+                && !context.Request.Path.StartsWithSegments(AuthConstants.LogoutPath, StringComparison.OrdinalIgnoreCase);
 
             if (guestKey is null)
             {

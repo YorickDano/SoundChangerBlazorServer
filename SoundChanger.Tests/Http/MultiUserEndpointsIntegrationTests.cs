@@ -4,13 +4,18 @@ using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.OAuth;
+using SoundChanger.Infrastructure.Persistence;
 using SoundChanger.Tests.Testing.Attributes;
 using SoundChanger.Tests.Testing.Audio;
+using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
 using SoundChanger.Tests.Testing.Hosting;
 using SoundChanger.Tests.Testing.Http;
@@ -341,6 +346,68 @@ public class MultiUserEndpointsIntegrationTests(DefaultWebAppFixture defaultFixt
         Assert.Equal(HttpStatusCode.NotModified, wildcardResp.StatusCode);
         Assert.Equal(first.Headers.ETag, wildcardResp.Headers.ETag);
         Assert.Equal(1, extractorCalls);
+    }
+
+    [Fact]
+    public async Task Logout_WhenCutoffWriteFails_ClearsLocalCookiesAndWarnsWithoutLoggingSecrets()
+    {
+        const string userId = "google:logout-failure";
+        const string email = "owner@example.com";
+        var ct = TestContext.Current.CancellationToken;
+        using var logs = new CapturingLoggerFactory();
+        var cutoffs = Substitute.For<ISessionCutoffStore>();
+        cutoffs.RevokeAllAsync(userId, Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new IOException("private-db-path")));
+        await using var factory = new SoundChangerWebAppFactory(o =>
+            o.ConfigureTestServices = services => services.AddSingleton(cutoffs).AddSingleton<ILoggerFactory>(logs));
+        using var client = factory.CreateNoRedirectClient().WithTestUser(userId, email);
+        using var home = await client.GetAsync("/", ct);
+        using var logout = await client.PostWithAntiforgeryAsync(
+            factory, "/auth/logout", home, userId, email, cancellationToken: ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        logout.AssertLocalSignOut();
+        var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(LogRedaction.Summarize(userId)));
+        Assert.Null(error.Exception);
+        Assert.DoesNotContain(userId, error.Message);
+        Assert.DoesNotContain("private-db-path", error.Message);
+
+        using var anonymous = factory.CreateNoRedirectClient();
+        using var warning = await anonymous.GetAsync(logout.Headers.Location, ct);
+        var body = await warning.Content.ReadAsStringAsync(ct);
+        Assert.Contains("other devices", body, StringComparison.OrdinalIgnoreCase);
+        var reference = QueryHelpers.ParseQuery(warning.RequestMessage!.RequestUri!.Query)["ref"].ToString();
+        Assert.Matches("^[0-9a-f]{8}$", reference);
+        Assert.Contains(reference, error.Message);
+        Assert.Contains(reference, body);
+    }
+
+    [Fact]
+    public async Task Logout_CrossSiteAnonymousForm_DoesNotReplaceWithheldCookies()
+    {
+        using var client = defaultFixture.Factory.CreateNoRedirectClient(handleCookies: false);
+        client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "cross-site");
+        using var logout = await client.PostAsync("/auth/logout", new FormUrlEncodedContent([]), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("/", logout.Headers.Location?.OriginalString);
+        Assert.False(logout.Headers.Contains("Clear-Site-Data"));
+        Assert.False(logout.Headers.Contains("Set-Cookie"));
+    }
+
+    [Fact]
+    public async Task Logout_AnonymousMismatchedForm_RedirectsAndPreservesGuestWorkspace()
+    {
+        var factory = defaultFixture.Factory;
+        using var client = factory.CreateNoRedirectClient();
+        var ct = TestContext.Current.CancellationToken;
+        using var home = await client.GetAsync("/", ct);
+        using var logout = await client.PostWithAntiforgeryAsync(
+            factory, "/auth/logout", home, "google:previous", "previous@example.com", cancellationToken: ct);
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("/", logout.Headers.Location?.OriginalString);
+        Assert.False(logout.Headers.Contains("Clear-Site-Data"));
+        Assert.False(logout.Headers.Contains("Set-Cookie"));
     }
 
     [Fact]

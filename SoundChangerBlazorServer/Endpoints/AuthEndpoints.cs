@@ -5,8 +5,10 @@ using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.HttpResults;
 using SoundChanger.Core.Tenancy;
+using SoundChanger.Core.Utils;
 using SoundChanger.Infrastructure.Persistence;
 using SoundChangerBlazorServer.Security;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Endpoints;
 
@@ -46,24 +48,47 @@ public static class AuthEndpoints
             return Results.Challenge(properties, [GoogleDefaults.AuthenticationScheme]);
         }).AllowAnonymous();
 
-        endpoints.MapPost("/auth/logout", async (
+        endpoints.MapPost(AuthConstants.LogoutPath, async (
             HttpContext httpContext,
             IAntiforgery antiforgery,
             ISessionCutoffStore sessionCutoffStore,
             TimeProvider timeProvider,
+            ILoggerFactory loggerFactory,
             IHostEnvironment environment) =>
         {
             if (!await antiforgery.TryValidateRequestAsync(httpContext).ConfigureAwait(false))
             {
-                return Results.BadRequest();
+                if (httpContext.User.Identities.Any(identity => identity.IsAuthenticated))
+                {
+                    return Results.BadRequest();
+                }
+
+                // Only finish local cleanup for a cookie rejected by the server on this request.
+                // A plain anonymous POST must not discard a guest workspace or expire a withheld auth cookie.
+                if (!httpContext.Items.ContainsKey(AuthCookieEvents.RejectedSessionItemKey))
+                {
+                    return Results.Redirect("/");
+                }
             }
 
+            var redirect = "/";
             if (CurrentUserClaims.TryRead(httpContext.User) is { IsAuthenticated: true, UserId: { } userId })
             {
-                await sessionCutoffStore.RevokeAllAsync(
-                    userId,
-                    timeProvider.GetUtcNow(),
-                    httpContext.RequestAborted).ConfigureAwait(false);
+                try
+                {
+                    await sessionCutoffStore.RevokeAllAsync(
+                        userId,
+                        timeProvider.GetUtcNow(),
+                        httpContext.RequestAborted).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    var correlationId = UiErrorFormatting.CreateCorrelationId();
+                    loggerFactory.CreateLogger(typeof(AuthEndpoints)).LogError(
+                        "Could not revoke other sessions for {UserSummary} ({ErrorType}, ref: {CorrelationId}).",
+                        LogRedaction.Summarize(userId), ex.GetType().Name, correlationId);
+                    redirect = $"/auth/error?reason={AuthConstants.LocalLogoutOnlyReason}&ref={correlationId}";
+                }
             }
 
             await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -71,7 +96,7 @@ public static class AuthEndpoints
 
             GuestWorkspaceCookie.Delete(httpContext, environment.IsDevelopment());
             httpContext.Response.Headers["Clear-Site-Data"] = "\"cache\"";
-            return Results.Redirect("/");
+            return Results.Redirect(redirect);
         }).AllowAnonymous();
 
         return endpoints;

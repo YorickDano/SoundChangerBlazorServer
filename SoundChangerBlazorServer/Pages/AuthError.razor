@@ -10,9 +10,9 @@
 
 <h1>@_heading</h1>
 <p>@_message</p>
-@if (!_isUnconfigured)
+@if (_actionUrl is not null)
 {
-    <a class="btn btn-primary" href="/auth/google/login">Try again</a>
+    <a class="btn btn-primary" href="@_actionUrl">@_actionLabel</a>
 }
 
 @code {
@@ -22,15 +22,31 @@
     [SupplyParameterFromQuery(Name = "reason")]
     public string? Reason { get; set; }
 
-    private bool _isUnconfigured;
+    [SupplyParameterFromQuery(Name = "ref")]
+    public string? CorrelationId { get; set; }
+
+    private string? _actionUrl;
+    private string? _actionLabel;
     private string _title = string.Empty;
     private string _heading = string.Empty;
     private string _message = string.Empty;
 
     protected override void OnInitialized()
     {
-        _isUnconfigured = string.Equals(Reason, AuthConstants.UnconfiguredErrorReason, StringComparison.OrdinalIgnoreCase);
-        if (_isUnconfigured)
+        if (Reason == AuthConstants.LocalLogoutOnlyReason)
+        {
+            _title = "Incomplete sign-out · SoundChanger";
+            _heading = "We couldn't sign you out everywhere";
+            _message = "You may still be signed in on other devices. Sign in again and retry signing out to end those sessions.";
+            if (CorrelationId is { Length: 8 } && CorrelationId.All(char.IsAsciiHexDigit))
+            {
+                _message += $" (ref: {CorrelationId})";
+            }
+
+            _actionUrl = "/";
+            _actionLabel = "Continue";
+        }
+        else if (string.Equals(Reason, AuthConstants.UnconfiguredErrorReason, StringComparison.OrdinalIgnoreCase))
         {
             HttpContext.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             _title = "Sign-in not configured · SoundChanger";
@@ -45,6 +61,8 @@
             _title = "Sign-in failed · SoundChanger";
             _heading = "Sign-in failed";
             _message = "Could not complete Google sign-in. Please try again.";
+            _actionUrl = "/auth/google/login";
+            _actionLabel = "Try again";
         }
     }
 }
