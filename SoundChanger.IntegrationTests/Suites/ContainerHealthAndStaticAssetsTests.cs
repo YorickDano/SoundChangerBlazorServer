@@ -38,12 +38,12 @@ public sealed class ContainerHealthAndStaticAssetsTests(SoundChangerDockerFixtur
             Assert.DoesNotContain("unsafe-inline", policy, StringComparison.Ordinal);
 
             var html = await response.Content.ReadAsStringAsync(ct);
-            Assert.Contains("blazor.server.js", html, StringComparison.OrdinalIgnoreCase);
+            Assert.Matches(@"_framework/blazor\.web(\.[a-z0-9]+)?\.js", html);
         }, TestContext.Current.CancellationToken);
 
     [Theory]
     [InlineData("/css/main.css", "text/css")]
-    [InlineData("/_framework/blazor.server.js", "javascript")]
+    [InlineData("/_framework/blazor.web.js", "javascript")]
     [InlineData("/js/soundtouch-worklet.js", "javascript")]
     [InlineData("/js/audio-player.interop.js", "javascript")]
     [InlineData("/js/realtime-audio.interop.js", "javascript")]

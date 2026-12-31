@@ -4,7 +4,7 @@
 
 ## 1. Product
 
-Multi-user **.NET 11 Blazor Server** audio processor: Studio (`/`), Cutter (`/cutter`), YouTube Music (`/youtubemusic`).
+Multi-user **.NET 11 Blazor Web App** (Interactive Server, no prerender) audio processor: Studio (`/`), Cutter (`/cutter`), YouTube Music (`/youtubemusic`).
 Guests use signed cookie workspaces (`sc_ws`); optional Google Sign-In (`openid email profile`) adds YouTube OAuth (`youtube.readonly`).
 Workspace audio is ephemeral (cleared on restart, idle/lifetime expiry, or pressure); SQLite (`App_Data/youtube-cache.db`, v8) and `DataProtectionKeys/` persist account state (likes in VM memory only).
 Features & config: `README.md`.
@@ -32,6 +32,7 @@ Features & config: `README.md`.
 - **Workspace isolation:** Workspace key only from claims (`CurrentUserClaims.cs`); tracks only in own workspace (`AudioService.cs`) - `CurrentUserClaimsTests.cs`.
 - **Media serving:** Never serve `App_Data/Audio` statically; `/media/*` uses `IUserWorkspaceManager.ResolveFilePath` (`private, no-cache` + ETag/`304`, `private, no-store` on errors; logout `Clear-Site-Data: "cache"`) (`MediaEndpoints.cs`, `AuthEndpoints.cs`).
 - **Static assets:** `MapStaticAssets().ShortCircuit()` runs before auth/workspace middleware (`WebApplicationExtensions.cs`).
+- **Hosting:** `App.razor` (static SSR root) + `AppRoutes.razor` (`MapRazorComponents<App>().AddInteractiveServerRenderMode().WithStaticAssets()`, `UseAntiforgery()` required, `ContentSecurityFrameAncestorsPolicy = null`). Interactive pages run with `prerender: false` and pass antiforgery `App.razor -> AppRoutes -> CircuitAntiforgeryToken`. Status pages (`AuthDenied`, `AuthError`, `Error`, `NotFound`) use `StatusPageLayout` + `[ExcludeFromInteractiveRouting]` (no circuit, no `blazor.web.js`).
 - **Path safety:** Containment (`WorkspacePathGuard.cs`), sanitization (`AudioFileName.cs`), startup `Storage:AudioPath` validation (`StoragePathValidator.cs`) - `WorkspacePathGuardTests.cs`, `StoragePathValidatorTests.cs`.
 - **Untrusted media:** `MediaProbe.SafeInputArgs`, `ProbeArguments` & `CoverArtExtractor` (`-max_streams 8`, `-max_alloc 67108864`), 30 s probe, bounded stdout, `-t`/`-fs`, <=2 ch, 8-48 kHz, `VerifyAudioDurationAsync` - `MediaProbeTests.cs`.
 - **Versions:** Queue Apply/Cut on submit. Replay from original and encode once.
@@ -61,7 +62,7 @@ Features & config: `README.md`.
 - Inline errors (`.inline-error` + `.input.is-invalid`); prominent toggles (**Live preview**, **Show versions**); `@key` on `@foreach` items, never only child roots.
 - Local controls: sliders use `@onchange` + `data-format`/`data-value-for`/`data-live-key` (`app.js`, `realtime-audio.interop.js`); Cutter uses `data-cutter-action` + `OnRangeUpdated` (JS owns `#cutterWaveUnavailable` overlay and time badges); `AudioPlayerBar` delegates globally + `sc.volume`.
 - DOM ownership: JS either owns a node completely (Razor renders a static literal without `@`) or mutates `firstChild.nodeValue` in place; never assign `textContent =` on a node containing a Razor expression.
-- Keep `asp-append-version="true"` (`_Host.cshtml`/`Error.cshtml`) + `MapStaticAssets`; dynamic JS via `$"./{Assets["js/..."]}"`; external images via `<img>`; root-absolute URLs only.
+- Version static assets via `Assets[...]` (no `asp-append-version`) + `MapStaticAssets`; dynamic JS via `$"./{Assets["js/..."]}"`; external images via `<img>`; root-absolute URLs only.
 
 ## 7. Commands
 

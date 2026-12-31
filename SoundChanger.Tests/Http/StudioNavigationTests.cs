@@ -44,7 +44,7 @@ public class StudioNavigationTests
             try
             {
                 await written.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
-                var app = await renderer.RenderComponentAsync<App>();
+                var app = await renderer.RenderComponentAsync<AppRoutes>();
                 var empty = Format.WorkspaceStorage(0, workspace.QuotaBytes);
                 Assert.Contains(empty, app.ToHtmlString());
 
@@ -86,7 +86,7 @@ public class StudioNavigationTests
         var renderer = harness.Get<HtmlRenderer>();
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var app = await renderer.RenderComponentAsync<App>();
+            var app = await renderer.RenderComponentAsync<AppRoutes>();
             if (!direct)
             {
                 Assert.Contains("Listen now", app.ToHtmlString());
@@ -119,9 +119,9 @@ public class StudioNavigationTests
         {
             var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
             {
-                [nameof(App.AntiforgeryToken)] = "test-token"
+                [nameof(AppRoutes.AntiforgeryToken)] = "test-token"
             });
-            var app = await renderer.RenderComponentAsync<App>(parameters);
+            var app = await renderer.RenderComponentAsync<AppRoutes>(parameters);
             var html = app.ToHtmlString();
             var connectForms = html.Split("<form method=\"post\" action=\"/auth/youtube/connect\">").Skip(1).ToArray();
             Assert.NotEmpty(connectForms);
@@ -145,7 +145,7 @@ public class StudioNavigationTests
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var app = await renderer.RenderComponentAsync<App>();
+            var app = await renderer.RenderComponentAsync<AppRoutes>();
             Assert.DoesNotContain("jobs-pill", app.ToHtmlString());
 
             var handle = harness.JobQueue.EnqueueApplyEffects(
@@ -154,7 +154,7 @@ public class StudioNavigationTests
                 AudioEffectsSettings.Default with { OutputFormat = AudioOutputFormat.Wav });
             await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-            var updated = await renderer.RenderComponentAsync<App>();
+            var updated = await renderer.RenderComponentAsync<AppRoutes>();
             Assert.Contains("jobs-pill", updated.ToHtmlString());
         });
     }
@@ -169,7 +169,7 @@ public class StudioNavigationTests
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var app = await renderer.RenderComponentAsync<App>();
+            var app = await renderer.RenderComponentAsync<AppRoutes>();
             var studioHtml = app.ToHtmlString();
             Assert.Contains("player-dock", studioHtml);
             Assert.Contains(track.Title, studioHtml);
@@ -205,7 +205,7 @@ public class StudioNavigationTests
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var app = await renderer.RenderComponentAsync<App>();
+            var app = await renderer.RenderComponentAsync<AppRoutes>();
             Assert.Contains(second.Title, app.ToHtmlString());
 
             harness.Navigation.FollowLink($"/cutter?trackId={first.Id}");

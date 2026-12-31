@@ -1,6 +1,6 @@
 # SoundChangerBlazorServer
 
-A multi-user web audio processing application built with **.NET 11 Blazor Server**. Visitors can immediately upload audio, search YouTube, preview and apply tempo/pitch/volume/bass changes in real time, and cut tracks in an isolated workspace, or sign in with Google to connect YouTube Music.
+A multi-user web audio processing application built with **.NET 11 Blazor Web App (Interactive Server)**. Visitors can immediately upload audio, search YouTube, preview and apply tempo/pitch/volume/bass changes in real time, and cut tracks in an isolated workspace, or sign in with Google to connect YouTube Music.
 
 ## Multi-user architecture
 
@@ -29,7 +29,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Server
 
 ## Technology stack
 
-- **Backend:** .NET 11, Blazor Server, ASP.NET Core (Cookie + Google Authentication)
+- **Backend:** .NET 11, Blazor Web App (Interactive Server), ASP.NET Core (Cookie + Google Authentication)
 - **Audio:** NAudio.Core, SoundTouch.Net, FFMpegCore
 - **YouTube:** Google.Apis.YouTube.v3, `yt-dlp` (direct process runner)
 - **Persistence:** SQLite via `Microsoft.Data.Sqlite` (WAL mode, schema v8)

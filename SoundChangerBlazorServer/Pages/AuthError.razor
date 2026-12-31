@@ -1,0 +1,50 @@
+@page "/auth/error"
+@layout StatusPageLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@using Microsoft.AspNetCore.Authorization
+@using SoundChangerBlazorServer.Security
+@inject IHostEnvironment HostEnvironment
+
+<PageTitle>@_title</PageTitle>
+
+<h1>@_heading</h1>
+<p>@_message</p>
+@if (!_isUnconfigured)
+{
+    <a class="btn btn-primary" href="/auth/google/login">Try again</a>
+}
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = "reason")]
+    public string? Reason { get; set; }
+
+    private bool _isUnconfigured;
+    private string _title = string.Empty;
+    private string _heading = string.Empty;
+    private string _message = string.Empty;
+
+    protected override void OnInitialized()
+    {
+        _isUnconfigured = string.Equals(Reason, AuthConstants.UnconfiguredErrorReason, StringComparison.OrdinalIgnoreCase);
+        if (_isUnconfigured)
+        {
+            HttpContext.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            _title = "Sign-in not configured · SoundChanger";
+            _heading = "Google sign-in is not configured";
+            _message = HostEnvironment.IsDevelopment()
+                ? "Configure Google:ClientId and Google:ClientSecret on this server (or disable Access:RequireSignIn) to continue."
+                : "Sign-in is not configured on this server. Please contact the administrator.";
+        }
+        else
+        {
+            HttpContext.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            _title = "Sign-in failed · SoundChanger";
+            _heading = "Sign-in failed";
+            _message = "Could not complete Google sign-in. Please try again.";
+        }
+    }
+}

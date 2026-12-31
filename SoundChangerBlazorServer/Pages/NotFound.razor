@@ -1,0 +1,28 @@
+@page "/{*path}"
+@layout StatusPageLayout
+@attribute [ExcludeFromInteractiveRouting]
+
+<PageTitle>Not found · SoundChanger</PageTitle>
+
+<h1>Not found</h1>
+<p role="alert">Sorry, there's nothing at this address.</p>
+<a class="btn btn-primary" href="/">Return to SoundChanger</a>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [Parameter]
+    public string? Path { get; set; }
+
+    protected override void OnInitialized()
+    {
+        // Set 404 in OnStarting so RazorComponentEndpointInvoker still writes the HTML body
+        // (setting 404 during SSR suppresses body output).
+        HttpContext.Response.OnStarting(static state =>
+        {
+            ((HttpResponse)state).StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        }, HttpContext.Response);
+    }
+}

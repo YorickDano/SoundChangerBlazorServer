@@ -22,6 +22,7 @@ public static class AuthConstants
 
     public const string GuestWorkspaceCookieProtectorPurpose = "SoundChanger.WorkspaceCookie.v1";
     public const string AppAccessPolicyName = "AppAccess";
+    public const string UnconfiguredErrorReason = "unconfigured";
 
     public static string GetGuestWorkspaceCookieName(bool isDevelopment) =>
         isDevelopment ? GuestWorkspaceCookieName : HostPrefix + GuestWorkspaceCookieName;
