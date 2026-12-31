@@ -79,7 +79,7 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
 
     public string PillAriaLabel =>
         ActiveCount > 0
-            ? $"Jobs panel, {ActiveCount} active"
+            ? $"{PillLabel}, Jobs panel, {ActiveCount} active"
             : $"Jobs panel, {Jobs.Count} recent";
 
     public void Attach(IUserWorkspace? workspace)

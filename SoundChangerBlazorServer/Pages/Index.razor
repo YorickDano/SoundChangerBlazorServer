@@ -156,7 +156,7 @@
                             <input id="youtube-query"
                                    class="input @(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "is-invalid" : string.Empty)"
                                    placeholder="Enter a title, URL or playlist"
-                                   aria-invalid="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
+                                   aria-invalid="@Aria.Bool(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
                                    aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "youtube-search-error" : null)"
                                    @bind="ViewModel.YoutubeSearchQuery"
                                    type="text" />
@@ -265,7 +265,7 @@
                 <div class="section-actions">
                     <button type="button"
                             class="live-toggle @(ViewModel.IsLivePreviewEnabled ? "is-active" : string.Empty)"
-                            aria-pressed="@ViewModel.IsLivePreviewEnabled"
+                            aria-pressed="@Aria.Bool(ViewModel.IsLivePreviewEnabled)"
                             @onclick="ViewModel.ToggleLivePreview">
                         <span class="live-switch" aria-hidden="true">
                             <span class="live-switch-thumb"></span>
@@ -368,7 +368,7 @@
                         <button type="button"
                                 class="preset-chip @(isActive ? "is-active" : string.Empty)"
                                 @key="preset.Id"
-                                aria-pressed="@isActive"
+                                aria-pressed="@Aria.Bool(isActive)"
                                 title="@Format.PresetSummary(preset)"
                                 disabled="@ViewModel.IsBusy"
                                 @onclick="() => ViewModel.ApplyPreset(preset)">
@@ -386,7 +386,7 @@
                             <span class="preset-chip-group @(isActive ? "is-active" : string.Empty)" @key="presetId">
                                 <button type="button"
                                         class="preset-chip-apply"
-                                        aria-pressed="@isActive"
+                                        aria-pressed="@Aria.Bool(isActive)"
                                         title="@Format.PresetSummary(preset)"
                                         disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)"
                                         @onclick="() => ViewModel.ApplyPreset(preset)">
@@ -416,7 +416,7 @@
                                maxlength="@AudioPreset.MaxNameLength"
                                placeholder="Preset name (e.g. Late night)"
                                aria-label="Preset name"
-                               aria-invalid="@(!string.IsNullOrWhiteSpace(ViewModel.PresetError))"
+                               aria-invalid="@Aria.Bool(!string.IsNullOrWhiteSpace(ViewModel.PresetError))"
                                aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.PresetError) ? "preset-error" : null)"
                                @bind="ViewModel.NewPresetName"
                                disabled="@(ViewModel.IsBusy || ViewModel.IsPresetBusy)" />
@@ -464,7 +464,7 @@
                             <div class="unit-toggle" role="group" aria-label="Pitch unit">
                                 <button type="button"
                                         class="unit-toggle-btn @(!ViewModel.IsSemitonePitchMode ? "is-active" : string.Empty)"
-                                        aria-pressed="@(!ViewModel.IsSemitonePitchMode)"
+                                        aria-pressed="@Aria.Bool(!ViewModel.IsSemitonePitchMode)"
                                         title="Ratio multiplier"
                                         disabled="@ViewModel.IsBusy"
                                         @onclick="() => ViewModel.SetPitchMode(PitchDisplayMode.Ratio)">
@@ -472,7 +472,7 @@
                                 </button>
                                 <button type="button"
                                         class="unit-toggle-btn @(ViewModel.IsSemitonePitchMode ? "is-active" : string.Empty)"
-                                        aria-pressed="@ViewModel.IsSemitonePitchMode"
+                                        aria-pressed="@Aria.Bool(ViewModel.IsSemitonePitchMode)"
                                         title="Musical semitones"
                                         disabled="@ViewModel.IsBusy"
                                         @onclick="() => ViewModel.SetPitchMode(PitchDisplayMode.Semitones)">
@@ -617,7 +617,7 @@
                 </div>
                 <button type="button"
                         class="btn btn-secondary btn-versions @(ViewModel.IsVersionHistoryVisible ? "is-open" : string.Empty)"
-                        aria-expanded="@ViewModel.IsVersionHistoryVisible"
+                        aria-expanded="@Aria.Bool(ViewModel.IsVersionHistoryVisible)"
                         @onclick="ViewModel.ToggleVersionHistory">
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                         <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />

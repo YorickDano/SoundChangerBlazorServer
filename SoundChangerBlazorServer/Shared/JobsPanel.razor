@@ -13,8 +13,8 @@
     <div class="jobs-anchor" @onkeydown="e => ViewModel.HandleKey(e.Key)">
         <button type="button"
                 class="jobs-pill @(ViewModel.IsOpen ? "is-open" : string.Empty) @(activeCount > 0 ? "is-active" : string.Empty) @(hasFailed ? "is-failed" : string.Empty)"
-                aria-expanded="@ViewModel.IsOpen"
-                aria-controls="jobs-popover"
+                aria-expanded="@Aria.Bool(ViewModel.IsOpen)"
+                aria-controls="@(ViewModel.IsOpen ? "jobs-popover" : null)"
                 aria-label="@ViewModel.PillAriaLabel"
                 @onclick="ViewModel.Toggle">
             <span class="jobs-dot @ViewModel.PillDotClass" aria-hidden="true"></span>
