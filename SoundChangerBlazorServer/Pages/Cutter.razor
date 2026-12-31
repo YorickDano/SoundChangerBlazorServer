@@ -528,6 +528,7 @@
             }
 
             _dotNetReference ??= DotNetObjectReference.Create(this);
+            var initialTrackId = ViewModel.CurrentFile!.Id;
             var initialized = await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig());
             if (!initialized)
             {
@@ -548,6 +549,10 @@
             }
 
             _jsInitialized = true;
+            if (ViewModel.CurrentFile?.Id != initialTrackId)
+            {
+                await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
+            }
         }
         catch (Exception ex)
         {
