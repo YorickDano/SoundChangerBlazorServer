@@ -32,6 +32,8 @@ public class UserFacingException : Exception
 
     public bool IsWorkspaceBusy { get; init; }
 
+    public bool IsRetryableCapacity { get; init; }
+
     public static UserFacingException UnreadableAudio(Exception? cause = null) =>
         cause is null
             ? new("Could not read this audio file. Make sure it is a valid, uncorrupted audio track.")
@@ -52,7 +54,8 @@ public class UserFacingException : Exception
         new("Too many open tabs for this account. Close an existing tab to continue.");
 
     public static UserFacingException TooManyJobsFromNetwork() =>
-        new("Too many audio jobs are running from your network. Wait for one to finish or sign in with Google.");
+        new("Too many audio jobs are running from your network. Wait for one to finish or sign in with Google.")
+        { IsRetryableCapacity = true };
 
     public static UserFacingException TooManyGuestCircuits() =>
         new("Too many open tabs from this connection. Close an existing tab or sign in with Google to continue.");
@@ -104,7 +107,8 @@ public class UserFacingException : Exception
 
     public static UserFacingException WorkspaceBusy() => new(WorkspaceBusyMessage) { IsWorkspaceBusy = true };
 
-    public static UserFacingException ServerBusy() => new(ServerBusyMessage) { StatusCode = 503 };
+    public static UserFacingException ServerBusy(bool retryableCapacity = true) =>
+        new(ServerBusyMessage) { StatusCode = 503, IsRetryableCapacity = retryableCapacity };
 
     public static UserFacingException RateLimited(TimeSpan? retryAfter) =>
         new(BuildRateLimitMessage(retryAfter)) { StatusCode = 429, RetryAfter = retryAfter };

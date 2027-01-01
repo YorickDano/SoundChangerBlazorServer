@@ -218,7 +218,7 @@ internal sealed class GuestTransfer(
                 return (AdoptionAttemptStatus.PartialFailure, null);
             }
 
-            manager.CompleteTransfer(guestKey);
+            var cancelled = manager.CompleteTransfer(guestKey, force);
 
             if (tombstone is not null)
             {
@@ -234,7 +234,11 @@ internal sealed class GuestTransfer(
             }
 
             var notifyMoved = guestWorkspace is not null ? guestWorkspace.NotifyMoved : (Action?)null;
-            return (AdoptionAttemptStatus.Completed, migrationResult with { NotifyMovedCallback = notifyMoved });
+            return (AdoptionAttemptStatus.Completed, migrationResult with
+            {
+                JobsCancelled = cancelled,
+                NotifyMovedCallback = notifyMoved
+            });
         }
         finally
         {

@@ -157,13 +157,35 @@ internal sealed class WorkspaceJobStore
         }
     }
 
+    public void BeginCapacityWait(WorkspaceJobEntry entry)
+    {
+        lock (_sync)
+        {
+            entry.WaitingForRetry = true;
+            entry.Status = AudioJobStatus.Queued;
+            entry.IsWaitingForGlobalSlot = true;
+            entry.StartedUtc = null;
+        }
+
+        RaiseChanged();
+    }
+
+    public void EndCapacityWait(WorkspaceJobEntry entry)
+    {
+        lock (_sync)
+        {
+            entry.WaitingForRetry = false;
+        }
+    }
+
     public void SetLaneSchedulerState(AudioJobKind laneKind, AudioJobState state)
     {
         var changed = false;
         lock (_sync)
         {
             var current = GetLane(laneKind).Current;
-            if (current is null || current.IsTerminal)
+            // A direct operation can use this lane while the queued job backs off.
+            if (current is null || current.IsTerminal || current.WaitingForRetry)
             {
                 return;
             }
@@ -365,7 +387,7 @@ internal sealed class WorkspaceJobStore
         return true;
     }
 
-    public void CancelAll()
+    public int CancelAll()
     {
         List<(WorkspaceJobEntry Entry, AudioJobSnapshot Snapshot)> queuedCancelled = [];
         List<WorkspaceJobEntry> runningToCancel = [];
@@ -411,6 +433,8 @@ internal sealed class WorkspaceJobStore
         {
             RaiseChanged();
         }
+
+        return queuedCancelled.Count + runningToCancel.Count;
     }
 
     private AudioJobSnapshot CancelQueuedEntryLocked(WorkspaceJobEntry entry, DateTimeOffset now)
@@ -649,6 +673,7 @@ internal sealed class WorkspaceJobEntry
 
     public AudioJobStatus Status { get; set; } = AudioJobStatus.Queued;
     public bool IsStarted { get; set; }
+    public bool WaitingForRetry { get; set; }
     public bool CancelRequested { get; set; }
     public bool IsWaitingForGlobalSlot { get; set; }
     public double? Percent { get; set; }

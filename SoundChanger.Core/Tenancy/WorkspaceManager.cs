@@ -157,16 +157,20 @@ public sealed class WorkspaceManager : IUserWorkspaceManager
         string guestWorkspaceKey, string userWorkspaceKey, CancellationToken cancellationToken = default) =>
         Transfer.MoveAsync(guestWorkspaceKey, userWorkspaceKey, cancellationToken);
 
-    internal void CompleteTransfer(string guestKey)
+    internal int CompleteTransfer(string guestKey, bool forcedMove)
     {
+        UserWorkspace? guest;
         lock (RegistryLock)
         {
             _revokedGuestKeys[guestKey] = _timeProvider.GetUtcNow().Add(_guestRevocationTtl);
-            if (_workspaces.TryRemove(guestKey, out var guest))
+            if (!_workspaces.TryRemove(guestKey, out guest) || !guest.TryMarkClosed(WorkspaceCloseReason.Moved))
             {
-                guest.Close(WorkspaceCloseReason.Moved);
+                return 0;
             }
         }
+
+        // Cancellation can synchronously invoke callbacks that acquire other workspace locks.
+        return guest.NotifyClosed(forcedMove);
     }
 
     internal bool TryRemove(UserWorkspace workspace, WorkspaceCloseReason reason, List<RemovedWorkspace> removed)

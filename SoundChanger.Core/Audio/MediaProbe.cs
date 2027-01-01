@@ -442,7 +442,8 @@ public static class MediaProbe
     {
         if (!await gate.WaitAsync(queueTimeout, cancellationToken).ConfigureAwait(false))
         {
-            throw UserFacingException.ServerBusy();
+            // Retrying the whole job here could repeat a completed download.
+            throw UserFacingException.ServerBusy(retryableCapacity: false);
         }
 
         try

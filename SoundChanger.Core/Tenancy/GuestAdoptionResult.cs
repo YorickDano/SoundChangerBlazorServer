@@ -16,14 +16,15 @@ public sealed record GuestAdoptionResult(
     int FilesMoved = 0,
     int FilesDroppedForQuota = 0,
     long BytesDroppedForQuota = 0,
-    int FilesFailed = 0)
+    int FilesFailed = 0,
+    int JobsCancelled = 0)
 {
     public static GuestAdoptionResult Nothing { get; } = new(GuestAdoptionStatus.NothingToAdopt);
 
     public bool HasDataLoss => FilesDroppedForQuota > 0 || FilesFailed > 0;
 
     public bool RequiresAttention =>
-        Status is GuestAdoptionStatus.Deferred or GuestAdoptionStatus.Failed || HasDataLoss;
+        Status is GuestAdoptionStatus.Deferred or GuestAdoptionStatus.Failed || HasDataLoss || JobsCancelled > 0;
 
     internal Action? NotifyMovedCallback { get; init; }
 

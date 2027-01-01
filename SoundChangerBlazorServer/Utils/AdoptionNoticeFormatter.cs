@@ -29,14 +29,27 @@ public static class AdoptionNoticeFormatter
             GuestAdoptionStatus.Failed => new AdoptionNoticeBanner(
                 "We could not move your guest files to your account.",
                 ErrorModifier),
-            GuestAdoptionStatus.Completed when notice.HasDataLoss => new AdoptionNoticeBanner(
-                BuildLossMessage(notice),
+            GuestAdoptionStatus.Completed when notice.HasDataLoss || notice.JobsCancelled > 0 => new AdoptionNoticeBanner(
+                BuildWarningMessage(notice),
                 WarningModifier),
             GuestAdoptionStatus.Completed => new AdoptionNoticeBanner(
                 "Your guest files were moved to your account.",
                 InfoModifier),
             _ => null
         };
+    }
+
+    private static string BuildWarningMessage(GuestAdoptionResult notice)
+    {
+        if (notice.JobsCancelled == 0)
+        {
+            return BuildLossMessage(notice);
+        }
+
+        var jobs = notice.JobsCancelled == 1
+            ? "1 unfinished guest job was cancelled after the wait limit."
+            : $"{notice.JobsCancelled} unfinished guest jobs were cancelled after the wait limit.";
+        return notice.HasDataLoss || notice.FilesMoved > 0 ? $"{BuildLossMessage(notice)} {jobs}" : jobs;
     }
 
     private static string BuildLossMessage(GuestAdoptionResult notice)
