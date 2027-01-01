@@ -4,6 +4,5 @@ public enum WorkspaceCloseReason
 {
     Moved = 1,
     Expired,
-    Evicted,
-    Shutdown
+    Evicted
 }

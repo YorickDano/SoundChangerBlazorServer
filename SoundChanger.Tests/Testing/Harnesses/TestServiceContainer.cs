@@ -320,7 +320,7 @@ internal sealed class TestServiceContainer : IAsyncDisposable, IDisposable
 
         foreach (var workspace in snapshot)
         {
-            workspace.Close(WorkspaceCloseReason.Shutdown);
+            workspace.Close(WorkspaceCloseReason.Expired);
         }
     }
 
