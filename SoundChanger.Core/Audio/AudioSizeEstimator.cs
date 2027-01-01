@@ -37,6 +37,18 @@ public static class AudioSizeEstimator
         if (format.IsLossy())
         {
             var bitrate = AudioRanges.ResolveEffectiveBitrateKbps(format, mp3BitrateKbps, sampleRateHz, channels, quality);
+            if (format == AudioOutputFormat.M4a)
+            {
+                var rate = AudioRanges.ResolveOutputSampleRate(
+                    FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) ?? AssumedSampleRateHz, quality);
+                rate = FfmpegProcessHelper.ResolveMp3SampleRate(rate) ?? rate;
+                var channelCount = FfmpegProcessHelper.ClampInternalChannels(channels);
+                var payloadBps = Math.Min(bitrate * 1000, AudioRanges.AacPayloadLimitBps(rate, channelCount));
+                // Allow for the final partial frame, encoder priming and the MP4 sample size table.
+                var frames = (long)Math.Ceiling(seconds * rate / 1024) + 2;
+                return (long)Math.Ceiling(frames * 1024d * payloadBps / rate / 8) + frames * 4 + 4096 + pictureBytes;
+            }
+
             return (long)(seconds * bitrate * 1000 / 8) + pictureBytes;
         }
 

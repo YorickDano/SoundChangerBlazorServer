@@ -38,6 +38,19 @@ public class StudioViewModelTests
         Assert.Equal(AudioOutputFormat.Wav, vm.Settings.OutputFormat);
     }
 
+    [Fact]
+    public void SwitchingToM4a_ClampsThePreviousBitrate()
+    {
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
+        vm.Mp3BitrateKbps = 320;
+        vm.OutputFormat = AudioOutputFormat.M4a;
+
+        Assert.Equal(256, vm.Mp3BitrateKbps);
+        Assert.DoesNotContain(320, AudioRanges.SupportedBitratesKbps(vm.OutputFormat));
+        Assert.Contains(320, AudioRanges.SupportedBitratesKbps(AudioOutputFormat.Mp3));
+    }
+
     [Theory]
     [InlineData(AudioOutputFormat.Mp3, true)]
     [InlineData(AudioOutputFormat.Opus, true)]

@@ -13,7 +13,7 @@ public static class AudioJobSummaryFormatter
     public static string ForYoutubeDownload(string videoId) =>
         $"Audio from YouTube ({videoId})";
 
-    public static string ForEffects(AudioEffectsSettings settings)
+    public static string ForEffects(AudioEffectsSettings settings, AudioMediaInfo input = default, int? measuredKbps = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -44,10 +44,10 @@ public static class AudioJobSummaryFormatter
         }
 
         var left = changes.Count > 0 ? string.Join(" · ", changes) : "No effect changes";
-        return $"{left} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps)}";
+        return $"{left} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps, input, settings.Quality, measuredKbps)}";
     }
 
-    public static string ForCut(AudioCutSettings settings)
+    public static string ForCut(AudioCutSettings settings, AudioMediaInfo input = default, int? measuredKbps = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -71,7 +71,7 @@ public static class AudioJobSummaryFormatter
                 $"Splice {settings.CrossfadeSeconds:0.##}s"));
         }
 
-        return $"{string.Join(" · ", parts)} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps)}";
+        return $"{string.Join(" · ", parts)} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps, input, AudioRanges.DefaultQuality, measuredKbps)}";
     }
 
     public static string ForConvertToMp3(AudioFile source)
@@ -80,13 +80,45 @@ public static class AudioJobSummaryFormatter
         var srcFormat = string.IsNullOrWhiteSpace(source.Extension)
             ? "Audio"
             : source.Extension.TrimStart('.').ToUpperInvariant();
-        return $"{srcFormat} → MP3 {AudioRanges.DefaultMp3BitrateKbps}k";
+        var bitrate = AudioRanges.ResolveEffectiveMp3BitrateKbps(AudioRanges.DefaultMp3BitrateKbps, source.SampleRateHz);
+        return $"{srcFormat} → MP3 {bitrate}k";
     }
 
-    private static string FormatOutput(AudioOutputFormat format, int bitrateKbps) =>
-        format.IsLossy()
-            ? string.Create(CultureInfo.InvariantCulture, $"{format.GetDisplayLabel()} {bitrateKbps}k")
-            : format.GetDisplayLabel();
+    internal static string? ForCompletedExport(AudioFile result)
+    {
+        if (result.Edits.IsEmpty || result.Duration <= TimeSpan.Zero || result.SizeBytes <= 0)
+        {
+            return null;
+        }
+
+        int? measured = result.Extension == ".m4a"
+            ? AudioRanges.AverageFileBitrateKbps(result.SizeBytes, result.Duration)
+            : null;
+        // The result already has the final rate. Avoid applying Quality twice.
+        var input = result.MediaInfo;
+        return result.Edits[^1] switch
+        {
+            AudioEdit.Effects edit => ForEffects(edit.Settings, input, measured ??
+                AudioRanges.EffectiveBitrateKbps(edit.Settings.OutputFormat, edit.Settings.Mp3BitrateKbps,
+                    input.SampleRateHz, input.Channels)),
+            AudioEdit.Cut edit => ForCut(edit.Settings, input, measured),
+            _ => null
+        };
+    }
+
+    private static string FormatOutput(
+        AudioOutputFormat format, int bitrateKbps, AudioMediaInfo input, double quality, int? measuredKbps)
+    {
+        if (!format.IsLossy())
+        {
+            return format.GetDisplayLabel();
+        }
+
+        var bitrate = measuredKbps ?? AudioRanges.ResolveEffectiveBitrateKbps(
+            format, bitrateKbps, input.SampleRateHz, input.Channels, quality);
+        var prefix = format == AudioOutputFormat.M4a && measuredKbps is null ? "up to " : "";
+        return string.Create(CultureInfo.InvariantCulture, $"{format.GetDisplayLabel()} {prefix}{bitrate}k");
+    }
 
     private static string FormatNumber(double value) =>
         value.ToString("0.##", CultureInfo.InvariantCulture);

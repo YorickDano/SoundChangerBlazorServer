@@ -300,6 +300,11 @@ internal sealed class WorkspaceJobStore
                     entry.Title = resultFile.Title;
                 }
 
+                if (entry.Operation is AudioJobOperation.ApplyEffects or AudioJobOperation.Cut && resultFile is not null)
+                {
+                    entry.Summary = AudioJobSummaryFormatter.ForCompletedExport(resultFile) ?? entry.Summary;
+                }
+
                 entry.ResultTrackId = resultFile?.Id;
                 entry.ResultFileName = resultFile?.FileName;
                 entry.ResultDownloadUrl = resultFile?.AudioUrl;
@@ -638,7 +643,7 @@ internal sealed class WorkspaceJobEntry
     public AudioJobKind Lane { get; }
     public AudioJobOperation Operation { get; }
     public string Title { get; set; }
-    public string? Summary { get; }
+    public string? Summary { get; set; }
     public string? SourceVideoId { get; }
     public int? SourceTrackId { get; }
     public DateTimeOffset CreatedUtc { get; }

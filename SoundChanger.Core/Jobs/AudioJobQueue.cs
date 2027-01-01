@@ -104,7 +104,7 @@ public sealed class AudioJobQueue : IDisposable
             AudioJobKind.Processing,
             AudioJobOperation.ApplyEffects,
             displayTitle,
-            summary: AudioJobSummaryFormatter.ForEffects(settings),
+            summary: AudioJobSummaryFormatter.ForEffects(settings, concrete.AudioService.GetQueuedInputInfo(source)),
             sourceVideoId: null,
             sourceTrackId: sourceId,
             execute: async (progress, ct) =>
@@ -140,7 +140,7 @@ public sealed class AudioJobQueue : IDisposable
             AudioJobKind.Processing,
             AudioJobOperation.Cut,
             displayTitle,
-            summary: AudioJobSummaryFormatter.ForCut(settings),
+            summary: AudioJobSummaryFormatter.ForCut(settings, concrete.AudioService.GetQueuedInputInfo(source)),
             sourceVideoId: null,
             sourceTrackId: sourceId,
             execute: async (progress, ct) =>

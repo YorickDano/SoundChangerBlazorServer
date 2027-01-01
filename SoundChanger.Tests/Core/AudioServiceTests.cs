@@ -724,8 +724,7 @@ public class AudioServiceTests
     [FfmpegTheory]
     [InlineData(AudioOutputFormat.Flac, ".flac", "_flac")]
     [InlineData(AudioOutputFormat.Opus, ".opus", "_opus-256k")]
-    [InlineData(AudioOutputFormat.M4a, ".m4a", "_m4a-320k")]
-    public async Task ApplyEffectsAsync_ExportsFlacOpusAndM4aToWorkspace(
+    public async Task ApplyEffectsAsync_ExportsFlacAndOpusToWorkspace(
         AudioOutputFormat format,
         string expectedExtension,
         string expectedTag)

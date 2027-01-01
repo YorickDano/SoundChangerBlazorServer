@@ -70,6 +70,7 @@ public static class AudioRanges
     public const int MinMp3BitrateKbps = 128;
     public const int MaxMp3BitrateKbps = 320;
     public const int DefaultMp3BitrateKbps = 192;
+    public const int MaxM4aBitrateKbps = 256;
     public const int MaxOpusMonoBitrateKbps = 256;
 
     public const double MinLivePreviewFactor = 0.25;
@@ -79,6 +80,14 @@ public static class AudioRanges
     public const double MinSelectionSeconds = 0.1;
 
     public static readonly int[] SupportedMp3BitratesKbps = [128, 192, 256, 320];
+
+    private static readonly int[] M4aBitratesKbps = [128, 192, MaxM4aBitrateKbps];
+
+    public static IReadOnlyList<int> SupportedBitratesKbps(AudioOutputFormat format) =>
+        format == AudioOutputFormat.M4a ? M4aBitratesKbps : SupportedMp3BitratesKbps;
+
+    public static int ClampExportBitrate(AudioOutputFormat format, int bitrateKbps) =>
+        Math.Clamp(bitrateKbps, MinMp3BitrateKbps, format == AudioOutputFormat.M4a ? MaxM4aBitrateKbps : MaxMp3BitrateKbps);
 
     public static double Normalize(double value, double min, double max, double fallback, int digits) =>
         double.IsFinite(value)
@@ -163,10 +172,18 @@ public static class AudioRanges
 
     /// <summary>
     /// Returns <see langword="true"/> when size estimation or encoder bitrate capping needs the
-    /// source channel count (lossless PCM/FLAC sizing and libopus mono 256 kbps cap).
+    /// source channel count (PCM/FLAC sizing, AAC frame limit and Opus mono cap).
     /// </summary>
     public static bool RequiresChannelCount(AudioOutputFormat format) =>
-        !format.IsLossy() || format == AudioOutputFormat.Opus;
+        !format.IsLossy() || format is AudioOutputFormat.Opus or AudioOutputFormat.M4a;
+
+    // AAC-LC allows 6144 bits per channel per 1024-sample frame. This bounds the
+    // audio payload for preflight, but cannot predict the final average bitrate.
+    internal static int AacPayloadLimitBps(int sampleRateHz, int channels) =>
+        6 * sampleRateHz * channels;
+
+    internal static int AverageFileBitrateKbps(long bytes, TimeSpan duration) =>
+        Math.Max(1, (int)Math.Round(bytes * 8d / 1000 / duration.TotalSeconds));
 
     /// <summary>
     /// Returns the actual bitrate an encoder accepts for <paramref name="format"/> at the given
@@ -182,7 +199,7 @@ public static class AudioRanges
         AudioOutputFormat.Opus => channels == 1
             ? Math.Min(ClampMp3Bitrate(requestedBitrateKbps), MaxOpusMonoBitrateKbps)
             : ClampMp3Bitrate(requestedBitrateKbps),
-        AudioOutputFormat.M4a => ClampMp3Bitrate(requestedBitrateKbps),
+        AudioOutputFormat.M4a => ClampExportBitrate(format, requestedBitrateKbps),
         _ => 0
     };
 
@@ -202,7 +219,7 @@ public static class AudioRanges
             requestedBitrateKbps,
             outputSampleRateHz: 0,
             FfmpegProcessHelper.ClampInternalChannels(channels)),
-        AudioOutputFormat.M4a => ClampMp3Bitrate(requestedBitrateKbps),
+        AudioOutputFormat.M4a => ClampExportBitrate(format, requestedBitrateKbps),
         _ => 0
     };
 }

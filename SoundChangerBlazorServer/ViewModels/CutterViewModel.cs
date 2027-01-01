@@ -177,10 +177,14 @@ public sealed class CutterViewModel : PageViewModel
     private static double ClampFade(double value, double max, double fallback) =>
         double.IsFinite(value) ? Math.Round(Math.Clamp(value, 0, max), 2) : fallback;
 
-    public void SetOutputFormat(AudioOutputFormat format) => OutputFormat = format;
+    public void SetOutputFormat(AudioOutputFormat format)
+    {
+        OutputFormat = format;
+        SetMp3BitrateKbps(Mp3BitrateKbps);
+    }
 
     public void SetMp3BitrateKbps(int bitrateKbps) =>
-        Mp3BitrateKbps = AudioRanges.ClampMp3Bitrate(bitrateKbps);
+        Mp3BitrateKbps = AudioRanges.ClampExportBitrate(OutputFormat, bitrateKbps);
 
     public Task CutAsync(double startSeconds, double endSeconds)
     {
@@ -499,9 +503,9 @@ public sealed class CutterViewModel : PageViewModel
 
     private void InitializeDefaultsForCurrentFile(AudioFile file)
     {
-        OutputFormat = AudioOutputFormatExtensions.TryFromExtension(file.Extension, out var detected)
+        SetOutputFormat(AudioOutputFormatExtensions.TryFromExtension(file.Extension, out var detected)
             ? detected
-            : AudioOutputFormat.Mp3;
+            : AudioOutputFormat.Mp3);
         var total = Math.Max(0, file.Duration.TotalSeconds);
 
         if (total >= 4.0)

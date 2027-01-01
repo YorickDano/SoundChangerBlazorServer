@@ -117,6 +117,19 @@ public class CutterViewModelTests
         Assert.Empty(vm.SavedCuts);
     }
 
+    [Fact]
+    public void SwitchingToM4a_ClampsThePreviousBitrate()
+    {
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<CutterViewModel>();
+        vm.SetMp3BitrateKbps(320);
+        vm.SetOutputFormat(AudioOutputFormat.M4a);
+
+        Assert.Equal(256, vm.Mp3BitrateKbps);
+        Assert.DoesNotContain(320, AudioRanges.SupportedBitratesKbps(vm.OutputFormat));
+        Assert.Contains(320, AudioRanges.SupportedBitratesKbps(AudioOutputFormat.Mp3));
+    }
+
     [Theory]
     [InlineData(AudioOutputFormat.Mp3, true)]
     [InlineData(AudioOutputFormat.Opus, true)]

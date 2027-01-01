@@ -337,6 +337,23 @@ internal static class FfmpegTestHelpers
         return outputPath;
     }
 
+    public static async Task<double> ProbeFileBitrateKbpsAsync(string path, CancellationToken cancellationToken)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = GlobalFFOptions.GetFFProbeBinaryPath(GlobalFFOptions.Current),
+            ArgumentList = { "-v", "error", "-show_entries", "format=bit_rate", "-of", "csv=p=0", path },
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+        Assert.NotNull(process);
+        var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        Assert.Equal(0, process.ExitCode);
+        return long.Parse(output.Trim(), System.Globalization.CultureInfo.InvariantCulture) / 1000d;
+    }
+
     public static async Task AssertHasAttachedPictureStreamAsync(string path, CancellationToken cancellationToken, bool thumbnail = false)
     {
         var startInfo = new ProcessStartInfo

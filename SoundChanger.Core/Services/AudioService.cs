@@ -183,6 +183,7 @@ public sealed class AudioService
         return await RenderVersionToWorkspaceAsync(
             original,
             target,
+            source.Title,
             effectiveBitrate,
             estimatedBytes,
             processingOptions,
@@ -261,6 +262,7 @@ public sealed class AudioService
         return await RenderVersionToWorkspaceAsync(
             original,
             target,
+            source.Title,
             effectiveBitrate,
             estimatedBytes,
             cutOptions,
@@ -271,6 +273,7 @@ public sealed class AudioService
     private Task<AudioFile> RenderVersionToWorkspaceAsync(
         AudioFile original,
         AudioFile target,
+        string sourceTitle,
         int mp3BitrateKbps,
         long estimatedBytes,
         AudioProcessingOptions options,
@@ -291,6 +294,18 @@ public sealed class AudioService
                         mp3BitrateKbps,
                         options,
                         ct).ConfigureAwait(false);
+                    if (target.Extension == ".m4a" && renderedInfo.Duration > TimeSpan.Zero)
+                    {
+                        var average = AudioRanges.AverageFileBitrateKbps(new FileInfo(outputPath).Length, renderedInfo.Duration);
+                        var name = target.Edits[^1] switch
+                        {
+                            AudioEdit.Effects edit => AudioFileName.ForEffects(sourceTitle, edit.Settings, average),
+                            AudioEdit.Cut edit => AudioFileName.ForCut(sourceTitle, edit.Settings, average),
+                            _ => throw new InvalidOperationException("Unsupported edit type.")
+                        };
+                        return new ProducedFile(outputPath, renderedInfo, target with { FileNameWithoutExtension = name });
+                    }
+
                     return new ProducedFile(outputPath, renderedInfo);
                 })
             {
@@ -693,6 +708,19 @@ public sealed class AudioService
         {
             return await MediaProbe.GetOrProbeAsync(original.RetainedSourcePath ?? original.FullPath,
                 original.RetainedSourceInfo ?? original.MediaInfo, format, cancellationToken, _logger).ConfigureAwait(false);
+        }
+
+        return GetEditInputInfo(source, original);
+    }
+
+    internal AudioMediaInfo GetQueuedInputInfo(AudioFile source) =>
+        GetEditInputInfo(source, _library.FindSource(source) ?? source);
+
+    private static AudioMediaInfo GetEditInputInfo(AudioFile source, AudioFile original)
+    {
+        if (source.Edits.IsEmpty)
+        {
+            return original.RetainedSourceInfo ?? original.MediaInfo;
         }
 
         // The parent duration is measured before encoding, while its stored sample rate reflects

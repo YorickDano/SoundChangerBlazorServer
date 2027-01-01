@@ -322,9 +322,9 @@
                                     aria-label="Bitrate"
                                     value="@ViewModel.Mp3BitrateKbps"
                                     @onchange="OnBitrateChanged">
-                                @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
+                                @foreach (var bitrate in AudioRanges.SupportedBitratesKbps(ViewModel.OutputFormat))
                                 {
-                                    <option value="@bitrate">@bitrate kbps</option>
+                                    <option @key="bitrate" value="@bitrate">@bitrate kbps</option>
                                 }
                             </select>
                         }
