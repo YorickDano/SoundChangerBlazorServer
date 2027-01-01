@@ -17,6 +17,7 @@
 @inject CircuitAntiforgeryToken AntiforgeryToken
 @inject NavigationManager NavigationManager
 @inject PlayerDockState PlayerDock
+@inject ILogger<MainLayout> Logger
 @inject IJSRuntime JSRuntime
 
 <PageTitle>SoundChanger</PageTitle>
@@ -248,7 +249,7 @@
                 PlayerDock.SyncWithLibrary(_workspace.AudioService);
                 foreach (var completedMp3 in PlayerDock.SyncJobsAndTakeCompletedDownloads(_workspace))
                 {
-                    await JSRuntime.TryTriggerDownloadAsync(completedMp3);
+                    await JSRuntime.TryTriggerDownloadAsync(Logger, completedMp3);
                 }
             }
 
@@ -266,7 +267,7 @@
         var immediateMp3 = await PlayerDock.RequestDownloadAsync(_workspace, trackId);
         if (immediateMp3 is not null && !_disposed)
         {
-            await JSRuntime.TryTriggerDownloadAsync(immediateMp3);
+            await JSRuntime.TryTriggerDownloadAsync(Logger, immediateMp3);
         }
     }
 

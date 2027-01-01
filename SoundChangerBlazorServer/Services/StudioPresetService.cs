@@ -14,8 +14,9 @@ namespace SoundChangerBlazorServer.Services;
 /// </summary>
 public sealed class StudioPresetService(
     IUserContext userContext,
-    IAudioPresetStore? presetStore = null,
-    IJSRuntime? jsRuntime = null)
+    ILogger<StudioPresetService> logger,
+    IAudioPresetStore presetStore,
+    IJSRuntime jsRuntime)
 {
     public bool IsSyncedToAccount => TryGetSignedInUserId() is not null;
 
@@ -24,16 +25,12 @@ public sealed class StudioPresetService(
     {
         if (TryGetSignedInUserId() is { } userId)
         {
-            var presets = await presetStore!.ListAsync(userId, cancellationToken);
+            var presets = await presetStore.ListAsync(userId, cancellationToken);
             return (true, presets);
         }
 
-        if (jsRuntime is null)
-        {
-            return (true, []);
-        }
-
         var raw = await jsRuntime.TryInvokeAsync<List<GuestPresetDto>?>(
+            logger,
             "soundChanger.presets.load",
             cancellationToken,
             fallback: null,
@@ -61,17 +58,13 @@ public sealed class StudioPresetService(
 
         if (TryGetSignedInUserId() is { } userId)
         {
-            var saved = await presetStore!.SaveAsync(userId, normalizedName, settings, cancellationToken);
+            var saved = await presetStore.SaveAsync(userId, normalizedName, settings, cancellationToken);
             return (saved, null);
         }
 
         var candidate = AudioPreset.FromSettings(Guid.NewGuid().ToString("N"), normalizedName, settings);
-        if (jsRuntime is null)
-        {
-            return (candidate, null);
-        }
-
         var result = await jsRuntime.TryInvokeAsync<GuestPresetMutationResult?>(
+            logger,
             "soundChanger.presets.upsert",
             cancellationToken,
             fallback: null,
@@ -112,16 +105,12 @@ public sealed class StudioPresetService(
 
         if (TryGetSignedInUserId() is { } userId)
         {
-            await presetStore!.DeleteAsync(userId, presetId, cancellationToken);
-            return null;
-        }
-
-        if (jsRuntime is null)
-        {
+            await presetStore.DeleteAsync(userId, presetId, cancellationToken);
             return null;
         }
 
         var result = await jsRuntime.TryInvokeAsync<GuestPresetMutationResult?>(
+            logger,
             "soundChanger.presets.remove",
             cancellationToken,
             fallback: null,
@@ -141,7 +130,7 @@ public sealed class StudioPresetService(
     {
         // Snapshot Current once to avoid TOCTOU races with async session revocation.
         var user = userContext.Current;
-        return user.IsAuthenticated && !string.IsNullOrWhiteSpace(user.UserId) && presetStore is not null
+        return user.IsAuthenticated && !string.IsNullOrWhiteSpace(user.UserId)
             ? user.UserId
             : null;
     }

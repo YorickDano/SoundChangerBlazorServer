@@ -6,7 +6,6 @@ using SoundChanger.Infrastructure.Options;
 using SoundChangerBlazorServer.Endpoints;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services;
-using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.DependencyInjection;
 
@@ -14,9 +13,6 @@ public static class WebApplicationExtensions
 {
     public static void ConfigureSoundChangerDiagnostics(this WebApplication app)
     {
-        var loggerFactory = app.Services.GetRequiredService<ILoggerFactory>();
-        JsRuntimeExtensions.ConfigureLoggerFactory(loggerFactory);
-
         if (string.IsNullOrWhiteSpace(app.Services.GetRequiredService<IOptions<YoutubeApiOptions>>().Value.ApiKey))
         {
             app.Logger.LogWarning(

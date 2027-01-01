@@ -5,7 +5,11 @@ using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.Security;
 
-public sealed class SignInNavigation(IUserWorkspace workspace, NavigationManager navigation, IJSRuntime js)
+public sealed class SignInNavigation(
+    IUserWorkspace workspace,
+    NavigationManager navigation,
+    IJSRuntime js,
+    ILogger<SignInNavigation> logger)
 {
     internal static bool RequiresConfirmation(IUserWorkspace workspace) =>
         workspace.HasWorkInFlight;
@@ -13,9 +17,9 @@ public sealed class SignInNavigation(IUserWorkspace workspace, NavigationManager
     public async Task SignInAsync(string? returnUrl = null)
     {
         var needsConfirmation = RequiresConfirmation(workspace)
-            || await js.TryInvokeAsync("soundChanger.hasActiveUpload", CancellationToken.None, fallback: false);
+            || await js.TryInvokeAsync(logger, "soundChanger.hasActiveUpload", CancellationToken.None, fallback: false);
         if (needsConfirmation
-            && !await js.TryInvokeAsync("soundChanger.confirmSignIn", CancellationToken.None, fallback: false))
+            && !await js.TryInvokeAsync(logger, "soundChanger.confirmSignIn", CancellationToken.None, fallback: false))
         {
             return;
         }
