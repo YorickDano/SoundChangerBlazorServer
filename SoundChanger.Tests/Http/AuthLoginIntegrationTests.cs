@@ -1,4 +1,8 @@
 using System.Net;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
@@ -74,6 +78,58 @@ public class AuthLoginIntegrationTests
 
         props.Items.TryGetValue(GoogleAuthEvents.GuestWorkspaceItemKey, out var captured);
         Assert.NotEqual(guestKey, captured);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GoogleLogin_WithoutIdentityMiddleware_RejectsRevokedGuestInClaimsOrCookie(bool viaClaims)
+    {
+        await using var factory = CreateGoogleFactory();
+        using var client = factory.CreateNoRedirectClient();
+        var ct = TestContext.Current.CancellationToken;
+        using var home = await client.GetAsync("/", ct);
+        var key = factory.ReadGuestWorkspaceKey(home);
+        var cookieName = AuthConstants.GetGuestWorkspaceCookieName(factory.IsDevelopment);
+        var (_, value) = HttpClientTestExtensions.ParseSetCookie(home, cookieName + "=");
+        var endpoint = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
+            .OfType<RouteEndpoint>().Single(e => e.RoutePattern.RawText == "/auth/google/login");
+
+        async Task<string?> CaptureGuestAsync()
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider, RequestAborted = ct };
+            context.Request.Scheme = "https";
+            context.Request.Host = new HostString("localhost");
+            context.Request.Path = "/auth/google/login";
+            context.Request.Method = HttpMethods.Get;
+            if (viaClaims)
+            {
+                context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(AuthConstants.WorkspaceKeyClaim, key)]));
+            }
+            else
+            {
+                context.Request.Headers.Cookie = $"{cookieName}={value}";
+            }
+
+            // Invoke the mapped endpoint directly so WorkspaceIdentityMiddleware cannot replace the key.
+            await endpoint.RequestDelegate!(context);
+            Assert.Equal(StatusCodes.Status302Found, context.Response.StatusCode);
+            var location = Assert.Single(context.Response.Headers.Location);
+            Assert.False(string.IsNullOrWhiteSpace(location));
+            Assert.True(Uri.TryCreate(new Uri(context.Request.GetEncodedUrl()), location, out var redirect));
+            var state = QueryHelpers.ParseQuery(redirect.Query)["state"].ToString();
+            Assert.False(string.IsNullOrWhiteSpace(state));
+            var properties = UnprotectGoogleState(factory, state);
+            return properties.Items.TryGetValue(GoogleAuthEvents.GuestWorkspaceItemKey, out var captured) ? captured : null;
+        }
+
+        Assert.Equal(key, await CaptureGuestAsync());
+        var workspaces = factory.Services.GetRequiredService<IUserWorkspaceManager>();
+        _ = workspaces.GetOrCreate(key);
+        await workspaces.MoveGuestWorkspaceToUserAsync(key, WorkspaceKey.ForUser("google:adopted"), ct);
+        Assert.True(workspaces.IsGuestKeyRevoked(key));
+        Assert.Null(await CaptureGuestAsync());
     }
 
     private static SoundChangerWebAppFactory CreateGoogleFactory() =>

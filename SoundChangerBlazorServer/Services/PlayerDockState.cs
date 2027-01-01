@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -18,22 +17,22 @@ namespace SoundChangerBlazorServer.Services;
 /// </summary>
 public sealed class PlayerDockState
 {
-    private readonly AudioJobQueue? _jobQueue;
-    private readonly ActionRateLimiter? _rateLimiter;
-    private readonly IUserContext? _userContext;
+    private readonly AudioJobQueue _jobQueue;
+    private readonly ActionRateLimiter _rateLimiter;
+    private readonly IUserContext _userContext;
     private readonly ILogger<PlayerDockState> _logger;
     private readonly HashSet<Guid> _pendingConversionJobIds = [];
 
     public PlayerDockState(
-        AudioJobQueue? jobQueue = null,
-        ActionRateLimiter? rateLimiter = null,
-        IUserContext? userContext = null,
-        ILogger<PlayerDockState>? logger = null)
+        AudioJobQueue jobQueue,
+        ActionRateLimiter rateLimiter,
+        IUserContext userContext,
+        ILogger<PlayerDockState> logger)
     {
         _jobQueue = jobQueue;
         _rateLimiter = rateLimiter;
         _userContext = userContext;
-        _logger = logger ?? NullLogger<PlayerDockState>.Instance;
+        _logger = logger;
     }
 
     public event Action? Changed;
@@ -255,11 +254,6 @@ public sealed class PlayerDockState
             {
                 SetError("Could not prepare the MP3 download.");
                 return null;
-            }
-
-            if (_jobQueue is null || _rateLimiter is null || _userContext is null)
-            {
-                throw new InvalidOperationException("Dock MP3 conversion dependencies are not configured.");
             }
 
             _rateLimiter.EnsureAllowed(RateLimitedAction.Process, _userContext.Current);

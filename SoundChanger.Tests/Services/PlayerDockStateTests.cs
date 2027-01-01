@@ -11,9 +11,10 @@ public class PlayerDockStateTests
     [Fact]
     public void VisibilityAndDismissal_StayPersistentOffStudioAndRestoreOnStudio()
     {
-        using var ws = new TestWorkspace();
+        using var harness = new TestServiceContainer();
+        var ws = harness.Workspace;
         var track = ws.AddWaveTrack("song.wav", seconds: 1.0);
-        var state = new PlayerDockState();
+        var state = harness.Get<PlayerDockState>();
         var notifications = 0;
         state.Changed += () => notifications++;
 
@@ -47,9 +48,10 @@ public class PlayerDockStateTests
     [Fact]
     public void UpdateRoute_TracksStudioAndCutterFlagsAndRestoresOnStudio()
     {
-        using var ws = new TestWorkspace();
+        using var harness = new TestServiceContainer();
+        var ws = harness.Workspace;
         var track = ws.AddWaveTrack("song.wav", seconds: 0.6);
-        var state = new PlayerDockState();
+        var state = harness.Get<PlayerDockState>();
         state.SyncFromStudio(track, AudioEffectsSettings.Default, livePreviewEnabled: false, isBusy: false, isDownloading: false);
 
         state.UpdateRoute("youtubemusic?auth=ok");

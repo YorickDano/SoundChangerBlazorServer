@@ -83,7 +83,7 @@ internal sealed class TestWorkspace : IDisposable
 
     public void Dispose()
     {
-        UserWorkspace.Close(WorkspaceCloseReason.Shutdown);
+        UserWorkspace.Close(WorkspaceCloseReason.Expired);
         Directory.Dispose();
     }
 }
