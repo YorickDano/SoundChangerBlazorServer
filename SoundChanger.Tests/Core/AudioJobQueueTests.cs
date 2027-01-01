@@ -10,6 +10,7 @@ using SoundChanger.Tests.Testing.Audio;
 using SoundChanger.Tests.Testing.Builders;
 using SoundChanger.Tests.Testing.Fakes;
 using SoundChanger.Tests.Testing.Fixtures;
+using SoundChangerBlazorServer.Utils;
 
 namespace SoundChanger.Tests.Core;
 
@@ -514,6 +515,179 @@ public class AudioJobQueueTests
         }
         finally
         {
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task WorkspaceBusyAfterIdle_AllowsThePreviousJobToReleaseItsSlot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new ObservableFakeTimeProvider();
+        using var workspaces = new TestWorkspaceManager();
+        var guest = workspaces.CreateGuestWorkspace(out var key);
+        var (queue, cts, worker) = await StartQueueAsync(timeProvider: clock);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Model the gap between the workspace idle notification and scheduler slot release.
+        var holder = workspaces.JobScheduler.RunAsync(key, AudioJobKind.Download, _ => release.Task, cancellationToken: ct);
+        try
+        {
+            workspaces.Downloader.OnDownload = (id, dir, _) => Task.FromResult(
+                (new YoutubeTrack { Id = id }, AudioTestFiles.WriteWave(dir, "ok.wav", seconds: 0.4)));
+            var job = queue.EnqueueYoutubeDownload(guest, "aaaaaaaaaaa");
+            await clock.WaitForTimerRegistrationAsync(ct);
+            Assert.False(job.Completion.IsCompleted);
+            release.SetResult(1);
+            await holder;
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            var result = await job.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(AudioJobStatus.Completed, result.Status);
+            Assert.Equal(1, workspaces.Downloader.DownloadCalls);
+        }
+        finally
+        {
+            release.TrySetResult(1);
+            await holder;
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task CapacityWait_RetriesInOrderWithoutHoldingSlots_AndCanBeCancelled(bool perIp, bool cancel)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = TestClock.Create();
+        var limits = new AudioLimitsOptions
+        {
+            MaxConcurrentDownloads = perIp ? 2 : 1,
+            MaxLaneJobsPerGuestIp = 1,
+            MaxQueuedJobs = 0
+        };
+        using var workspaces = new TestWorkspaceManager(clock, limits: limits);
+        var guest = workspaces.CreateGuestWorkspace(out var key);
+        var (queue, cts, worker) = await StartQueueAsync(limits, clock);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = workspaces.JobScheduler.RunAsync("other", AudioJobKind.Download, _ => release.Task,
+            cancellationToken: ct, clientKey: perIp ? "ip:" + guest.OwnerClientIp : null);
+        try
+        {
+            workspaces.Downloader.OnDownload = (id, dir, _) => Task.FromResult(
+                (new YoutubeTrack { Id = id }, AudioTestFiles.WriteWave(dir, "ok.wav", seconds: 0.4)));
+            var rejected = await Assert.ThrowsAsync<UserFacingException>(() =>
+                guest.AudioService.LoadYoutubeVideoAsync("aaaaaaaaaaa", ct));
+            Assert.True(rejected.IsRetryableCapacity);
+
+            var waits = System.Threading.Channels.Channel.CreateUnbounded<bool>();
+            guest.Changed += () =>
+            {
+                if (guest.GetJobs().FirstOrDefault() is { Status: AudioJobStatus.Queued, IsWaitingForGlobalSlot: true })
+                {
+                    waits.Writer.TryWrite(true);
+                }
+            };
+            var job = queue.EnqueueYoutubeDownload(guest, "bbbbbbbbbbb");
+            async Task WaitForRetry() => await waits.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            await WaitForRetry();
+            Assert.Equal(AudioJobState.Idle, guest.JobState);
+            Assert.False(guest.HasReservedPaths);
+            Assert.Null(Assert.Single(guest.GetJobs()).StartedUtc);
+            Assert.Equal(0, workspaces.JobScheduler.GetQueuedCount(AudioJobKind.Download));
+            if (cancel)
+            {
+                Assert.True(guest.CancelJob(job.Id));
+            }
+            else
+            {
+                foreach (var seconds in new[] { 2, 5, 10 })
+                {
+                    clock.Advance(TimeSpan.FromSeconds(seconds));
+                    await WaitForRetry();
+                }
+
+                release.SetResult(1);
+                await holder;
+                // The retry delay holds neither a global permit nor this workspace's scheduler slot.
+                await workspaces.JobScheduler.RunAsync(key, AudioJobKind.Download, _ => Task.FromResult(1),
+                    cancellationToken: ct, clientKey: "ip:" + guest.OwnerClientIp);
+                clock.Advance(TimeSpan.FromSeconds(9));
+                Assert.Equal(0, workspaces.Downloader.DownloadCalls);
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
+
+            var result = await job.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(cancel ? AudioJobStatus.Cancelled : AudioJobStatus.Completed, result.Status);
+            Assert.Equal(cancel ? 0 : 1, workspaces.Downloader.DownloadCalls);
+            Assert.Equal(0, queue.GlobalPendingCount);
+        }
+        finally
+        {
+            release.TrySetResult(1);
+            await holder;
+            await StopQueueAsync(queue, cts, worker);
+        }
+    }
+
+    [Fact]
+    public async Task ForcedGuestMove_CancelsRunningAndQueuedJobsAndReportsCount()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = TestClock.Create();
+        var limits = new AudioLimitsOptions { MaxConcurrentDownloads = 1 };
+        using var workspaces = new TestWorkspaceManager(clock, limits: limits);
+        var guest = workspaces.CreateGuestWorkspace(out var key);
+        var user = workspaces.CreateUserWorkspace("signed-in", out var userKey);
+        var (queue, cts, worker) = await StartQueueAsync(limits, clock);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = workspaces.JobScheduler.RunAsync("other", AudioJobKind.Download, _ => release.Task, cancellationToken: ct);
+        try
+        {
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            workspaces.Downloader.OnDownload = async (_, _, token) =>
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException();
+            };
+            var jobs = new[] { "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc" }
+                .Select(id => queue.EnqueueYoutubeDownload(guest, id)).ToArray();
+            var manager = workspaces.Instance;
+            var deferred = await manager.MoveGuestWorkspaceToUserAsync(key, userKey, ct);
+            Assert.Equal(GuestAdoptionStatus.Deferred, deferred.Status);
+            var pending = manager.Transfer.GetPendingAdoptionTask(key);
+            Assert.NotNull(pending);
+
+            // Start the download just before the deadline so its own timeout does not fire first.
+            clock.Advance(manager.Transfer.AdoptionMaxWait - TimeSpan.FromSeconds(2));
+            release.SetResult(1);
+            await holder;
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            for (var i = 0; i < 50 && !pending.IsCompleted; i++)
+            {
+                clock.Advance(TimeSpan.FromSeconds(2));
+                await Task.Delay(10, ct);
+            }
+
+            await pending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var results = await Task.WhenAll(jobs.Select(j => j.Completion)).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.All(results, result => Assert.Equal(AudioJobStatus.Cancelled, result.Status));
+            Assert.True(guest.CloseToken.IsCancellationRequested);
+            Assert.Equal(0, queue.GlobalPendingCount);
+            Assert.Equal(3, user.AdoptionNotice?.JobsCancelled);
+            var banner = AdoptionNoticeFormatter.FormatBanner(user.AdoptionNotice);
+            Assert.Equal(AdoptionNoticeFormatter.WarningModifier, banner?.CssModifier);
+            Assert.Contains("3 unfinished guest jobs", banner?.Text);
+            await workspaces.JobScheduler.RunAsync("next", AudioJobKind.Download, _ => Task.FromResult(1),
+                cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(2), ct);
+        }
+        finally
+        {
+            release.TrySetResult(1);
+            await holder;
             await StopQueueAsync(queue, cts, worker);
         }
     }

@@ -699,21 +699,25 @@ public sealed partial class UserWorkspace : IUserWorkspace
         }
     }
 
+    internal bool TryMarkClosed(WorkspaceCloseReason reason) =>
+        Interlocked.CompareExchange(ref _closed, (int)reason, 0) == 0;
+
     internal void Close(WorkspaceCloseReason reason)
     {
-        if (Interlocked.CompareExchange(ref _closed, (int)reason, 0) == 0)
+        if (TryMarkClosed(reason))
         {
             NotifyClosed();
         }
     }
 
-    internal void NotifyClosed()
+    internal int NotifyClosed(bool forcedMove = false)
     {
         var reason = (WorkspaceCloseReason)Volatile.Read(ref _closed);
-        if (reason != WorkspaceCloseReason.Moved)
+        var cancelled = 0;
+        if (reason != WorkspaceCloseReason.Moved || forcedMove)
         {
+            cancelled = _jobStore.CancelAll();
             _closeCts.Cancel();
-            _jobStore.CancelAll();
         }
 
         ReleaseLaneIdleWaiters();
@@ -721,6 +725,8 @@ public sealed partial class UserWorkspace : IUserWorkspace
         {
             InvokeIsolated(Closed, reason, nameof(Closed));
         }
+
+        return cancelled;
     }
 
     internal void NotifyMoved() =>

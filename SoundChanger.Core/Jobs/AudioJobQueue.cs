@@ -360,12 +360,19 @@ public sealed class AudioJobQueue : IDisposable
 
         try
         {
-            for (var attempt = 0; ; attempt++)
+            var laneRetries = 0;
+            var capacityRetries = 0;
+            while (true)
             {
                 // If an HTTP upload transcode currently holds this workspace's lane,
                 // wait cleanly instead of colliding with AudioJobScheduler's single-slot gate.
                 await workspace.WaitForLaneIdleAsync(entry.Lane, jobCt).ConfigureAwait(false);
 
+                jobCt.ThrowIfCancellationRequested();
+                if (capacityRetries > 0)
+                {
+                    store.EndCapacityWait(entry);
+                }
                 try
                 {
                     var result = await entry.Execute(progress, jobCt).ConfigureAwait(false);
@@ -373,12 +380,22 @@ public sealed class AudioJobQueue : IDisposable
                     return;
                 }
                 catch (UserFacingException ex) when (
-                    attempt < MaxDirectLaneRaceRetries
+                    laneRetries < MaxDirectLaneRaceRetries
                     && ex.IsWorkspaceBusy
                     && !jobCt.IsCancellationRequested)
                 {
-                    // Narrow race window where an HTTP upload acquired the lane just before RunJobAsync.
-                    continue;
+                    // Idle is signalled just before the scheduler releases the workspace slot.
+                    laneRetries++;
+                    await Task.Delay(TimeSpan.FromMilliseconds(75), _timeProvider, jobCt).ConfigureAwait(false);
+                }
+                catch (UserFacingException ex) when (ex.IsRetryableCapacity)
+                {
+                    // The scheduler has released its slots. Keep FIFO position without holding a permit.
+                    var seconds = capacityRetries++ switch { 0 => 2, 1 => 5, _ => 10 };
+                    laneRetries = 0;
+                    var delay = Task.Delay(TimeSpan.FromSeconds(seconds), _timeProvider, jobCt);
+                    store.BeginCapacityWait(entry);
+                    await delay.ConfigureAwait(false);
                 }
             }
         }
