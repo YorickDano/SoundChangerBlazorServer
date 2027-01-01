@@ -391,6 +391,7 @@ public sealed class StudioViewModel : PageViewModel
                 {
                     _uploadId = Guid.NewGuid();
                     var result = await _jsRuntime.TryInvokeAsync<UploadResult?>(
+                        Logger,
                         "soundChanger.uploadSelectedFile",
                         ct,
                         fallback: null,
@@ -529,7 +530,7 @@ public sealed class StudioViewModel : PageViewModel
         catch (Exception ex)
         {
             OperationError = UiErrorFormatting.WithCorrelationId("Could not load this YouTube track.", out var correlationId);
-            Logger.LogWarning(ex, "LoadYoutubeTrackAsync enqueue failed (ref: {CorrelationId}).", correlationId);
+            Logger.LogWarning("LoadYoutubeTrackAsync enqueue failed (ref: {CorrelationId}) ({Reason}).", correlationId, LogRedaction.DescribeException(ex));
         }
 
         return Task.CompletedTask;
@@ -606,7 +607,7 @@ public sealed class StudioViewModel : PageViewModel
         catch (Exception ex)
         {
             OperationError = UiErrorFormatting.WithCorrelationId("Could not process the audio file. Please try again.", out var correlationId);
-            Logger.LogWarning(ex, "ApplyEffectsAsync enqueue failed (ref: {CorrelationId}).", correlationId);
+            Logger.LogWarning("ApplyEffectsAsync enqueue failed (ref: {CorrelationId}) ({Reason}).", correlationId, LogRedaction.DescribeException(ex));
         }
 
         return Task.CompletedTask;
@@ -693,7 +694,7 @@ public sealed class StudioViewModel : PageViewModel
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Could not load saved audio presets.");
+            Logger.LogWarning("Could not load saved audio presets ({Reason}).", LogRedaction.DescribeException(ex));
             return false;
         }
         finally
@@ -777,29 +778,6 @@ public sealed class StudioViewModel : PageViewModel
 
     public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
 
-    public async Task DownloadTrackAsync(int sourceId)
-    {
-        if (IsDisposed || sourceId <= 0)
-        {
-            return;
-        }
-
-        OperationError = null;
-        var immediateMp3 = await _playerDock.RequestDownloadAsync(_workspace, sourceId, DisposedToken);
-        if (_playerDock.ErrorMessage is { } error)
-        {
-            OperationError = error;
-            return;
-        }
-
-        if (immediateMp3 is not null && !DisposedToken.IsCancellationRequested)
-        {
-            await _jsRuntime.TryTriggerDownloadAsync(immediateMp3, DisposedToken);
-        }
-
-        WorkspaceJobs = _workspace.GetJobs();
-    }
-
     protected override void OnBusyChanged(BusyGate gate)
     {
         if (ReferenceEquals(gate, Gate))
@@ -814,7 +792,7 @@ public sealed class StudioViewModel : PageViewModel
         _playerDock.OnLeftStudio();
         if (ActiveOperation == StudioOperation.Uploading)
         {
-            _ = _jsRuntime.TryInvokeVoidAsync("soundChanger.abortUpload", CancellationToken.None);
+            _ = _jsRuntime.TryInvokeVoidAsync(Logger, "soundChanger.abortUpload", CancellationToken.None);
         }
     }
 

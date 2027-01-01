@@ -21,8 +21,6 @@ internal sealed class FakeJsRuntime : IJSRuntime
     }
 
 #pragma warning disable BL0016 // Test double implements IJSRuntime directly; internal calls are not browser interop.
-    public int DownloadCalls => CountCalls("soundChanger.triggerDownload");
-
     public int CountCalls(string identifier)
     {
         lock (_sync)

@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using SoundChanger.Core.Services;
 using SoundChanger.Core.Tenancy;
 using SoundChangerBlazorServer.Security;
+using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -108,7 +109,7 @@ public abstract class PageViewModel : IDisposable
         catch (Exception ex) when (gate.IsCurrent(generation))
         {
             setError(UiErrorFormatting.WithCorrelationId(fallbackMessage, out var correlationId));
-            Logger.LogWarning(ex, "{Operation} failed (ref: {CorrelationId}).", operation, correlationId);
+            Logger.LogWarning("{Operation} failed (ref: {CorrelationId}) ({Reason}).", operation, correlationId, LogRedaction.DescribeException(ex));
         }
         catch (Exception)
         {
@@ -156,7 +157,7 @@ public abstract class PageViewModel : IDisposable
         catch (Exception ex)
         {
             setError(UiErrorFormatting.WithCorrelationId(fallbackMessage, out var correlationId));
-            Logger.LogWarning(ex, "{Operation} failed (ref: {CorrelationId}).", operation, correlationId);
+            Logger.LogWarning("{Operation} failed (ref: {CorrelationId}) ({Reason}).", operation, correlationId, LogRedaction.DescribeException(ex));
         }
 
         return false;

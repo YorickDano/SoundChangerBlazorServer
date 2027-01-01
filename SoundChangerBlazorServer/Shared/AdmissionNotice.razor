@@ -1,4 +1,5 @@
 @inject NavigationManager Navigation
+@inject ILogger<AdmissionNotice> Logger
 @inject IJSRuntime JS
 
 <section class="panel empty-state" role="alert">
@@ -19,7 +20,7 @@
     {
         if (firstRender)
         {
-            await JS.TryInvokeVoidAsync("soundChanger.pauseRejectedCircuit", CancellationToken.None);
+            await JS.TryInvokeVoidAsync(Logger, "soundChanger.pauseRejectedCircuit", CancellationToken.None);
         }
     }
 }

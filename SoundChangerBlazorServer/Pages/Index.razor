@@ -4,6 +4,7 @@
 
 @using SoundChangerBlazorServer.Security
 
+@inject ILogger<Index> Logger
 @inject IJSRuntime JSRuntime
 @inject CircuitNavigationState NavigationState
 
@@ -720,7 +721,7 @@
         else if (_renderedSliders != (ViewModel.Settings, ViewModel.IsSemitonePitchMode))
         {
             _renderedSliders = (ViewModel.Settings, ViewModel.IsSemitonePitchMode);
-            await JSRuntime.TryInvokeVoidAsync("soundChanger.syncStudioSliders", CancellationToken.None);
+            await JSRuntime.TryInvokeVoidAsync(Logger, "soundChanger.syncStudioSliders", CancellationToken.None);
         }
 
         if (firstRender && await ViewModel.LoadUserPresetsAsync() && !IsDisposed)
@@ -730,7 +731,7 @@
 
         if (ViewModel.ConsumePendingScrollToEditor())
         {
-            await JSRuntime.TryInvokeVoidAsync("soundChanger.scrollToElement", CancellationToken.None, "edit-section");
+            await JSRuntime.TryInvokeVoidAsync(Logger, "soundChanger.scrollToElement", CancellationToken.None, "edit-section");
         }
     }
 }

@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Utils;
@@ -14,31 +13,27 @@ namespace SoundChangerBlazorServer.Utils;
 /// </summary>
 public static class JsRuntimeExtensions
 {
-    private static ILogger _logger = NullLogger.Instance;
-
-    public static void ConfigureLoggerFactory(ILoggerFactory loggerFactory)
-    {
-        ArgumentNullException.ThrowIfNull(loggerFactory);
-        _logger = loggerFactory.CreateLogger(typeof(JsRuntimeExtensions).FullName!);
-    }
-
 #pragma warning disable BL0016 // Invocations are executed inside TryCoreAsync's try/catch guard.
     public static ValueTask<IJSObjectReference?> TryImportModuleAsync(
         this IJSRuntime jsRuntime,
+        ILogger logger,
         string modulePath) =>
         TryCoreAsync(
+            logger,
             () => jsRuntime.InvokeAsync<IJSObjectReference?>("import", modulePath),
             fallback: null,
-            $"import '{modulePath}'");
+            "import");
 
     public static ValueTask<bool> TryTriggerDownloadAsync(
         this IJSRuntime jsRuntime,
+        ILogger logger,
         AudioFile file,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(file);
         var downloadName = $"{AudioFileName.Sanitize(file.Title)}{file.Extension}";
         return jsRuntime.TryInvokeVoidAsync(
+            logger,
             "soundChanger.triggerDownload",
             cancellationToken,
             downloadName,
@@ -47,42 +42,47 @@ public static class JsRuntimeExtensions
 
     public static ValueTask<bool> TryInvokeVoidAsync(
         this IJSRuntime jsRuntime,
+        ILogger logger,
         string identifier,
         CancellationToken cancellationToken,
         params object?[] args) =>
         TryCoreAsync(
+            logger,
             () => jsRuntime.InvokeVoidAsync(identifier, cancellationToken, args),
             identifier);
 
     public static ValueTask<bool> TryInvokeVoidAsync(
         this IJSObjectReference? module,
+        ILogger logger,
         string identifier,
         params object?[] args) =>
         module is null
             ? ValueTask.FromResult(false)
-            : TryCoreAsync(() => module.InvokeVoidAsync(identifier, args), identifier);
+            : TryCoreAsync(logger, () => module.InvokeVoidAsync(identifier, args), identifier);
 
     public static ValueTask<T> TryInvokeAsync<T>(
         this IJSRuntime jsRuntime,
+        ILogger logger,
         string identifier,
         CancellationToken cancellationToken,
         T fallback,
         params object?[] args) =>
         TryCoreAsync(
+            logger,
             () => jsRuntime.InvokeAsync<T>(identifier, cancellationToken, args),
             fallback,
             identifier);
 #pragma warning restore BL0016
 
-    public static async ValueTask TryDisposeAsync(this IJSObjectReference? module)
+    public static async ValueTask TryDisposeAsync(this IJSObjectReference? module, ILogger logger)
     {
         if (module is not null)
         {
-            _ = await TryCoreAsync(() => module.DisposeAsync(), "module.dispose");
+            _ = await TryCoreAsync(logger, () => module.DisposeAsync(), "module.dispose");
         }
     }
 
-    private static async ValueTask<bool> TryCoreAsync(Func<ValueTask> call, string identifier)
+    private static async ValueTask<bool> TryCoreAsync(ILogger logger, Func<ValueTask> call, string identifier)
     {
         try
         {
@@ -95,12 +95,12 @@ public static class JsRuntimeExtensions
         }
         catch (JSException ex)
         {
-            LogJsException(ex, identifier);
+            LogJsException(logger, ex, identifier);
             return false;
         }
     }
 
-    private static async ValueTask<T> TryCoreAsync<T>(Func<ValueTask<T>> call, T fallback, string identifier)
+    private static async ValueTask<T> TryCoreAsync<T>(ILogger logger, Func<ValueTask<T>> call, T fallback, string identifier)
     {
         try
         {
@@ -112,13 +112,14 @@ public static class JsRuntimeExtensions
         }
         catch (JSException ex)
         {
-            LogJsException(ex, identifier);
+            LogJsException(logger, ex, identifier);
             return fallback;
         }
     }
 
-    private static void LogJsException(JSException ex, string operation) =>
-        _logger.LogWarning(ex, "JS interop operation '{Operation}' failed.", operation);
+    private static void LogJsException(ILogger logger, JSException ex, string operation) =>
+        logger.LogWarning("JS interop operation '{Operation}' failed ({Reason}).",
+            operation, LogRedaction.DescribeException(ex));
 
     private static bool IsCircuitTeardownException(Exception ex) =>
         ex is JSDisconnectedException

@@ -10,6 +10,7 @@ using SoundChanger.Infrastructure.YouTube;
 using SoundChangerBlazorServer.Models;
 using SoundChangerBlazorServer.Security;
 using SoundChangerBlazorServer.Services.OAuth;
+using SoundChanger.Core.Utils;
 using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
@@ -185,7 +186,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         catch (Exception ex)
         {
             DownloadError = UiErrorFormatting.WithCorrelationId("Could not load this YouTube track.", out var correlationId);
-            Logger.LogWarning(ex, "YoutubeMusic LoadTrack enqueue failed (ref: {CorrelationId}).", correlationId);
+            Logger.LogWarning("YoutubeMusic LoadTrack enqueue failed (ref: {CorrelationId}) ({Reason}).", correlationId, LogRedaction.DescribeException(ex));
         }
     }
 
@@ -409,7 +410,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
                     var message = UiErrorFormatting.WithCorrelationId(
                         "Could not load your liked tracks. Please try again.",
                         out var correlationId);
-                    Logger.LogWarning(ex, "Could not load liked tracks from YouTube Music (ref: {CorrelationId}).", correlationId);
+                    Logger.LogWarning("Could not load liked tracks from YouTube Music (ref: {CorrelationId}) ({Reason}).", correlationId, LogRedaction.DescribeException(ex));
                     ExploreError = CombineErrors(ExploreError, message);
                 }
 
@@ -696,7 +697,7 @@ public sealed class YoutubeMusicViewModel : PageViewModel
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Could not build recommendations for channel '{ChannelId}'.", seed.ChannelId);
+            Logger.LogWarning("Could not build recommendations for channel '{ChannelId}' ({Reason}).", LogRedaction.Summarize(seed.ChannelId), LogRedaction.DescribeException(ex));
             return null;
         }
     }

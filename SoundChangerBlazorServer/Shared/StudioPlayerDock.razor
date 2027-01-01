@@ -1,5 +1,6 @@
 @implements IAsyncDisposable
 
+@inject ILogger<StudioPlayerDock> Logger
 @inject IJSRuntime JSRuntime
 
 <aside class="player-dock @(LiveSettings is not null && LivePreviewEnabled ? "is-live" : string.Empty)" aria-label="Current track player">
@@ -152,25 +153,25 @@
             {
                 if (_realtimeAudioModule is null)
                 {
-                    var imported = await JSRuntime.TryImportModuleAsync($"./{Assets["js/realtime-audio.interop.js"]}");
+                    var imported = await JSRuntime.TryImportModuleAsync(Logger, $"./{Assets["js/realtime-audio.interop.js"]}");
                     if (_disposed)
                     {
-                        await imported.TryDisposeAsync();
+                        await imported.TryDisposeAsync(Logger);
                         return;
                     }
 
                     _realtimeAudioModule = imported;
                 }
 
-                var attached = await _realtimeAudioModule.TryInvokeVoidAsync("attach", "audioPlayer", currentState, DefaultBounds);
+                var attached = await _realtimeAudioModule.TryInvokeVoidAsync(Logger, "attach", "audioPlayer", currentState, DefaultBounds);
                 if (_disposed)
                 {
                     if (attached)
                     {
-                        await _realtimeAudioModule.TryInvokeVoidAsync("dispose");
+                        await _realtimeAudioModule.TryInvokeVoidAsync(Logger, "dispose");
                     }
 
-                    await _realtimeAudioModule.TryDisposeAsync();
+                    await _realtimeAudioModule.TryDisposeAsync(Logger);
                     _realtimeAudioModule = null;
                     return;
                 }
@@ -183,7 +184,7 @@
                     if (latestState != _lastSyncedState)
                     {
                         _lastSyncedState = latestState;
-                        await _realtimeAudioModule.TryInvokeVoidAsync("update", latestState);
+                        await _realtimeAudioModule.TryInvokeVoidAsync(Logger, "update", latestState);
                     }
                 }
                 else
@@ -202,7 +203,7 @@
         if (_audioAttached && !_attaching && currentState != _lastSyncedState)
         {
             _lastSyncedState = currentState;
-            await _realtimeAudioModule.TryInvokeVoidAsync("update", currentState);
+            await _realtimeAudioModule.TryInvokeVoidAsync(Logger, "update", currentState);
         }
     }
 
@@ -222,10 +223,10 @@
         if (_audioAttached)
         {
             _audioAttached = false;
-            await module.TryInvokeVoidAsync("dispose");
+            await module.TryInvokeVoidAsync(Logger, "dispose");
         }
 
-        await module.TryDisposeAsync();
+        await module.TryDisposeAsync(Logger);
     }
 
     private static readonly LiveAudioBounds DefaultBounds = new(

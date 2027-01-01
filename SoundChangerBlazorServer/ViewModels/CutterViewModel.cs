@@ -241,7 +241,7 @@ public sealed class CutterViewModel : PageViewModel
         catch (Exception ex)
         {
             ActionError = UiErrorFormatting.WithCorrelationId("Could not cut the audio file.", out var correlationId);
-            Logger.LogWarning(ex, "CutAsync enqueue failed (ref: {CorrelationId}).", correlationId);
+            Logger.LogWarning("CutAsync enqueue failed (ref: {CorrelationId}) ({Reason}).", correlationId, LogRedaction.DescribeException(ex));
         }
 
         return Task.CompletedTask;

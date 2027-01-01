@@ -504,44 +504,6 @@ public class StudioViewModelTests
     }
 
     [Fact]
-    public async Task DownloadTrackAsync_RateLimitsProcessActionWhenWavRequiresConversion()
-    {
-        using var harness = new TestServiceContainer()
-            .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
-        var first = harness.Workspace.AddWaveTrack("one.wav", seconds: 0.5);
-        var second = harness.Workspace.AddWaveTrack("two.wav", seconds: 0.5);
-        harness.ExhaustRateLimit(RateLimitedAction.Process);
-
-        Assert.True(harness.Workspace.AudioService.NeedsMp3Conversion(first.Id));
-        Assert.True(harness.Workspace.AudioService.NeedsMp3Conversion(second.Id));
-
-        var vm = harness.Create<StudioViewModel>();
-        await vm.DownloadTrackAsync(second.Id);
-
-        Assert.NotNull(vm.OperationError);
-        Assert.StartsWith("Too many requests", vm.OperationError, StringComparison.Ordinal);
-        Assert.Equal(0, harness.JsRuntime.DownloadCalls);
-        Assert.False(vm.IsDownloading);
-    }
-
-    [Fact]
-    public async Task DownloadTrackAsync_SkipsProcessRateLimitWhenFileIsAlreadyMp3()
-    {
-        using var harness = new TestServiceContainer()
-            .WithRateLimit(o => o.Process = new RateLimitRule { PermitLimit = 1, WindowSeconds = 600 });
-        var track = harness.Workspace.AddMp3StubTrack("ready.mp3");
-        harness.ExhaustRateLimit(RateLimitedAction.Process);
-        var vm = harness.Create<StudioViewModel>();
-
-        Assert.False(harness.Workspace.AudioService.NeedsMp3Conversion(track.Id));
-
-        await vm.DownloadTrackAsync(track.Id);
-
-        Assert.Null(vm.OperationError);
-        Assert.Equal(1, harness.JsRuntime.DownloadCalls);
-    }
-
-    [Fact]
     public async Task Dispose_BeforeOrDuringAsyncOperation_ExitsCleanlyWithoutError()
     {
         using var harness = new TestServiceContainer();
@@ -551,7 +513,6 @@ public class StudioViewModelTests
         vm.YoutubeSearchQuery = "test query";
         await vm.SearchYoutubeAsync();
         await vm.LoadYoutubeTrackAsync("dQw4w9WgXcQ");
-        await vm.DownloadTrackAsync(1);
 
         Assert.Null(vm.YoutubeSearchError);
         Assert.Null(vm.OperationError);
@@ -904,7 +865,7 @@ public class StudioViewModelTests
         await vm.InitializeAsync(null);
         Assert.Equal(second.Id, vm.CurrentTrack?.Id);
 
-        await vm.DownloadTrackAsync(second.Id);
+        await dock.RequestDownloadAsync(harness.Workspace, second.Id, TestContext.Current.CancellationToken);
         Assert.NotNull(dock.ErrorMessage);
 
         // Refreshing the library for the same track preserves the download error.

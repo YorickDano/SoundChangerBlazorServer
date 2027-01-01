@@ -89,6 +89,11 @@ public static partial class LogRedaction
         return length < clean.Length ? result.Append('…').ToString() : result.ToString();
     }
 
+    // Without a known set of paths to scrub, messages can contain arbitrary browser
+    // input, user identifiers or credentials. Keep a stable fingerprint only.
+    public static string DescribeException(Exception ex) =>
+        $"{ex.GetType().Name}: {Summarize(SanitizeExternalOutput(ex.Message))}";
+
     public static string DescribeException(Exception ex, params string?[] paths) =>
         $"{ex.GetType().Name}: {SanitizeExternalOutput(ScrubPaths(ex.Message, paths))}";
 }

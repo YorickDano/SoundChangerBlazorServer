@@ -482,7 +482,7 @@
         if (_jsInitialized && !ViewModel.IsReady)
         {
             _jsInitialized = false;
-            await _cutterModule.TryInvokeVoidAsync("dispose");
+            await _cutterModule.TryInvokeVoidAsync(Logger, "dispose");
             return;
         }
 
@@ -498,7 +498,7 @@
         {
             if (_cutterModule is null)
             {
-                var imported = await JSRuntime.TryImportModuleAsync($"./{Assets["js/cutter.interop.js"]}");
+                var imported = await JSRuntime.TryImportModuleAsync(Logger, $"./{Assets["js/cutter.interop.js"]}");
                 if (imported is null)
                 {
                     if (!IsDisposed)
@@ -513,7 +513,7 @@
 
                 if (IsDisposed)
                 {
-                    await imported.TryDisposeAsync();
+                    await imported.TryDisposeAsync(Logger);
                     return;
                 }
 
@@ -532,7 +532,7 @@
             {
                 editorId = _editor.Id;
                 initialTrackId = ViewModel.CurrentFile!.Id;
-                if (!await _cutterModule.TryInvokeVoidAsync("init", _dotNetReference, BuildJsConfig()))
+                if (!await _cutterModule.TryInvokeVoidAsync(Logger, "init", _dotNetReference, BuildJsConfig()))
                 {
                     if (!IsDisposed)
                     {
@@ -546,7 +546,7 @@
 
                 if (IsDisposed || !ViewModel.IsReady)
                 {
-                    await _cutterModule.TryInvokeVoidAsync("dispose");
+                    await _cutterModule.TryInvokeVoidAsync(Logger, "dispose");
                     if (IsDisposed || !ViewModel.IsReady)
                     {
                         return;
@@ -614,7 +614,7 @@
     {
         if (_jsInitialized)
         {
-            await _cutterModule.TryInvokeVoidAsync("loadTrack", BuildJsConfig());
+            await _cutterModule.TryInvokeVoidAsync(Logger, "loadTrack", BuildJsConfig());
         }
     }
 
@@ -678,7 +678,7 @@
     private async Task SyncJsOptionsAsync()
     {
         if (!_jsInitialized) return;
-        await _cutterModule.TryInvokeVoidAsync("updateOptions", new
+        await _cutterModule.TryInvokeVoidAsync(Logger, "updateOptions", new
         {
             mode = ViewModel.Mode == AudioCutMode.RemoveSelection ? "remove" : "keep",
             fadeIn = ViewModel.FadeInSeconds,
@@ -691,17 +691,17 @@
         ViewModel.CutAsync(ViewModel.StartSeconds, ViewModel.EndSeconds);
 
     private async Task DownloadCutAsync(AudioFile cut) =>
-        await JSRuntime.TryTriggerDownloadAsync(cut);
+        await JSRuntime.TryTriggerDownloadAsync(Logger, cut);
 
     protected override async ValueTask DisposeAsyncCore()
     {
         if (_jsInitialized || _jsInitializing)
         {
             _jsInitialized = false;
-            await _cutterModule.TryInvokeVoidAsync("dispose");
+            await _cutterModule.TryInvokeVoidAsync(Logger, "dispose");
         }
 
-        await _cutterModule.TryDisposeAsync();
+        await _cutterModule.TryDisposeAsync(Logger);
         _cutterModule = null;
         _dotNetReference?.Dispose();
     }
