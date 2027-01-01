@@ -581,9 +581,9 @@
                     <div class="field">
                         <label class="field-label" for="output-bitrate">Bitrate</label>
                         <select id="output-bitrate" @bind="ViewModel.Mp3BitrateKbps" class="select" disabled="@ViewModel.IsBusy">
-                            @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
+                            @foreach (var bitrate in AudioRanges.SupportedBitratesKbps(ViewModel.OutputFormat))
                             {
-                                <option value="@bitrate">@bitrate kbps</option>
+                                <option @key="bitrate" value="@bitrate">@bitrate kbps</option>
                             }
                         </select>
                     </div>

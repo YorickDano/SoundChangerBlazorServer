@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using SoundChanger.Core.Audio;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Options;
@@ -41,6 +42,39 @@ public class AudioJobQueueTests
         {
             cts.Dispose();
             queue.Dispose();
+        }
+    }
+
+    [FfmpegTheory]
+    [InlineData(false, 0.25)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task M4a_FileAndFinishedJobShowAverageBitrate(bool cut, double quality)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TestWorkspace();
+        var (queue, cts, worker) = await StartQueueAsync();
+        try
+        {
+            var source = ws.AddWaveTrack(seconds: 4, populateDuration: true);
+            var handle = cut
+                ? queue.EnqueueCut(ws.UserWorkspace, source, new AudioCutSettings
+                    { EndSeconds = 3, OutputFormat = AudioOutputFormat.M4a, Mp3BitrateKbps = 256 })
+                : queue.EnqueueApplyEffects(ws.UserWorkspace, source, new AudioEffectsSettings
+                    { Quality = quality, OutputFormat = AudioOutputFormat.M4a, Mp3BitrateKbps = 256 });
+            var job = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            Assert.Equal(AudioJobStatus.Completed, job.Status);
+            var file = Assert.IsType<AudioFile>(ws.AudioService.TryGetById(job.ResultTrackId!.Value));
+            var average = await FfmpegTestHelpers.ProbeFileBitrateKbpsAsync(file.FullPath, ct);
+            var tag = file.FileNameWithoutExtension.Split("_m4a-")[1].Split('k')[0];
+            Assert.InRange(int.Parse(tag, System.Globalization.CultureInfo.InvariantCulture), average * 0.95, average * 1.05);
+            Assert.EndsWith($"M4A {tag}k", job.Summary);
+            Assert.True(file.SizeBytes <= AudioSizeEstimator.EstimateBytes(file.Duration, AudioOutputFormat.M4a,
+                256, quality, 44_100, file.Channels));
+        }
+        finally
+        {
+            await StopQueueAsync(queue, cts, worker);
         }
     }
 
@@ -405,7 +439,16 @@ public class AudioJobQueueTests
             }));
 
         Assert.Equal(
-            "No effect changes → M4A 192k",
+            "Quality 0.5x → MP3 160k",
+            AudioJobSummaryFormatter.ForEffects(new AudioEffectsSettings { Quality = 0.5, Mp3BitrateKbps = 320 },
+                new AudioMediaInfo(TimeSpan.FromSeconds(1), 44100, 2)));
+
+        Assert.EndsWith("Opus 256k",
+            AudioJobSummaryFormatter.ForCut(new AudioCutSettings { OutputFormat = AudioOutputFormat.Opus, Mp3BitrateKbps = 320 },
+                new AudioMediaInfo(TimeSpan.FromSeconds(1), 44100, 1)));
+
+        Assert.Equal(
+            "No effect changes → M4A up to 192k",
             AudioJobSummaryFormatter.ForEffects(AudioEffectsSettings.Default with
             {
                 OutputFormat = AudioOutputFormat.M4a,

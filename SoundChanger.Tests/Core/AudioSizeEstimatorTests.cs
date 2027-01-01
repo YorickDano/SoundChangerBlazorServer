@@ -82,6 +82,40 @@ public class AudioSizeEstimatorTests
         Assert.Equal(10L * 64 * 1000 / 8, quarterQuality);
     }
 
+    [Theory]
+    [InlineData(1, 66_150)]
+    [InlineData(2, 132_300)]
+    public void M4a_EstimateCapsPayloadAtAacFrameLimitBeforeContainerOverhead(int channels, int limitBps)
+    {
+        Assert.True(AudioRanges.RequiresChannelCount(AudioOutputFormat.M4a));
+        Assert.Equal(limitBps, AudioRanges.AacPayloadLimitBps(11_025, channels));
+        var estimate = AudioSizeEstimator.EstimateBytes(TimeSpan.FromSeconds(10), AudioOutputFormat.M4a,
+            256, quality: 0.25, sampleRateHz: 44_100, channels: channels);
+        var payload = 10L * limitBps / 8;
+        Assert.InRange(estimate, payload, payload + 8192);
+    }
+
+    [Theory]
+    [InlineData(44_100, 2, 1, 44_100)]
+    [InlineData(48_000, 1, 1, 48_000)]
+    [InlineData(44_100, 1, 0.25, 11_025)]
+    public void M4aReservation_CoversFullAacFramesAndMetadata(
+        int sourceRate, int channels, double quality, int outputRate)
+    {
+        var duration = TimeSpan.FromSeconds(60);
+        var cover = new CoverArt(new byte[30_000]);
+        var frames = (long)Math.Ceiling(60d * outputRate / 1024);
+        var maximumPayload = frames * 768 * channels;
+        var reserved = AudioSizeEstimator.ReservationBytes(
+            duration, AudioOutputFormat.M4a, 128, quality, sourceRate, channels, cover);
+        Assert.InRange(reserved, maximumPayload + frames * 4 + cover.Jpeg.Length,
+            maximumPayload + frames * 4 + cover.Jpeg.Length + 12_288);
+        Assert.Equal(reserved, AudioSizeEstimator.ReservationBytes(
+            duration, AudioOutputFormat.M4a, 256, quality, sourceRate, channels, cover));
+        Assert.True(reserved >= AudioSizeEstimator.EstimateBytes(
+            duration, AudioOutputFormat.M4a, 128, quality, sourceRate, channels, cover));
+    }
+
     [Fact]
     public void EstimateBytes_FlacOpusM4a_UsesConservativeBoundsAndOpusMonoCap()
     {
@@ -114,7 +148,7 @@ public class AudioSizeEstimatorTests
         Assert.Equal(10L * 44_100 * 2 * 2 + 8192, flac);
         Assert.Equal(10L * 320 * 1000 / 8, opusStereo);
         Assert.Equal(10L * 256 * 1000 / 8, opusMono);
-        Assert.Equal(10L * 256 * 1000 / 8, m4a);
+        Assert.InRange(m4a, 320_000, 330_000);
 
         // Only WAV is bound by the 4 GiB RIFF ceiling.
         var oversizedBytes = AudioSizeEstimator.MaxSafeWavBytes + 1;

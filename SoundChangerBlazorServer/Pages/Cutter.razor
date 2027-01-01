@@ -320,11 +320,11 @@
                         {
                             <select class="select cutter-select"
                                     aria-label="Bitrate"
-                                    value="@ViewModel.Mp3BitrateKbps"
-                                    @onchange="OnBitrateChanged">
-                                @foreach (var bitrate in AudioRanges.SupportedMp3BitratesKbps)
+                                    @bind:get="ViewModel.Mp3BitrateKbps"
+                                    @bind:set="ViewModel.SetMp3BitrateKbps">
+                                @foreach (var bitrate in AudioRanges.SupportedBitratesKbps(ViewModel.OutputFormat))
                                 {
-                                    <option value="@bitrate">@bitrate kbps</option>
+                                    <option @key="bitrate" value="@bitrate">@bitrate kbps</option>
                                 }
                             </select>
                         }
@@ -664,14 +664,6 @@
         if (Enum.TryParse<AudioOutputFormat>(e.Value?.ToString(), out var format))
         {
             ViewModel.SetOutputFormat(format);
-        }
-    }
-
-    private void OnBitrateChanged(ChangeEventArgs e)
-    {
-        if (int.TryParse(e.Value?.ToString(), out var bitrateKbps))
-        {
-            ViewModel.SetMp3BitrateKbps(bitrateKbps);
         }
     }
 

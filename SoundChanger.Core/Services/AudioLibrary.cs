@@ -61,13 +61,15 @@ public sealed class AudioLibrary
         }
     }
 
-    internal AudioFile GetSource(AudioFile version)
+    internal AudioFile GetSource(AudioFile version) =>
+        FindSource(version) ?? throw new UserFacingException("The original audio is no longer available for editing.");
+
+    internal AudioFile? FindSource(AudioFile version)
     {
         lock (_sync)
         {
             return _tracks.FirstOrDefault(t => t.SourceId == version.SourceId
-                && t.Kind != AudioFileKind.Converted && t.Edits.IsEmpty)
-                ?? throw new UserFacingException("The original audio is no longer available for editing.");
+                && t.Kind != AudioFileKind.Converted && t.Edits.IsEmpty);
         }
     }
 

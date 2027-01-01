@@ -171,13 +171,17 @@ public sealed class StudioViewModel : PageViewModel
     public AudioOutputFormat OutputFormat
     {
         get => Settings.OutputFormat;
-        set => Settings = Settings with { OutputFormat = value };
+        set => Settings = Settings with
+        {
+            OutputFormat = value,
+            Mp3BitrateKbps = AudioRanges.ClampExportBitrate(value, Settings.Mp3BitrateKbps)
+        };
     }
 
     public int Mp3BitrateKbps
     {
         get => Settings.Mp3BitrateKbps;
-        set => Settings = Settings with { Mp3BitrateKbps = value };
+        set => Settings = Settings with { Mp3BitrateKbps = AudioRanges.ClampExportBitrate(OutputFormat, value) };
     }
 
     public StudioOperation ActiveOperation => Gate.Operation switch

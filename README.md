@@ -18,7 +18,7 @@ A multi-user web audio processing application built with **.NET 11 Blazor Web Ap
 - **Show versions** lets you open an earlier file and branch from it. Deleting intermediate versions keeps later edits intact. Delete all edited versions before deleting their original. Each branch supports up to 64 edits to bound the depth of the audio processing pipeline.
 - Real-time live preview in the Studio player (tempo via `playbackRate`, pitch via SoundTouch AudioWorklet, bass/volume via Web Audio API; approximates export DSP)
 - Independent tempo and pitch export with SoundTouch, musical semitone pitch mode (`±12 st`), and one-click built-in / custom presets
-- Volume, bass boost, quality (output sample rate), output format (MP3, WAV, FLAC, Opus, M4A), and lossy bitrate controls
+- Volume, bass boost, quality (output sample rate), output format (MP3, WAV, FLAC, Opus, M4A), and lossy bitrate controls. M4A targets up to 256 kbps. Its filename and completed job show the average file bitrate, including tags and cover art. Before M4A encoding, the workspace reserves room for maximum-size AAC frames and metadata. After encoding, only actual file bytes count.
 - Trim or remove-and-stitch cuts with fade-in, fade-out, and export splice crossfade in the built-in Cutter
 - Download finished edits in their exported format. The player offers MP3 downloads for original tracks. New MP3, M4A, FLAC, and Opus exports write `title`/`artist` tags and embed cover art (from uploaded files or safely fetched YouTube thumbnails) when available. Direct uploads keep the original and WAV exports omit tags and images. Private thumbnails may remain cached in the browser for 24 hours.
 
