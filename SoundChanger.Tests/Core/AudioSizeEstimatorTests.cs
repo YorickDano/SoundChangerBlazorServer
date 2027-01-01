@@ -95,6 +95,27 @@ public class AudioSizeEstimatorTests
         Assert.InRange(estimate, payload, payload + 8192);
     }
 
+    [Theory]
+    [InlineData(44_100, 2, 1, 44_100)]
+    [InlineData(48_000, 1, 1, 48_000)]
+    [InlineData(44_100, 1, 0.25, 11_025)]
+    public void M4aReservation_CoversFullAacFramesAndMetadata(
+        int sourceRate, int channels, double quality, int outputRate)
+    {
+        var duration = TimeSpan.FromSeconds(60);
+        var cover = new CoverArt(new byte[30_000]);
+        var frames = (long)Math.Ceiling(60d * outputRate / 1024);
+        var maximumPayload = frames * 768 * channels;
+        var reserved = AudioSizeEstimator.ReservationBytes(
+            duration, AudioOutputFormat.M4a, 128, quality, sourceRate, channels, cover);
+        Assert.InRange(reserved, maximumPayload + frames * 4 + cover.Jpeg.Length,
+            maximumPayload + frames * 4 + cover.Jpeg.Length + 12_288);
+        Assert.Equal(reserved, AudioSizeEstimator.ReservationBytes(
+            duration, AudioOutputFormat.M4a, 256, quality, sourceRate, channels, cover));
+        Assert.True(reserved >= AudioSizeEstimator.EstimateBytes(
+            duration, AudioOutputFormat.M4a, 128, quality, sourceRate, channels, cover));
+    }
+
     [Fact]
     public void EstimateBytes_FlacOpusM4a_UsesConservativeBoundsAndOpusMonoCap()
     {

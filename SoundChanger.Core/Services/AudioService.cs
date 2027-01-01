@@ -154,7 +154,7 @@ public sealed class AudioService
             info.Channels,
             settings.Quality);
 
-        var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+        var estimatedBytes = AudioSizeEstimator.ReservationBytes(
             outputDuration,
             settings.OutputFormat,
             settings.Mp3BitrateKbps,
@@ -234,7 +234,7 @@ public sealed class AudioService
             info.Channels);
 
         var expectedDuration = EstimateCutDuration(info.Duration, settings);
-        var estimatedBytes = AudioSizeEstimator.EstimateBytes(
+        var estimatedBytes = AudioSizeEstimator.ReservationBytes(
             expectedDuration,
             settings.OutputFormat,
             settings.Mp3BitrateKbps,

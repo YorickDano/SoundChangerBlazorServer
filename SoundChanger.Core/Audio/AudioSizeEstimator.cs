@@ -4,8 +4,8 @@ using SoundChanger.Core.Services;
 namespace SoundChanger.Core.Audio;
 
 /// <summary>
-/// Conservative upper-bound size estimates used for quota pre-checks before
-/// starting expensive renders. Actual sizes are verified after the write.
+/// Output size estimates for encoding and workspace admission. Actual sizes
+/// replace temporary reservations before registration.
 /// </summary>
 public static class AudioSizeEstimator
 {
@@ -21,6 +21,18 @@ public static class AudioSizeEstimator
     private const int WavHeaderBytes = 44;
     private const int FlacHeaderBytes = 8192;
 
+    /// <summary>
+    /// AAC targets an average. Reserve for full frames even when the requested rate is
+    /// lower, so the encoder can use its bit reservoir without spending unreserved bytes.
+    /// </summary>
+    internal static long ReservationBytes(
+        TimeSpan duration, AudioOutputFormat format, int mp3BitrateKbps,
+        double quality = AudioRanges.DefaultQuality, int? sampleRateHz = null,
+        int? channels = null, CoverArt? cover = null) =>
+        format == AudioOutputFormat.M4a
+            ? M4aBytes(duration, quality, sampleRateHz, channels, cover, targetKbps: null)
+            : EstimateBytes(duration, format, mp3BitrateKbps, quality, sampleRateHz, channels, cover);
+
     public static long EstimateBytes(
         TimeSpan duration,
         AudioOutputFormat format,
@@ -32,23 +44,17 @@ public static class AudioSizeEstimator
     {
         var seconds = Math.Max(0, duration.TotalSeconds);
 
+        if (format == AudioOutputFormat.M4a)
+        {
+            return M4aBytes(duration, quality, sampleRateHz, channels, cover,
+                AudioRanges.ClampExportBitrate(format, mp3BitrateKbps));
+        }
+
         var pictureBytes = EstimateCoverBytes(format, cover);
 
         if (format.IsLossy())
         {
             var bitrate = AudioRanges.ResolveEffectiveBitrateKbps(format, mp3BitrateKbps, sampleRateHz, channels, quality);
-            if (format == AudioOutputFormat.M4a)
-            {
-                var rate = AudioRanges.ResolveOutputSampleRate(
-                    FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) ?? AssumedSampleRateHz, quality);
-                rate = FfmpegProcessHelper.ResolveMp3SampleRate(rate) ?? rate;
-                var channelCount = FfmpegProcessHelper.ClampInternalChannels(channels);
-                var payloadBps = Math.Min(bitrate * 1000, AudioRanges.AacPayloadLimitBps(rate, channelCount));
-                // Allow for the final partial frame, encoder priming and the MP4 sample size table.
-                var frames = (long)Math.Ceiling(seconds * rate / 1024) + 2;
-                return (long)Math.Ceiling(frames * 1024d * payloadBps / rate / 8) + frames * 4 + 4096 + pictureBytes;
-            }
-
             return (long)(seconds * bitrate * 1000 / 8) + pictureBytes;
         }
 
@@ -58,6 +64,21 @@ public static class AudioSizeEstimator
         var effectiveChannels = FfmpegProcessHelper.ClampInternalChannels(channels);
         var headerBytes = format == AudioOutputFormat.Flac ? FlacHeaderBytes : WavHeaderBytes;
         return (long)(seconds * effectiveSampleRate * effectiveChannels * Pcm16BytesPerSample) + headerBytes + pictureBytes;
+    }
+
+    private static long M4aBytes(
+        TimeSpan duration, double quality, int? sampleRateHz, int? channels, CoverArt? cover, int? targetKbps)
+    {
+        var rate = AudioRanges.ResolveOutputSampleRate(
+            FfmpegProcessHelper.ClampInternalSampleRate(sampleRateHz) ?? AssumedSampleRateHz, quality);
+        rate = FfmpegProcessHelper.ResolveOutputSampleRate(AudioOutputFormat.M4a, rate) ?? rate;
+        var ceiling = AudioRanges.AacPayloadLimitBps(rate, FfmpegProcessHelper.ClampInternalChannels(channels));
+        var payloadBps = targetKbps is { } target ? Math.Min(target * 1000, ceiling) : ceiling;
+
+        // Include encoder priming, frame rounding, the MP4 sample size table, tags and artwork.
+        var frames = (long)Math.Ceiling(Math.Max(0, duration.TotalSeconds) * rate / 1024) + 2;
+        var payload = (long)Math.Ceiling(frames * 1024d * payloadBps / rate / 8);
+        return payload + frames * 4 + 4096 + EstimateCoverBytes(AudioOutputFormat.M4a, cover);
     }
 
     private static long EstimateCoverBytes(AudioOutputFormat format, CoverArt? cover)

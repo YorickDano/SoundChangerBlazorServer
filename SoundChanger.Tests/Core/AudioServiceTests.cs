@@ -369,6 +369,39 @@ public class AudioServiceTests
         Assert.Empty(testWs.AudioService.GetTracks(AudioFileKind.Cut));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task M4a_RejectsExportWhenOnlyTargetBitrateFitsQuota(bool cut)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TestWorkspace(limits: TestOptions.AudioLimits(o => o.GuestQuotaMegabytes = 0.20));
+        var path = AudioTestFiles.WritePcmWave(ws.RootPath, "source.wav", seconds: 1, sampleRate: 44_100, channels: 2);
+        var source = ws.AudioService.AddTrack(AudioFile.FromFilePath(path, ws.RootPath) with
+        {
+            Duration = TimeSpan.FromSeconds(1),
+            SampleRateHz = 44_100,
+            Channels = 2
+        });
+
+        // About 33 KiB remain. A second at 128 kbps fits, full stereo AAC frames do not.
+        var error = await Assert.ThrowsAsync<UserFacingException>(() => cut
+            ? ws.AudioService.CutAsync(source.Id, new AudioCutSettings
+            {
+                EndSeconds = 0.9, OutputFormat = AudioOutputFormat.M4a, Mp3BitrateKbps = 128
+            }, ct)
+            : ws.AudioService.ApplyEffectsAsync(source.Id, new AudioEffectsSettings
+            {
+                OutputFormat = AudioOutputFormat.M4a, Mp3BitrateKbps = 128
+            }, ct));
+
+        Assert.Contains("Workspace storage limit", error.Message, StringComparison.Ordinal);
+        Assert.Single(ws.Files);
+        Assert.Single(ws.AudioService.GetTracks());
+        Assert.Equal(0, ws.UserWorkspace.ReservedBytes);
+        Assert.False(ws.UserWorkspace.IsPathReserved(source.FullPath));
+    }
+
     [Fact]
     public async Task CutAsync_IsolatesCutsStrictlyPerWorkspace()
     {
