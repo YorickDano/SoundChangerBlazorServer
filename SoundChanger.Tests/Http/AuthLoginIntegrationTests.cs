@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.WebUtilities;
@@ -114,8 +115,11 @@ public class AuthLoginIntegrationTests
             // Invoke the mapped endpoint directly so WorkspaceIdentityMiddleware cannot replace the key.
             await endpoint.RequestDelegate!(context);
             Assert.Equal(StatusCodes.Status302Found, context.Response.StatusCode);
-            var redirect = new Uri(context.Response.Headers.Location.ToString());
+            var location = Assert.Single(context.Response.Headers.Location);
+            Assert.False(string.IsNullOrWhiteSpace(location));
+            Assert.True(Uri.TryCreate(new Uri(context.Request.GetEncodedUrl()), location, out var redirect));
             var state = QueryHelpers.ParseQuery(redirect.Query)["state"].ToString();
+            Assert.False(string.IsNullOrWhiteSpace(state));
             var properties = UnprotectGoogleState(factory, state);
             return properties.Items.TryGetValue(GoogleAuthEvents.GuestWorkspaceItemKey, out var captured) ? captured : null;
         }
