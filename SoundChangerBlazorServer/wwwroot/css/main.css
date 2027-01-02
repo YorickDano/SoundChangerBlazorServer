@@ -1713,14 +1713,16 @@ input[type="range"]::-moz-range-track {
     border-radius: var(--radius-pill);
 }
 
-.live-toggle.is-active {
+.live-toggle.is-active,
+.control-toggle.is-active {
     color: #fff;
     background: radial-gradient(ellipse at 20% 50%, var(--crimson-18), rgba(24, 12, 14, 0.72) 72%);
     border-color: var(--crimson-border);
     box-shadow: 0 0 12px rgb(var(--crimson-rgb) / 0.1);
 }
 
-.live-toggle.is-active .live-switch {
+.live-toggle.is-active .live-switch,
+.control-toggle.is-active .live-switch {
     background: var(--crimson);
     box-shadow: 0 0 8px var(--crimson-26);
 }
@@ -1861,18 +1863,8 @@ input[type="range"]::-moz-range-track {
     height: 18px;
 }
 
-.control-toggle.is-active {
-    color: #fff;
-    background: radial-gradient(ellipse at 20% 50%, var(--crimson-18), rgba(24, 12, 14, 0.72) 72%);
-    border-color: var(--crimson-border);
-    box-shadow: 0 0 12px rgb(var(--crimson-rgb) / 0.1);
-}
-
-.control-toggle.is-active .live-switch {
-    background: var(--crimson);
-}
-
 .control-toggle.is-active .live-switch-thumb {
+    background: #ffffff;
     transform: translateX(16px);
 }
 

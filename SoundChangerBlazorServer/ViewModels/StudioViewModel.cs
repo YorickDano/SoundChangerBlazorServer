@@ -760,14 +760,25 @@ public sealed class StudioViewModel : PageViewModel
 
     public void SetPitch(double? value) => UpdateSetting(value, static (s, v) => s with { Pitch = v });
 
-    public void SetVolume(double? value) => UpdateSetting(value, static (s, v) => s with { Volume = v });
+    public void SetVolume(double? value) =>
+        UpdateSetting(value, static (s, v) => s with
+        {
+            Volume = s.NormalizeLoudness ? Math.Min(v, AudioRanges.MaxNormalizedVolume) : v
+        });
 
     public void SetBassGainDb(double? value) => UpdateSetting(value, static (s, v) => s with { BassGainDb = v });
 
     public void SetQuality(double? value) => UpdateSetting(value, static (s, v) => s with { Quality = v });
 
-    public void ToggleNormalizeLoudness() =>
-        Settings = Settings with { NormalizeLoudness = !Settings.NormalizeLoudness };
+    public void ToggleNormalizeLoudness()
+    {
+        var next = !Settings.NormalizeLoudness;
+        Settings = Settings with
+        {
+            NormalizeLoudness = next,
+            Volume = next ? Math.Min(Settings.Volume, AudioRanges.MaxNormalizedVolume) : Settings.Volume
+        };
+    }
 
     private void UpdateSetting(double? value, Func<AudioEffectsSettings, double, AudioEffectsSettings> apply)
     {

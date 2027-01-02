@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using FFMpegCore;
 using NAudio.Wave;
@@ -19,7 +18,8 @@ internal static class LoudnessNormalizer
     public const double TargetLra = 11.0;
 
     private const double MinMeasurableLufs = -70.0;
-    private const int MaxStderrTailChars = ProcessTree.MaxStderrCaptureChars;
+    private const double MinLinearGain = 0.01;
+    private const double MaxLinearGain = 32.0;
 
     private static readonly string Pass1Filter = string.Create(
         CultureInfo.InvariantCulture,
@@ -33,31 +33,47 @@ internal static class LoudnessNormalizer
         double TargetOffset)
     {
         /// <summary>
-        /// Builds the FFmpeg second-pass linear <c>loudnorm</c> audio filter chain, optionally
-        /// followed by a fine manual volume multiplier (soft-limited when boosting above 1.0x).
+        /// Builds the FFmpeg second-pass linear <c>loudnorm</c> audio filter chain, clamping
+        /// measured values to FFmpeg's accepted bounds so hot/clipped inputs (e.g. &gt; 0 LUFS)
+        /// never fail Pass 2, optionally followed by a fine manual volume multiplier (0–2x).
         /// </summary>
         public string BuildPass2Filter(double postGainVolume = AudioRanges.DefaultVolume)
         {
+            var measuredI = Math.Clamp(InputI, -99.0, 0.0);
+            var measuredLra = Math.Clamp(InputLra, 0.0, 99.0);
+            var measuredTp = Math.Clamp(InputTp, -99.0, 99.0);
+            var measuredThresh = Math.Clamp(InputThresh, -99.0, 0.0);
+            var offset = Math.Clamp(TargetOffset, -99.0, 99.0);
+
             var filter = string.Create(
                 CultureInfo.InvariantCulture,
                 $"loudnorm=I={TargetIntegratedLufs:0.#}:TP={TargetTruePeakDb:0.#}:LRA={TargetLra:0.#}"
-                + $":measured_I={InputI:0.##}:measured_LRA={InputLra:0.##}:measured_TP={InputTp:0.##}"
-                + $":measured_thresh={InputThresh:0.##}:offset={TargetOffset:0.##}:linear=true:print_format=none");
+                + $":measured_I={measuredI:0.##}:measured_LRA={measuredLra:0.##}:measured_TP={measuredTp:0.##}"
+                + $":measured_thresh={measuredThresh:0.##}:offset={offset:0.##}:linear=true:print_format=none");
 
-            if (AudioRanges.IsNeutralFactor(postGainVolume))
+            var gain = Math.Clamp(postGainVolume, AudioRanges.MinVolume, AudioRanges.MaxNormalizedVolume);
+            if (AudioRanges.IsNeutralFactor(gain))
             {
                 return filter;
             }
 
-            var gain = Math.Clamp(postGainVolume, AudioRanges.MinVolume, AudioRanges.MaxVolume);
             filter += string.Create(CultureInfo.InvariantCulture, $",volume={gain:0.##}");
-
             if (gain > 1.0)
             {
                 filter += ",alimiter=limit=0.99:attack=5:release=50:level=false";
             }
 
             return filter;
+        }
+
+        /// <summary>
+        /// Linear gain multiplier bringing <see cref="InputI"/> to <see cref="TargetIntegratedLufs"/>,
+        /// used when replaying a historical normalized edit before subsequent edits (such as a Cut).
+        /// </summary>
+        public float ComputeLinearGainFactor()
+        {
+            var gainDb = TargetIntegratedLufs - InputI;
+            return (float)Math.Clamp(Math.Pow(10.0, gainDb / 20.0), MinLinearGain, MaxLinearGain);
         }
     }
 
@@ -88,7 +104,7 @@ internal static class LoudnessNormalizer
             ProcessTree.TryKill((Process)state!);
         }, process);
 
-        var stderrTask = DrainTailBoundedAsync(process.StandardError, MaxStderrTailChars);
+        var stderrTask = ProcessTree.DrainTailBoundedAsync(process.StandardError);
         try
         {
             try
@@ -122,17 +138,7 @@ internal static class LoudnessNormalizer
         }
         catch
         {
-            ProcessTree.TryKill(process);
-            try
-            {
-                await process.WaitForExitAsync(CancellationToken.None)
-                    .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                // Preserve the original failure or cancellation.
-            }
-
+            await ProcessTree.KillAndWaitBestEffortAsync(process).ConfigureAwait(false);
             throw;
         }
     }
@@ -176,10 +182,10 @@ internal static class LoudnessNormalizer
             }
 
             if (inputI < MinMeasurableLufs || inputI > 20.0
-                || inputTp < -120.0 || inputTp > 30.0
-                || inputLra < 0.0 || inputLra > 100.0
-                || inputThresh < -120.0 || inputThresh > 20.0
-                || targetOffset < -50.0 || targetOffset > 50.0)
+                || inputTp < -99.0 || inputTp > 99.0
+                || inputLra < 0.0 || inputLra > 99.0
+                || inputThresh < -99.0 || inputThresh > 20.0
+                || targetOffset < -99.0 || targetOffset > 99.0)
             {
                 return null;
             }
@@ -249,43 +255,5 @@ internal static class LoudnessNormalizer
         startInfo.ArgumentList.Add("null");
         startInfo.ArgumentList.Add("-");
         return startInfo;
-    }
-
-    /// <summary>
-    /// Drains <paramref name="reader"/> while keeping only the last <paramref name="maxChars"/>
-    /// characters so FFmpeg's trailing <c>loudnorm</c> JSON block is never truncated by earlier log lines.
-    /// </summary>
-    private static async Task<string> DrainTailBoundedAsync(StreamReader reader, int maxChars)
-    {
-        var buffer = new char[1024];
-        var tail = new StringBuilder(Math.Min(maxChars, 1024));
-
-        try
-        {
-            int read;
-            while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
-            {
-                if (read >= maxChars)
-                {
-                    tail.Clear();
-                    tail.Append(buffer, read - maxChars, maxChars);
-                    continue;
-                }
-
-                var overflow = (tail.Length + read) - maxChars;
-                if (overflow > 0)
-                {
-                    tail.Remove(0, overflow);
-                }
-
-                tail.Append(buffer, 0, read);
-            }
-        }
-        catch
-        {
-            // Ignore stream teardown errors when process is terminated.
-        }
-
-        return tail.ToString();
     }
 }

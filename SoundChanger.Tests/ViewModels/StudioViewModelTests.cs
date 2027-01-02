@@ -892,17 +892,25 @@ public class StudioViewModelTests
     }
 
     [Fact]
-    public void ToggleNormalizeLoudness_TogglesSettingAndResetClearsIt()
+    public void ToggleNormalizeLoudness_TogglesSettingClampsVolumeAndResetClearsIt()
     {
         using var harness = new TestServiceContainer();
         var vm = harness.Create<StudioViewModel>();
 
         Assert.False(vm.Settings.NormalizeLoudness);
 
+        vm.SetVolume(5.0);
+        Assert.Equal(5.0, vm.Settings.Volume);
+
         vm.ToggleNormalizeLoudness();
         Assert.True(vm.Settings.NormalizeLoudness);
+        Assert.Equal(AudioRanges.MaxNormalizedVolume, vm.Settings.Volume);
+
+        vm.SetVolume(4.0);
+        Assert.Equal(AudioRanges.MaxNormalizedVolume, vm.Settings.Volume);
 
         vm.ResetEffects();
         Assert.False(vm.Settings.NormalizeLoudness);
+        Assert.Equal(AudioRanges.DefaultVolume, vm.Settings.Volume);
     }
 }
