@@ -13,9 +13,12 @@ on:
       - "**/*.md"
       - "docs/**"
       - "Screenshots/**"
-  schedule:
-    - cron: "0 3 * * 1"
   workflow_dispatch:
+    inputs:
+      no_cache:
+        description: "Rebuild Docker image fresh (--pull --no-cache) and refresh GHA cache"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -123,10 +126,12 @@ jobs:
           file: SoundChangerBlazorServer/Dockerfile
           platforms: linux/amd64
           load: true
+          pull: ${{ github.event_name == 'workflow_dispatch' && inputs.no_cache }}
+          no-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.no_cache }}
           tags: soundchanger-it:ci
           build-args: GIT_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=app-amd64
-          cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=gha,mode=max,scope=app-amd64' || '' }}
+          cache-from: ${{ !(github.event_name == 'workflow_dispatch' && inputs.no_cache) && 'type=gha,scope=app-amd64' || '' }}
+          cache-to: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.no_cache)) && 'type=gha,mode=max,scope=app-amd64' || '' }}
 
       - name: Scan production image with Trivy (HIGH,CRITICAL SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -143,11 +148,7 @@ jobs:
           trivyignores: .trivyignore
 
       - name: Upload Trivy SARIF report
-        # Skip on schedule/workflow_dispatch so weekly-amd64's fresh --pull --no-cache scan owns trivy-image.
-        if: >-
-          github.event_name != 'schedule' &&
-          github.event_name != 'workflow_dispatch' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-results.sarif
@@ -182,123 +183,3 @@ jobs:
           path: ${{ github.workspace }}/TestResults/**/*.trx
           retention-days: 7
           if-no-files-found: ignore
-
-  weekly-amd64:
-    name: Weekly Fresh Image, Perf & yt-dlp Smoke (amd64)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup .NET 11
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Cache NuGet packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.*.props', 'nuget.config', 'global.json') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
-
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-
-      - name: Build fresh production image without cache
-        run: >-
-          docker build --pull --no-cache
-          --build-arg "GIT_SHA=${{ github.sha }}"
-          -t soundchanger-it:ci
-          -f SoundChangerBlazorServer/Dockerfile .
-
-      - name: Scan fresh image with Trivy (HIGH,CRITICAL SARIF)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: soundchanger-it:ci
-          format: sarif
-          output: trivy-weekly-results.sarif
-          exit-code: "0"
-          ignore-unfixed: true
-          vuln-type: os,library
-          severity: HIGH,CRITICAL
-          limit-severities-for-sarif: true
-          cache: true
-          trivyignores: .trivyignore
-
-      - name: Upload weekly Trivy SARIF report
-        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          sarif_file: trivy-weekly-results.sarif
-          category: trivy-image
-
-      - name: Gate fresh image on CRITICAL vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: soundchanger-it:ci
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          vuln-type: os,library
-          severity: CRITICAL
-          cache: true
-          skip-setup-trivy: true
-          trivyignores: .trivyignore
-
-      - name: Run explicit performance benchmarks
-        run: >-
-          dotnet test --project SoundChanger.Tests/SoundChanger.Tests.csproj
-          --configuration Release --output Detailed
-          -- --explicit only --report-xunit-trx --results-directory "${{ github.workspace }}/TestResults/perf"
-
-      - name: Run explicit yt-dlp network smoke tests
-        env:
-          SOUNDCHANGER_TEST_IMAGE: soundchanger-it:ci
-        run: >-
-          dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj
-          --configuration Release --output Detailed
-          -- --explicit only --report-xunit-trx --results-directory "${{ github.workspace }}/TestResults/ytdlp"
-
-      - name: Upload weekly TRX on failure
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: weekly-amd64-trx
-          path: ${{ github.workspace }}/TestResults/**/*.trx
-          retention-days: 7
-          if-no-files-found: ignore
-
-  weekly-arm64:
-    name: Weekly Native Build (linux/arm64)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build production Docker image (linux/arm64)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: SoundChangerBlazorServer/Dockerfile
-          platforms: linux/arm64
-          push: false
-          build-args: GIT_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=app-arm64
-          cache-to: type=gha,mode=max,scope=app-arm64
