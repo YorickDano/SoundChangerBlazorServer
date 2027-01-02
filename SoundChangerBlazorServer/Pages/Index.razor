@@ -207,7 +207,7 @@
                         @foreach (var video in results)
                         {
                             var activeDownload = ViewModel.TryGetActiveDownloadJob(video.Id);
-                            <article class="yt-row is-video" @key="video.Id">
+                            <article class="yt-row is-video @(activeDownload is not null ? "is-downloading" : string.Empty)" @key="video.Id">
                                 <a class="yt-row-art" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
                                     <img src="@video.ThumbnailUrl" alt="" loading="lazy" />
                                     <span class="yt-row-play">

@@ -5,7 +5,7 @@
     var youtubeUrl = YoutubeIds.TryVideoUrl(Track.Id);
 }
 
-<article class="yt-row">
+<article class="yt-row @(ActiveJob is not null ? "is-downloading" : string.Empty)">
     <button type="button"
             class="yt-row-art"
             aria-label="Load @Track.Title"

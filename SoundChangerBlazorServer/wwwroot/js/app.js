@@ -134,6 +134,110 @@
       }
     },
 
+    pulseElement(elementId, className = 'is-pulsing') {
+      const element = document.getElementById(elementId);
+      if (!element) {
+        return;
+      }
+
+      element.classList.remove(className);
+      void element.offsetWidth;
+      element.classList.add(className);
+      element.addEventListener('animationend', () => element.classList.remove(className), { once: true });
+    },
+
+    notifications: (() => {
+      const STORAGE_KEY = 'sc.notifications';
+
+      const readPreference = () => {
+        try {
+          return localStorage.getItem(STORAGE_KEY) === 'on';
+        } catch {
+          return false;
+        }
+      };
+
+      const writePreference = (enabled) => {
+        try {
+          localStorage.setItem(STORAGE_KEY, enabled ? 'on' : 'off');
+        } catch {
+          // Ignore storage quota or private-mode restrictions.
+        }
+      };
+
+      const getState = () => {
+        if (typeof Notification === 'undefined') {
+          return 'unsupported';
+        }
+
+        if (Notification.permission === 'denied') {
+          return 'denied';
+        }
+
+        if (Notification.permission === 'granted' && readPreference()) {
+          return 'enabled';
+        }
+
+        return 'disabled';
+      };
+
+      return {
+        getState,
+
+        async toggle() {
+          if (typeof Notification === 'undefined') {
+            return 'unsupported';
+          }
+
+          if (getState() === 'enabled') {
+            writePreference(false);
+            return 'disabled';
+          }
+
+          if (Notification.permission === 'denied') {
+            return 'denied';
+          }
+
+          if (Notification.permission === 'granted') {
+            writePreference(true);
+            return 'enabled';
+          }
+
+          try {
+            const permission = await Notification.requestPermission();
+            if (permission === 'granted') {
+              writePreference(true);
+              return 'enabled';
+            }
+
+            return permission === 'denied' ? 'denied' : 'disabled';
+          } catch {
+            return 'disabled';
+          }
+        },
+
+        notifyIfHidden(title, body, tag) {
+          if (!document.hidden || getState() !== 'enabled') {
+            return false;
+          }
+
+          try {
+            const notification = new Notification(title || 'SoundChanger', {
+              body: body || '',
+              tag: tag || undefined
+            });
+            notification.onclick = () => {
+              window.focus();
+              notification.close();
+            };
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      };
+    })(),
+
     async uploadSelectedFile(inputId, antiforgeryToken, maxUploadBytes, uploadId) {
       const input = document.getElementById(inputId);
       const files = input?.files ? Array.from(input.files) : [];
