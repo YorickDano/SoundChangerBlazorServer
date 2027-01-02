@@ -4,7 +4,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageVersion Include="FFMpegCore" Version="6.0.0" />
+    <PackageVersion Include="FFMpegCore" Version="6.0.1" />
     <PackageVersion Include="Google.Apis.YouTube.v3" Version="1.79.0.4355" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.Google" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.1" />
