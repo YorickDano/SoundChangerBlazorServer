@@ -17,45 +17,26 @@ public enum BrowserNotificationState
 /// <summary>
 /// State and commands for the adaptive header Jobs panel. Tracks unread failures,
 /// popover open state, workspace job subscription, browser notification transitions,
-/// YouTube download launch notices (with auto-dismiss timer), and result navigation.
+/// and result navigation.
 /// </summary>
-public sealed class JobsPanelViewModel : IDisposable
+public sealed class JobsPanelViewModel(NavigationManager navigationManager) : IDisposable
 {
-    public static readonly TimeSpan LaunchToastDuration = TimeSpan.FromMilliseconds(3800);
-
-    public sealed record DownloadLaunchNotice(Guid JobId, string Title);
-
     public sealed record JobBrowserNotification(string Title, string Body, string Tag);
 
-    private readonly NavigationManager _navigationManager;
-    private readonly TimeProvider _timeProvider;
-    private readonly ITimer _launchToastTimer;
+    private readonly NavigationManager _navigationManager =
+        navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
     private readonly Dictionary<Guid, AudioJobStatus> _knownJobStatuses = [];
     private readonly HashSet<Guid> _unreadFailedJobIds = [];
     private readonly Queue<JobBrowserNotification> _pendingNotifications = [];
 
     private IUserWorkspace? _workspace;
-    private Guid? _launchToastTimerJobId;
     private bool _disposed;
-
-    public JobsPanelViewModel(NavigationManager navigationManager, TimeProvider? timeProvider = null)
-    {
-        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _launchToastTimer = _timeProvider.CreateTimer(
-            HandleLaunchToastExpired,
-            state: null,
-            dueTime: Timeout.InfiniteTimeSpan,
-            period: Timeout.InfiniteTimeSpan);
-    }
 
     public event Action? StateChanged;
 
     public IReadOnlyList<AudioJobSnapshot> Jobs { get; private set; } = [];
 
     public bool IsOpen { get; private set; }
-
-    public DownloadLaunchNotice? LaunchNotice { get; private set; }
 
     public int ActivityPulseGeneration { get; private set; }
 
@@ -156,7 +137,6 @@ public sealed class JobsPanelViewModel : IDisposable
         _knownJobStatuses.Clear();
         _unreadFailedJobIds.Clear();
         _pendingNotifications.Clear();
-        ClearLaunchNotice();
 
         if (_workspace is not null)
         {
@@ -208,11 +188,6 @@ public sealed class JobsPanelViewModel : IDisposable
                     ActivityPulseGeneration++;
                     pulsed = true;
                 }
-
-                if (job.Operation == AudioJobOperation.YoutubeDownload)
-                {
-                    SetLaunchNotice(new DownloadLaunchNotice(job.Id, job.Title));
-                }
             }
             else if (!hadPrevious || previousStatus != job.Status)
             {
@@ -241,16 +216,9 @@ public sealed class JobsPanelViewModel : IDisposable
             }
         }
 
-        if (LaunchNotice is { } notice
-            && !Jobs.Any(j => j.Id == notice.JobId && j.IsActive))
-        {
-            ClearLaunchNotice();
-        }
-
         if (IsOpen)
         {
             MarkFailuresSeen();
-            ClearLaunchNotice();
         }
 
         if (Jobs.Count == 0)
@@ -286,23 +254,13 @@ public sealed class JobsPanelViewModel : IDisposable
         return items;
     }
 
-    public void DismissLaunchNotice() => ClearLaunchNotice();
-
     public void Toggle()
     {
         IsOpen = !IsOpen;
         if (IsOpen)
         {
             MarkFailuresSeen();
-            ClearLaunchNotice();
         }
-    }
-
-    public void Open()
-    {
-        IsOpen = true;
-        MarkFailuresSeen();
-        ClearLaunchNotice();
     }
 
     public void Close() => IsOpen = false;
@@ -404,37 +362,6 @@ public sealed class JobsPanelViewModel : IDisposable
         return ordered;
     }
 
-    private void SetLaunchNotice(DownloadLaunchNotice notice)
-    {
-        LaunchNotice = notice;
-        if (_launchToastTimerJobId != notice.JobId)
-        {
-            _launchToastTimerJobId = notice.JobId;
-            _launchToastTimer.Change(LaunchToastDuration, Timeout.InfiniteTimeSpan);
-        }
-    }
-
-    private void ClearLaunchNotice()
-    {
-        LaunchNotice = null;
-        if (_launchToastTimerJobId is not null)
-        {
-            _launchToastTimerJobId = null;
-            _launchToastTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        }
-    }
-
-    private void HandleLaunchToastExpired(object? state)
-    {
-        if (_disposed || LaunchNotice is null)
-        {
-            return;
-        }
-
-        ClearLaunchNotice();
-        StateChanged?.Invoke();
-    }
-
     private void HandleWorkspaceJobsChanged()
     {
         if (_disposed)
@@ -477,7 +404,6 @@ public sealed class JobsPanelViewModel : IDisposable
         }
 
         _disposed = true;
-        _launchToastTimer.Dispose();
         if (_workspace is not null)
         {
             _workspace.Changed -= HandleWorkspaceJobsChanged;

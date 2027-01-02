@@ -51,18 +51,35 @@
 
         @if (!string.IsNullOrEmpty(activeBadge))
         {
-            <span class="yt-card-status is-active">
-                <svg class="yt-status-arrow" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>@activeBadge</span>
-            </span>
+            <div class="yt-card-status is-active" role="status" aria-live="polite">
+                <div class="yt-card-status-row">
+                    <svg class="yt-status-arrow" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>@activeBadge</span>
+                </div>
+                <span class="yt-card-progress-track" aria-hidden="true">
+                    @if (ActiveJob!.Status == AudioJobStatus.Running && ActiveJob.Percent is { } pct)
+                    {
+                        <svg class="yt-card-progress-meter" width="100%" height="100%"><rect width="@Format.ProgressWidth(pct)" height="100%" /></svg>
+                    }
+                    else
+                    {
+                        <span class="yt-card-progress-fill is-indeterminate @(ActiveJob.Status == AudioJobStatus.Queued ? "is-queued" : string.Empty)"></span>
+                    }
+                </span>
+            </div>
         }
         else if (isLoaded)
         {
             <a class="yt-card-status is-loaded"
                href="@Routes.StudioTrack(LoadedTrackId!.Value)"
-               title="Open in Studio">In studio</a>
+               title="Open in Studio">
+                <svg class="yt-loaded-check" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M20 7L9.5 17.5 4 12" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>In studio</span>
+            </a>
         }
     </div>
 
