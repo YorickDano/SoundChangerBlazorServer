@@ -890,4 +890,19 @@ public class StudioViewModelTests
         Assert.Equal(first.Id, vm.CurrentTrack?.Id);
         Assert.Null(dock.ErrorMessage);
     }
+
+    [Fact]
+    public void ToggleNormalizeLoudness_TogglesSettingAndResetClearsIt()
+    {
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
+
+        Assert.False(vm.Settings.NormalizeLoudness);
+
+        vm.ToggleNormalizeLoudness();
+        Assert.True(vm.Settings.NormalizeLoudness);
+
+        vm.ResetEffects();
+        Assert.False(vm.Settings.NormalizeLoudness);
+    }
 }

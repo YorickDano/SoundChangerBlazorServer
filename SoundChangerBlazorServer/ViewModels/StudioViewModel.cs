@@ -766,6 +766,9 @@ public sealed class StudioViewModel : PageViewModel
 
     public void SetQuality(double? value) => UpdateSetting(value, static (s, v) => s with { Quality = v });
 
+    public void ToggleNormalizeLoudness() =>
+        Settings = Settings with { NormalizeLoudness = !Settings.NormalizeLoudness };
+
     private void UpdateSetting(double? value, Func<AudioEffectsSettings, double, AudioEffectsSettings> apply)
     {
         if (value is { } v && double.IsFinite(v))

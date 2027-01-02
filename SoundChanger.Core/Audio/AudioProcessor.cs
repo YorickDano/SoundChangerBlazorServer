@@ -172,11 +172,59 @@ public static class AudioProcessor
             throw new NotSupportedException($"Unsupported output format '{outputExtension}'.");
         }
 
-        var writeWav = outputFormat == AudioOutputFormat.Wav;
         var normalizedBitrate = AudioRanges.ClampMp3Bitrate(bitrateKbps);
         var maxOutputDuration = options.MaxOutputDuration is { } d && d > TimeSpan.Zero
             ? d
             : DefaultMaxOutputDuration;
+
+        var finalEffectsIndex = FindLastEffectsEditIndex(edits);
+        var finalEffects = finalEffectsIndex >= 0 ? ((AudioEdit.Effects)edits[finalEffectsIndex]).Settings : null;
+        var shouldMeasureLoudness = finalEffects is { NormalizeLoudness: true }
+            && finalEffects.Volume > AudioRanges.NeutralEpsilon;
+
+        string? loudnormFilter = null;
+        var deferVolumeAtIndex = -1;
+        if (shouldMeasureLoudness)
+        {
+            using var measureReader = await AudioInput.OpenAsync(
+                inputPath,
+                startOffset,
+                options.MaxInputDuration,
+                options.KnownSourceInfo,
+                cancellationToken).ConfigureAwait(false);
+
+            var measureExpectedDuration = options.ExpectedOutputDuration is { Ticks: > 0 } explicitMeasureDuration
+                ? explicitMeasureDuration
+                : measureReader.TotalTime > TimeSpan.Zero
+                    ? measureReader.TotalTime
+                    : (TimeSpan?)null;
+
+            var measureProgress = CreateProgressCallback(
+                options.Progress,
+                measureExpectedDuration,
+                AudioJobStages.MeasuringLoudness);
+
+            var measureSamples = BuildVersionPipeline(measureReader, edits, deferVolumeAtIndex: finalEffectsIndex);
+            var measureGuard = new OutputGuardSampleProvider(
+                measureSamples,
+                maxOutputDuration,
+                maxWavBytes: null,
+                measureProgress,
+                cancellationToken);
+
+            var measurement = await LoudnessNormalizer.MeasureAsync(
+                measureGuard,
+                maxOutputDuration,
+                cancellationToken).ConfigureAwait(false);
+
+            if (measurement is { } measured)
+            {
+                loudnormFilter = measured.BuildPass2Filter(finalEffects!.Volume);
+                deferVolumeAtIndex = finalEffectsIndex;
+            }
+        }
+
+        var writeDirectWav = outputFormat == AudioOutputFormat.Wav && loudnormFilter is null;
 
         using var reader = await AudioInput.OpenAsync(
             inputPath,
@@ -192,22 +240,22 @@ public static class AudioProcessor
                 : (TimeSpan?)null;
 
         var wavStage = edits[^1] is AudioEdit.Cut ? AudioJobStages.CuttingWav : AudioJobStages.RenderingWav;
-        var wavProgress = writeWav
+        var wavProgress = writeDirectWav
             ? CreateProgressCallback(options.Progress, expectedDuration, wavStage)
             : null;
 
-        var samples = BuildVersionPipeline(reader, edits);
+        var samples = BuildVersionPipeline(reader, edits, deferVolumeAtIndex);
         var guard = new OutputGuardSampleProvider(
             samples,
             maxOutputDuration,
-            writeWav ? AudioSizeEstimator.MaxSafeWavBytes : null,
+            outputFormat == AudioOutputFormat.Wav ? AudioSizeEstimator.MaxSafeWavBytes : null,
             wavProgress,
             cancellationToken);
 
         var channels = FfmpegProcessHelper.ClampInternalChannels(guard.WaveFormat.Channels);
         var outputSampleRate = FfmpegProcessHelper.ResolveOutputSampleRate(outputFormat, guard.WaveFormat.SampleRate);
 
-        if (!writeWav)
+        if (!writeDirectWav)
         {
             var effectiveBitrate = AudioRanges.EffectiveBitrateKbps(
                 outputFormat,
@@ -222,6 +270,11 @@ public static class AudioProcessor
                 channels,
                 options.MaxOutputBytes,
                 options.Cover);
+            if (outputFormat == AudioOutputFormat.Wav)
+            {
+                effectiveMaxBytes = Math.Min(effectiveMaxBytes, AudioSizeEstimator.MaxSafeWavBytes);
+            }
+
             var pipeSource = new SampleProviderPipeSource(guard);
             var input = FFMpegArguments.FromPipeInput(pipeSource);
             var attachVideoCover = outputFormat is AudioOutputFormat.Mp3 or AudioOutputFormat.M4a or AudioOutputFormat.Flac;
@@ -238,14 +291,18 @@ public static class AudioProcessor
                 channels,
                 outputSampleRate,
                 maxOutputDuration,
-                effectiveMaxBytes);
+                effectiveMaxBytes,
+                loudnormFilter);
             var processor = BuildEncodedOutputProcessor(input, outputPath, spec, coverFile?.Path, metadataFile?.Path);
+            var encodeStage = outputFormat == AudioOutputFormat.Wav
+                ? wavStage
+                : AudioJobStages.ForEncoding(outputFormat);
             await RunEncoderAsync(
                     processor,
                     outputFormat,
                     expectedDuration,
                     options.Progress,
-                    AudioJobStages.ForEncoding(outputFormat),
+                    encodeStage,
                     cancellationToken)
                 .ConfigureAwait(false);
 
@@ -266,7 +323,7 @@ public static class AudioProcessor
             ? FfmpegProcessHelper.OpusDecodedSampleRateHz
             : outputSampleRate ?? guard.MediaInfo.SampleRateHz;
 
-        return !writeWav
+        return !writeDirectWav
             ? guard.MediaInfo with
             {
                 SampleRateHz = reportedSampleRate,
@@ -275,15 +332,28 @@ public static class AudioProcessor
             : guard.MediaInfo;
     }
 
+    private static int FindLastEffectsEditIndex(IReadOnlyList<AudioEdit> edits)
+    {
+        for (var i = edits.Count - 1; i >= 0; i--)
+        {
+            if (edits[i] is AudioEdit.Effects)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     private static ISampleProvider BuildVersionPipeline(
-        AudioInput reader, IReadOnlyList<AudioEdit> edits)
+        AudioInput reader, IReadOnlyList<AudioEdit> edits, int deferVolumeAtIndex = -1)
     {
         ISampleProvider samples = reader;
         for (var i = 0; i < edits.Count; i++)
         {
             samples = edits[i] switch
             {
-                AudioEdit.Effects effect => BuildEffectsPipeline(samples, effect.Settings),
+                AudioEdit.Effects effect => BuildEffectsPipeline(samples, effect.Settings, applyVolume: i != deferVolumeAtIndex),
                 AudioEdit.Cut cut => new AudioCutSampleProvider(
                     samples, i == 0 ? reader.TotalTime : cut.InputDuration, cut.Settings,
                     i == 0 ? reader.ActualStartOffset : TimeSpan.Zero),
@@ -294,7 +364,10 @@ public static class AudioProcessor
         return samples;
     }
 
-    internal static ISampleProvider BuildEffectsPipeline(ISampleProvider source, AudioEffectsSettings settings)
+    internal static ISampleProvider BuildEffectsPipeline(
+        ISampleProvider source,
+        AudioEffectsSettings settings,
+        bool applyVolume = true)
     {
         var sourceFormat = source.WaveFormat;
         var samples = source;
@@ -315,7 +388,7 @@ public static class AudioProcessor
             samples = new BassBoostSampleProvider(samples, (float)settings.BassGainDb);
         }
 
-        if (!AudioRanges.IsNeutralFactor(settings.Volume))
+        if (applyVolume && !AudioRanges.IsNeutralFactor(settings.Volume))
         {
             samples = new VolumeSampleProvider(samples) { Volume = (float)settings.Volume };
         }
@@ -352,7 +425,7 @@ public static class AudioProcessor
         if (spec.Format == AudioOutputFormat.Mp3)
         {
             var encoding = new Mp3Encoding(spec.BitrateKbps, spec.Channels, spec.SampleRateHz,
-                spec.MaxDuration, spec.MaxBytes, Mp3Input.PcmPipe);
+                spec.MaxDuration, spec.MaxBytes, Mp3Input.PcmPipe, spec.AudioFilter);
             return BuildMp3EncoderProcessor(input, outputPath, encoding, coverPath, metadataPath);
         }
 
@@ -360,6 +433,7 @@ public static class AudioProcessor
 
         var (codec, formatArgs) = spec.Format switch
         {
+            AudioOutputFormat.Wav => ("pcm_s16le", string.Empty),
             AudioOutputFormat.Flac => ("flac", "-sample_fmt s16"),
             AudioOutputFormat.Opus => ("libopus", string.Create(CultureInfo.InvariantCulture, $"-b:a {spec.BitrateKbps}k")),
             AudioOutputFormat.M4a => ("aac", string.Create(CultureInfo.InvariantCulture, $"-b:a {spec.BitrateKbps}k -movflags +faststart")),
@@ -373,7 +447,8 @@ public static class AudioProcessor
             spec.SampleRateHz,
             formatArgs,
             spec.MaxDuration,
-            spec.MaxBytes);
+            spec.MaxBytes,
+            spec.AudioFilter);
 
         return input.OutputToFile(outputPath, overwrite: true, outputOpts => outputOpts
             .WithAudioCodec(codec)

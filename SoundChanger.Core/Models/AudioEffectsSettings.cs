@@ -42,6 +42,9 @@ public sealed record AudioEffectsSettings
         init => field = AudioRanges.Normalize(value, AudioRanges.MinQuality, AudioRanges.MaxQuality, AudioRanges.DefaultQuality, 2);
     } = AudioRanges.DefaultQuality;
 
+    /// <summary>When enabled, export applies two-pass FFmpeg EBU R128 loudness normalization to -14 LUFS.</summary>
+    public bool NormalizeLoudness { get; init; }
+
     public AudioOutputFormat OutputFormat { get; init; } = AudioOutputFormat.Mp3;
 
     public int Mp3BitrateKbps
@@ -57,6 +60,7 @@ public sealed record AudioEffectsSettings
             Pitch = AudioRanges.DefaultPitch,
             Volume = AudioRanges.DefaultVolume,
             BassGainDb = AudioRanges.DefaultBassGainDb,
-            Quality = AudioRanges.DefaultQuality
+            Quality = AudioRanges.DefaultQuality,
+            NormalizeLoudness = false
         };
 }
