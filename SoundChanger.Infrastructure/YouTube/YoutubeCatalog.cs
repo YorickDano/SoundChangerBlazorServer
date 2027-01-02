@@ -432,9 +432,9 @@ public sealed class YoutubeCatalog : IYoutubeCatalog
             {
                 degraded = true;
                 _logger.LogWarning(
-                    ex,
-                    "Skipping optional metadata enrichment for search query (length {QueryLength}).",
-                    query.Length);
+                    "Skipping optional metadata enrichment for search query (length {QueryLength}) ({Reason}).",
+                    query.Length,
+                    LogRedaction.DescribeException(ex));
             }
         }
 

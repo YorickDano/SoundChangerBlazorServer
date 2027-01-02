@@ -108,7 +108,7 @@ public static partial class YoutubeIds
     }
 
     /// <summary>
-    /// Extracts a validated YouTube playlist ID (<c>^[A-Za-z0-9_-]{2,64}$</c>) from a
+    /// Extracts a validated YouTube playlist ID (<c>^[A-Za-z0-9_-]{2,64}\z</c>) from a
     /// <c>list=...</c> fragment or a full/scheme-less YouTube URL.
     /// </summary>
     public static bool TryParsePlaylistId(string? input, out string playlistId)
@@ -241,6 +241,6 @@ public static partial class YoutubeIds
     [GeneratedRegex(@"^[A-Za-z0-9_-]{11}\z")]
     private static partial Regex VideoIdRegex();
 
-    [GeneratedRegex("^[A-Za-z0-9_-]{2,64}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{2,64}\z")]
     private static partial Regex PlaylistIdRegex();
 }

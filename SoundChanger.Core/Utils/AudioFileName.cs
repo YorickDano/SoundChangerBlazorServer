@@ -115,7 +115,7 @@ public static class AudioFileName
             builder.Append(ForbiddenChars.Contains(c) || char.IsControl(c) ? '_' : c);
         }
 
-        var result = builder.ToString().Trim().TrimEnd('.');
+        var result = TrimTrailingDotsAndWhitespace(builder.ToString().TrimStart());
 
         if (result.Length == 0)
         {
@@ -124,19 +124,43 @@ public static class AudioFileName
 
         if (result.Length > maxLength)
         {
-            result = result[..maxLength].TrimEnd().TrimEnd('.');
+            var cut = maxLength;
+            if (char.IsHighSurrogate(result[cut - 1]))
+            {
+                cut--;
+            }
+
+            result = TrimTrailingDotsAndWhitespace(result[..cut]);
             if (result.Length == 0)
             {
-                result = "audio";
+                result = "audio"[..Math.Min(5, maxLength)];
             }
         }
 
-        if (ReservedDeviceNames.Contains(result))
+        if (IsReservedDeviceName(result))
         {
             result = result.Length < maxLength ? $"_{result}" : "_audio"[..Math.Min(6, maxLength)];
         }
 
         return result;
+    }
+
+    private static string TrimTrailingDotsAndWhitespace(string value)
+    {
+        var end = value.Length;
+        while (end > 0 && (value[end - 1] == '.' || char.IsWhiteSpace(value[end - 1])))
+        {
+            end--;
+        }
+
+        return end == value.Length ? value : value[..end];
+    }
+
+    private static bool IsReservedDeviceName(string name)
+    {
+        var dotIndex = name.IndexOf('.');
+        var prefix = (dotIndex >= 0 ? name[..dotIndex] : name).Trim();
+        return ReservedDeviceNames.Contains(prefix);
     }
 
     private static string FormatTag(AudioOutputFormat format, int bitrate) =>

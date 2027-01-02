@@ -102,6 +102,28 @@ public class YoutubeIdsTests
         Assert.False(YoutubeIds.TryParsePlaylistId(tooLong, out _));
     }
 
+    [Theory]
+    [InlineData("PL123456")]
+    [InlineData("OLAK5uy_abc-123")]
+    [InlineData("RDAMVM12345")]
+    public void IsValidPlaylistId_AcceptsValidIds(string playlistId)
+    {
+        Assert.True(YoutubeIds.IsValidPlaylistId(playlistId));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("a")]
+    [InlineData("PL 789")]
+    [InlineData("PL123456\n")]
+    [InlineData("PL123456\r\n")]
+    public void IsValidPlaylistId_RejectsInvalidIds(string? playlistId)
+    {
+        Assert.False(YoutubeIds.IsValidPlaylistId(playlistId));
+    }
+
     [Fact]
     public void VideoUrl_AndPlaylistUrl_BuildCanonicalUrlsAndValidateIds()
     {
@@ -109,5 +131,6 @@ public class YoutubeIdsTests
         Assert.Equal("https://www.youtube.com/playlist?list=PL123", YoutubeIds.PlaylistUrl("PL123"));
         Assert.Throws<ArgumentException>(() => YoutubeIds.VideoUrl("bad"));
         Assert.Throws<ArgumentException>(() => YoutubeIds.PlaylistUrl("PL 789"));
+        Assert.Throws<ArgumentException>(() => YoutubeIds.PlaylistUrl("PL123456\n"));
     }
 }

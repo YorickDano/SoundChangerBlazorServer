@@ -1,6 +1,7 @@
 using System.Net;
 using Google.Apis.YouTube.v3.Data;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using SoundChanger.Core.Jobs;
@@ -258,6 +259,49 @@ public class YoutubeCatalogTests
         Assert.Null(first.Tracks[0].Duration);
         Assert.Single(second.Tracks);
         Assert.Equal(2, searchCalls);
+    }
+
+    [Fact]
+    public async Task SearchAsync_EnrichmentFailure_LogsRedactedReasonWithoutRawException()
+    {
+        const string secretKey = "AIzaSy-secret-enrichment-key";
+        using var ytService = StubYoutubeApiHttpFactory.CreateService(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/search", StringComparison.Ordinal))
+            {
+                return StubYoutubeApiHttpFactory.JsonResponse("""
+                {
+                  "items": [
+                    { "id": { "videoId": "vid11111111" }, "snippet": { "title": "Synth Track", "channelTitle": "Artist" } }
+                  ]
+                }
+                """);
+            }
+
+            if (path.EndsWith("/videos", StringComparison.Ordinal))
+            {
+                throw new HttpRequestException($"Upstream failed for key={secretKey}");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var loggerFactory = new CapturingLoggerFactory();
+        using var container = CreateContainer(ytService, dailyBudgetUnits: 500)
+            .Replace<ILoggerFactory>(loggerFactory)
+            .Replace(loggerFactory.CreateLogger<YoutubeCatalog>());
+
+        var catalog = container.Create<YoutubeCatalog>();
+        var page = await catalog.SearchAsync("synthwave", YoutubeSearchScope.Music, ct: TestContext.Current.CancellationToken);
+
+        Assert.Single(page.Tracks);
+        var warning = Assert.Single(loggerFactory.Entries, e =>
+            e.Level == LogLevel.Warning
+            && e.Message.Contains("Skipping optional metadata enrichment", StringComparison.Ordinal));
+        Assert.Null(warning.Exception);
+        Assert.DoesNotContain(secretKey, warning.Message, StringComparison.Ordinal);
+        Assert.Contains("HttpRequestException: len=", warning.Message, StringComparison.Ordinal);
     }
 
     [Fact]
