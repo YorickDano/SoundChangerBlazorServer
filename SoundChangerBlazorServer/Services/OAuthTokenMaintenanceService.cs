@@ -9,16 +9,6 @@ public sealed class OAuthTokenMaintenanceService(
 {
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        // Finish the upgrade before serving requests. Normal reads only accept per-user protection.
-        var (migrated, undecryptable) = await store.MigrateLegacyProtectionAsync(cancellationToken);
-        logger.LogInformation("OAuth token migration completed. Migrated {Count} rows.", migrated);
-        if (undecryptable > 0)
-        {
-            logger.LogError(
-                "{Count} OAuth token rows cannot be decrypted. Check the Data Protection key ring and application name.",
-                undecryptable);
-        }
-
         await PurgeStaleAsync(cancellationToken);
         await base.StartAsync(cancellationToken);
     }

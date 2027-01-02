@@ -10,12 +10,10 @@ namespace SoundChanger.Infrastructure.OAuth;
 
 public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
 {
-    public const string LegacyProtectorPurpose = "SoundChanger.UserOAuthTokens.v1";
     public const string ProtectorPurpose = "SoundChanger.UserOAuthTokens.v2";
 
     private readonly SqliteDatabase _database;
     private readonly IDataProtector _root;
-    private readonly IDataProtector _legacy;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<SqliteOAuthTokenStore> _logger;
 
@@ -28,7 +26,6 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         _database = database ?? throw new ArgumentNullException(nameof(database));
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
         _root = dataProtectionProvider.CreateProtector(ProtectorPurpose);
-        _legacy = dataProtectionProvider.CreateProtector(LegacyProtectorPurpose);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -266,76 +263,6 @@ public sealed class SqliteOAuthTokenStore : IOAuthTokenStore
         command.CommandText = "DELETE FROM UserOAuthTokens WHERE UpdatedAtUtc < $cutoff;";
         command.Parameters.AddWithValue("$cutoff", ToUtcString(cutoff));
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    // TODO(v1-purpose): remove this migration and the legacy protector 180 days after the v2 release.
-    public async Task<(int Migrated, int Undecryptable)> MigrateLegacyProtectionAsync(CancellationToken cancellationToken)
-    {
-        // Stream a WAL snapshot on a separate connection so writes never disturb the reader.
-        await using var source = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var destination = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var select = source.CreateCommand();
-        select.CommandText = "SELECT UserId, EncryptedAccessToken, EncryptedRefreshToken FROM UserOAuthTokens;";
-        await using var reader = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        int migrated = 0, undecryptable = 0;
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var userId = reader.GetString(0);
-            var protector = _root.CreateProtector(userId);
-            var access = reader.IsDBNull(1) ? null : reader.GetString(1);
-            var refresh = reader.IsDBNull(2) ? null : reader.GetString(2);
-            string? newAccess, newRefresh;
-            try
-            {
-                newAccess = Upgrade(access, protector);
-                newRefresh = Upgrade(refresh, protector);
-            }
-            catch (CryptographicException)
-            {
-                undecryptable++;
-                continue;
-            }
-
-            if (newAccess == access && newRefresh == refresh)
-            {
-                continue;
-            }
-
-            // Preserve the activity timestamp and skip concurrent refresh, reconnect or disconnect.
-            await using var update = destination.CreateCommand();
-            update.CommandText = """
-                UPDATE UserOAuthTokens SET EncryptedAccessToken = $access, EncryptedRefreshToken = $refresh
-                WHERE UserId = $id AND EncryptedAccessToken IS $oldAccess AND EncryptedRefreshToken IS $oldRefresh;
-                """;
-            update.Parameters.AddWithValue("$id", userId);
-            update.Parameters.AddWithValue("$oldAccess", (object?)access ?? DBNull.Value);
-            update.Parameters.AddWithValue("$oldRefresh", (object?)refresh ?? DBNull.Value);
-            update.Parameters.AddWithValue("$access", (object?)newAccess ?? DBNull.Value);
-            update.Parameters.AddWithValue("$refresh", (object?)newRefresh ?? DBNull.Value);
-            migrated += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        return (migrated, undecryptable);
-    }
-
-    private string? Upgrade(string? encrypted, IDataProtector protector)
-    {
-        // Older databases may contain an empty field alongside a valid token.
-        if (string.IsNullOrWhiteSpace(encrypted))
-        {
-            return encrypted;
-        }
-
-        try
-        {
-            protector.Unprotect(encrypted);
-            return encrypted;
-        }
-        catch (CryptographicException)
-        {
-            return protector.Protect(_legacy.Unprotect(encrypted));
-        }
     }
 
     private static string ToUtcString(DateTimeOffset value) =>
