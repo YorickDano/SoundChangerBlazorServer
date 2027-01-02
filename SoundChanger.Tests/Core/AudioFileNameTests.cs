@@ -136,6 +136,7 @@ public class AudioFileNameTests
     [InlineData("COM1")]
     [InlineData("LPT9")]
     [InlineData("CON.remix")]
+    [InlineData("CON .")]
     [InlineData("nul.backup.v2")]
     [InlineData("COM1 .track")]
     [InlineData("lpt9.mix")]
@@ -145,6 +146,14 @@ public class AudioFileNameTests
 
         Assert.NotEqual(reserved, result, StringComparer.OrdinalIgnoreCase);
         Assert.StartsWith("_", result);
+    }
+
+    [Fact]
+    public void Sanitize_ReservedPrefixTruncatedAtSpaceAndDot_IsStillPrefixed()
+    {
+        var result = AudioFileName.Sanitize("COM1 .track", maxLength: 6);
+
+        Assert.Equal("_COM1", result);
     }
 
     [Fact]
