@@ -114,10 +114,9 @@ public class AudioProcessorTests
     [Theory]
     [InlineData(1.1, 1.0, 1.0, 0.0, 1.0)]
     [InlineData(1.0, 0.9, 1.0, 0.0, 1.0)]
-    [InlineData(1.0, 1.0, 0.8, 0.0, 1.0)]
     [InlineData(1.0, 1.0, 1.0, -3.0, 1.0)]
     [InlineData(1.0, 1.0, 1.0, 0.0, 0.5)]
-    public void BuildEffectsPipeline_AnyActiveStage_AppendsLimiter(
+    public void BuildEffectsPipeline_AnyActivePreVolumeStage_AppendsLimiter(
         double tempo,
         double pitch,
         double volume,
@@ -138,6 +137,39 @@ public class AudioProcessorTests
         var pipeline = AudioProcessor.BuildEffectsPipeline(source, settings);
 
         Assert.IsType<LimiterSampleProvider>(pipeline);
+    }
+
+    [Fact]
+    public void BuildEffectsPipeline_PositiveVolumeBoost_RunsAfterLimiterAndClipsAtUnity()
+    {
+        const int sampleRate = 48_000;
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1);
+        var input = new float[sampleRate / 4];
+        for (var i = 0; i < input.Length; i++)
+        {
+            input[i] = 0.9f * MathF.Sin(2f * MathF.PI * 440f * i / sampleRate);
+        }
+
+        // +20 dB (10x) boost should push the wave hard into +/-1.0 (near square wave RMS > 0.9),
+        // rather than being squashed back down to original loudness by the limiter.
+        var settings = new AudioEffectsSettings
+        {
+            BassGainDb = 2.0,
+            Volume = AudioRanges.VolumeDbToLinear(20.0)
+        };
+        var output = AudioProcessor.BuildEffectsPipeline(new ArraySampleProvider(input, format), settings)
+            .ReadAll(1024);
+
+        Assert.Equal(input.Length, output.Length);
+        Assert.All(output, s => Assert.InRange(s, -1.0f, 1.0f));
+
+        double sumSq = 0;
+        for (var i = 1000; i < output.Length; i++)
+        {
+            sumSq += (double)output[i] * output[i];
+        }
+        var rms = Math.Sqrt(sumSq / (output.Length - 1000));
+        Assert.True(rms > 0.9, $"Expected post-limiter +20 dB boost to reach near-full RMS, got {rms:F3}.");
     }
 
     [Fact]

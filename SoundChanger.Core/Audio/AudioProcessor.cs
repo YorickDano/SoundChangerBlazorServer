@@ -490,17 +490,6 @@ public static class AudioProcessor
             samples = new VolumeSampleProvider(samples) { Volume = normGain };
         }
 
-        if (applyVolume)
-        {
-            var effectiveVolume = settings.NormalizeLoudness
-                ? Math.Clamp(settings.Volume, AudioRanges.MinVolume, AudioRanges.MaxNormalizedVolume)
-                : settings.Volume;
-            if (!AudioRanges.IsNeutralFactor(effectiveVolume))
-            {
-                samples = new VolumeSampleProvider(samples) { Volume = (float)effectiveVolume };
-            }
-        }
-
         // Quality below 1.0 lowers the output sample rate, snapped to valid MPEG Layer III rates.
         var targetSampleRate = AudioRanges.ResolveOutputSampleRate(sourceFormat.SampleRate, settings.Quality);
         if (targetSampleRate >= MediaProbe.MinInternalSampleRateHz && targetSampleRate < sourceFormat.SampleRate)
@@ -508,8 +497,26 @@ public static class AudioProcessor
             samples = new WdlResamplingSampleProvider(samples, targetSampleRate);
         }
 
-        // Any active stage (SoundTouch/biquad/resampler can overshoot even on cut) -> limiter.
-        return ReferenceEquals(samples, source) ? source : new LimiterSampleProvider(samples);
+        // Any active DSP stage before manual volume (SoundTouch/biquad/norm/resampler) -> limiter.
+        if (!ReferenceEquals(samples, source))
+        {
+            samples = new LimiterSampleProvider(samples);
+        }
+
+        // Manual volume runs after the limiter so positive dB boost increases perceived loudness
+        // (hard-clipping cleanly at +/-1.0 instead of being attenuated back down by the limiter).
+        if (applyVolume)
+        {
+            var effectiveVolume = settings.NormalizeLoudness
+                ? Math.Clamp(settings.Volume, AudioRanges.MinVolume, AudioRanges.MaxNormalizedVolume)
+                : settings.Volume;
+            if (!AudioRanges.IsNeutralFactor(effectiveVolume))
+            {
+                samples = new ClampingVolumeSampleProvider(samples, (float)effectiveVolume);
+            }
+        }
+
+        return samples;
     }
 
     internal static FFMpegArgumentProcessor BuildConvertToMp3Arguments(
@@ -693,6 +700,23 @@ public static class AudioProcessor
         }
 
         return durationBasedCap;
+    }
+
+    private sealed class ClampingVolumeSampleProvider(ISampleProvider source, float volume) : ISampleProvider
+    {
+        public WaveFormat WaveFormat => source.WaveFormat;
+
+        public int Read(Span<float> buffer)
+        {
+            var read = source.Read(buffer);
+            for (var i = 0; i < read; i++)
+            {
+                var scaled = buffer[i] * volume;
+                buffer[i] = float.IsFinite(scaled) ? Math.Clamp(scaled, -1f, 1f) : 0f;
+            }
+
+            return read;
+        }
     }
 
     private sealed class ScaledProgress(

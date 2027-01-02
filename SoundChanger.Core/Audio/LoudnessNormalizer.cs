@@ -35,7 +35,7 @@ internal static class LoudnessNormalizer
         /// <summary>
         /// Builds the FFmpeg second-pass linear <c>loudnorm</c> audio filter chain, clamping
         /// measured values to FFmpeg's accepted bounds so hot/clipped inputs (e.g. &gt; 0 LUFS)
-        /// never fail Pass 2, optionally followed by a fine manual volume multiplier (0–2x).
+        /// never fail Pass 2, optionally followed by manual volume gain and hard clipping at +/-1.0.
         /// </summary>
         public string BuildPass2Filter(double postGainVolume = AudioRanges.DefaultVolume)
         {
@@ -57,10 +57,10 @@ internal static class LoudnessNormalizer
                 return filter;
             }
 
-            filter += string.Create(CultureInfo.InvariantCulture, $",volume={gain:0.##}");
+            filter += string.Create(CultureInfo.InvariantCulture, $",volume={gain:0.####}");
             if (gain > 1.0)
             {
-                filter += ",alimiter=limit=0.99:attack=5:release=50:level=false";
+                filter += ",asoftclip=type=hard";
             }
 
             return filter;

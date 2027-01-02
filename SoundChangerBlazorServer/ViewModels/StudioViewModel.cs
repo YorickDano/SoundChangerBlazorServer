@@ -133,6 +133,8 @@ public sealed class StudioViewModel : PageViewModel
 
     public double PitchSemitones => AudioRanges.PitchRatioToSemitones(Settings.Pitch);
 
+    public double VolumeDb => AudioRanges.LinearToVolumeDb(Settings.Volume);
+
     public int PitchSemitoneSliderValue =>
         (int)Math.Round(PitchSemitones, MidpointRounding.AwayFromZero);
 
@@ -765,6 +767,14 @@ public sealed class StudioViewModel : PageViewModel
         {
             Volume = s.NormalizeLoudness ? Math.Min(v, AudioRanges.MaxNormalizedVolume) : v
         });
+
+    public void SetVolumeDb(double? db)
+    {
+        if (db is { } value && double.IsFinite(value))
+        {
+            SetVolume(AudioRanges.VolumeDbToLinear(value));
+        }
+    }
 
     public void SetBassGainDb(double? value) => UpdateSetting(value, static (s, v) => s with { BassGainDb = v });
 

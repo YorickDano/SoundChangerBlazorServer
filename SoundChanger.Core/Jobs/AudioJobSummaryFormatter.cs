@@ -35,7 +35,9 @@ public static class AudioJobSummaryFormatter
 
         if (!AudioRanges.IsNeutralFactor(settings.Volume))
         {
-            changes.Add($"Vol {FormatNumber(settings.Volume)}x");
+            changes.Add(settings.Volume <= 0.0
+                ? "Vol Mute"
+                : $"Vol {FormatSignedDb(AudioRanges.LinearToVolumeDb(settings.Volume))}");
         }
 
         if (!AudioRanges.IsNeutralQuality(settings.Quality))

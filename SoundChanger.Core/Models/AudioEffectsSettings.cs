@@ -25,7 +25,7 @@ public sealed record AudioEffectsSettings
     public double Volume
     {
         get;
-        init => field = AudioRanges.Normalize(value, AudioRanges.MinVolume, AudioRanges.MaxVolume, AudioRanges.DefaultVolume, 2);
+        init => field = AudioRanges.Normalize(value, AudioRanges.MinVolume, AudioRanges.MaxVolume, AudioRanges.DefaultVolume, 4);
     } = AudioRanges.DefaultVolume;
 
     /// <summary>Low-shelf bass gain in decibels (-10 dB to +10 dB; 0 dB is flat).</summary>

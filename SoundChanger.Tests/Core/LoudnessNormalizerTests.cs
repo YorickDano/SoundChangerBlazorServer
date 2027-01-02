@@ -63,16 +63,16 @@ public sealed class LoudnessNormalizerTests
             "loudnorm=I=-14:TP=-1.5:LRA=11:measured_I=-24.5:measured_LRA=4.1:measured_TP=-6.2:measured_thresh=-34.8:offset=0.35:linear=true:print_format=none",
             neutral);
 
-        var cut = m.BuildPass2Filter(0.5);
-        Assert.EndsWith(",volume=0.5", cut);
-        Assert.DoesNotContain("alimiter", cut);
+        var cut = m.BuildPass2Filter(0.0316);
+        Assert.EndsWith(",volume=0.0316", cut);
+        Assert.DoesNotContain("asoftclip", cut);
 
         var boost = m.BuildPass2Filter(1.5);
-        Assert.EndsWith(",volume=1.5,alimiter=limit=0.99:attack=5:release=50:level=false", boost);
+        Assert.EndsWith(",volume=1.5,asoftclip=type=hard", boost);
 
         // Overdrive above MaxNormalizedVolume (2x) clamps to 2x.
         var clampedBoost = m.BuildPass2Filter(8.0);
-        Assert.Contains(",volume=2,", clampedBoost);
+        Assert.Contains(",volume=2,asoftclip=type=hard", clampedBoost);
 
         // Hot input > 0 LUFS clamps measured_I and measured_thresh to 0 so FFmpeg accepts it.
         var hot = new LoudnessNormalizer.LoudnessMeasurement(3.2, 0.5, 0.1, 1.4, -0.2);

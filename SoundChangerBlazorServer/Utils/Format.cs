@@ -193,6 +193,11 @@ public static class Format
     public static string BassDecibels(double bassGainDb) =>
         FormatSignedTenths(bassGainDb, "dB");
 
+    public static string VolumeDecibels(double linearVolume) =>
+        linearVolume <= 0.0
+            ? "Mute"
+            : FormatSignedTenths(AudioRanges.LinearToVolumeDb(linearVolume), "dB");
+
     public static string PitchSemitones(double semitones) =>
         FormatSignedTenths(semitones, "st");
 
@@ -230,7 +235,7 @@ public static class Format
 
         if (!AudioRanges.IsNeutralFactor(preset.Volume))
         {
-            parts.Add($"Vol {Number(preset.Volume)}x");
+            parts.Add($"Vol {VolumeDecibels(preset.Volume)}");
         }
 
         if (!AudioRanges.IsNeutralQuality(preset.Quality))

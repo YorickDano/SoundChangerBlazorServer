@@ -913,4 +913,25 @@ public class StudioViewModelTests
         Assert.False(vm.Settings.NormalizeLoudness);
         Assert.Equal(AudioRanges.DefaultVolume, vm.Settings.Volume);
     }
+
+    [Fact]
+    public void SetVolumeDb_ConvertsAndClampsUnderNormalization()
+    {
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
+
+        Assert.Equal(0.0, vm.VolumeDb);
+
+        vm.SetVolumeDb(30.0);
+        Assert.Equal(AudioRanges.MaxVolume, vm.Settings.Volume);
+        Assert.Equal(30.0, vm.VolumeDb);
+
+        vm.SetVolumeDb(-30.0);
+        Assert.Equal(-30.0, vm.VolumeDb);
+
+        vm.ToggleNormalizeLoudness();
+        vm.SetVolumeDb(20.0);
+        Assert.Equal(AudioRanges.MaxNormalizedVolume, vm.Settings.Volume);
+        Assert.Equal(AudioRanges.MaxNormalizedVolumeDb, vm.VolumeDb);
+    }
 }
