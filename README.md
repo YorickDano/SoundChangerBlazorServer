@@ -230,7 +230,7 @@ The v7 image preserves `UserOAuthTokens` and `UserSessionCutoffs` (leaving the u
 
 ### Bumping the pinned `yt-dlp` version
 
-`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for the onedir archives `yt-dlp_linux.zip` (`amd64`) and `yt-dlp_linux_aarch64.zip` (`arm64`) in a throwaway build stage. The weekly `.github/workflows/ytdlp-release-check.yml` workflow checks for newer releases and opens or updates a GitHub issue with the exact `ARG` values ready to copy into `SoundChangerBlazorServer/Dockerfile`. To check manually:
+`SoundChangerBlazorServer/Dockerfile` pins `YTDLP_VERSION` along with the exact SHA-256 digests for the onedir archives `yt-dlp_linux.zip` (`amd64`) and `yt-dlp_linux_aarch64.zip` (`arm64`) in a throwaway build stage. To check and update manually:
 
 1. Check the latest `yt-dlp` release tag on <https://github.com/yt-dlp/yt-dlp/releases> and fetch its `SHA2-256SUMS`:
    ```bash
@@ -271,4 +271,4 @@ dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTest
 dotnet test --project SoundChanger.IntegrationTests/SoundChanger.IntegrationTests.csproj -- --explicit only
 ```
 
-CI (`.github/workflows/ci-tests.yml`) runs NuGet Audit, Release build, unit/HTTP tests, JS worklet smoke test, AI PR review script tests, a single GHA-cached `linux/amd64` Docker build, Trivy `HIGH,CRITICAL` SARIF upload + blocking `CRITICAL` gate (`.trivyignore`), Testcontainers integration tests, and TRX artifact uploads on failure. On a weekly schedule (and `workflow_dispatch`), it also runs a fresh `--pull --no-cache` build + explicit perf benchmarks and `yt-dlp` smoke tests (`weekly-amd64`) and a native `ubuntu-24.04-arm` build (`weekly-arm64`).
+CI (`.github/workflows/ci-tests.yml`) runs NuGet Audit, Release build, unit/HTTP tests, JS worklet smoke test, AI PR review script tests, a single GHA-cached `linux/amd64` Docker build (PRs read-only; `push` to `master` writes cache; manual `workflow_dispatch` with `no_cache=true` rebuilds fresh and refreshes cache), Trivy `HIGH,CRITICAL` SARIF upload + blocking `CRITICAL` gate (`.trivyignore`), Testcontainers integration tests, and TRX artifact uploads on failure.

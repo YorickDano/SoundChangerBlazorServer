@@ -87,8 +87,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ## 8. Tests & CI
 
 - Reuse `SoundChanger.Tests/Testing/` (`TestServiceContainer`, `GoogleSignInTestHarness`, fakes, builders, `SoundChangerWebAppFactory`); never touch `App_Data/Audio`.
-- `ci-tests.yml` runs NuGet Audit, Release build, tests (incl. worklet & AI review), cached amd64 Docker build (`GIT_SHA`), Trivy HIGH/CRITICAL SARIF (CRITICAL blocks, `.trivyignore`), Testcontainers, failure TRX. Weekly fresh amd64 build + explicit perf/yt-dlp smoke and native arm64 build.
-- `ytdlp-release-check.yml` checks `YTDLP_VERSION` weekly, opens/updates an issue with both SHA-256 digests.
+- `ci-tests.yml` runs NuGet Audit, Release build, tests (incl. worklet & AI review), cached amd64 Docker build (`GIT_SHA`; PRs read-only, `push` writes cache), Trivy HIGH/CRITICAL SARIF (CRITICAL blocks, `.trivyignore`), Testcontainers, failure TRX. If Trivy fails on an already-patched OS CVE, run `Build & Test` via `workflow_dispatch` on `master` with `no_cache=true`.
 - `ai_pr_review.py` uses `AI_REVIEW_MODEL` (+ optional `AI_REVIEW_FALLBACK_MODELS`) and base commit AGENTS.md. Forks require dispatch with `allow_fork`. Gemini failures never fail CI.
 
 ## Agent skills

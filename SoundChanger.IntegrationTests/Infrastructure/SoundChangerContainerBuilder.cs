@@ -10,14 +10,17 @@ namespace SoundChanger.IntegrationTests.Infrastructure;
 
 /// <summary>
 /// Fluent builder for launching the SoundChanger production container with hardened defaults
-/// (read-only rootfs, <c>cap_drop: ALL</c>, <c>no-new-privileges</c>, non-exec <c>/tmp</c> tmpfs)
-/// matching <c>docker-compose.yml</c> and explicit health readiness waiting.
+/// (read-only rootfs, <c>cap_drop: ALL</c>, <c>no-new-privileges</c>, non-exec <c>/tmp</c> tmpfs,
+/// 2 GB memory, 2 CPUs, 256 PIDs) matching <c>docker-compose.yml</c> and explicit health readiness waiting.
 /// When <see cref="WithGoogleOAuth"/> is used, dispose the builder only after built containers have started.
 /// </summary>
 public sealed class SoundChangerContainerBuilder : IDisposable
 {
     public const int ContainerHttpPort = 8080;
     public const string DefaultHardenedTmpfsOptions = "rw,size=64m,noexec,nosuid,nodev";
+    public const long DefaultMemoryLimitBytes = 2L * 1024 * 1024 * 1024;
+    public const long DefaultNanoCpus = 2_000_000_000L;
+    public const long DefaultPidsLimit = 256L;
 
     private readonly string _imageName;
     private readonly Dictionary<string, string> _environment = new(StringComparer.Ordinal)
@@ -133,6 +136,9 @@ public sealed class SoundChangerContainerBuilder : IDisposable
             parameters.HostConfig.ReadonlyRootfs = true;
             parameters.HostConfig.CapDrop = ["ALL"];
             parameters.HostConfig.SecurityOpt = ["no-new-privileges:true"];
+            parameters.HostConfig.Memory = DefaultMemoryLimitBytes;
+            parameters.HostConfig.NanoCPUs = DefaultNanoCpus;
+            parameters.HostConfig.PidsLimit = DefaultPidsLimit;
             parameters.HostConfig.Tmpfs = new Dictionary<string, string>
             {
                 ["/tmp"] = tmpfsOptions
