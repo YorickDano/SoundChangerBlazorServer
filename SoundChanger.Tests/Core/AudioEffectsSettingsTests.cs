@@ -136,6 +136,30 @@ public class AudioEffectsSettingsTests
     }
 
     [Theory]
+    [InlineData(-30.0, 0.0316)]
+    [InlineData(-6.0, 0.5012)]
+    [InlineData(0.0, 1.0)]
+    [InlineData(6.0, 1.9953)]
+    [InlineData(20.0, 10.0)]
+    [InlineData(30.0, 31.6228)]
+    public void VolumeDbConversions_RoundTripAccurately(double db, double expectedLinear)
+    {
+        var linear = AudioRanges.VolumeDbToLinear(db);
+        Assert.Equal(expectedLinear, linear);
+        Assert.Equal(db, AudioRanges.LinearToVolumeDb(linear));
+    }
+
+    [Fact]
+    public void VolumeDbConversions_HandleBoundsAndInvalidInputs()
+    {
+        Assert.Equal(AudioRanges.DefaultVolume, AudioRanges.VolumeDbToLinear(double.NaN));
+        Assert.Equal(AudioRanges.DefaultVolumeDb, AudioRanges.LinearToVolumeDb(double.NaN));
+        Assert.Equal(AudioRanges.MinVolumeDb, AudioRanges.LinearToVolumeDb(0.0));
+        Assert.Equal(AudioRanges.MaxVolume, AudioRanges.VolumeDbToLinear(50.0));
+        Assert.Equal(AudioRanges.VolumeDbToLinear(AudioRanges.MinVolumeDb), AudioRanges.VolumeDbToLinear(-50.0));
+    }
+
+    [Theory]
     [InlineData(320, 28_000, 1.0, 160)]
     [InlineData(320, 14_000, 1.0, 64)]
     [InlineData(320, 44_100, 0.5, 160)]

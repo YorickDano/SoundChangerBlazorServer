@@ -28,11 +28,23 @@ public class FormatTests
         Assert.Equal(expected, Format.PitchSemitones(semitones));
     }
 
+    [Theory]
+    [InlineData(0.0, "Mute")]
+    [InlineData(1.0, "0 dB")]
+    [InlineData(2.0, "+6 dB")]
+    [InlineData(0.5, "-6 dB")]
+    [InlineData(31.6228, "+30 dB")]
+    public void VolumeDecibels_FormatsSignedValues(double linearVolume, string expected)
+    {
+        Assert.Equal(expected, Format.VolumeDecibels(linearVolume));
+    }
+
     [Fact]
     public void PresetSummary_DescribesNonDefaultParameters()
     {
         Assert.Equal("Tempo 1.25x · Pitch 1.25x", Format.PresetSummary(BuiltInAudioPresets.Nightcore));
         Assert.Equal("Bass +6 dB", Format.PresetSummary(BuiltInAudioPresets.BassBoosted));
+        Assert.Equal("Vol +6 dB", Format.PresetSummary(AudioPreset.Create("loud", "Loud", volume: 2.0)));
         Assert.Equal("Flat (default)", Format.PresetSummary(AudioPreset.Create("flat", "Flat")));
     }
 

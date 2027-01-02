@@ -535,16 +535,17 @@
 
                 <EffectSlider Id="volume"
                               Label="Volume"
-                              Value="ViewModel.Settings.Volume"
-                              Min="AudioRanges.MinVolume"
-                              Max="@(ViewModel.Settings.NormalizeLoudness ? AudioRanges.MaxNormalizedVolume : AudioRanges.MaxVolume)"
-                              DataFormat="x"
-                              LiveKey="volume"
+                              Value="ViewModel.VolumeDb"
+                              Min="AudioRanges.MinVolumeDb"
+                              Max="@(ViewModel.Settings.NormalizeLoudness ? AudioRanges.MaxNormalizedVolumeDb : AudioRanges.MaxVolumeDb)"
+                              Step="0.5"
+                              DataFormat="db"
+                              LiveKey="volumeDb"
                               Disabled="ViewModel.IsBusy"
-                              ValueCommitted="ViewModel.SetVolume">
+                              ValueCommitted="ViewModel.SetVolumeDb">
                     @if (ViewModel.Settings.NormalizeLoudness)
                     {
-                        <p class="control-hint">Fine adjustment (0–2x) applied after -14 LUFS normalization on export.</p>
+                        <p class="control-hint">Fine adjustment (-30 to +6 dB) applied after -14 LUFS normalization on export.</p>
                     }
                 </EffectSlider>
 

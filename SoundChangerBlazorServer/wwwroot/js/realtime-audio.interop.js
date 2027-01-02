@@ -180,6 +180,12 @@ function onLiveInput(e) {
       return;
     }
     patch = { pitch: Math.pow(2, semitones / 12) };
+  } else if (key === 'volumeDb') {
+    const db = Number(e.target.value);
+    if (!Number.isFinite(db)) {
+      return;
+    }
+    patch = { volume: Math.abs(db) < 0.05 ? 1.0 : Math.pow(10, db / 20) };
   } else if (LIVE_KEYS.includes(key)) {
     patch = { [key]: Number(e.target.value) };
   } else {
@@ -279,8 +285,8 @@ function disconnectSafe(node) {
 
 // Routes one of three clean topologies:
 // - 'bypass':  source -> monitorGain -> destination (OFF: zero DSP nodes in path)
-// - 'direct':  source -> bassFilter -> gainNode -> limiterNode -> monitorGain -> destination
-// - 'worklet': source -> aaFilter1 -> aaFilter2 -> soundTouchNode -> bassFilter -> gainNode -> limiterNode -> monitorGain -> destination
+// - 'direct':  source -> bassFilter -> limiterNode -> gainNode -> clipNode -> monitorGain -> destination
+// - 'worklet': source -> aaFilter1 -> aaFilter2 -> soundTouchNode -> bassFilter -> limiterNode -> gainNode -> clipNode -> monitorGain -> destination
 function updateGraphRouting(graph, previewEnabled, shouldUseWorklet) {
   if (!graph || !graph.sourceNode || !graph.monitorGain) {
     return;
@@ -301,8 +307,9 @@ function updateGraphRouting(graph, previewEnabled, shouldUseWorklet) {
   disconnectSafe(graph.aaFilter2);
   disconnectSafe(graph.soundTouchNode);
   disconnectSafe(graph.bassFilter);
-  disconnectSafe(graph.gainNode);
   disconnectSafe(graph.limiterNode);
+  disconnectSafe(graph.gainNode);
+  disconnectSafe(graph.clipNode);
 
   if (nextMode === 'bypass') {
     graph.sourceNode.connect(graph.monitorGain);
@@ -327,9 +334,10 @@ function updateGraphRouting(graph, previewEnabled, shouldUseWorklet) {
       graph.sourceNode.connect(graph.bassFilter);
     }
 
-    graph.bassFilter.connect(graph.gainNode);
-    graph.gainNode.connect(graph.limiterNode);
-    graph.limiterNode.connect(graph.monitorGain);
+    graph.bassFilter.connect(graph.limiterNode);
+    graph.limiterNode.connect(graph.gainNode);
+    graph.gainNode.connect(graph.clipNode);
+    graph.clipNode.connect(graph.monitorGain);
   }
 
   graph.routingMode = nextMode;
@@ -537,6 +545,8 @@ async function ensureAudioGraphAsync(audioElement) {
     bassFilter.frequency.setValueAtTime(100, now);
 
     const gainNode = audioContext.createGain();
+    const clipNode = audioContext.createWaveShaper();
+    clipNode.curve = new Float32Array([-1, 1]);
     const effectiveLimiter = limiterNode ?? createFallbackCompressor(audioContext);
     const monitorGain = audioContext.createGain();
     monitorGain.connect(audioContext.destination);
@@ -548,6 +558,7 @@ async function ensureAudioGraphAsync(audioElement) {
       aaFilter2,
       bassFilter,
       gainNode,
+      clipNode,
       limiterNode: effectiveLimiter,
       monitorGain,
       soundTouchNode: undefined,

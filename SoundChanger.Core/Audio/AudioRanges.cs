@@ -48,9 +48,46 @@ public static class AudioRanges
     }
 
     public const double MinVolume = 0.0;
-    public const double MaxVolume = 10.0;
-    public const double MaxNormalizedVolume = 2.0;
+    public const double MinVolumeDb = -30.0;
+    public const double MaxVolumeDb = 30.0;
+    public const double MaxNormalizedVolumeDb = 6.0;
+    public const double DefaultVolumeDb = 0.0;
+    public const double MaxVolume = 31.6228; // +30 dB (10^(30/20))
+    public const double MaxNormalizedVolume = 2.0; // ~+6 dB
     public const double DefaultVolume = 1.0;
+
+    public static double VolumeDbToLinear(double db)
+    {
+        if (!double.IsFinite(db))
+        {
+            return DefaultVolume;
+        }
+
+        var clamped = Math.Clamp(db, MinVolumeDb, MaxVolumeDb);
+        if (Math.Abs(clamped) < NeutralBassDb)
+        {
+            return DefaultVolume;
+        }
+
+        return Math.Clamp(Math.Round(Math.Pow(10.0, clamped / 20.0), 4), MinVolume, MaxVolume);
+    }
+
+    public static double LinearToVolumeDb(double linear)
+    {
+        if (!double.IsFinite(linear))
+        {
+            return DefaultVolumeDb;
+        }
+
+        if (linear <= 0.0)
+        {
+            return MinVolumeDb;
+        }
+
+        var db = 20.0 * Math.Log10(linear);
+        var clamped = Math.Clamp(db, MinVolumeDb, MaxVolumeDb);
+        return Math.Abs(clamped) < NeutralBassDb ? DefaultVolumeDb : Math.Round(clamped, 1);
+    }
 
     public const double MinBassGainDb = -10.0;
     public const double MaxBassGainDb = 10.0;
