@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -146,9 +145,6 @@ public sealed class JobsPanelViewModelTests
         var newJob = jobQueue.EnqueueYoutubeDownload(harness.Workspace, "eeeeeeeeeee", "Fresh Track");
         vm.SyncFromWorkspace();
 
-        Assert.NotNull(vm.LaunchNotice);
-        Assert.Equal(newJob.Id, vm.LaunchNotice!.JobId);
-        Assert.Equal("Fresh Track", vm.LaunchNotice.Title);
         Assert.Equal(1, vm.ActivityPulseGeneration);
         Assert.Empty(vm.TakePendingNotifications());
 
@@ -156,7 +152,6 @@ public sealed class JobsPanelViewModelTests
         await newJob.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
         vm.SyncFromWorkspace();
 
-        Assert.Null(vm.LaunchNotice);
         var notification = Assert.Single(vm.TakePendingNotifications());
         Assert.Equal("Track ready in Studio", notification.Title);
         Assert.Equal("Fresh Track", notification.Body);
@@ -176,12 +171,11 @@ public sealed class JobsPanelViewModelTests
     }
 
     [Fact]
-    public async Task LaunchNotice_AutoDismissesAfterDuration_AndCancelsOnToggle()
+    public async Task CancelledJob_DoesNotEnqueueNotification()
     {
         var ct = TestContext.Current.CancellationToken;
         using var harness = new TestServiceContainer();
         var jobQueue = harness.Get<AudioJobQueue>();
-        var timerClock = new FakeTimeProvider();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         harness.Downloader.OnDownloadWithProgress = async (_, _, _, token) =>
@@ -191,22 +185,12 @@ public sealed class JobsPanelViewModelTests
             throw new OperationCanceledException(token);
         };
 
-        using var vm = new JobsPanelViewModel(new FakeNavigationManager(), timerClock);
-        var stateChangedCount = 0;
-        vm.StateChanged += () => Interlocked.Increment(ref stateChangedCount);
+        using var vm = new JobsPanelViewModel(new FakeNavigationManager());
         vm.Attach(harness.Workspace);
 
-        var handle = jobQueue.EnqueueYoutubeDownload(harness.Workspace, "ggggggggggg", "Timed Track");
+        var handle = jobQueue.EnqueueYoutubeDownload(harness.Workspace, "ggggggggggg", "Cancellable Track");
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         vm.SyncFromWorkspace();
-
-        Assert.NotNull(vm.LaunchNotice);
-
-        var beforeAdvance = Volatile.Read(ref stateChangedCount);
-        timerClock.Advance(JobsPanelViewModel.LaunchToastDuration);
-
-        Assert.Null(vm.LaunchNotice);
-        Assert.True(Volatile.Read(ref stateChangedCount) > beforeAdvance);
 
         vm.Cancel(handle.Id);
         await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
