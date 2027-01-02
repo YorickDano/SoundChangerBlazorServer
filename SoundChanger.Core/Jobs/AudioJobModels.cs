@@ -25,6 +25,7 @@ public static class AudioJobStages
     public const string Downloading = "Downloading";
     public const string ConvertingToMp3 = "Converting to MP3";
     public const string Finalizing = "Finalizing";
+    public const string MeasuringLoudness = "Measuring loudness";
     public const string RenderingWav = "Rendering WAV";
     public const string CuttingWav = "Cutting WAV";
     public const string EncodingMp3 = "Encoding MP3";

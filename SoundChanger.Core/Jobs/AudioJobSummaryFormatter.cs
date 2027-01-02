@@ -43,6 +43,11 @@ public static class AudioJobSummaryFormatter
             changes.Add($"Quality {FormatNumber(settings.Quality)}x");
         }
 
+        if (settings.NormalizeLoudness)
+        {
+            changes.Add("-14 LUFS");
+        }
+
         var left = changes.Count > 0 ? string.Join(" · ", changes) : "No effect changes";
         return $"{left} → {FormatOutput(settings.OutputFormat, settings.Mp3BitrateKbps, input, settings.Quality, measuredKbps)}";
     }

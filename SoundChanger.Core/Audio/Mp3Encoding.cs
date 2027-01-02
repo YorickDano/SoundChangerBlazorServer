@@ -9,7 +9,8 @@ internal readonly record struct EncodedOutputSpec(
     int Channels,
     int? SampleRateHz,
     TimeSpan MaxDuration,
-    long MaxBytes);
+    long MaxBytes,
+    string? AudioFilter = null);
 
 internal enum Mp3Input
 {
@@ -24,7 +25,8 @@ internal readonly record struct Mp3Encoding(
     int? SampleRateHz,
     TimeSpan MaxDuration,
     long MaxBytes,
-    Mp3Input Input)
+    Mp3Input Input,
+    string? AudioFilter = null)
 {
     public const string CoverInputArgs = "-protocol_whitelist file -f jpeg_pipe -codec_whitelist mjpeg";
 
@@ -42,7 +44,8 @@ internal readonly record struct Mp3Encoding(
             SampleRateHz,
             string.Create(CultureInfo.InvariantCulture, $"-b:a {BitrateKbps}k"),
             MaxDuration,
-            MaxBytes);
+            MaxBytes,
+            AudioFilter);
 
     /// <summary>
     /// Formats stream mapping, attached picture disposition, and FFMETADATA mapping arguments
@@ -107,16 +110,19 @@ internal readonly record struct Mp3Encoding(
         int? sampleRateHz,
         string codecArgs,
         TimeSpan maxDuration,
-        long maxBytes)
+        long maxBytes,
+        string? audioFilter = null)
     {
+        var filter = !string.IsNullOrEmpty(audioFilter) ? $"-af {audioFilter} " : string.Empty;
         var rate = sampleRateHz is > 0
             ? string.Create(CultureInfo.InvariantCulture, $"-ar {sampleRateHz.Value} ")
             : string.Empty;
+        var codecPart = string.IsNullOrEmpty(codecArgs) ? string.Empty : $"{codecArgs} ";
         // Allow for frame rounding and padding without truncating valid clips.
         var durationCapSeconds = Math.Max(1.0, maxDuration.TotalSeconds + MediaProbe.FfmpegCapMarginSeconds);
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{streams} -ac {channels} {rate}{codecArgs} -t {durationCapSeconds:0.###} -fs {maxBytes}");
+            $"{streams} {filter}-ac {channels} {rate}{codecPart}-t {durationCapSeconds:0.###} -fs {maxBytes}");
     }
 }

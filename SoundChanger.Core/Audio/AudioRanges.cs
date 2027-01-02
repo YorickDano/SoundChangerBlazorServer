@@ -49,6 +49,7 @@ public static class AudioRanges
 
     public const double MinVolume = 0.0;
     public const double MaxVolume = 10.0;
+    public const double MaxNormalizedVolume = 2.0;
     public const double DefaultVolume = 1.0;
 
     public const double MinBassGainDb = -10.0;

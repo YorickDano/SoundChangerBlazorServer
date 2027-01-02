@@ -51,7 +51,8 @@ internal static class AudioTestFiles
         int sampleRate,
         int channels,
         int bitsPerSample = 16,
-        bool extensible = false)
+        bool extensible = false,
+        float amplitude = 0.25f)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(seconds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
@@ -63,7 +64,7 @@ internal static class AudioTestFiles
             ? new WaveFormatExtensible(sampleRate, bitsPerSample, channels)
             : new WaveFormat(sampleRate, bitsPerSample, channels);
 
-        var samples = Signals.Sine(sampleRate, channels, seconds, amplitude: 0.25f);
+        var samples = Signals.Sine(sampleRate, channels, seconds, amplitude: amplitude);
 
         using var writer = new WaveFileWriter(path, format);
         writer.WriteSamples(samples, 0, samples.Length);

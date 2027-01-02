@@ -35,8 +35,10 @@ public static class AudioFileName
             ? FormattableString.Invariant($"_B-{settings.BassGainDb:+0.##;-0.##;0}dB")
             : string.Empty;
 
+        var normPart = settings.NormalizeLoudness ? "_LUFS-14" : string.Empty;
+
         var suffix = FormattableString.Invariant(
-            $"T-{settings.Tempo:0.##}_P-{settings.Pitch:0.##}_V-{settings.Volume:0.##}{bassPart}_Q-{settings.Quality:0.##}_{formatTag}");
+            $"T-{settings.Tempo:0.##}_P-{settings.Pitch:0.##}_V-{settings.Volume:0.##}{bassPart}_Q-{settings.Quality:0.##}{normPart}_{formatTag}");
 
         return Build(title, suffix);
     }

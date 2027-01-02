@@ -1713,14 +1713,16 @@ input[type="range"]::-moz-range-track {
     border-radius: var(--radius-pill);
 }
 
-.live-toggle.is-active {
+.live-toggle.is-active,
+.control-toggle.is-active {
     color: #fff;
     background: radial-gradient(ellipse at 20% 50%, var(--crimson-18), rgba(24, 12, 14, 0.72) 72%);
     border-color: var(--crimson-border);
     box-shadow: 0 0 12px rgb(var(--crimson-rgb) / 0.1);
 }
 
-.live-toggle.is-active .live-switch {
+.live-toggle.is-active .live-switch,
+.control-toggle.is-active .live-switch {
     background: var(--crimson);
     box-shadow: 0 0 8px var(--crimson-26);
 }
@@ -1819,6 +1821,57 @@ input[type="range"]::-moz-range-track {
     font-size: 0.76rem;
     line-height: 1.35;
     color: var(--text-muted);
+}
+
+.control-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    width: 100%;
+    margin: 0.3rem 0 0.15rem;
+    padding: 0.42rem 0.7rem 0.42rem 0.45rem;
+    font: inherit;
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--white-04);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+    transition: color var(--transition), background var(--transition), border-color var(--transition), box-shadow var(--transition);
+}
+
+.control-toggle:hover:not(:disabled) {
+    color: var(--ink-bright);
+    background: var(--white-08);
+    border-color: var(--border-strong);
+}
+
+.control-toggle:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.control-toggle .live-switch {
+    width: 40px;
+    height: 24px;
+    flex-shrink: 0;
+}
+
+.control-toggle .live-switch-thumb {
+    width: 18px;
+    height: 18px;
+}
+
+.control-toggle.is-active .live-switch-thumb {
+    background: #ffffff;
+    transform: translateX(16px);
+}
+
+.control-toggle-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .settings-footer {

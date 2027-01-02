@@ -537,11 +537,16 @@
                               Label="Volume"
                               Value="ViewModel.Settings.Volume"
                               Min="AudioRanges.MinVolume"
-                              Max="AudioRanges.MaxVolume"
+                              Max="@(ViewModel.Settings.NormalizeLoudness ? AudioRanges.MaxNormalizedVolume : AudioRanges.MaxVolume)"
                               DataFormat="x"
                               LiveKey="volume"
                               Disabled="ViewModel.IsBusy"
-                              ValueCommitted="ViewModel.SetVolume" />
+                              ValueCommitted="ViewModel.SetVolume">
+                    @if (ViewModel.Settings.NormalizeLoudness)
+                    {
+                        <p class="control-hint">Fine adjustment (0–2x) applied after -14 LUFS normalization on export.</p>
+                    }
+                </EffectSlider>
 
                 <EffectSlider Id="bass"
                               Label="Bass boost"
@@ -564,6 +569,25 @@
                               MaxLabel="Export"
                               Disabled="ViewModel.IsBusy"
                               ValueCommitted="ViewModel.SetQuality" />
+
+                <div class="control-card">
+                    <div class="control-head">
+                        <label for="normalize-loudness">Loudness</label>
+                        <output>@(ViewModel.Settings.NormalizeLoudness ? "-14 LUFS" : "Off")</output>
+                    </div>
+                    <button id="normalize-loudness"
+                            type="button"
+                            class="control-toggle @(ViewModel.Settings.NormalizeLoudness ? "is-active" : string.Empty)"
+                            aria-pressed="@Aria.Bool(ViewModel.Settings.NormalizeLoudness)"
+                            disabled="@ViewModel.IsBusy"
+                            @onclick="ViewModel.ToggleNormalizeLoudness">
+                        <span class="live-switch" aria-hidden="true">
+                            <span class="live-switch-thumb"></span>
+                        </span>
+                        <span class="control-toggle-label">Normalize to -14 LUFS</span>
+                    </button>
+                    <div class="control-scale"><span>Two-pass EBU R128</span><span>Export</span></div>
+                </div>
             </div>
 
             <div class="settings-footer">

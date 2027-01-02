@@ -53,7 +53,7 @@ See `README.md`.
 - Accepted login-CSRF risk on GET `/auth/google/login` triggers sign-in to the visitor’s own account. `RequireSignIn` can challenge on any page.
 - **Docker:** Read-only rootfs, `HOME=/tmp`, `/tmp` `64m,noexec,nosuid,nodev` (onedir `yt-dlp` in `/opt/yt-dlp`, `/usr/bin/tini`, no `curl`/`python3`). Keep `RequiresAspNetWebAssets=true`.
 - **Cookies & proxy:** Dev omits `__Host-` (`SameAsRequest`). Non-Dev guest `X-Forwarded-For` without `ReverseProxy:Enabled` returns 403 unless `RejectUnconfiguredForwardedHeaders=false`.
-- **Preview vs export:** Server is DSP ref (neutral passthrough, undithered 16-bit `Pcm16WaveWriter`, clamped `f32le` MP3 pipe, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality (honest MP3 bitrate), export-only crossfade.
+- **Preview vs export:** Server is DSP ref (neutral passthrough, undithered 16-bit `Pcm16WaveWriter`, clamped `f32le` MP3 pipe, low-shelf `S=1`, 5 ms `LimiterSampleProvider`/`limiter-worklet.js`, splice limiter, OFF bypass, post-limiter vol). Gaps: `playbackRate`, WSOLA (~100 ms), Quality (honest MP3 bitrate), export-only crossfade & -14 LUFS loudnorm.
 - **AudioContext:** Suspends 1.5 s after pause/ended, resumes on play/gesture, closes only in `dispose()`, never routes into suspended ctx (`realtime-audio`/`cutter.interop.js`).
 - **OAuth:** Enforce `CreatingTicket` failures via redirect + `HandleResponse()` in `TicketReceived` for both Google handlers.
 - **Removed:** Visualizer, AudioExtractor/Waveform, `ExternalTools:YtDlpPath`/`FFmpegPath`.

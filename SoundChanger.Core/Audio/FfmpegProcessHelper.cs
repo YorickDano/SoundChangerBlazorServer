@@ -204,17 +204,8 @@ internal static class FfmpegProcessHelper
         }
         catch
         {
-            ProcessTree.TryKill(process);
             // Wait for the input handle to close before the upload staging area is deleted.
-            try
-            {
-                await process.WaitForExitAsync(CancellationToken.None)
-                    .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                // Preserve the original cancellation or read failure.
-            }
+            await ProcessTree.KillAndWaitBestEffortAsync(process).ConfigureAwait(false);
             throw;
         }
     }
