@@ -124,19 +124,32 @@ public static class AudioFileName
 
         if (result.Length > maxLength)
         {
-            result = result[..maxLength].TrimEnd().TrimEnd('.');
+            var cut = maxLength;
+            if (char.IsHighSurrogate(result[cut - 1]))
+            {
+                cut--;
+            }
+
+            result = result[..cut].TrimEnd().TrimEnd('.');
             if (result.Length == 0)
             {
-                result = "audio";
+                result = "audio"[..Math.Min(5, maxLength)];
             }
         }
 
-        if (ReservedDeviceNames.Contains(result))
+        if (IsReservedDeviceName(result))
         {
             result = result.Length < maxLength ? $"_{result}" : "_audio"[..Math.Min(6, maxLength)];
         }
 
         return result;
+    }
+
+    private static bool IsReservedDeviceName(string name)
+    {
+        var dotIndex = name.IndexOf('.');
+        var prefix = dotIndex >= 0 ? name[..dotIndex].Trim() : name;
+        return ReservedDeviceNames.Contains(prefix);
     }
 
     private static string FormatTag(AudioOutputFormat format, int bitrate) =>

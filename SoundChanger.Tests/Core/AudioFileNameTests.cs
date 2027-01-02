@@ -135,12 +135,37 @@ public class AudioFileNameTests
     [InlineData("nul")]
     [InlineData("COM1")]
     [InlineData("LPT9")]
+    [InlineData("CON.remix")]
+    [InlineData("nul.backup.v2")]
+    [InlineData("COM1 .track")]
+    [InlineData("lpt9.mix")]
     public void Sanitize_PrefixesWindowsReservedDeviceNames(string reserved)
     {
         var result = AudioFileName.Sanitize(reserved);
 
         Assert.NotEqual(reserved, result, StringComparer.OrdinalIgnoreCase);
         Assert.StartsWith("_", result);
+    }
+
+    [Fact]
+    public void Sanitize_DoesNotSplitSurrogatePairAtBoundary()
+    {
+        var prefix = new string('a', 19);
+        var input = prefix + "\U0001F3B5tail";
+
+        var result = AudioFileName.Sanitize(input, maxLength: 20);
+
+        Assert.Equal(prefix, result);
+        Assert.False(char.IsHighSurrogate(result[^1]));
+    }
+
+    [Fact]
+    public void Sanitize_SurrogateOnlyAtMaxLengthOne_FallsBackWithinMaxLength()
+    {
+        var result = AudioFileName.Sanitize("\U0001F3B5", maxLength: 1);
+
+        Assert.Equal("a", result);
+        Assert.False(char.IsHighSurrogate(result[^1]));
     }
 
     [Theory]
