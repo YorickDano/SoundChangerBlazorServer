@@ -56,6 +56,7 @@ public sealed class StudioViewModel : PageViewModel
     private Guid _uploadId;
     private AudioEffectsSettings _settings = AudioEffectsSettings.Default;
     private bool _isLivePreviewEnabled;
+    private bool _isAddTrackExpanded;
     private bool _suppressDockSync;
     private string? _youtubeSearchQuery;
     private string? _newPresetName;
@@ -268,6 +269,12 @@ public sealed class StudioViewModel : PageViewModel
 
     public bool HasCurrentTrack => CurrentTrack is not null;
 
+    public bool ShowOnboardingHero => !HasCurrentTrack;
+
+    public bool CanCollapseAddTrack => HasCurrentTrack;
+
+    public bool IsAddTrackExpanded => !HasCurrentTrack || _isAddTrackExpanded;
+
     public bool HasVersionHistory => SessionTracks.Count > 0;
 
     public bool CanRevertToPreviousVersion => GetCurrentTrackIndex() > 0;
@@ -318,6 +325,7 @@ public sealed class StudioViewModel : PageViewModel
             if (requested is not null)
             {
                 CurrentTrack = requested;
+                _isAddTrackExpanded = false;
                 PendingScrollToEditor = true;
             }
 
@@ -343,6 +351,7 @@ public sealed class StudioViewModel : PageViewModel
             PendingDeepLinkVideoId = null;
             OperationError = null;
             CurrentTrack = existing;
+            _isAddTrackExpanded = false;
             PendingScrollToEditor = true;
         }
         else if (requireConfirmation)
@@ -429,6 +438,7 @@ public sealed class StudioViewModel : PageViewModel
                         if (uploaded is not null)
                         {
                             CurrentTrack = uploaded;
+                            _isAddTrackExpanded = false;
                             PendingScrollToEditor = true;
                             return;
                         }
@@ -503,6 +513,7 @@ public sealed class StudioViewModel : PageViewModel
             if (existing is not null)
             {
                 CurrentTrack = existing;
+                _isAddTrackExpanded = false;
                 PendingScrollToEditor = true;
                 return Task.CompletedTask;
             }
@@ -802,6 +813,16 @@ public sealed class StudioViewModel : PageViewModel
 
     public void DismissOperationError() => OperationError = null;
 
+    public void ToggleAddTrack()
+    {
+        if (!HasCurrentTrack || IsUploading)
+        {
+            return;
+        }
+
+        _isAddTrackExpanded = !_isAddTrackExpanded;
+    }
+
     public void ToggleSearchResults() => AreSearchResultsVisible = !AreSearchResultsVisible;
 
     public void ToggleVersionHistory() => IsVersionHistoryVisible = !IsVersionHistoryVisible;
@@ -904,6 +925,7 @@ public sealed class StudioViewModel : PageViewModel
                 }
                 else if (tracked.Operation == AudioJobOperation.YoutubeDownload)
                 {
+                    _isAddTrackExpanded = false;
                     PendingScrollToEditor = true;
                 }
             }
@@ -982,6 +1004,11 @@ public sealed class StudioViewModel : PageViewModel
         else if (tracks.Count > 0)
         {
             CurrentTrack = tracks[^1];
+        }
+
+        if (CurrentTrack is null)
+        {
+            _isAddTrackExpanded = false;
         }
     }
 }

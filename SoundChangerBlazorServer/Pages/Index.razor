@@ -11,50 +11,53 @@
 <PageTitle>Studio · SoundChanger</PageTitle>
 
 <div class="page">
-    <section class="hero">
-        <div class="hero-copy">
-            <span class="eyebrow"><span class="eyebrow-dot"></span> Audio workspace</span>
-            <h1>Shape your sound<span class="accent">.</span></h1>
-            <p class="hero-lede">
-                Upload a track or pull one from YouTube, preview tempo, pitch, volume and bass in real time, then export or cut it when it feels right.
-            </p>
-            <div class="hero-actions">
-                <a class="btn btn-primary" href="#add-audio">
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                    </svg>
-                    Add audio
-                </a>
-                <a class="btn btn-ghost" href="/youtubemusic">Browse YouTube Music</a>
+    @if (ViewModel.ShowOnboardingHero)
+    {
+        <section class="hero">
+            <div class="hero-copy">
+                <span class="eyebrow"><span class="eyebrow-dot"></span> Audio workspace</span>
+                <h1>Shape your sound<span class="accent">.</span></h1>
+                <p class="hero-lede">
+                    Upload a track or pull one from YouTube, preview tempo, pitch, volume and bass in real time, then export or cut it when it feels right.
+                </p>
+                <div class="hero-actions">
+                    <a class="btn btn-primary" href="#add-audio">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                        Add audio
+                    </a>
+                    <a class="btn btn-ghost" href="/youtubemusic">Browse YouTube Music</a>
+                </div>
+                <ul class="hero-features">
+                    <li>Real-time live preview</li>
+                    <li>Independent tempo &amp; pitch</li>
+                    <li>MP3 / WAV export</li>
+                </ul>
             </div>
-            <ul class="hero-features">
-                <li>Real-time live preview</li>
-                <li>Independent tempo &amp; pitch</li>
-                <li>MP3 / WAV export</li>
-            </ul>
-        </div>
 
-        <div class="hero-visual" aria-hidden="true">
-            <div class="hero-visual-top">
-                <span>Signal preview</span>
-                <span class="status-light">Live</span>
+            <div class="hero-visual" aria-hidden="true">
+                <div class="hero-visual-top">
+                    <span>Signal preview</span>
+                    <span class="status-light">Live</span>
+                </div>
+                <div class="equalizer">
+                    @for (var i = 0; i < EqualizerBarCount; i++)
+                    {
+                        <span></span>
+                    }
+                </div>
+                <div class="hero-visual-footer">
+                    <span>Tempo</span>
+                    <span>Pitch</span>
+                    <span>Volume</span>
+                    <span>Bass</span>
+                </div>
             </div>
-            <div class="equalizer">
-                @for (var i = 0; i < EqualizerBarCount; i++)
-                {
-                    <span></span>
-                }
-            </div>
-            <div class="hero-visual-footer">
-                <span>Tempo</span>
-                <span>Pitch</span>
-                <span>Volume</span>
-                <span>Bass</span>
-            </div>
-        </div>
-    </section>
+        </section>
+    }
 
-    <section class="panel" id="add-audio">
+    <section class="panel source-panel @(ViewModel.CanCollapseAddTrack ? (ViewModel.IsAddTrackExpanded ? "is-expanded" : "is-collapsed") : string.Empty)" id="add-audio">
         @if (ViewModel.PendingDeepLinkVideoId is { } pendingId)
         {
             <div class="deep-link-confirm" role="region" aria-label="Confirm YouTube track">
@@ -85,164 +88,206 @@
             </div>
         }
 
-        <div class="section-head">
-            <div>
-                <span class="section-kicker">Step 01</span>
-                <h2 class="section-title">Add a track</h2>
-                <p class="section-copy">Start with a local file or search YouTube for something to work with.</p>
-            </div>
-            <span class="badge">MP3 · WAV · YouTube</span>
-        </div>
-
-        <div class="source-grid">
-            <div class="source-card">
-                <div class="source-head">
-                    <span class="icon-tile" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none">
-                            <path d="M12 16V4M7.5 8.5L12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 006.5 20h11a1.5 1.5 0 001.5-1.5V15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h3>Upload audio</h3>
-                        <p>Upload an audio file to start editing.</p>
-                    </div>
-                </div>
-
-                <label class="dropzone file-input-label @(ViewModel.IsUploading ? "is-uploading" : string.Empty)">
-                    <span class="dropzone-icon" aria-hidden="true">
-                        <MusicNoteIcon />
-                    </span>
-                    <span class="dropzone-title">@(ViewModel.IsUploading ? "Uploading audio…" : "Drop your file here")</span>
-                    <span class="dropzone-hint">@(ViewModel.IsWaitingForUploadProcessing
-                        ? "Waiting for the current job to finish"
-                        : ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
-                    <span class="dropzone-meta">MP3, WAV, FLAC or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
-                    @if (ViewModel.IsUploading)
-                    {
-                        <span class="dropzone-progress-track" aria-hidden="true">
-                            <span class="jobs-progress-fill is-indeterminate"></span>
-                        </span>
-                    }
-                    <input id="studio-file-input"
-                           class="file-input"
-                           type="file"
-                           accept=".mp3,.wav,.flac,.m4a,.webm,.ogg,.opus,audio/*"
-                           disabled="@ViewModel.IsBusy"
-                           @onchange="ViewModel.UploadSelectedFileAsync" />
-                </label>
-            </div>
-
-            <div class="source-card">
-                <div class="source-head">
-                    <span class="icon-tile youtube" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none">
-                            <rect x="3" y="6" width="18" height="12" rx="4" stroke="currentColor" stroke-width="1.7" />
-                            <path d="M10 9.5l5 2.5-5 2.5v-5z" fill="currentColor" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h3>YouTube search</h3>
-                        <p>Find a video or paste a playlist link.</p>
-                    </div>
-                </div>
-
-                <form class="search-form" role="search" @onsubmit="ViewModel.SearchYoutubeAsync" @onsubmit:preventDefault>
-                    <div class="field">
-                        <label class="field-label" for="youtube-query">Search query</label>
-                        <div class="input-with-icon">
-                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
-                                <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                            </svg>
-                            <input id="youtube-query"
-                                   class="input @(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "is-invalid" : string.Empty)"
-                                   placeholder="Enter a title, URL or playlist"
-                                   aria-invalid="@Aria.Bool(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
-                                   aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "youtube-search-error" : null)"
-                                   @bind="ViewModel.YoutubeSearchQuery"
-                                   type="text" />
-                        </div>
-                        <InlineErrorBanner Id="youtube-search-error"
-                                           Message="@ViewModel.YoutubeSearchError"
-                                           DismissAriaLabel="Dismiss search error"
-                                           OnDismiss="ViewModel.DismissYoutubeSearchError" />
-                    </div>
-
-                    <div class="search-row">
-                        <label class="field field-inline">
-                            <span class="field-label">Type</span>
-                            <select class="select" @bind="ViewModel.YoutubeSearchKind">
-                                <option value="@YoutubeSearchKind.Video">Video</option>
-                                <option value="@YoutubeSearchKind.Playlist">Playlist</option>
-                            </select>
-                        </label>
-                        <button type="submit" class="btn btn-primary" disabled="@ViewModel.IsBusy">
-                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
-                                <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                            </svg>
-                            Search YouTube
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
-
-        @if (ViewModel.HasCompletedYoutubeSearch)
+        @if (ViewModel.CanCollapseAddTrack)
         {
-            var results = ViewModel.YoutubeSearchResults!;
-            <div class="results">
-                <div class="results-head">
-                    <span class="results-count">
-                        @results.Count result@(results.Count == 1 ? string.Empty : "s")
+            <button type="button"
+                    class="source-bar-toggle @(ViewModel.IsAddTrackExpanded ? "is-open" : string.Empty)"
+                    aria-expanded="@Aria.Bool(ViewModel.IsAddTrackExpanded)"
+                    aria-controls="add-audio-body"
+                    disabled="@ViewModel.IsUploading"
+                    @onclick="ViewModel.ToggleAddTrack">
+                <span class="source-bar-lead">
+                    <span class="source-bar-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
                     </span>
-                    <button class="btn btn-ghost btn-sm" @onclick="ViewModel.ToggleSearchResults">
-                        @(ViewModel.AreSearchResultsVisible ? "Hide results" : "Show results")
-                    </button>
+                    <span class="source-bar-copy">
+                        <span class="source-bar-title">Add another track</span>
+                        <span class="source-bar-subtitle">Upload a file or search YouTube</span>
+                    </span>
+                </span>
+                <span class="source-bar-end">
+                    @if (!ViewModel.IsAddTrackExpanded && ViewModel.HasCompletedYoutubeSearch && ViewModel.YoutubeSearchResults!.Count > 0)
+                    {
+                        var resultCount = ViewModel.YoutubeSearchResults.Count;
+                        <span class="source-bar-meta">@resultCount result@(resultCount == 1 ? string.Empty : "s")</span>
+                    }
+                    <span class="source-bar-pill">
+                        <span>@(ViewModel.IsAddTrackExpanded ? "Hide" : "Add track")</span>
+                        <svg class="source-bar-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                    </span>
+                </span>
+            </button>
+        }
+        else
+        {
+            <div class="section-head">
+                <div>
+                    <span class="section-kicker">Step 01</span>
+                    <h2 class="section-title">Add a track</h2>
+                    <p class="section-copy">Start with a local file or search YouTube for something to work with.</p>
+                </div>
+                <span class="badge">MP3 · WAV · YouTube</span>
+            </div>
+        }
+
+        @if (ViewModel.IsAddTrackExpanded)
+        {
+            <div id="add-audio-body" class="@(ViewModel.CanCollapseAddTrack ? "source-panel-body" : string.Empty)">
+                <div class="source-grid">
+                    <div class="source-card">
+                        <div class="source-head">
+                            <span class="icon-tile" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none">
+                                    <path d="M12 16V4M7.5 8.5L12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 006.5 20h11a1.5 1.5 0 001.5-1.5V15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                            </span>
+                            <div>
+                                <h3>Upload audio</h3>
+                                <p>Upload an audio file to start editing.</p>
+                            </div>
+                        </div>
+
+                        <label class="dropzone file-input-label @(ViewModel.IsUploading ? "is-uploading" : string.Empty)">
+                            <span class="dropzone-icon" aria-hidden="true">
+                                <MusicNoteIcon />
+                            </span>
+                            <span class="dropzone-title">@(ViewModel.IsUploading ? "Uploading audio…" : "Drop your file here")</span>
+                            <span class="dropzone-hint">@(ViewModel.IsWaitingForUploadProcessing
+                                ? "Waiting for the current job to finish"
+                                : ViewModel.IsUploading ? "Inspecting and preparing track" : "or click to browse")</span>
+                            <span class="dropzone-meta">MP3, WAV, FLAC or other audio · up to @Format.Number(ViewModel.MaxUploadMegabytes) MB</span>
+                            @if (ViewModel.IsUploading)
+                            {
+                                <span class="dropzone-progress-track" aria-hidden="true">
+                                    <span class="jobs-progress-fill is-indeterminate"></span>
+                                </span>
+                            }
+                            <input id="studio-file-input"
+                                   class="file-input"
+                                   type="file"
+                                   accept=".mp3,.wav,.flac,.m4a,.webm,.ogg,.opus,audio/*"
+                                   disabled="@ViewModel.IsBusy"
+                                   @onchange="ViewModel.UploadSelectedFileAsync" />
+                        </label>
+                    </div>
+
+                    <div class="source-card">
+                        <div class="source-head">
+                            <span class="icon-tile youtube" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none">
+                                    <rect x="3" y="6" width="18" height="12" rx="4" stroke="currentColor" stroke-width="1.7" />
+                                    <path d="M10 9.5l5 2.5-5 2.5v-5z" fill="currentColor" />
+                                </svg>
+                            </span>
+                            <div>
+                                <h3>YouTube search</h3>
+                                <p>Find a video or paste a playlist link.</p>
+                            </div>
+                        </div>
+
+                        <form class="search-form" role="search" @onsubmit="ViewModel.SearchYoutubeAsync" @onsubmit:preventDefault>
+                            <div class="field">
+                                <label class="field-label" for="youtube-query">Search query</label>
+                                <div class="input-with-icon">
+                                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                        <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                                        <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                                    </svg>
+                                    <input id="youtube-query"
+                                           class="input @(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "is-invalid" : string.Empty)"
+                                           placeholder="Enter a title, URL or playlist"
+                                           aria-invalid="@Aria.Bool(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError))"
+                                           aria-describedby="@(!string.IsNullOrWhiteSpace(ViewModel.YoutubeSearchError) ? "youtube-search-error" : null)"
+                                           @bind="ViewModel.YoutubeSearchQuery"
+                                           type="text" />
+                                </div>
+                                <InlineErrorBanner Id="youtube-search-error"
+                                                   Message="@ViewModel.YoutubeSearchError"
+                                                   DismissAriaLabel="Dismiss search error"
+                                                   OnDismiss="ViewModel.DismissYoutubeSearchError" />
+                            </div>
+
+                            <div class="search-row">
+                                <label class="field field-inline">
+                                    <span class="field-label">Type</span>
+                                    <select class="select" @bind="ViewModel.YoutubeSearchKind">
+                                        <option value="@YoutubeSearchKind.Video">Video</option>
+                                        <option value="@YoutubeSearchKind.Playlist">Playlist</option>
+                                    </select>
+                                </label>
+                                <button type="submit" class="btn btn-primary" disabled="@ViewModel.IsBusy">
+                                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                        <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
+                                        <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                                    </svg>
+                                    Search YouTube
+                                </button>
+                            </div>
+                        </form>
+                    </div>
                 </div>
 
-                @if (ViewModel.AreSearchResultsVisible)
+                @if (ViewModel.HasCompletedYoutubeSearch)
                 {
-                    <div class="yt-result-list">
-                        @foreach (var video in results)
+                    var results = ViewModel.YoutubeSearchResults!;
+                    <div class="results">
+                        <div class="results-head">
+                            <span class="results-count">
+                                @results.Count result@(results.Count == 1 ? string.Empty : "s")
+                            </span>
+                            <button class="btn btn-ghost btn-sm" @onclick="ViewModel.ToggleSearchResults">
+                                @(ViewModel.AreSearchResultsVisible ? "Hide results" : "Show results")
+                            </button>
+                        </div>
+
+                        @if (ViewModel.AreSearchResultsVisible)
                         {
-                            var activeDownload = ViewModel.TryGetActiveDownloadJob(video.Id);
-                            <article class="yt-row is-video @(activeDownload is not null ? "is-downloading" : string.Empty)" @key="video.Id">
-                                <a class="yt-row-art" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
-                                    <img src="@video.ThumbnailUrl" alt="" loading="lazy" />
-                                    <span class="yt-row-play">
-                                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                            <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
-                                        </svg>
-                                    </span>
-                                </a>
-                                <div class="yt-row-body">
-                                    <a class="yt-row-title" href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
-                                    <span class="yt-row-meta">@video.ChannelTitle</span>
-                                </div>
-                                @if (activeDownload is not null)
+                            <div class="yt-result-list">
+                                @foreach (var video in results)
                                 {
-                                    var dlId = activeDownload.Id;
-                                    <div class="media-job-status">
-                                        <span class="media-job-pill">@Format.JobInlineBadge(activeDownload)</span>
-                                        <button type="button"
-                                                class="jobs-icon-btn"
-                                                title="Cancel download"
-                                                aria-label="@($"Cancel downloading {video.Title}")"
-                                                @onclick="() => ViewModel.CancelJob(dlId)">
-                                            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                                            </svg>
-                                        </button>
-                                    </div>
+                                    var activeDownload = ViewModel.TryGetActiveDownloadJob(video.Id);
+                                    <article class="yt-row is-video @(activeDownload is not null ? "is-downloading" : string.Empty)" @key="video.Id">
+                                        <a class="yt-row-art" href="@video.Url" target="_blank" rel="noopener" aria-label="Open @video.Title on YouTube">
+                                            <img src="@video.ThumbnailUrl" alt="" loading="lazy" />
+                                            <span class="yt-row-play">
+                                                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                                    <path d="M8 5.5l10 6.5-10 6.5v-13z" fill="currentColor" />
+                                                </svg>
+                                            </span>
+                                        </a>
+                                        <div class="yt-row-body">
+                                            <a class="yt-row-title" href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
+                                            <span class="yt-row-meta">@video.ChannelTitle</span>
+                                        </div>
+                                        @if (activeDownload is not null)
+                                        {
+                                            var dlId = activeDownload.Id;
+                                            <div class="media-job-status">
+                                                <span class="media-job-pill">@Format.JobInlineBadge(activeDownload)</span>
+                                                <button type="button"
+                                                        class="jobs-icon-btn"
+                                                        title="Cancel download"
+                                                        aria-label="@($"Cancel downloading {video.Title}")"
+                                                        @onclick="() => ViewModel.CancelJob(dlId)">
+                                                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                                        <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                                                    </svg>
+                                                </button>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <button @onclick="() => ViewModel.LoadYoutubeTrackAsync(video.Id, video.Title)" class="btn btn-secondary btn-sm" disabled="@ViewModel.IsBusy">
+                                                Load track
+                                            </button>
+                                        }
+                                    </article>
                                 }
-                                else
-                                {
-                                    <button @onclick="() => ViewModel.LoadYoutubeTrackAsync(video.Id, video.Title)" class="btn btn-secondary btn-sm" disabled="@ViewModel.IsBusy">
-                                        Load track
-                                    </button>
-                                }
-                            </article>
+                            </div>
                         }
                     </div>
                 }
@@ -256,13 +301,9 @@
 
     @if (ViewModel.CurrentTrack is { } currentTrack)
     {
-        <section class="panel" id="edit-section">
-            <div class="section-head">
-                <div>
-                    <span class="section-kicker">Step 02</span>
-                    <h2 class="section-title">Dial in the sound</h2>
-                    <p class="section-copy">Adjust sliders to hear changes live in the player, then apply to render and save the track locally.</p>
-                </div>
+        <section class="panel editor-panel" id="edit-section">
+            <div class="section-head editor-head">
+                <h1 class="editor-label">Studio</h1>
                 <div class="section-actions">
                     <button type="button"
                             class="live-toggle @(ViewModel.IsLivePreviewEnabled ? "is-active" : string.Empty)"

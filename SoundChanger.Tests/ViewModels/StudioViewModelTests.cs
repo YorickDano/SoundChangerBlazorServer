@@ -934,4 +934,60 @@ public class StudioViewModelTests
         Assert.Equal(AudioRanges.MaxNormalizedVolume, vm.Settings.Volume);
         Assert.Equal(AudioRanges.MaxNormalizedVolumeDb, vm.VolumeDb);
     }
+
+    [Fact]
+    public async Task OnboardingHeroAndAddTrack_CollapseWhenFirstTrackLoadsAndRestoreWhenEmpty()
+    {
+        using var harness = new TestServiceContainer();
+        var vm = harness.Create<StudioViewModel>();
+
+        Assert.True(vm.ShowOnboardingHero);
+        Assert.False(vm.CanCollapseAddTrack);
+        Assert.True(vm.IsAddTrackExpanded);
+
+        // Cannot collapse add-track while empty.
+        vm.ToggleAddTrack();
+        Assert.True(vm.IsAddTrackExpanded);
+
+        // Upload first track -> hero hides and add-track collapses automatically.
+        var uploaded = harness.Workspace.AddWaveTrack("first.wav", seconds: 0.5);
+        harness.JsRuntime.OnInvokeAsync = (id, _, _) =>
+            id == "soundChanger.uploadSelectedFile"
+                ? Task.FromResult<object?>(new StudioViewModel.UploadResult("ok", uploaded.Id, null))
+                : Task.FromResult<object?>(null);
+        await vm.UploadSelectedFileAsync();
+
+        Assert.False(vm.ShowOnboardingHero);
+        Assert.True(vm.CanCollapseAddTrack);
+        Assert.False(vm.IsAddTrackExpanded);
+
+        // User can toggle add-track open and closed while editing.
+        vm.ToggleAddTrack();
+        Assert.True(vm.IsAddTrackExpanded);
+
+        // Loading a YouTube track while expanded collapses add-track again on completion.
+        const string videoId = "dQw4w9WgXcQ";
+        harness.Downloader.WithDownloadResult(
+            new YoutubeTrack { Id = videoId, Title = "Second track" },
+            SoundChanger.Tests.Testing.Audio.AudioTestFiles.WriteWave(harness.Workspace.RootPath, "yt.wav", seconds: 0.5));
+        await vm.LoadYoutubeTrackAsync(videoId);
+        await vm.LastSubmittedJob!.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        vm.SyncFromLibrary();
+
+        Assert.False(vm.ShowOnboardingHero);
+        Assert.False(vm.IsAddTrackExpanded);
+
+        // Deleting all tracks restores hero and expanded add-track panel.
+        vm.ToggleAddTrack();
+        Assert.True(vm.IsAddTrackExpanded);
+        foreach (var track in vm.SessionTracks.ToArray())
+        {
+            vm.DeleteTrackVersion(track.Id);
+        }
+
+        Assert.False(vm.HasCurrentTrack);
+        Assert.True(vm.ShowOnboardingHero);
+        Assert.False(vm.CanCollapseAddTrack);
+        Assert.True(vm.IsAddTrackExpanded);
+    }
 }

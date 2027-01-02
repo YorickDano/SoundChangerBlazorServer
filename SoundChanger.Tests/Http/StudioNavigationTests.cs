@@ -214,6 +214,36 @@ public class StudioNavigationTests
         });
     }
 
+    [Fact]
+    public async Task Studio_ShowsHeroAndSourceGridWhenEmpty_HidesHeroAndCollapsesSourceWhenTrackLoaded()
+    {
+        await using var emptyHarness = AppServices("/");
+        var emptyRenderer = emptyHarness.Get<HtmlRenderer>();
+        await emptyRenderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var app = await emptyRenderer.RenderComponentAsync<AppRoutes>();
+            var html = app.ToHtmlString();
+            Assert.Contains("Shape your sound", html);
+            Assert.Contains("studio-file-input", html);
+            Assert.DoesNotContain("source-bar-toggle", html);
+        });
+
+        await using var loadedHarness = AppServices("/");
+        loadedHarness.Workspace.AddWaveTrack("loaded.wav", seconds: 1.0);
+        var loadedRenderer = loadedHarness.Get<HtmlRenderer>();
+        await loadedRenderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var app = await loadedRenderer.RenderComponentAsync<AppRoutes>();
+            var html = app.ToHtmlString();
+            Assert.DoesNotContain("Shape your sound", html);
+            Assert.Contains("source-bar-toggle", html);
+            Assert.Contains("is-collapsed", html);
+            Assert.DoesNotContain("studio-file-input", html);
+            Assert.Contains("<h1 class=\"editor-label\">Studio</h1>", html);
+            Assert.DoesNotContain("Dial in the sound", html);
+        });
+    }
+
     private static TestServiceContainer AppServices(string path, FakeAuthStateProvider? provider = null)
     {
         var harness = new TestServiceContainer();
