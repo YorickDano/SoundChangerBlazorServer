@@ -20,7 +20,11 @@
                 aria-expanded="@Aria.Bool(ViewModel.IsOpen)"
                 aria-controls="@(ViewModel.IsOpen ? "jobs-popover" : null)"
                 aria-label="@ViewModel.PillAriaLabel"
-                @onclick="ViewModel.Toggle">
+                @onclick="TogglePanelAsync">
+            @if (ViewModel.ActivityPulseGeneration > 0)
+            {
+                <span class="jobs-pill-ripple" @key="ViewModel.ActivityPulseGeneration" aria-hidden="true"></span>
+            }
             <span class="jobs-dot @ViewModel.PillDotClass" aria-hidden="true"></span>
             <span class="jobs-pill-text">@ViewModel.PillLabel</span>
             @if (runningJob is not null)
@@ -45,7 +49,7 @@
                     @key="notice.JobId"
                     role="status"
                     aria-live="polite"
-                    @onclick="OpenFromLaunchToast">
+                    @onclick="OpenFromLaunchToastAsync">
                 <span class="jobs-launch-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none">
                         <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
@@ -75,11 +79,10 @@
                         @if (ViewModel.ShowNotificationToggle)
                         {
                             <button type="button"
-                                    class="jobs-icon-btn @(ViewModel.NotificationsEnabled ? "is-notify-on" : string.Empty)"
+                                    class="jobs-icon-btn @(ViewModel.NotificationsEnabled ? "is-notify-on" : string.Empty) @(ViewModel.IsNotificationsDenied ? "is-notify-denied" : string.Empty)"
                                     aria-pressed="@Aria.Bool(ViewModel.NotificationsEnabled)"
                                     aria-label="@ViewModel.NotificationTooltip"
                                     title="@ViewModel.NotificationTooltip"
-                                    disabled="@(ViewModel.NotificationState == "denied")"
                                     @onclick="ToggleNotificationsAsync">
                                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                     <path d="M6.5 9.5a5.5 5.5 0 0111 0c0 4.5 1.8 6 2.5 6.8H4c.7-.8 2.5-2.3 2.5-6.8z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
@@ -243,18 +246,27 @@
         }
     </div>
 }
+else if (ViewModel.ShowNotificationToggle)
+{
+    <button type="button"
+            class="jobs-notify-standalone @(ViewModel.NotificationsEnabled ? "is-notify-on" : string.Empty) @(ViewModel.IsNotificationsDenied ? "is-notify-denied" : string.Empty)"
+            aria-pressed="@Aria.Bool(ViewModel.NotificationsEnabled)"
+            aria-label="@ViewModel.NotificationTooltip"
+            title="@ViewModel.NotificationTooltip"
+            @onclick="ToggleNotificationsAsync">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M6.5 9.5a5.5 5.5 0 0111 0c0 4.5 1.8 6 2.5 6.8H4c.7-.8 2.5-2.3 2.5-6.8z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+            <path d="M9.8 19a2.3 2.3 0 004.4 0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+    </button>
+}
 
 @code {
-    private static readonly TimeSpan LaunchToastDuration = TimeSpan.FromMilliseconds(3800);
-
     [Parameter]
     public IUserWorkspace? Workspace { get; set; }
 
     private JobsPanelViewModel ViewModel { get; set; } = default!;
     private bool _disposed;
-    private int _lastPulseGeneration;
-    private Guid? _scheduledToastJobId;
-    private CancellationTokenSource? _toastTimerCts;
 
     protected override void OnInitialized()
     {
@@ -273,27 +285,7 @@
 
         if (firstRender)
         {
-            var state = await JSRuntime.TryInvokeAsync<string?>(
-                Logger,
-                "soundChanger.notifications.getState",
-                CancellationToken.None,
-                fallback: "unsupported");
-            if (!_disposed)
-            {
-                ViewModel.SetNotificationState(state);
-                StateHasChanged();
-            }
-        }
-
-        if (ViewModel.ActivityPulseGeneration != _lastPulseGeneration)
-        {
-            _lastPulseGeneration = ViewModel.ActivityPulseGeneration;
-            await JSRuntime.TryInvokeVoidAsync(
-                Logger,
-                "soundChanger.pulseElement",
-                CancellationToken.None,
-                "jobs-pill-btn",
-                "is-pulsing");
+            await RefreshNotificationStateAsync();
         }
 
         foreach (var notification in ViewModel.TakePendingNotifications())
@@ -314,6 +306,40 @@
         }
     }
 
+    private async Task TogglePanelAsync()
+    {
+        ViewModel.Toggle();
+        if (ViewModel.IsOpen)
+        {
+            await RefreshNotificationStateAsync();
+        }
+    }
+
+    private async Task OpenFromLaunchToastAsync()
+    {
+        ViewModel.Open();
+        await RefreshNotificationStateAsync();
+    }
+
+    private async Task RefreshNotificationStateAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var state = await JSRuntime.TryInvokeAsync<string?>(
+            Logger,
+            "soundChanger.notifications.getState",
+            CancellationToken.None,
+            fallback: "unsupported");
+        if (!_disposed)
+        {
+            ViewModel.SetNotificationState(state);
+            StateHasChanged();
+        }
+    }
+
     private async Task ToggleNotificationsAsync()
     {
         if (_disposed)
@@ -325,17 +351,11 @@
             Logger,
             "soundChanger.notifications.toggle",
             CancellationToken.None,
-            fallback: ViewModel.NotificationState);
-        if (!_disposed)
+            fallback: null);
+        if (!_disposed && nextState is not null)
         {
             ViewModel.SetNotificationState(nextState);
         }
-    }
-
-    private void OpenFromLaunchToast()
-    {
-        CancelToastTimer();
-        ViewModel.Open();
     }
 
     private void HandleViewModelStateChanged()
@@ -353,74 +373,15 @@
             }
 
             ViewModel.SyncFromWorkspace();
-            SyncLaunchToastTimer();
             StateHasChanged();
-        });
-    }
-
-    private void SyncLaunchToastTimer()
-    {
-        var currentJobId = ViewModel.LaunchNotice?.JobId;
-        if (currentJobId is null)
-        {
-            CancelToastTimer();
-            return;
-        }
-
-        if (_scheduledToastJobId == currentJobId)
-        {
-            return;
-        }
-
-        CancelToastTimer();
-        _scheduledToastJobId = currentJobId;
-        var cts = new CancellationTokenSource();
-        _toastTimerCts = cts;
-        _ = AutoDismissLaunchToastAsync(currentJobId.Value, cts);
-    }
-
-    private async Task AutoDismissLaunchToastAsync(Guid jobId, CancellationTokenSource cts)
-    {
-        try
-        {
-            await Task.Delay(LaunchToastDuration, cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-
-        if (_disposed || cts.IsCancellationRequested)
-        {
-            return;
-        }
-
-        await InvokeAsync(() =>
-        {
-            if (!_disposed && ViewModel.LaunchNotice?.JobId == jobId)
-            {
-                ViewModel.DismissLaunchNotice();
-                _scheduledToastJobId = null;
-                StateHasChanged();
-            }
-        });
-    }
-
-    private void CancelToastTimer()
-    {
-        _scheduledToastJobId = null;
-        if (_toastTimerCts is not null)
-        {
-            _toastTimerCts.Cancel();
-            _toastTimerCts.Dispose();
-            _toastTimerCts = null;
-        }
+        }).ContinueWith(
+            static _ => { },
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
     }
 
     public void Dispose()
     {
         _disposed = true;
-        CancelToastTimer();
         if (ViewModel is not null)
         {
             ViewModel.StateChanged -= HandleViewModelStateChanged;

@@ -134,18 +134,6 @@
       }
     },
 
-    pulseElement(elementId, className = 'is-pulsing') {
-      const element = document.getElementById(elementId);
-      if (!element) {
-        return;
-      }
-
-      element.classList.remove(className);
-      void element.offsetWidth;
-      element.classList.add(className);
-      element.addEventListener('animationend', () => element.classList.remove(className), { once: true });
-    },
-
     notifications: (() => {
       const STORAGE_KEY = 'sc.notifications';
 

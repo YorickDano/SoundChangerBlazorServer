@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using SoundChanger.Core.Jobs;
 using SoundChanger.Core.Models;
 using SoundChanger.Core.Services;
@@ -69,6 +70,49 @@ public sealed class JobsPanelViewModelTests
     }
 
     [Fact]
+    public async Task HasUnreadFailure_OrdersCrossLaneJobsByCompletionTime_NotEnqueueOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var harness = new TestServiceContainer();
+        var jobQueue = harness.Get<AudioJobQueue>();
+
+        // Enqueue Job A on Download lane at t=0, hold it open.
+        var downloadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Downloader.OnDownloadWithProgress = async (videoId, dir, _, token) =>
+        {
+            await downloadGate.Task.WaitAsync(token);
+            var file = AudioTestFiles.WriteWave(dir, $"{videoId}.wav", seconds: 0.4);
+            return (new YoutubeTrack { Id = videoId, Title = "Slow Success" }, file);
+        };
+        var jobA = jobQueue.EnqueueYoutubeDownload(harness.Workspace, "11111111111", "Slow Success");
+
+        // Enqueue Job B on Processing lane at t=1 and fail it at t=2 (missing track id -> fails immediately).
+        harness.Clock.Advance(TimeSpan.FromSeconds(1));
+        var missingSource = AudioFile.FromFilePath(Path.Combine(harness.Workspace.RootPath, "missing.wav")) with { Id = 999999 };
+        var jobB = jobQueue.EnqueueApplyEffects(harness.Workspace, missingSource, AudioEffectsSettings.Default);
+        await jobB.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // Now complete Job A LATER at t=5.
+        harness.Clock.Advance(TimeSpan.FromSeconds(4));
+        downloadGate.SetResult();
+        await jobA.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // Fresh Attach (page reload / new tab) must see Job A's later success clear Job B's earlier failure.
+        using var attachedVm = new JobsPanelViewModel(new FakeNavigationManager());
+        attachedVm.Attach(harness.Workspace);
+        Assert.False(attachedVm.HasUnreadFailure);
+        Assert.Equal("is-done", attachedVm.PillDotClass);
+
+        // Simultaneous sync from before either finished must also clear failure because Job A finished later.
+        using var syncedVm = new JobsPanelViewModel(new FakeNavigationManager());
+        syncedVm.Attach(null);
+        syncedVm.Attach(harness.Workspace);
+        syncedVm.SyncFromWorkspace();
+        Assert.False(syncedVm.HasUnreadFailure);
+        Assert.Equal("is-done", syncedVm.PillDotClass);
+    }
+
+    [Fact]
     public async Task Notifications_OnlyFireOnNewTransitions_NotPreExistingJobs()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -132,11 +176,12 @@ public sealed class JobsPanelViewModelTests
     }
 
     [Fact]
-    public async Task Open_ClearsLaunchNotice_AndCancellingDoesNotNotify()
+    public async Task LaunchNotice_AutoDismissesAfterDuration_AndCancelsOnToggle()
     {
         var ct = TestContext.Current.CancellationToken;
         using var harness = new TestServiceContainer();
         var jobQueue = harness.Get<AudioJobQueue>();
+        var timerClock = new FakeTimeProvider();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         harness.Downloader.OnDownloadWithProgress = async (_, _, _, token) =>
@@ -146,39 +191,50 @@ public sealed class JobsPanelViewModelTests
             throw new OperationCanceledException(token);
         };
 
-        using var vm = new JobsPanelViewModel(new FakeNavigationManager());
+        using var vm = new JobsPanelViewModel(new FakeNavigationManager(), timerClock);
+        var stateChangedCount = 0;
+        vm.StateChanged += () => Interlocked.Increment(ref stateChangedCount);
         vm.Attach(harness.Workspace);
 
-        var handle = jobQueue.EnqueueYoutubeDownload(harness.Workspace, "ggggggggggg", "Cancellable Track");
+        var handle = jobQueue.EnqueueYoutubeDownload(harness.Workspace, "ggggggggggg", "Timed Track");
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         vm.SyncFromWorkspace();
 
         Assert.NotNull(vm.LaunchNotice);
-        vm.Open();
-        Assert.True(vm.IsOpen);
+
+        var beforeAdvance = Volatile.Read(ref stateChangedCount);
+        timerClock.Advance(JobsPanelViewModel.LaunchToastDuration);
+
         Assert.Null(vm.LaunchNotice);
+        Assert.True(Volatile.Read(ref stateChangedCount) > beforeAdvance);
 
         vm.Cancel(handle.Id);
         await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5), ct);
         vm.SyncFromWorkspace();
-
         Assert.Empty(vm.TakePendingNotifications());
     }
 
     [Theory]
-    [InlineData("enabled", true, true)]
-    [InlineData("disabled", false, true)]
-    [InlineData("denied", false, true)]
-    [InlineData("unsupported", false, false)]
-    [InlineData("garbage", false, false)]
-    [InlineData(null, false, false)]
-    public void SetNotificationState_NormalizesKnownStates(string? raw, bool expectedEnabled, bool expectedVisible)
+    [InlineData("enabled", BrowserNotificationState.Enabled, true, false, true)]
+    [InlineData("disabled", BrowserNotificationState.Disabled, false, false, true)]
+    [InlineData("denied", BrowserNotificationState.Denied, false, true, true)]
+    [InlineData("unsupported", BrowserNotificationState.Unsupported, false, false, false)]
+    [InlineData("garbage", BrowserNotificationState.Unsupported, false, false, false)]
+    [InlineData(null, BrowserNotificationState.Unsupported, false, false, false)]
+    public void SetNotificationState_NormalizesKnownStates(
+        string? raw,
+        BrowserNotificationState expectedState,
+        bool expectedEnabled,
+        bool expectedDenied,
+        bool expectedVisible)
     {
         using var vm = new JobsPanelViewModel(new FakeNavigationManager());
 
         vm.SetNotificationState(raw);
 
+        Assert.Equal(expectedState, vm.NotificationState);
         Assert.Equal(expectedEnabled, vm.NotificationsEnabled);
+        Assert.Equal(expectedDenied, vm.IsNotificationsDenied);
         Assert.Equal(expectedVisible, vm.ShowNotificationToggle);
     }
 }

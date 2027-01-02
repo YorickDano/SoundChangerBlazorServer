@@ -5,26 +5,49 @@ using SoundChangerBlazorServer.Utils;
 
 namespace SoundChangerBlazorServer.ViewModels;
 
+public enum BrowserNotificationState
+{
+    Unknown,
+    Unsupported,
+    Disabled,
+    Enabled,
+    Denied
+}
+
 /// <summary>
 /// State and commands for the adaptive header Jobs panel. Tracks unread failures,
 /// popover open state, workspace job subscription, browser notification transitions,
-/// YouTube download launch notices, and result navigation.
+/// YouTube download launch notices (with auto-dismiss timer), and result navigation.
 /// </summary>
-public sealed class JobsPanelViewModel(NavigationManager navigationManager) : IDisposable
+public sealed class JobsPanelViewModel : IDisposable
 {
+    public static readonly TimeSpan LaunchToastDuration = TimeSpan.FromMilliseconds(3800);
+
     public sealed record DownloadLaunchNotice(Guid JobId, string Title);
 
     public sealed record JobBrowserNotification(string Title, string Body, string Tag);
 
-    private readonly NavigationManager _navigationManager =
-        navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
-
+    private readonly NavigationManager _navigationManager;
+    private readonly TimeProvider _timeProvider;
+    private readonly ITimer _launchToastTimer;
     private readonly Dictionary<Guid, AudioJobStatus> _knownJobStatuses = [];
     private readonly HashSet<Guid> _unreadFailedJobIds = [];
     private readonly Queue<JobBrowserNotification> _pendingNotifications = [];
 
     private IUserWorkspace? _workspace;
+    private Guid? _launchToastTimerJobId;
     private bool _disposed;
+
+    public JobsPanelViewModel(NavigationManager navigationManager, TimeProvider? timeProvider = null)
+    {
+        _navigationManager = navigationManager ?? throw new ArgumentNullException(nameof(navigationManager));
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _launchToastTimer = _timeProvider.CreateTimer(
+            HandleLaunchToastExpired,
+            state: null,
+            dueTime: Timeout.InfiniteTimeSpan,
+            period: Timeout.InfiniteTimeSpan);
+    }
 
     public event Action? StateChanged;
 
@@ -36,17 +59,21 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
 
     public int ActivityPulseGeneration { get; private set; }
 
-    public string NotificationState { get; private set; } = "unknown";
+    public BrowserNotificationState NotificationState { get; private set; } = BrowserNotificationState.Unknown;
 
-    public bool NotificationsEnabled => string.Equals(NotificationState, "enabled", StringComparison.Ordinal);
+    public bool NotificationsEnabled => NotificationState == BrowserNotificationState.Enabled;
+
+    public bool IsNotificationsDenied => NotificationState == BrowserNotificationState.Denied;
 
     public bool ShowNotificationToggle =>
-        NotificationState is "enabled" or "disabled" or "denied";
+        NotificationState is BrowserNotificationState.Enabled
+            or BrowserNotificationState.Disabled
+            or BrowserNotificationState.Denied;
 
     public string NotificationTooltip => NotificationState switch
     {
-        "enabled" => "Browser alerts on — click to turn off",
-        "denied" => "Browser notifications blocked in site settings",
+        BrowserNotificationState.Enabled => "Browser alerts on — click to turn off",
+        BrowserNotificationState.Denied => "Browser notifications blocked — allow in site settings, then click to retry",
         _ => "Notify me when background jobs finish"
     };
 
@@ -129,20 +156,23 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         _knownJobStatuses.Clear();
         _unreadFailedJobIds.Clear();
         _pendingNotifications.Clear();
-        LaunchNotice = null;
+        ClearLaunchNotice();
+
         if (_workspace is not null)
         {
             _workspace.Changed += HandleWorkspaceJobsChanged;
             Jobs = _workspace.GetJobs();
-            var sawCompleted = false;
-            foreach (var job in Jobs)
+
+            // Replay existing terminal jobs in chronological completion order so a later-completed
+            // job from another lane clears an earlier failure regardless of enqueue order.
+            foreach (var job in OrderChronologically(Jobs))
             {
                 _knownJobStatuses[job.Id] = job.Status;
                 if (job.Status == AudioJobStatus.Completed)
                 {
-                    sawCompleted = true;
+                    _unreadFailedJobIds.Clear();
                 }
-                else if (job.Status == AudioJobStatus.Failed && !sawCompleted)
+                else if (job.Status == AudioJobStatus.Failed)
                 {
                     _unreadFailedJobIds.Add(job.Id);
                 }
@@ -166,41 +196,25 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         var currentIds = new HashSet<Guid>(Jobs.Count);
         var pulsed = false;
 
-        // Iterate oldest-to-newest terminal order so if multiple jobs finish between syncs,
-        // the most recent terminal outcome wins for unread failure state.
-        for (var i = Jobs.Count - 1; i >= 0; i--)
+        foreach (var job in OrderChronologically(Jobs))
         {
-            var job = Jobs[i];
             currentIds.Add(job.Id);
             var hadPrevious = _knownJobStatuses.TryGetValue(job.Id, out var previousStatus);
 
-            if (!hadPrevious)
+            if (!hadPrevious && job.IsActive)
             {
-                if (job.IsActive)
+                if (!pulsed)
                 {
-                    if (!pulsed)
-                    {
-                        ActivityPulseGeneration++;
-                        pulsed = true;
-                    }
+                    ActivityPulseGeneration++;
+                    pulsed = true;
+                }
 
-                    if (job.Operation == AudioJobOperation.YoutubeDownload)
-                    {
-                        LaunchNotice = new DownloadLaunchNotice(job.Id, job.Title);
-                    }
-                }
-                else if (job.Status == AudioJobStatus.Completed)
+                if (job.Operation == AudioJobOperation.YoutubeDownload)
                 {
-                    _unreadFailedJobIds.Clear();
-                    _pendingNotifications.Enqueue(CreateNotification(job));
-                }
-                else if (job.Status == AudioJobStatus.Failed)
-                {
-                    _unreadFailedJobIds.Add(job.Id);
-                    _pendingNotifications.Enqueue(CreateNotification(job));
+                    SetLaunchNotice(new DownloadLaunchNotice(job.Id, job.Title));
                 }
             }
-            else if (previousStatus != job.Status)
+            else if (!hadPrevious || previousStatus != job.Status)
             {
                 if (job.Status == AudioJobStatus.Completed)
                 {
@@ -230,13 +244,13 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         if (LaunchNotice is { } notice
             && !Jobs.Any(j => j.Id == notice.JobId && j.IsActive))
         {
-            LaunchNotice = null;
+            ClearLaunchNotice();
         }
 
         if (IsOpen)
         {
             MarkFailuresSeen();
-            LaunchNotice = null;
+            ClearLaunchNotice();
         }
 
         if (Jobs.Count == 0)
@@ -245,12 +259,14 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         }
     }
 
-    public void SetNotificationState(string? state)
+    public void SetNotificationState(string? rawState)
     {
-        NotificationState = state switch
+        NotificationState = rawState switch
         {
-            "enabled" or "disabled" or "denied" or "unsupported" => state,
-            _ => "unsupported"
+            "enabled" => BrowserNotificationState.Enabled,
+            "disabled" => BrowserNotificationState.Disabled,
+            "denied" => BrowserNotificationState.Denied,
+            _ => BrowserNotificationState.Unsupported
         };
     }
 
@@ -270,7 +286,7 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         return items;
     }
 
-    public void DismissLaunchNotice() => LaunchNotice = null;
+    public void DismissLaunchNotice() => ClearLaunchNotice();
 
     public void Toggle()
     {
@@ -278,7 +294,7 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         if (IsOpen)
         {
             MarkFailuresSeen();
-            LaunchNotice = null;
+            ClearLaunchNotice();
         }
     }
 
@@ -286,7 +302,7 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
     {
         IsOpen = true;
         MarkFailuresSeen();
-        LaunchNotice = null;
+        ClearLaunchNotice();
     }
 
     public void Close() => IsOpen = false;
@@ -346,6 +362,79 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         _ => "Done"
     };
 
+    private static List<AudioJobSnapshot> OrderChronologically(IReadOnlyList<AudioJobSnapshot> jobs)
+    {
+        // Active jobs first (preserve order), terminal jobs ordered by completion timestamp
+        // ascending with reverse snapshot index (enqueue order) as tie-breaker for same-tick clocks.
+        var indexed = new List<(AudioJobSnapshot Job, int ReverseIndex)>(jobs.Count);
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            indexed.Add((jobs[i], jobs.Count - 1 - i));
+        }
+
+        indexed.Sort(static (a, b) =>
+        {
+            var aTerminal = a.Job.IsTerminal ? 1 : 0;
+            var bTerminal = b.Job.IsTerminal ? 1 : 0;
+            if (aTerminal != bTerminal)
+            {
+                return aTerminal.CompareTo(bTerminal);
+            }
+
+            if (aTerminal == 1)
+            {
+                var aTime = a.Job.FinishedUtc ?? a.Job.CreatedUtc;
+                var bTime = b.Job.FinishedUtc ?? b.Job.CreatedUtc;
+                var cmp = aTime.CompareTo(bTime);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+            }
+
+            return a.ReverseIndex.CompareTo(b.ReverseIndex);
+        });
+
+        var ordered = new List<AudioJobSnapshot>(indexed.Count);
+        foreach (var (job, _) in indexed)
+        {
+            ordered.Add(job);
+        }
+
+        return ordered;
+    }
+
+    private void SetLaunchNotice(DownloadLaunchNotice notice)
+    {
+        LaunchNotice = notice;
+        if (_launchToastTimerJobId != notice.JobId)
+        {
+            _launchToastTimerJobId = notice.JobId;
+            _launchToastTimer.Change(LaunchToastDuration, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void ClearLaunchNotice()
+    {
+        LaunchNotice = null;
+        if (_launchToastTimerJobId is not null)
+        {
+            _launchToastTimerJobId = null;
+            _launchToastTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void HandleLaunchToastExpired(object? state)
+    {
+        if (_disposed || LaunchNotice is null)
+        {
+            return;
+        }
+
+        ClearLaunchNotice();
+        StateChanged?.Invoke();
+    }
+
     private void HandleWorkspaceJobsChanged()
     {
         if (_disposed)
@@ -388,6 +477,7 @@ public sealed class JobsPanelViewModel(NavigationManager navigationManager) : ID
         }
 
         _disposed = true;
+        _launchToastTimer.Dispose();
         if (_workspace is not null)
         {
             _workspace.Changed -= HandleWorkspaceJobsChanged;
