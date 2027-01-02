@@ -4984,3 +4984,232 @@ a.yt-card-status.is-loaded:hover {
     width: 15px;
     height: 15px;
 }
+
+/* ---------- Jobs launch animations & notification bell ---------- */
+.jobs-pill {
+    animation: jobs-pill-enter 320ms var(--ease);
+}
+
+.jobs-pill-ripple {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    animation: jobs-pill-ripple 720ms var(--ease) forwards;
+}
+
+.jobs-notify-standalone {
+    display: inline-grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    background: var(--white-04);
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    cursor: pointer;
+    transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.jobs-notify-standalone:hover {
+    color: var(--ink-bright);
+    background: var(--white-08);
+    border-color: var(--border-strong);
+}
+
+.jobs-notify-standalone svg {
+    width: 16px;
+    height: 16px;
+}
+
+.jobs-icon-btn.is-notify-on,
+.jobs-notify-standalone.is-notify-on {
+    color: var(--ink-bright);
+    background: var(--crimson-16);
+    border-color: var(--crimson-border);
+}
+
+.jobs-icon-btn.is-notify-denied,
+.jobs-notify-standalone.is-notify-denied {
+    opacity: 0.55;
+}
+
+.jobs-launch-toast {
+    position: absolute;
+    top: calc(100% + 0.65rem);
+    right: 0;
+    z-index: 145;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    max-width: min(320px, calc(100vw - 2rem));
+    padding: 0.65rem 0.9rem;
+    text-align: left;
+    color: var(--ink-bright);
+    background: rgba(16, 16, 22, 0.95);
+    border: 1px solid var(--crimson-border);
+    border-radius: var(--radius-md);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58), 0 0 18px rgb(var(--crimson-rgb) / 0.16);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    cursor: pointer;
+    animation: jobs-toast-in 280ms var(--ease);
+}
+
+.jobs-launch-toast::before {
+    content: "";
+    position: absolute;
+    top: -6px;
+    right: 1.35rem;
+    width: 10px;
+    height: 10px;
+    background: rgba(16, 16, 22, 0.95);
+    border-top: 1px solid var(--crimson-border);
+    border-left: 1px solid var(--crimson-border);
+    transform: rotate(45deg);
+}
+
+.jobs-launch-toast:hover {
+    border-color: var(--crimson-bright);
+}
+
+.jobs-launch-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    color: #fff;
+    background: var(--crimson-18);
+    border: 1px solid var(--crimson-border);
+    border-radius: 50%;
+}
+
+.jobs-launch-icon svg {
+    width: 15px;
+    height: 15px;
+    animation: yt-download-bounce 950ms ease-in-out infinite;
+}
+
+.jobs-launch-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0.1rem;
+}
+
+.jobs-launch-title {
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.jobs-launch-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+.yt-card-status.is-active,
+.yt-feature.is-downloading .media-job-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    border-color: var(--crimson-border);
+    box-shadow: 0 0 14px rgb(var(--crimson-rgb) / 0.28);
+}
+
+.yt-status-arrow {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    color: var(--crimson-bright);
+    animation: yt-download-bounce 950ms ease-in-out infinite;
+}
+
+.yt-card.is-downloading .yt-card-art {
+    box-shadow: 0 0 0 1.5px var(--crimson-border), 0 10px 26px rgb(var(--crimson-rgb) / 0.18);
+}
+
+.yt-feature.is-downloading {
+    border-color: var(--crimson-border);
+    box-shadow: 0 0 28px rgb(var(--crimson-rgb) / 0.16);
+}
+
+.yt-row.is-downloading {
+    border-color: var(--crimson-border);
+    background: linear-gradient(90deg, rgb(var(--crimson-rgb) / 0.08), var(--white-04) 55%);
+}
+
+.yt-row.is-downloading .media-job-pill {
+    border-color: var(--crimson-border);
+    box-shadow: 0 0 12px rgb(var(--crimson-rgb) / 0.2);
+}
+
+@media (max-width: 900px) {
+    .jobs-launch-toast {
+        position: fixed;
+        top: 4.5rem;
+        left: 1rem;
+        right: 1rem;
+        max-width: none;
+    }
+
+    .jobs-launch-toast::before {
+        display: none;
+    }
+}
+
+@keyframes jobs-pill-enter {
+    0% {
+        opacity: 0;
+        transform: translateY(-4px) scale(0.92);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes jobs-pill-ripple {
+    0% {
+        box-shadow: inset 0 0 0 2px rgb(var(--crimson-rgb) / 0.85);
+        background: rgb(var(--crimson-rgb) / 0.24);
+    }
+    100% {
+        box-shadow: inset 0 0 0 0 rgb(var(--crimson-rgb) / 0);
+        background: transparent;
+    }
+}
+
+@keyframes jobs-toast-in {
+    from {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes yt-download-bounce {
+    0%, 100% {
+        transform: translateY(-1px);
+    }
+    50% {
+        transform: translateY(2px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .jobs-pill,
+    .jobs-pill-ripple,
+    .jobs-launch-toast,
+    .jobs-launch-icon svg,
+    .yt-status-arrow {
+        animation: none;
+    }
+}

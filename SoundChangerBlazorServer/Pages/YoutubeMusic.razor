@@ -264,8 +264,10 @@
             var heroViews = Format.Views(hero.ViewCount);
             var heroYoutubeUrl = YoutubeIds.TryVideoUrl(hero.Id);
             var heroThumbnailUrl = hero.GetThumbnailUrl(large: true);
+            var heroJob = ViewModel.TryGetActiveDownloadJob(hero.Id);
+            var heroLoadedId = ViewModel.TryGetLoadedTrackId(hero.Id);
 
-            <section class="yt-feature" aria-label="Featured track">
+            <section class="yt-feature @(heroJob is not null ? "is-downloading" : string.Empty)" aria-label="Featured track">
                 <div class="yt-feature-image" aria-hidden="true">
                     @if (!string.IsNullOrWhiteSpace(heroThumbnailUrl))
                     {
@@ -287,15 +289,16 @@
                         }
                     </p>
                     <div class="yt-feature-actions">
-                        @{
-                            var heroJob = ViewModel.TryGetActiveDownloadJob(hero.Id);
-                            var heroLoadedId = ViewModel.TryGetLoadedTrackId(hero.Id);
-                        }
                         @if (heroJob is not null)
                         {
                             var heroJobId = heroJob.Id;
                             <div class="media-job-status">
-                                <span class="media-job-pill">@Format.JobInlineBadge(heroJob, runningPrefix: "Loading")</span>
+                                <span class="media-job-pill">
+                                    <svg class="yt-status-arrow" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                        <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                                    </svg>
+                                    <span>@Format.JobInlineBadge(heroJob, runningPrefix: "Loading")</span>
+                                </span>
                                 <button type="button"
                                         class="jobs-icon-btn"
                                         title="Cancel download"
